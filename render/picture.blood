@@ -29,7 +29,7 @@ priv struct Picture {
     priv matte: Option<[u8; 3]>,
     /// The file asks for smooth enlarging.
     priv smooth: bool,
-    /// Eighths of full size a JPEG was decoded at.
+    /// Eighths of full size it was decoded at.
     priv eighths: u32,
 }
 
@@ -84,6 +84,8 @@ priv struct ImageInfo {
     /// Color key: the lowest and highest masked sample of each component.
     priv key: Vec<f64> = [],
     priv stages: Vec<Stage> = [],
+    /// Where a JPEG 2000 image keeps its own transparency: 1 beside the colors, 2 already mixed into them with black.
+    priv inner: u64 = 0,
 }
 
 /// Samples as the file packs them: `n` for a pixel, `step` from one pixel to the next, `row` bytes from one
@@ -112,6 +114,7 @@ priv fn image_info(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, 
         smooth: flag_at(data, mut doc, id, "Interpolate")?,
         decode: numbers_at(data, mut doc, id, "Decode")?,
         stages: stages_of(data, mut doc, id)?,
+        inner: count_at(data, mut doc, id, "SMaskInData")?,
     }
     if dict_find(data, mut doc, id, "ColorSpace")? is .Some(cs) {
         i.space = if pdf.arena_get(doc.arena, cs) is .Name(_) {
@@ -140,7 +143,7 @@ priv fn picture_number(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.Ob
     keep_picture(mut r.pictures, key, move p)
 }
 
-/// The samples of image stream `id`, still encoded if they are a JPEG.
+/// The samples of image stream `id`, still encoded if they are a JPEG or JPEG 2000.
 priv fn image_bytes(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, i: ImageInfo) -> Vec<u8> fails { pdf.Error } {
     let .Stream { data_src: .Main, data_start, data_len, .. } = pdf.arena_get(doc.arena, id) else { fail .Unsupported { what: "image stream" } }
     let raw = before_image(i.stages.view_of(), data[data_start..(data_start + data_len)])?
@@ -157,7 +160,7 @@ priv fn image_bytes(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, i: ImageInfo) -
 /// Runs the filters before the one that is an image format of its own.
 priv fn before_image(stages: [Stage], raw: [u8]) -> Vec<u8> fails { pdf.Error } {
     let n = stages.len()
-    run_stages(stages[0..(if n > 0 && (stages[n - 1].filter == .Jpeg || stages[n - 1].filter == .Jbig2) { n - 1 } else { n })], raw)?
+    run_stages(stages[0..(if n > 0 && (stages[n - 1].filter == .Jpeg || stages[n - 1].filter == .Jbig2 || stages[n - 1].filter == .Jpx) { n - 1 } else { n })], raw)?
 }
 
 priv fn load_picture(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, need: u32, resources: Option<pdf.ObjId>) -> Option<Picture> fails { pdf.Error } {
@@ -173,6 +176,12 @@ priv fn load_picture(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId
         p.alpha = .Some(load_soft_mask(mut st, data, mut doc, m, need)?)
         p.soft = true
         let matte = numbers_at(data, mut doc, m, "Matte")?
+        if !matte.is_empty() {
+            let c = space_pick(st, info.space ?? RGB, matte.view_of()) ?? 0
+            p.matte = .Some([(c & 255).to_u8(), ((c >> 8) & 255).to_u8(), ((c >> 16) & 255).to_u8()])
+        }
+    } else if info.inner == 2 && p.alpha.is_some() {
+        let matte = numbers_at(data, mut doc, id, "Matte")?
         if !matte.is_empty() {
             let c = space_pick(st, info.space ?? RGB, matte.view_of()) ?? 0
             p.matte = .Some([(c & 255).to_u8(), ((c >> 8) & 255).to_u8(), ((c >> 16) & 255).to_u8()])
@@ -260,6 +269,10 @@ priv fn samples_of(i: ImageInfo, n: u64, move bytes: Vec<u8>, need: u32) -> (Sam
     if !i.stages.is_empty() && i.stages[i.stages.len() - 1].filter == .Jpeg {
         return jpeg_samples(bytes.view_of(), i.stages[i.stages.len() - 1].transform, need)?
     }
+    if !i.stages.is_empty() && i.stages[i.stages.len() - 1].filter == .Jpx {
+        let j = jpx_decode(bytes.view_of(), need, false)?
+        return (Samples { w: j.w, h: j.h, n: 1, step: j.channels, bits: 8, row: j.w * j.channels, bytes: std.mem.take(mut j.px) }, j.eighths)
+    }
     let bits = if i.stencil { 1 } else if i.bits == 0 { 8 } else { i.bits }
     if !(bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16) || i.w == 0 || i.h == 0 || i.w > MAX_SIDE || i.h > MAX_SIDE { fail bad_image() }
     if n == 0 || bytes.is_empty() { fail bad_image() }
@@ -272,6 +285,7 @@ priv fn samples_of(i: ImageInfo, n: u64, move bytes: Vec<u8>, need: u32) -> (Sam
 
 priv fn make_picture(st: Spaces, i: ImageInfo, move bytes: Vec<u8>, need: u32) -> Option<Picture> fails { pdf.Error } {
     let given: Option<u64> = if i.stencil { .Some(GRAY) } else { i.space }
+    if !i.stages.is_empty() && i.stages[i.stages.len() - 1].filter == .Jpx && !i.stencil { return .Some(jpx_picture(st, i, bytes.view_of(), need)?) }
     let (s, eighths) = samples_of(i, if given is .Some(g) { space_count(st, g) } else { 0 }, move bytes, need)?
     let p = Picture { w: s.w, h: s.h, stencil: i.stencil, px: [], alpha: .None, soft: false, matte: .None, smooth: i.smooth, eighths }
     if i.stencil {
@@ -292,6 +306,33 @@ priv fn make_picture(st: Spaces, i: ImageInfo, move bytes: Vec<u8>, need: u32) -
     if s.w * s.h > image.MAX_RASTER_PIXELS { fail bad_image() }
     color_pixels(st, space, i, move s, mut p)
     .Some(move p)
+}
+
+/// A JPEG 2000 image has its size, and unless the PDF says otherwise its colors, in itself.
+priv fn jpx_picture(st: Spaces, i: ImageInfo, raw: [u8], need: u32) -> Picture fails { pdf.Error } {
+    let palette = i.space is .Some(g) && st.all[g] is .Indexed { .. }
+    // Numbers of palette entries cannot be averaged, as smaller sizes are.
+    let j = jpx_decode(raw, if palette { 8 } else { need }, palette)?
+    if j.w * j.h > image.MAX_RASTER_PIXELS { fail bad_image() }
+    let p = Picture { w: j.w, h: j.h, stencil: false, px: [], alpha: .None, soft: false, matte: .None, smooth: i.smooth, eighths: j.eighths }
+    let colors = match j.channels { 1 | 2 => 1, 3 => 3, 4 => if j.alpha.is_some() || i.inner > 0 { 3 } else { 4 }, _ => if j.alpha.is_some() || i.inner > 0 { j.channels - 1 } else { 4 } }
+    let space = i.space ?? GRAY
+    if i.space is .None || space_count(st, space) == 0 || space_count(st, space) > j.channels { space = space_by_count(colors) ?? GRAY }
+    let n = space_count(st, space)
+    let from = j.alpha ?? n
+    if i.inner > 0 && from < j.channels && from >= n {
+        let px = Vec.with_capacity<u8>(j.w * j.h)
+        for k in 0..(j.w * j.h) { px.push(j.px[k * j.channels + from]) }
+        p.alpha = .Some(Plane { w: j.w, h: j.h, px: move px })
+        p.soft = true
+        if i.inner == 2 { p.matte = .Some([0, 0, 0]) }
+    }
+    let row = j.w * j.channels
+    let kept = p.alpha.is_some()
+    let alpha = std.mem.take(mut p.alpha)
+    color_pixels(st, space, i, Samples { w: j.w, h: j.h, n, step: j.channels, bits: 8, row, bytes: std.mem.take(mut j.px) }, mut p)
+    if kept { p.alpha = move alpha }
+    p
 }
 
 /// Fills in the pixels of `p`, and its alpha when the image has a color key.
@@ -318,7 +359,7 @@ priv fn color_pixels(st: Spaces, space: u64, i: ImageInfo, move s: Samples, mut 
         for y in 0..s.h {
             let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
             let to = p.px.slice_mut(y * s.w * 4, (y + 1) * s.w * 4)
-            for x in 0..s.w { to[x * 4] = line[x * 3]; to[x * 4 + 1] = line[x * 3 + 1]; to[x * 4 + 2] = line[x * 3 + 2] }
+            for x in 0..s.w { to[x * 4] = line[x * s.step]; to[x * 4 + 1] = line[x * s.step + 1]; to[x * 4 + 2] = line[x * s.step + 2] }
         }
         return
     }

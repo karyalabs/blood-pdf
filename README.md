@@ -4,7 +4,7 @@ A PDF engine written in [Blood](https://github.com/anomalyco/blood): a font engi
 renderer, a standalone viewer, and a Rust crate so GPUI apps (such as Matty) can show PDFs.
 
 Status: early. Pages render their text, images, vector content and transparency, and have a text layer for
-selection and search. Encrypted files open with their password. Rarer image formats and damaged files are next. See [`docs/plan.md`](docs/plan.md).
+selection and search. Encrypted files open with their password. Scans open in every format PDF allows: CCITT fax, JBIG2 and JPEG 2000. See [`docs/plan.md`](docs/plan.md).
 
 | Folder | Package | What it is |
 | --- | --- | --- |
