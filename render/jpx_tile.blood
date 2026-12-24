@@ -1,0 +1,474 @@
+/// A tile of a JPEG 2000 image: its resolutions, bands, precincts and blocks, the packets that fill them, and the way back
+/// to samples.
+namespace pdfrender
+
+/// How one component is coded.
+priv struct JpxCoding {
+    /// How many times it is halved.
+    priv levels: u64 = 0,
+    /// Blocks are 2 to the power of these wide and high.
+    priv bw: u64 = 6,
+    priv bh: u64 = 6,
+    priv style: u32 = 0,
+    priv whole: bool = false,
+    /// The size of precincts for each resolution, as powers of 2; empty for the largest.
+    priv precincts: Vec<u8> = [],
+    priv guard: u64 = 0,
+    /// Of `steps`: 0 one exponent each, 1 one for all, 2 exponent and mantissa each.
+    priv quant: u64 = 0,
+    priv steps: Vec<(u64, u64)> = [],
+    /// Bits that a region of interest was raised by.
+    priv raised: u64 = 0,
+    /// How particular the header was that set the first half, and the one that set the steps.
+    priv rank: u64 = 0,
+    priv step_rank: u64 = 0,
+}
+
+/// A stretch of packets in one order.
+@derive(Copy)
+priv struct JpxRun {
+    priv r0: u64 = 0,
+    priv c0: u64 = 0,
+    priv layers: u64 = 65535,
+    priv r1: u64 = 33,
+    priv c1: u64 = 16384,
+    priv order: u64 = 0,
+}
+
+priv struct JpxParams {
+    priv codings: Vec<JpxCoding> = [],
+    priv order: u64 = 0,
+    priv layers: u64 = 1,
+    /// The first three components are mixed.
+    priv mixed: bool = false,
+    priv runs: Vec<JpxRun> = [],
+}
+
+@derive(Copy)
+priv struct JpxRect {
+    priv x0: u64 = 0,
+    priv y0: u64 = 0,
+    priv x1: u64 = 0,
+    priv y1: u64 = 0,
+}
+
+/// `v` divided by 2 to the power of `n`, rounded up.
+@inline
+priv fn up_by(v: u64, n: u64) -> u64 { (v + (1u64 << n) - 1) >> n }
+
+priv fn halved(r: JpxRect, n: u64) -> JpxRect { JpxRect { x0: up_by(r.x0, n), y0: up_by(r.y0, n), x1: up_by(r.x1, n), y1: up_by(r.y1, n) } }
+
+priv struct JpxBand {
+    priv at: JpxRect,
+    /// Which third of `NEAR_CONTEXTS` its blocks use.
+    priv kind: u64,
+    priv planes: u64,
+    priv step: f32,
+    priv px: Vec<f32>,
+}
+
+@derive(Copy)
+priv struct JpxTree {
+    priv at: u64 = 0,
+    priv w: u64 = 0,
+    priv h: u64 = 0,
+}
+
+/// The part of a band in one precinct.
+@derive(Copy)
+priv struct JpxCell {
+    priv band: u64,
+    priv block: u64,
+    priv across: u64,
+    priv down: u64,
+    /// The first layer each block is in, and how many of its top bits are zero.
+    priv first: JpxTree,
+    priv zeros: JpxTree,
+}
+
+@derive(Copy)
+priv struct JpxBlock {
+    /// Its place in the band.
+    priv x: u64,
+    priv y: u64,
+    priv w: u64,
+    priv h: u64,
+    priv known: bool = false,
+    priv zeros: u64 = 0,
+    priv len_bits: u64 = 3,
+    priv passes: u32 = 0,
+    /// Its pieces, as a chain in `JpxTile.pieces`; the numbers are one higher.
+    priv first: u64 = 0,
+    priv last: u64 = 0,
+}
+
+/// Some of a block's data. One that is not `fresh` goes on where the one before stopped.
+@derive(Copy)
+priv struct JpxPiece {
+    priv at: u64 = 0,
+    priv len: u64,
+    priv passes: u32,
+    priv fresh: bool,
+    /// Its data is all there.
+    priv here: bool = false,
+    priv next: u64 = 0,
+}
+
+@derive(Copy)
+priv struct JpxLevel {
+    priv at: JpxRect,
+    /// The first of its bands and of its cells.
+    priv band: u64,
+    priv bands: u64,
+    priv cell: u64,
+    priv across: u64,
+    priv down: u64,
+}
+
+/// One precinct of one resolution of one component. `x` and `y` are where it starts on the image's grid.
+@derive(Copy)
+priv struct JpxSpot {
+    priv c: u64,
+    priv r: u64,
+    priv k: u64,
+    priv x: u64,
+    priv y: u64,
+    /// Layers read so far.
+    priv done: u64 = 0,
+}
+
+priv struct JpxTile {
+    priv levels: Vec<JpxLevel> = [],
+    /// Where the levels of each component start.
+    priv starts: Vec<u64> = [],
+    priv bands: Vec<JpxBand> = [],
+    priv cells: Vec<JpxCell> = [],
+    priv blocks: Vec<JpxBlock> = [],
+    priv pieces: Vec<JpxPiece> = [],
+    priv spots: Vec<JpxSpot> = [],
+    /// The numbers and floors of all tag trees.
+    priv nodes: Vec<(u32, u32)> = [],
+}
+
+/// Blocks of one tile.
+priv const MAX_BLOCKS: u64 = 4 * 1024 * 1024
+
+priv fn bad_jpx() -> pdf.Error { .BadDecompress { msg: "invalid JPEG 2000 data" } }
+
+priv fn tree_new(mut nodes: Vec<(u32, u32)>, w: u64, h: u64) -> JpxTree {
+    let t = JpxTree { at: nodes.len(), w, h }
+    let a = w
+    let b = h
+    while a > 0 && b > 0 {
+        for _ in 0..(a * b) { nodes.push((std.u32.MAX, 0)) }
+        if a == 1 && b == 1 { break }
+        a = (a + 1) / 2
+        b = (b + 1) / 2
+    }
+    t
+}
+
+/// The bits of a packet's header. After a byte of ones the next has only seven.
+@derive(Copy)
+priv struct HeadBits {
+    priv at: u64,
+    priv byte: u32 = 0,
+    priv left: u32 = 0,
+}
+
+@inline
+priv fn head_bit(mut b: HeadBits, s: [u8]) -> u32 fails { pdf.Error } {
+    if b.left == 0 {
+        if b.at >= s.len() { fail bad_jpx() }
+        b.left = if b.byte == 255 { 7 } else { 8 }
+        b.byte = s[b.at].to_u32()
+        b.at += 1
+    }
+    b.left -= 1
+    (b.byte >> b.left) & 1
+}
+
+priv fn head_bits(mut b: HeadBits, s: [u8], n: u64) -> u64 fails { pdf.Error } {
+    let v: u64 = 0
+    for _ in 0..n { v = v * 2 + head_bit(mut b, s)?.to_u64() }
+    v
+}
+
+/// Whether the number of leaf `x`, `y` is below `limit`, reading no more bits than that takes.
+priv fn tree_below(mut nodes: Vec<(u32, u32)>, t: JpxTree, x: u64, y: u64, limit: u32, mut b: HeadBits, s: [u8]) -> bool fails { pdf.Error } {
+    let at: [u64; 32] = [0; 32]
+    let n: u64 = 0
+    let base = t.at
+    let w = t.w
+    let h = t.h
+    while true {
+        at[n] = base + (y >> n) * w + (x >> n)
+        n += 1
+        if w == 1 && h == 1 || n == 32 { break }
+        base += w * h
+        w = (w + 1) / 2
+        h = (h + 1) / 2
+    }
+    let floor: u32 = 0
+    let value: u32 = 0
+    while n > 0 {
+        n -= 1
+        let (v, low) = nodes[at[n]]
+        if low > floor { floor = low }
+        while floor < limit && floor < v { if head_bit(mut b, s)? == 1 { v = floor } else { floor += 1 } }
+        nodes[at[n]] = (v, floor)
+        value = v
+    }
+    value < limit
+}
+
+/// Lays out the tile `at` of the image's grid for its components, each with the spacing of its samples. The `cut` highest
+/// resolutions get no room for their samples.
+priv fn jpx_layout(at: JpxRect, spacing: [(u64, u64)], depths: [u64], p: JpxParams, cut: u64) -> JpxTile fails { pdf.Error } {
+    let t = JpxTile {}
+    for c in 0..spacing.len() {
+        let g = p.codings[c]
+        let (dx, dy) = spacing[c]
+        let whole = JpxRect { x0: (at.x0 + dx - 1) / dx, y0: (at.y0 + dy - 1) / dy, x1: (at.x1 + dx - 1) / dx, y1: (at.y1 + dy - 1) / dy }
+        t.starts.push(t.levels.len())
+        for r in 0..(g.levels + 1) {
+            let down = g.levels - r
+            let area = halved(whole, down)
+            let packed = if r < g.precincts.len() { g.precincts[r].to_u64() } else { 0xff }
+            let pw = packed & 15
+            let ph = packed >> 4
+            // Bands of higher resolutions are half as large as the precincts say.
+            let less: u64 = if r > 0 { 1 } else { 0 }
+            if r > 0 && (pw == 0 || ph == 0) { fail bad_jpx() }
+            let empty = area.x0 >= area.x1 || area.y0 >= area.y1
+            let l = JpxLevel {
+                at: area, band: t.bands.len(), bands: if r == 0 { 1 } else { 3 }, cell: t.cells.len(),
+                across: if empty { 0 } else { up_by(area.x1, pw) - (area.x0 >> pw) }, down: if empty { 0 } else { up_by(area.y1, ph) - (area.y0 >> ph) },
+            }
+            t.levels.push(l)
+            for i in 0..l.bands {
+                let (kind, right, below): (u64, u64, u64) = if r == 0 { (0, 0, 0) } else if i == 0 { (1, 1, 0) } else if i == 1 { (0, 0, 1) } else { (2, 1, 1) }
+                let n = down + less
+                let half = if r > 0 { 1u64 << (n - 1) } else { 0 }
+                let place = JpxRect {
+                    x0: band_edge(whole.x0, right * half, n), y0: band_edge(whole.y0, below * half, n),
+                    x1: band_edge(whole.x1, right * half, n), y1: band_edge(whole.y1, below * half, n),
+                }
+                let index = if r == 0 { 0 } else { r * 3 - 2 + i }
+                let (exponent, mantissa): (u64, u64) = if g.quant == 1 {
+                    if g.steps.is_empty() { fail bad_jpx() }
+                    let (e, m) = g.steps[0]
+                    (if r > 1 { if e >= r - 1 { e - (r - 1) } else { 0 } } else { e }, m)
+                } else {
+                    if index >= g.steps.len() { fail bad_jpx() }
+                    g.steps[index]
+                }
+                let gain = right + below
+                let step = if g.whole { 0.5 } else { std.f64.pow(2.0, (depths[c] + gain).to_f64() - exponent.to_f64()) * (1.0 + mantissa.to_f64() / 2048.0) * 0.5 }
+                let room = if r + cut > g.levels { 0 } else { (place.x1 - place.x0) * (place.y1 - place.y0) }
+                let planes = g.guard + exponent
+                t.bands.push(JpxBand { at: place, kind, planes: if planes > 0 { planes - 1 } else { 0 }, step: step.to_f32(), px: Vec.filled<f32>(room, 0.0) })
+            }
+            if l.across * l.down > MAX_BLOCKS { fail too_large() }
+            let wide = std.num.min<u64>(g.bw, pw - less)
+            let high = std.num.min<u64>(g.bh, ph - less)
+            for k in 0..(l.across * l.down) {
+                let px = (area.x0 >> pw) + k % l.across
+                let py = (area.y0 >> ph) + k / l.across
+                for i in 0..l.bands {
+                    let b = t.bands[l.band + i].at
+                    let x0 = std.num.max<u64>(b.x0, px << (pw - less))
+                    let y0 = std.num.max<u64>(b.y0, py << (ph - less))
+                    let x1 = std.num.min<u64>(b.x1, (px + 1) << (pw - less))
+                    let y1 = std.num.min<u64>(b.y1, (py + 1) << (ph - less))
+                    let cell = JpxCell { band: l.band + i, block: t.blocks.len(), across: 0, down: 0, first: JpxTree {}, zeros: JpxTree {} }
+                    if x0 < x1 && y0 < y1 {
+                        cell.across = up_by(x1, wide) - (x0 >> wide)
+                        cell.down = up_by(y1, high) - (y0 >> high)
+                        if t.blocks.len() + cell.across * cell.down > MAX_BLOCKS { fail too_large() }
+                        cell.first = tree_new(mut t.nodes, cell.across, cell.down)
+                        cell.zeros = tree_new(mut t.nodes, cell.across, cell.down)
+                        for v in (y0 >> high)..up_by(y1, high) { for u in (x0 >> wide)..up_by(x1, wide) {
+                            let left = std.num.max<u64>(x0, u << wide)
+                            let top = std.num.max<u64>(y0, v << high)
+                            t.blocks.push(JpxBlock { x: left - b.x0, y: top - b.y0, w: std.num.min<u64>(x1, (u + 1) << wide) - left, h: std.num.min<u64>(y1, (v + 1) << high) - top })
+                        } }
+                    }
+                    t.cells.push(cell)
+                }
+                t.spots.push(JpxSpot { c, r, k, x: std.num.max<u64>(at.x0, ((px << pw) << down) * dx), y: std.num.max<u64>(at.y0, ((py << ph) << down) * dy) })
+            }
+        }
+    }
+    t
+}
+
+/// Where a band starts or ends whose samples sit `off` further on the finer grid.
+priv fn band_edge(v: u64, off: u64, n: u64) -> u64 { if v <= off { 0 } else { up_by(v - off, n) } }
+
+/// Reads one packet at `at`, which moves on.
+priv fn jpx_packet(mut t: JpxTile, s: [u8], mut at: u64, spot: JpxSpot, layer: u64, style: u32) fails { pdf.Error } {
+    if at + 6 <= s.len() && s[at] == 0xff && s[at + 1] == 0x91 { at += 6 }
+    let l = t.levels[t.starts[spot.c] + spot.r]
+    let b = HeadBits { at }
+    let from = t.pieces.len()
+    if head_bit(mut b, s)? == 1 {
+        for i in 0..l.bands {
+            let cell = t.cells[l.cell + spot.k * l.bands + i]
+            for n in 0..(cell.across * cell.down) {
+                let x = n % cell.across
+                let y = n / cell.across
+                let k = t.blocks[cell.block + n]
+                if !k.known {
+                    if !tree_below(mut t.nodes, cell.first, x, y, layer.to_u32() + 1, mut b, s)? { continue }
+                    let zeros: u32 = 0
+                    while !tree_below(mut t.nodes, cell.zeros, x, y, zeros + 1, mut b, s)? { zeros += 1; if zeros > 80 { fail bad_jpx() } }
+                    k.zeros = zeros.to_u64()
+                    k.known = true
+                } else if head_bit(mut b, s)? == 0 { continue }
+                let passes: u64 = 1
+                if head_bit(mut b, s)? == 1 {
+                    passes = 2
+                    if head_bit(mut b, s)? == 1 {
+                        passes = 3 + head_bits(mut b, s, 2)?
+                        if passes == 6 {
+                            passes = 6 + head_bits(mut b, s, 5)?
+                            if passes == 37 { passes = 37 + head_bits(mut b, s, 7)? }
+                        }
+                    }
+                }
+                while head_bit(mut b, s)? == 1 { k.len_bits += 1 }
+                while passes > 0 {
+                    // Data that ends early splits the passes: how many until the next end?
+                    let done = k.passes.to_u64()
+                    let (span, fresh): (u64, bool) = if style & STYLE_ENDS != 0 { (1, true) }
+                        else if style & STYLE_RAW == 0 { (passes, done == 0) }
+                        else if done < 10 { (10 - done, done == 0) }
+                        else if (done - 10) % 3 == 2 { (1, true) }
+                        else { (2 - (done - 10) % 3, (done - 10) % 3 == 0) }
+                    let now = std.num.min<u64>(span, passes)
+                    let log: u64 = 0
+                    while (now >> (log + 1)) > 0 { log += 1 }
+                    if k.len_bits + log > 32 { fail bad_jpx() }
+                    let len = head_bits(mut b, s, k.len_bits + log)?
+                    t.pieces.push(JpxPiece { len, passes: now.to_u32(), fresh })
+                    let number = t.pieces.len()
+                    if k.last > 0 { t.pieces[k.last - 1].next = number } else { k.first = number }
+                    k.last = number
+                    k.passes += now.to_u32()
+                    passes -= now
+                }
+                t.blocks[cell.block + n] = k
+            }
+        }
+    }
+    at = b.at
+    if b.byte == 255 { at += 1 }
+    if at + 2 <= s.len() && s[at] == 0xff && s[at + 1] == 0x92 { at += 2 }
+    for i in from..t.pieces.len() {
+        let len = t.pieces[i].len
+        if at + len > s.len() { fail bad_jpx() }
+        t.pieces[i].at = at
+        t.pieces[i].here = true
+        at += len
+    }
+}
+
+/// Whether spot `a` comes before `b` when positions count, in order `order`.
+priv fn spot_order(a: JpxSpot, b: JpxSpot, order: u64) -> Ordering {
+    let key = match order {
+        0 | 1 => [(a.r, b.r), (a.c, b.c), (a.k, b.k), (0, 0), (0, 0)],
+        2 => [(a.r, b.r), (a.y, b.y), (a.x, b.x), (a.c, b.c), (a.k, b.k)],
+        3 => [(a.y, b.y), (a.x, b.x), (a.c, b.c), (a.r, b.r), (a.k, b.k)],
+        _ => [(a.c, b.c), (a.y, b.y), (a.x, b.x), (a.r, b.r), (a.k, b.k)],
+    }
+    for (u, v) in key { if u != v { return u.cmp(v) } }
+    .Equal
+}
+
+/// Reads the packets of a tile, as far as the data goes.
+priv fn jpx_packets(mut t: JpxTile, s: [u8], p: JpxParams) fails { pdf.Error } {
+    let at: u64 = 0
+    let runs = p.runs.clone()
+    if runs.is_empty() { runs.push(JpxRun { order: p.order }) }
+    for run in runs {
+        t.spots.sort_by { a, b => spot_order(a, b, run.order) }
+        let layers = std.num.min<u64>(run.layers, p.layers)
+        let from: u64 = 0
+        while from < t.spots.len() {
+            // The spots that go through all layers together: every one, those of a resolution, or one alone.
+            let end = from + 1
+            if run.order == 0 { end = t.spots.len() }
+            else if run.order == 1 { while end < t.spots.len() && t.spots[end].r == t.spots[from].r { end += 1 } }
+            for layer in 0..layers {
+                for i in from..end {
+                    let spot = t.spots[i]
+                    if spot.done > layer || spot.r < run.r0 || spot.r >= run.r1 || spot.c < run.c0 || spot.c >= run.c1 { continue }
+                    if at >= s.len() { return }
+                    jpx_packet(mut t, s, mut at, spot, layer, p.codings[spot.c].style)?
+                    t.spots[i].done = layer + 1
+                }
+            }
+            from = end
+        }
+    }
+}
+
+/// Decodes the blocks of a band into its samples.
+priv fn jpx_fill(mut t: JpxTile, l: JpxLevel, s: [u8], g: JpxCoding, mut m: BlockRoom) {
+    let runs: Vec<(u64, u32)> = []
+    for n in l.cell..(l.cell + l.across * l.down * l.bands) {
+        let cell = t.cells[n]
+        let kind = t.bands[cell.band].kind
+        let planes = t.bands[cell.band].planes + g.raised
+        let step = t.bands[cell.band].step
+        let wide = t.bands[cell.band].at.x1 - t.bands[cell.band].at.x0
+        for i in cell.block..(cell.block + cell.across * cell.down) {
+            let k = t.blocks[i]
+            if k.first == 0 || k.zeros >= planes { continue }
+            m.bytes.clear()
+            runs.clear()
+            let next = k.first
+            while next > 0 {
+                let piece = t.pieces[next - 1]
+                if !piece.here { break }
+                m.bytes.push_bytes(s[piece.at..(piece.at + piece.len)])
+                if piece.fresh || runs.is_empty() { runs.push((piece.len, piece.passes)) } else {
+                    let (len, passes) = runs[runs.len() - 1]
+                    runs[runs.len() - 1] = (len + piece.len, passes + piece.passes)
+                }
+                next = piece.next
+            }
+            decode_block(mut m, BlockShape { w: k.w, h: k.h, kind, causal: g.style & STYLE_CAUSAL != 0 }, (planes - k.zeros).to_u32(), g.style, runs.view_of())
+            for y in 0..k.h {
+                let to = t.bands[cell.band].px.slice_mut((k.y + y) * wide + k.x, (k.y + y) * wide + k.x + k.w)
+                for x in 0..k.w {
+                    let v = m.values[x * k.h + y]
+                    if g.raised > 0 && g.raised < 30 {
+                        // Samples of the region stand above all others.
+                        let size = if v < 0 { 0 - v } else { v }
+                        if size >> (g.raised.to_i32() + 1) > 0 { v = if v < 0 { 0 - (size >> g.raised.to_i32()) } else { size >> g.raised.to_i32() } }
+                    }
+                    to[x] = if g.whole { (v / 2).to_f32() } else { v.to_f32() * step }
+                }
+            }
+        }
+    }
+}
+
+/// The samples of component `c`, `cut` times halved.
+priv fn jpx_component(mut t: JpxTile, s: [u8], g: JpxCoding, c: u64, cut: u64, mut m: BlockRoom) -> Vec<f32> {
+    let first = t.starts[c]
+    let l = t.levels[first]
+    jpx_fill(mut t, l, s, g, mut m)
+    let low = std.mem.take(mut t.bands[l.band].px)
+    for r in 1..(g.levels + 1 - cut) {
+        let up = t.levels[first + r]
+        jpx_fill(mut t, up, s, g, mut m)
+        let next = wave_up(low.view_of(), t.bands[up.band].px.view_of(), t.bands[up.band + 1].px.view_of(), t.bands[up.band + 2].px.view_of(),
+            up.at.x0, up.at.y0, up.at.x1 - up.at.x0, up.at.y1 - up.at.y0, g.whole)
+        low = move next
+        for i in 0..3u64 { t.bands[up.band + i].px = [] }
+    }
+    low
+}
