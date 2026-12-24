@@ -159,7 +159,7 @@ priv fn show_glyph(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     if mode % 4 == 1 || mode % 4 == 2 {
         r.path.clear()
         append_path(mut r.path, r.fonts.fonts[fi].shapes[i], place)
-        stroke_path(mut r, data, mut doc, mut canvas, gs, f)
+        stroke_path(mut r, data, mut doc, mut canvas, gs, f, mode % 4 == 2)
         r.path.clear()
     }
     if mode >= 4 { append_path(mut r.text_clip, r.fonts.fonts[fi].shapes[i], tf) }

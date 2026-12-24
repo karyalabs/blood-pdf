@@ -1,0 +1,41 @@
+namespace pdfrender
+
+/// A picture of 64 by 64: red above, blue below.
+priv fn two_bands() -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = []
+    for y in 0..64u64 { for _ in 0..64u64 { if y < 32 { pixels.push_bytes([220, 20, 20, 255]) } else { pixels.push_bytes([20, 20, 220, 255]) } } }
+    image.jpeg_encode(image.Image { w: 64, h: 64, pixels: move pixels }, 95)?
+}
+
+priv fn like(a: u8, b: u8) -> bool { a.to_i64() - b.to_i64() < 12 && b.to_i64() - a.to_i64() < 12 }
+
+test "a JPEG that is cut off keeps what came before" {
+    let whole = two_bands()?
+    let at = jpeg_layout(whole.view_of())?
+    let data = whole.len() - at.scan
+    let cut = whole.view_of()[0..at.scan + data / 2]
+    let i = jpeg_pixels(tidy_jpeg(cut, .None)?.view_of(), 8)?
+    assert i.w == 64 && i.h == 64
+    assert like(i.pixels[0], 220) && like(i.pixels[2], 20)
+}
+
+test "mending a sound JPEG changes no pixel" {
+    let whole = two_bands()?
+    let mended = mend_jpeg(whole.view_of())?
+    let a = jpeg_pixels(whole.view_of(), 8)?
+    let b = jpeg_pixels(mended.view_of(), 8)?
+    assert a.pixels.view_of().eq(b.pixels.view_of())
+}
+
+test "JPEGs with any byte wrong neither trap nor hang" {
+    let whole = two_bands()?
+    let at = jpeg_layout(whole.view_of())?
+    for i in 2..whole.len() {
+        for v in [0u8, 0xff, 0x11] {
+            let bad = whole.clone()
+            bad[i] = v
+            let _ = (try mend_jpeg(bad.view_of())).ok()
+        }
+    }
+    assert at.channels == 3
+}

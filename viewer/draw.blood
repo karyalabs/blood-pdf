@@ -150,7 +150,7 @@ priv fn draw_bar(a: App, mut v: ui.View<Msg>) {
         v.text_box("title", a.title, .Fill, .Hug, v.style(ui.Style { color: .Some(t.text) }))
         v.button("back", "‹", .PreviousPage)
         v.text_field("page", "Page", a.page_field, ui.FieldSpec { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 28.0 }, style: v.style(field_style()) }) { move change => Msg.EditPage { change } }
-        v.text("pages", "of ${l.page_count()}", muted)
+        v.text("pages", if a.labels.is_empty() { "of ${l.page_count()}" } else { "(${l.current() + 1} of ${l.page_count()})" }, muted)
         v.button("on", "›", .NextPage)
         v.spacer("gap", .Fixed { pt: 8.0 }, .Hug)
         v.button("out", "−", .Zoom { up: false })

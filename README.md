@@ -53,7 +53,7 @@ wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
 | Escape | Leave the search, or drop the selection |
 
 Web and mail links open in the system's own programs, and the window shows an address before you click it.
-Click the page number to type another. An encrypted file asks for its password; `BLOOD_PDF_PASSWORD` in
+Click the page number to type another, or a label such as `iv` when the document has its own. An encrypted file asks for its password; `BLOOD_PDF_PASSWORD` in
 the environment answers for you.
 
 ### Corpus score

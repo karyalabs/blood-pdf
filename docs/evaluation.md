@@ -50,7 +50,7 @@ pages with parts missing.
 | Phase 2 | 1,178 | 60 | 0 | 36 | 238 / 541 / 758 |
 | Phase 3 | 1,178 | 60 | 0 | 36 | 255 / 570 / 792 |
 | Phase 4 | 1,192 | 44 | 2 | 36 | 294 / 644 / 875 |
-| Phases 5 and 6 so far | 1,230 | 4 | 4 | 36 | 632 / 979 / 1,103 |
+| Phases 5 and 6 so far | 1,230 | 4 | 4 | 36 | 641 / 983 / 1,109 |
 
 Of the 44 refused in phase 4, 21 had a broken or missing xref table. Of the 4 still refused, two need a password,
 one has a damaged encryption dictionary and one a damaged Brotli stream. The 4 of the wrong size are files Poppler
@@ -150,6 +150,16 @@ Scores against Poppler did not change. Then letters were kept once drawn:
 Letters now start where Poppler starts them, which brings most text pages closer: of the 1,274 files, 636 / 979 / 1,099
 are within 0.1 / 1 / 5% of Poppler, up from 301 / 757 / 999. 604 pages came closer and 21 moved away, by at most two
 points in a hundred. One file more counts than before, since Poppler finished it in time this once.
+
+Then patterns, shadings, blend modes and picture scaling took fewer steps per pixel, with scores unchanged:
+
+| Page | Scale | Before | After |
+| --- | --- | --- | --- |
+| Tiling patterns with images (`perf_patterns_tiling_images`) | 2x | 1,629 ms | 727 ms |
+| Colored tiling patterns (`perf_patterns_tiling_colored`) | 2x | 923 ms | 303 ms |
+| Gradients (`issue20513`) | 2x | 318 ms | 78 ms |
+| Knockout groups (`issue1905`) | 2x | 523 ms | 255 ms |
+| Blend modes (`perf_transparency_blend_modes`) | 2x | 248 ms | 138 ms |
 
 This VM is slower than the one of the trial, where the dense page took
 57 ms and hayro 26 ms.
