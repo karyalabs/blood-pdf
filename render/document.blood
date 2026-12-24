@@ -99,8 +99,10 @@ priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>, mended: bool) -> Doc
     let bytes = if fixed is .Some(f) { f.view_of() } else { data }
     let doc = pdf.parse_doc(bytes)?
     let pages = pdf.collect_pages(bytes, mut doc)?
+    let r = Renderer.new(1024, 1024)
+    r.layers = (try load_layers(bytes, mut doc)).ok() ?? layers_none()
     if pages.is_empty() && !mended { fail .InvalidPageTree { msg: "no pages" } }
-    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: Renderer.new(1024, 1024), loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None }
+    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None }
 }
 
 /// Goes over to a clean copy of the file, for damage that only shows once a page is read. Stays as it is when the copy has
@@ -115,6 +117,8 @@ priv fn Document.repair(mut d: Document, data: [u8]) {
     std.mem.swap(mut d.doc, mut new.doc)
     std.mem.swap(mut d.pages, mut new.pages)
     std.mem.swap(mut d.r, mut new.r)
+    // The reader may have switched some already.
+    for i in 0..std.num.min<u64>(d.r.layers.all.len(), new.r.layers.all.len()) { d.r.layers.all[i].shown = new.r.layers.all[i].shown }
     d.loaded = .None
     d.places = .None
 }
@@ -214,7 +218,7 @@ priv fn Document.load(mut d: Document, data: [u8], index: u64) fails { pdf.Error
         let view = page_view(bytes, mut d.doc, d.pages[index])?
         page_contents(bytes, mut d.doc, d.pages[index], mut content)?
         let alone = (try blends_alone(bytes, mut d.doc, d.pages[index])).ok() ?? false
-        let annots = page_appearances(bytes, mut d.doc, d.pages[index])
+        let annots = page_appearances(bytes, mut d.doc, d.pages[index], d.r.layers)
         d.loaded = .Some(LoadedPage { index, view, content: move content, resources: d.pages[index].inh_resources, annots: move annots, alone })
         d.r.contents.clear()
         d.r.content_ids = Map.new()

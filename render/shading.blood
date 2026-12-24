@@ -190,7 +190,7 @@ priv fn point_color(s: Shading, x: f64, y: f64) -> Option<u32> {
 
 /// `sh`: paints the shading the last name operand names over everything the clip lets show.
 priv fn do_shading(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame) {
-    if canvas.width == 0 { return }
+    if canvas.width == 0 || r.hidden { return }
     let at = r.paint.bounds(gs.clip)
     if at.is_empty() { return }
     let .Some(id) = resource(data, mut doc, f.resources, "Shading", r.name.view_of()) else { return }

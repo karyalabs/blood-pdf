@@ -85,6 +85,7 @@ priv fn run_nested(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
 /// Draws the XObject the last name operand names, a form or an image.
 priv fn do_xobject(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame) {
     let .Some(id) = resource(data, mut doc, f.resources, "XObject", r.name.view_of()) else { return }
+    if r.hidden || switched_off(r.layers, data, mut doc, id) { return }
     let kind = (try dict_find(data, mut doc, id, "Subtype")).ok() ?? .None
     if kind is .Some(k) && pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), k, "Image") { do_image(mut r, data, mut doc, mut canvas, id, gs, f); return }
     do_form(mut r, data, mut doc, mut canvas, id, gs, f)
