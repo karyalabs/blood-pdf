@@ -1,8 +1,10 @@
 //! Safe Rust API over the Blood PDF renderer. All `unsafe` lives in this file.
 
 mod fonts;
+mod navigate;
 mod text;
 
+pub use navigate::{Destination, Fit, Link, OutlineItem, Target};
 pub use text::{PageText, Rect};
 
 use std::sync::{Arc, Mutex};
@@ -26,6 +28,9 @@ mod ffi {
             handle: u64, p: *const u8, n: usize, text: *mut u8, text_len: usize,
             offsets: *mut u32, offsets_len: usize, boxes: *mut f32, boxes_len: usize,
         ) -> i64;
+        pub fn pdfr_links(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
+        pub fn pdfr_outline(handle: u64, p: *const u8, n: usize) -> i64;
+        pub fn pdfr_copy(handle: u64, p: *const u8, n: usize, out: *mut u8, out_len: usize) -> i64;
         pub fn blood_thread_enter() -> i32;
         pub fn blood_last_trap_code() -> i32;
     }
@@ -256,6 +261,34 @@ impl Document {
         let chars = offsets.iter().zip(boxes.chunks_exact(4)).map(|(&at, b)| (at, Rect { x0: b[0], y0: b[1], x1: b[2], y1: b[3] }));
         Ok(PageText { chars: chars.collect(), text: String::from_utf8(text).map_err(|_| Error::Internal)? })
     }
+
+    /// The links of `page`. Where two overlap, the later one is on top.
+    pub fn links(&self, page: usize) -> Result<Vec<Link>, Error> {
+        // SAFETY: the document's bytes are valid for the call and read-only.
+        let record = self.record(|h, p, n| unsafe { ffi::pdfr_links(h, p, n, page as u64) })?;
+        navigate::Reader(&record).links().ok_or(Error::Internal)
+    }
+
+    /// The document's outline (its bookmarks), each item followed by its children. Empty when it has none.
+    pub fn outline(&self) -> Result<Vec<OutlineItem>, Error> {
+        // SAFETY: as in `links`.
+        let record = self.record(|h, p, n| unsafe { ffi::pdfr_outline(h, p, n) })?;
+        navigate::Reader(&record).outline().ok_or(Error::Internal)
+    }
+
+    /// Runs `find`, which answers a length, and copies out what it found.
+    fn record(&self, find: impl Fn(u64, *const u8, usize) -> i64) -> Result<Vec<u8>, Error> {
+        let (p, n) = (self.0.bytes.as_ptr(), self.0.bytes.len());
+        let mut out = Vec::new();
+        self.0.with_handle(|h| {
+            let len = find(h, p, n);
+            if len <= 0 { return len; }
+            out = vec![0u8; len as usize];
+            // SAFETY: `out` is exclusively borrowed and sized as asked.
+            unsafe { ffi::pdfr_copy(h, p, n, out.as_mut_ptr(), out.len()) }
+        })?;
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -275,6 +308,10 @@ mod tests {
             "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>".to_string(),
             format!("<</Length {}>>\nstream\n{content}\nendstream", content.len()),
         ];
+        file_of(&objects)
+    }
+
+    fn file_of(objects: &[String]) -> Vec<u8> {
         let mut out = String::from("%PDF-1.4\n");
         let mut offsets = Vec::new();
         for (i, o) in objects.iter().enumerate() {
@@ -282,9 +319,9 @@ mod tests {
             out += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
         }
         let xref = out.len();
-        out += "xref\n0 5\n0000000000 65535 f \n";
+        out += &format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
         for o in offsets { out += &format!("{o:010} 00000 n \n"); }
-        out += &format!("trailer\n<</Size 5/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n");
+        out += &format!("trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1);
         out.into_bytes()
     }
 
@@ -331,6 +368,25 @@ mod tests {
         assert!((r.x0 - 50.0).abs() < 0.01 && r.x1 > 80.0 && r.y0 < 45.0 && r.y1 > 60.0 && r.y1 < 70.0, "{r:?}");
         assert_eq!(t.offset_at(r.x0 + 1.0, 55.0), Some(10));
         assert_eq!(doc.text(1).err(), Some(Error::NoSuchPage));
+    }
+
+    #[test]
+    fn links_and_the_outline_lead_to_places() {
+        let doc = Document::open(file_of(&[
+            r"<</Type/Catalog/Pages 2 0 R/Outlines<</First<</Title(Caf\351)/C[0 0 1]/F 2/Dest[3 0 R/FitR 10 20 30 40]>>>>>>".to_string(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Annots[<</Subtype/Link/Rect[10 20 30 40]/A<</S/URI/URI(https://a.b)>>>>\
+                <</Subtype/Link/Rect[0 0 9 9]/Dest[3 0 R/XYZ null 80 0]>>]>>".to_string(),
+        ])).unwrap();
+        let area = Rect { x0: 10.0, y0: 60.0, x1: 30.0, y1: 80.0 };
+        let links = doc.links(0).unwrap();
+        assert_eq!(links[0], Link { areas: vec![area], target: Target::Uri("https://a.b".into()) });
+        assert_eq!(links[1].target, Target::Page(Destination { page: 0, fit: Fit::Keep, x: None, y: Some(20.0) }));
+        let to = Destination { page: 0, fit: Fit::Area(area), x: Some(10.0), y: Some(60.0) };
+        let item = OutlineItem { title: "Café".into(), depth: 0, open: false, bold: true, italic: false, color: 255, target: Target::Page(to) };
+        assert_eq!(doc.outline(), Ok(vec![item]));
+        assert_eq!(doc.links(1), Err(Error::NoSuchPage));
+        assert_eq!(Document::open(sample()).unwrap().outline(), Ok(vec![]));
     }
 
     #[test]

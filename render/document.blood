@@ -37,6 +37,19 @@ pub struct Document {
     priv loaded: Option<LoadedPage>,
     /// What `page_text` last returned to the C interface, which hands it over in a second call.
     priv held_text: PageText,
+    /// The bytes that the C interface hands over in a second call.
+    priv held: Vec<u8>,
+    priv places: Option<Places>,
+}
+
+/// Keeps `bytes` for `copy_held`, and answers how many there are.
+pub fn Document.hold(mut d: Document, move bytes: Vec<u8>) -> u64 { d.held = move bytes; d.held.len() }
+
+/// Copies out what `hold` kept. False when `out` is too short.
+pub fn Document.copy_held(d: Document, mut out: [u8]) -> bool {
+    if out.len() < d.held.len() { return false }
+    let _ = std.slice.copy_bytes(mut out, d.held.view_of())
+    true
 }
 
 /// Runs `page_text` and keeps the result; answers how many bytes and characters it has.
@@ -89,7 +102,7 @@ priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>, mended: bool) -> Doc
     let r = Renderer.new(1024, 1024)
     r.layers = (try load_layers(bytes, mut doc)).ok() ?? layers_none()
     if pages.is_empty() && !mended { fail .InvalidPageTree { msg: "no pages" } }
-    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0) }
+    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None }
 }
 
 /// Goes over to a clean copy of the file, for damage that only shows once a page is read. Stays as it is when the copy has
@@ -107,6 +120,7 @@ priv fn Document.repair(mut d: Document, data: [u8]) {
     // The reader may have switched some already.
     for i in 0..std.num.min<u64>(d.r.layers.all.len(), new.r.layers.all.len()) { d.r.layers.all[i].shown = new.r.layers.all[i].shown }
     d.loaded = .None
+    d.places = .None
 }
 
 /// How many objects of a page `page_damaged` looks at.

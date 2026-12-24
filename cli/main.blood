@@ -24,13 +24,47 @@ priv fn print_text(mut doc: pdfrender.Document, data: [u8], page: u64) needs { s
     }
 }
 
+priv fn target_line(t: pdfrender.Target) -> str {
+    match t {
+        .Nothing => "nothing",
+        .Page(to) => {
+            let x = if to.x is .Some(v) { "$v" } else { "-" }
+            let y = if to.y is .Some(v) { "$v" } else { "-" }
+            "page ${to.page + 1} $x $y"
+        },
+        .Uri(s) => "uri $s",
+        .File { path, page } => if page is .Some(n) { "file $path page ${n + 1}" } else { "file $path" },
+    }
+}
+
+/// Prints one line for each link of page `page`, or of every page when it is 0.
+priv fn print_links(mut doc: pdfrender.Document, data: [u8], page: u64) needs { std.sys.Stdio } fails { pdf.Error } {
+    for i in 0..doc.page_count() {
+        if page != 0 && i + 1 != page { continue }
+        for l in doc.links(data, i)? {
+            let a = l.areas[0]
+            print_line("${i + 1}: ${a.x0} ${a.y0} ${a.x1} ${a.y1} ${l.areas.len()} ${target_line(l.target)}")
+        }
+    }
+}
+
+priv fn print_outline(mut doc: pdfrender.Document, data: [u8]) needs { std.sys.Stdio } fails { pdf.Error } {
+    for it in doc.outline(data)? { print_line("${it.depth} ${it.title} -> ${target_line(it.target)}") }
+}
+
+priv fn print_line(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") catch { std.sys.IoError { .. } => {} } }
+
 /// blood-pdf FILE PAGE SCALE OUT.ppm  (PAGE is 1-based; 0 renders every page and writes the last)
 /// blood-pdf FILE PAGE text           (0 prints every page)
+/// blood-pdf FILE PAGE links          (0 prints every page)
+/// blood-pdf FILE 0 outline
 /// The password of an encrypted file comes from BLOOD_PDF_PASSWORD.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let a = std.os.args()
     let text = a.len() == 3 && a[2] == "text"
-    if a.len() < 4 && !text { std.sys.Stdio.eprintln("usage: blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text"); return 2 }
+    let links = a.len() == 3 && a[2] == "links"
+    let outline = a.len() == 3 && a[2] == "outline"
+    if a.len() < 4 && !text && !links && !outline { std.sys.Stdio.eprintln("usage: blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|outline"); return 2 }
     let data = std.sys.Fs.read(a[0]) catch { _ => { std.sys.Stdio.eprintln("read failed"); return 1 } }
     let page = std.num.parse_u64(a[1]) ?? 1
     let scale = std.num.parse_f64(a[2]) ?? 1.0
@@ -41,6 +75,10 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     if last > doc.page_count() { std.sys.Stdio.eprintln("no page $page of ${doc.page_count()}"); return 1 }
     if text {
         print_text(mut doc, bytes, page) catch { e => { std.sys.Stdio.eprintln("text failed: ${pdf.format_pdf_error(e)}"); return 1 } }
+        return 0
+    }
+    if links || outline {
+        try { if links { print_links(mut doc, bytes, page)? } else { print_outline(mut doc, bytes)? } } catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
         return 0
     }
     let fonts = hostfonts.HostFonts.new()

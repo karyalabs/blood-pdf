@@ -1,0 +1,98 @@
+namespace pdfrender
+
+/// A document of `pages` dictionaries, numbered from object 3 on, followed by `objects`. `root` goes
+/// into the catalog.
+priv fn nav_file(root: str, pages: [str], objects: [str]) -> Vec<u8> {
+    let kids = ""
+    for i in 0..pages.len() { kids.push("${i + 3} 0 R ") }
+    let parts: Vec<str> = ["<</Type/Catalog/Pages 2 0 R$root>>", "<</Type/Pages/Kids[$kids]/Count ${pages.len()}/MediaBox[0 0 100 200]>>"]
+    for p in pages { parts.push("<</Type/Page/Parent 2 0 R$p>>") }
+    for o in objects { parts.push(o.clone()) }
+    pdf_of(parts.view_of())
+}
+
+priv fn link(rest: str) -> str { "<</Subtype/Link/Rect[10 20 30 40]$rest>>" }
+
+priv fn first_target(root: str, annot: str) -> Target fails { pdf.Error } {
+    let file = nav_file(root, ["/Annots[${link(annot)}]", "/Rotate 90", "/CropBox[10 20 90 180]"], [])
+    let d = Document.open(file.view_of())?
+    let links = d.links(file.view_of(), 0)?
+    if links.is_empty() { .Nothing } else { links[0].target.clone() }
+}
+
+priv fn to_page(page: u64, fit: Fit, x: Option<f64>, y: Option<f64>) -> Target { .Page(Destination { page, fit, x, y }) }
+
+test "a link says where it is and where it goes, on the page as shown" {
+    let file = nav_file("", ["/Rotate 90/Annots[${link("/Dest[4 0 R/XYZ 10 150 2]")}]", ""], [])
+    let d = Document.open(file.view_of())?
+    let links = d.links(file.view_of(), 0)?
+    assert links.len() == 1
+    // Turned clockwise, the page's bottom is on the left and its left at the top.
+    assert links[0].areas[0] == Area { x0: 20.0, y0: 10.0, x1: 40.0, y1: 30.0 }
+    assert links[0].target == to_page(1, .Zoom(2.0), .Some(10.0), .Some(50.0))
+}
+
+test "each kind of destination" {
+    assert first_target("", "/Dest[5 0 R/XYZ null 150 0]")? == to_page(2, .Keep, .None, .Some(30.0))
+    assert first_target("", "/Dest[5 0 R/FitH 150]")? == to_page(2, .Width, .None, .Some(30.0))
+    assert first_target("", "/Dest[5 0 R/FitV 30]")? == to_page(2, .Height, .Some(20.0), .None)
+    assert first_target("", "/Dest[5 0 R/Fit]")? == to_page(2, .Page, .None, .None)
+    let area = Area { x0: 20.0, y0: 30.0, x1: 50.0, y1: 80.0 }
+    assert first_target("", "/Dest[5 0 R/FitR 30 100 60 150]")? == to_page(2, .Area(area), .Some(20.0), .Some(30.0))
+    // On a page turned sideways the top edge is found from the left.
+    assert first_target("", "/Dest[4 0 R/XYZ null 150 null]")? == to_page(1, .Keep, .Some(150.0), .None)
+    assert first_target("", "/Dest[1/Fit]")? == to_page(1, .Page, .None, .None)
+    assert first_target("", "/Dest[9 0 R/Fit]")? is .Nothing
+}
+
+test "names lead through the name tree and the older dictionary" {
+    let tree = "/Names<</Dests<</Kids[<</Names[(a)[4 0 R/Fit](b)<</D[5 0 R/Fit]>>]>><</Names[(c)[3 0 R/Fit]]>>]>>>>"
+    for (name, page) in [("a", 1u64), ("b", 2), ("c", 0)] {
+        assert first_target(tree, "/A<</S/GoTo/D($name)>>")? == to_page(page, .Page, .None, .None)
+    }
+    assert first_target(tree, "/Dest(d)")? is .Nothing
+    assert first_target("/Dests<</x[4 0 R/Fit]>>", "/Dest/x")? == to_page(1, .Page, .None, .None)
+}
+
+test "addresses, other files and named steps" {
+    assert first_target("/URI<</Base(https://a.b/)>>", "/A<</S/URI/URI(c.html)>>")? == Target.Uri("https://a.b/c.html")
+    assert first_target("/URI<</Base(https://a.b/)>>", "/A<</S/URI/URI(mailto:c@d)>>")? == Target.Uri("mailto:c@d")
+    assert first_target("", "/A<</S/GoToR/F<</UF<FEFF00E9>/F(e)>>/D[4/Fit]>>")? == Target.File { path: "\u{e9}", page: .Some(4) }
+    assert first_target("", "/A<</S/Launch/F(x.txt)>>")? == Target.File { path: "x.txt", page: .None }
+    assert first_target("", "/A<</S/Named/N/NextPage>>")? == to_page(1, .Keep, .None, .None)
+    assert first_target("", "/A<</S/Named/N/LastPage>>")? == to_page(2, .Keep, .None, .None)
+    assert first_target("", "/A<</S/JavaScript/JS(1)>>")? is .Nothing
+}
+
+test "a link across lines has an area for each, unless they are outside its box" {
+    let quads = "10 40 30 40 10 32 30 32 10 28 20 28 10 20 20 20"
+    let go = "/A<</S/URI/URI(x:y)>>"
+    let file = nav_file("", ["/Annots[${link("$go/QuadPoints[$quads]")}${link("$go/QuadPoints[0 0 90 0 0 9 90 9]")}${link("$go/F 2")}]"], [])
+    let d = Document.open(file.view_of())?
+    let links = d.links(file.view_of(), 0)?
+    // The third is hidden.
+    assert links.len() == 2
+    assert links[0].areas.len() == 2 && links[0].areas[1] == Area { x0: 10.0, y0: 172.0, x1: 20.0, y1: 180.0 }
+    assert links[1].areas.len() == 1 && links[1].areas[0] == Area { x0: 10.0, y0: 160.0, x1: 30.0, y1: 180.0 }
+}
+
+test "the outline comes in reading order, and one that loops ends" {
+    let file = nav_file(
+        "/Outlines 5 0 R", ["", ""],
+        [
+            "<</First 6 0 R>>",
+            "<</Title( One\\r)/Next 8 0 R/First 7 0 R/Count 1/F 2/C[1 0 0]/Dest[4 0 R/Fit]>>",
+            "<</Title<FEFFD83DDE00>/Next 6 0 R>>",
+            "<</Title(\\200 two)/Next 6 0 R/First 9 0 R/Count -1>>",
+            "<</Title(Deep)/F 1/A<</S/URI/URI(x:y)>>>>",
+        ],
+    )
+    let d = Document.open(file.view_of())?
+    let o = d.outline(file.view_of())?
+    assert o.len() == 4
+    assert o[0].title == "One" && o[0].depth == 0 && o[0].open && o[0].bold && !o[0].italic && o[0].color == 0xff0000
+    assert o[0].target == to_page(1, .Page, .None, .None)
+    assert o[1].title == "\u{1f600}" && o[1].depth == 1
+    assert o[2].title == "\u{2022} two" && o[2].depth == 0 && !o[2].open
+    assert o[3].title == "Deep" && o[3].depth == 1 && o[3].italic && o[3].target == Target.Uri("x:y")
+}
