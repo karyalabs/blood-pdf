@@ -470,6 +470,15 @@ priv fn Wreck.catalog(w: Wreck, s: [u8]) -> Option<(Place, u64)> {
     spare
 }
 
+/// The number of the document's title, author and so on: from the last trailer that leads to them.
+priv fn Wreck.about(w: Wreck, s: [u8]) -> Option<u64> {
+    for i in 0..w.trailers.len() {
+        let .Some((info, num)) = w.entry(s, w.trailers[w.trailers.len() - 1 - i], "Info") else { continue }
+        if num > 0 && w.is_dict(s, info) { return .Some(num) }
+    }
+    .None
+}
+
 /// Adds the pages at and below the page tree node `at`, whose object is `num`, or 0 when it has none.
 priv fn Wreck.leaves(w: Wreck, s: [u8], at: Place, num: u64, above: [Option<Place>; 4], mut seen: Set<Place>, mut out: Vec<Leaf>, depth: u64) {
     if !w.is_dict(s, at) || depth > MAX_VALUE_DEPTH || out.len() >= pdf.MAX_PAGES { return }
@@ -570,7 +579,9 @@ priv fn mend(s: [u8]) -> Vec<u8> fails { pdf.Error } {
     if root is .Some((at, _)) { c.dict(text_at(s, w, at), at.at, w, ["Type", "Pages"], "/Type/Catalog/Pages $tree 0 R", 0) } else { c.out.push_str("<</Type/Catalog/Pages $tree 0 R>>") }
     c.out.push_str("\nendobj\n")
     for one in w.pieces { if !used.contains(one.num) { c.piece(s, w, one) } }
-    c.finish(std.bytes.of_str("/Root $top $gen R").view_of())
+    let about = ""
+    if w.about(s) is .Some(num) && w.find(num) is .Some(o) { about = "/Info $num ${o.gen} R" }
+    c.finish(std.bytes.of_str("/Root $top $gen R$about").view_of())
 }
 
 priv fn Copy.piece(mut c: Copy, s: [u8], w: Wreck, one: Piece) {

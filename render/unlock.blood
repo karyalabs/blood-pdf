@@ -321,7 +321,8 @@ priv fn add_decrypted(mut out: Vec<u8>, mut doc: pdf.Doc, lock: Lock) fails { pd
     let at = old_len + more.len()
     more.push_str("xref\n")
     more.push_bytes(table.view_of())
-    more.push_str("trailer\n<</Size ${doc.declared_size}/Root $root $root_gen R/Prev ${whole(before)}>>\nstartxref\n$at\n%%EOF\n")
+    let about = if doc.info_ref is .Some((info, info_gen)) { "/Info $info $info_gen R" } else { "" }
+    more.push_str("trailer\n<</Size ${doc.declared_size}/Root $root $root_gen R$about/Prev ${whole(before)}>>\nstartxref\n$at\n%%EOF\n")
     out.push_bytes(more.view_of())
 }
 

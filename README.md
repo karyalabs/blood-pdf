@@ -21,7 +21,7 @@ Needs Blood 0.0.22 (`blood --version`), Clang 16+, and Rust for `rust/`.
 
 ```sh
 blood pkg lock && blood check && blood test
-blood build cli.main -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|outline
+blood build cli.main -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|outline|info
 python3 tools/make_test_pdfs.py /tmp/pdfs   # test PDFs are generated, never committed
 python3 tools/check_fonts.py /usr/share/fonts   # every glyph against FreeType
 cd rust && cargo run --release --example render -- /tmp/pdfs/vector.pdf
@@ -53,7 +53,7 @@ wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
 | Escape | Leave the search, or drop the selection |
 
 Web and mail links open in the system's own programs, and the window shows an address before you click it.
-Click the page number to type another. An encrypted file asks for its password; `BLOOD_PDF_PASSWORD` in
+Click the page number to type another, or a label such as `iv` when the document has its own. An encrypted file asks for its password; `BLOOD_PDF_PASSWORD` in
 the environment answers for you.
 
 ### Corpus score

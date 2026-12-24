@@ -208,10 +208,12 @@ priv fn fill_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
     paint_fill(mut r.paint, mut canvas, gs.clip, r.path, gs.ctm, rule, fill_ink(r, gs))
 }
 
-priv fn stroke_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame) {
+priv fn stroke_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame, fine: bool = false) {
     if r.hidden { return }
     let scale = gs.ctm.max_scale()
-    let lw = if gs.lw * scale < 1.0 { if scale > 0.0 { 1.0 / scale } else { gs.lw } } else { gs.lw }
+    // The outline of letters that are filled as well may be thin: a whole pixel would make small text bold.
+    let least = if fine { 0.1 } else { 1.0 }
+    let lw = if gs.lw * scale < least { if scale > 0.0 { least / scale } else { gs.lw } } else { gs.lw }
     r.stats.strokes += 1
     // Miters and square caps reach past half the line width; skip strokes that miss this tile.
     let reach = lw * scale * std.num.max<f64>(gs.miter, 1.5)
@@ -277,7 +279,7 @@ priv fn operand_paint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, space: u64,
 /// Draws a page's content `s` and then `annots`, with `base` mapping PDF user space to pixels. Stops early, with
 /// `r.fonts.wanted` set, when it needs a stand-in font the host has not been asked for. With `r.collect`
 /// set and an empty canvas it collects the page's text and draws nothing.
-priv fn run_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resources: Option<pdf.ObjId>, annots: Vec<Appearance>, base: svg.Transform, mut canvas: svg.Canvas) {
+priv fn run_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resources: Option<pdf.ObjId>, annots: Vec<Appearance>, form: Form, base: svg.Transform, mut canvas: svg.Canvas) {
     let gs = gs_new(base)
     r.stack.clear()
     r.paint.clips.clear()
@@ -296,8 +298,12 @@ priv fn run_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resourc
         if r.fonts.wanted.is_some() { return }
         r.stack.clear()
         r.paint.clips.clear()
+        if !write_appearance(mut r, data, mut doc, form, a) { return }
         let over = gs
         over.ctm = svg.tf_mul(base, a.place)
+        over.fill_alpha = a.alpha
+        over.stroke_alpha = a.alpha
+        over.mode = a.mode
         do_form(mut r, data, mut doc, mut canvas, a.stream, over, Frame { resources: .None, floor: 0, depth: 0, content: 0, base })
     }
 }

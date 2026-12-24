@@ -18,8 +18,8 @@ by Poppler as reference, pixel difference and text match per file.
 4. **Transparency and shading** (done). Groups, the 16 blend modes, soft masks and transfer functions
    (`/TR`) of the graphics state, pattern colors, shading types 1 to 7, and encrypted files (RC4 and
    AES) with or without a password. See "Transparency" and "Encryption" below for what is left out.
-5. **Long tail.** JPX (done), JBIG2 (done), CCITT (done), damaged JPEGs, CJK encodings (done), right-to-left text order, hidden layers (done),
-   form fields without an appearance, repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
+5. **Long tail.** JPX (done), JBIG2 (done), CCITT (done), damaged JPEGs (done), CJK encodings (done), right-to-left text order (done), hidden layers (done),
+   annotations and form fields without an appearance (done), page labels and document details (done), repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed** (under way). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
    between, and `render/letters.blood` keeps the coverage of each letter. Next: patterns and shadings, JPEGs, multi-threaded tiles. Gate: dense vector
@@ -49,9 +49,18 @@ Asian encodings (Shift-JIS, EUC, GBK, Big5, UHC) have their character sets (`cjk
 Korean font under one of these encodings still draws nothing. In vertical text, a stand-in's brackets and
 dashes are swapped for their upright forms or turned.
 
-Left out for now: the other CIDs, and reordering of right-to-left text that is stored in visual order.
+Hebrew and Arabic are put in reading order when a page's text is done (`bidi.blood`): a line whose letters go
+from left to right is turned around, except for numbers and Latin words. This is a rule of thumb, not the
+Unicode algorithm, since a page has no paragraphs to apply that to. Presentation forms and ligatures are read
+as their letters.
+
+Left out for now: the other CIDs.
 
 ## Images
+
+A JPEG the decoder turns down goes through `mend_jpeg.blood` once: it copies the scan code by code and puts
+blocks without detail where the data is lost or wrong, so a file that was cut off shows its first part.
+A progressive file loses its last scan instead.
 
 `render/picture.blood` decodes an image and its mask, `render/place.blood` scales and paints it. A page
 keeps up to 384 MB of decoded images, so one that repeats is decoded once. A JPEG is decoded at the
@@ -85,6 +94,9 @@ free pixels, and colored text.
 its size. Lossless files match OpenJPEG exactly, and lossy ones to within one level. Left out: packet headers kept apart from
 their packets (`PPM`, `PPT`).
 
+A black and white image stays packed, eight pixels to a byte, until it is scaled; `render/place.blood` then counts bits
+instead of adding pixels. An A4 scan at 600 dpi draws in 0.07 s, where Poppler takes 0.47 s.
+
 ## Transparency
 
 A group that needs it is drawn on a canvas of its own, as large as the part of the page its clip shows,
@@ -117,6 +129,23 @@ Rust) give them. Lists cross the C interface as bytes, laid out as `render/recor
 
 Links into files embedded in the PDF (`GoToE`) and scripts are left out. An address comes as the file
 has it, so a host must check its scheme before opening it.
+
+`render/about.blood` gives what the document calls its pages (`iv`, `A-3`) and its title, author, programs and dates:
+`Document.page_labels` and `Document.info`, `page_labels` and `info` in Rust.
+
+## Annotations and form fields
+
+`render/annot.blood` draws the stream an annotation brings. When it brings none, one is written the first time the page is
+drawn, because its text may need a font from the host. `markup.blood` writes highlights, underlines, lines with their ends,
+shapes, ink, link borders, free text, stamps and note icons. `field.blood` writes text fields (one line, several, comb cells,
+passwords), choices, check boxes, radio buttons and push buttons, and `typeset.blood` measures and breaks their text. A form that sets
+`NeedAppearances` has its text fields and choices written again even if they bring streams.
+
+A field's border, comb lines and check mark are drawn as Acrobat and PDFium do, where Poppler leaves some out. The outline of a link sits
+inside its box, and shows only when the file asks for one.
+
+Left out for now: rich text styles, cloudy borders, icons on push buttons, values that a script formats, and filling in or saving
+a form.
 
 ## Encryption
 

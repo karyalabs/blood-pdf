@@ -60,6 +60,22 @@ pub struct OutlineItem {
     pub target: Target,
 }
 
+/// What a document says about itself. Each is empty when it does not say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Info {
+    pub title: String,
+    pub author: String,
+    pub subject: String,
+    pub keywords: String,
+    /// The program the document was written in.
+    pub creator: String,
+    /// The program that made the PDF.
+    pub producer: String,
+    /// A date like `2024-05-31T09:30:00+02:00`, without the offset when it is not known.
+    pub created: String,
+    pub modified: String,
+}
+
 /// Reads the records `render/records.blood` writes. `None` means the two disagree.
 pub(crate) struct Reader<'a>(pub &'a [u8]);
 
@@ -135,6 +151,19 @@ impl Reader<'_> {
                 color,
                 target: r.target()?,
             })
+        })
+    }
+
+    pub fn info(&mut self) -> Option<Info> {
+        Some(Info {
+            title: self.string()?,
+            author: self.string()?,
+            subject: self.string()?,
+            keywords: self.string()?,
+            creator: self.string()?,
+            producer: self.string()?,
+            created: self.string()?,
+            modified: self.string()?,
         })
     }
 }

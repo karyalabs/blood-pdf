@@ -1,0 +1,42 @@
+namespace pdfrender
+
+priv fn labels_of(rules: str, pages: u64) -> Vec<str> fails { pdf.Error } {
+    let blank: Vec<str> = []
+    for _ in 0..pages { blank.push("") }
+    let file = nav_file(rules, blank.view_of(), [])
+    let d = Document.open(file.view_of())?
+    d.page_labels(file.view_of())?
+}
+
+test "pages are labelled in ranges" {
+    let l = labels_of("/PageLabels<</Kids[<</Nums[0<</S/r>>4<</S/D>>]>><</Nums[6<</S/D/P(A-)/St 8>>8<</P(Cover)>>]>>]>>", 10)?
+    assert std.text.join(l, " ") == "i ii iii iv 1 2 A-8 A-9 Cover Cover"
+    assert labels_of("/PageLabels<</Nums[1<</S/A/St 26>>]>>", 4)?.view_of()[3] == "BB"
+    assert labels_of("/PageLabels<</Nums[1<</S/A/St 26>>]>>", 4)?.view_of()[0] == "1"
+    assert labels_of("", 3)?.is_empty()
+}
+
+test "Roman numerals" {
+    assert roman(1994) == "MCMXCIV" && roman(49) == "XLIX" && roman(3888) == "MMMDCCCLXXXVIII"
+}
+
+test "dates come in the usual form" {
+    assert iso_date("D:20240531093005+02'30'") == "2024-05-31T09:30:05+02:30"
+    assert iso_date("D:20240531093005-08") == "2024-05-31T09:30:05-08:00"
+    assert iso_date("D:20240531093005Z00'00'") == "2024-05-31T09:30:05Z"
+    assert iso_date("2024") == "2024-01-01T00:00:00"
+    assert iso_date("2017124") == "2017-12-01T00:00:00"
+    assert iso_date("yesterday") == ""
+}
+
+test "the document says who made it" {
+    let parts: [str] = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>", "<</Type/Page/Parent 2 0 R>>", "<</Title(A\\nB)/Author<FEFF00C9>/CreationDate(D:2020)>>"]
+    let file = std.bytes.of_str(std.text.from_utf8_slice(pdf_of(parts).view_of())?.replace("/Root 1 0 R", "/Root 1 0 R/Info 4 0 R"))
+    let d = Document.open(file.view_of())?
+    let i = d.info(file.view_of())?
+    assert i.title == "A B" && i.author == "\u{c9}" && i.created == "2020-01-01T00:00:00" && i.producer == ""
+    // A copy made of a damaged file keeps it.
+    let copy = mend(file.view_of())?
+    let again = Document.open(copy.view_of())?
+    assert again.info(copy.view_of())?.title == "A B"
+}
