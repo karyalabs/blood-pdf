@@ -93,9 +93,79 @@ priv struct Scaler {
     priv lines: [Vec<u32>; 2],
     priv held: [u64; 2],
     priv sums: Vec<u32>,
+    priv spans: Vec<BitSpan>,
 }
 
-priv fn scaler_new() -> Scaler { Scaler { lines: [[], []], held: [0, 0], sums: [] } }
+priv fn scaler_new() -> Scaler { Scaler { lines: [[], []], held: [0, 0], sums: [], spans: [] } }
+
+/// In place of a number of bytes for each pixel: pixels are single bits, and come out as a byte each.
+priv const PACKED: u64 = 0
+
+/// A `Share` of single bits. The pixels between the first and the last count alike, so that they need only be counted.
+@derive(Copy)
+priv struct BitSpan {
+    priv at: u64,
+    priv inner: u64,
+    /// Weights of the first, the last and, in 16384ths, each other pixel.
+    priv first: u32,
+    priv last: u32,
+    priv each: u32,
+}
+
+priv fn bit_spans(x: Axis, mut out: Vec<BitSpan>) {
+    out.clear()
+    for s in x.shares {
+        let at = s.at.to_u64()
+        let n = s.count.to_u64()
+        let span = BitSpan { at: s.first.to_u64(), inner: if n > 2 { n - 2 } else { 0 }, first: x.weights[at], last: if n > 1 { x.weights[at + n - 1] } else { 0 }, each: 0 }
+        if n > 2 {
+            let sum: u64 = 0
+            for i in 1..(n - 1) { sum += x.weights[at + i].to_u64() }
+            span.each = ((sum * 16384 + span.inner / 2) / span.inner).to_u32()
+        }
+        out.push(span)
+    }
+}
+
+/// `scale_line` for single bits: the line that starts at byte `row` of `src`.
+@overflow(wrap)
+priv fn scale_bits(src: [u8], row: u64, spans: [BitSpan], mut out: Vec<u32>) {
+    out.clear()
+    out.reserve(spans.len())
+    for s in spans {
+        let bit = row * 8 + s.at
+        // Up to 57 bits come in one go.
+        let w = bits_ahead(src, bit)
+        let sum = (0 - (w >> 63).to_u32()) & s.first
+        let n = s.inner
+        if n <= 55 {
+            if n > 0 { sum += (((w << 1) >> (64 - n)).popcount().to_u32() * s.each + 8192) >> 14 }
+            sum += (0 - ((w >> (62 - n)) & 1).to_u32()) & s.last
+        } else {
+            let ones: u64 = 0
+            let p = bit + 1
+            let end = p + n
+            while p < end {
+                let take = std.num.min<u64>(end - p, 56)
+                ones += (bits_ahead(src, p) >> (64 - take)).popcount()
+                p += take
+            }
+            sum += ((ones * s.each.to_u64() + 8192) >> 14).to_u32()
+            sum += (0 - (bits_ahead(src, end) >> 63).to_u32()) & s.last
+        }
+        out.push((sum * 255 + 32) >> 6)
+    }
+}
+
+/// At least 57 bits of `s` from `bit` on, highest first, and zeros past the end.
+@inline(always)
+priv fn bits_ahead(s: [u8], bit: u64) -> u64 {
+    let at = bit >> 3
+    if at + 8 <= s.len() { return std.bytes.load_u64_be(s, at) << (bit & 7) }
+    let v: u64 = 0
+    for i in at..(at + 8) { v = (v << 8) | (if i < s.len() { s[i].to_u64() } else { 0 }) }
+    v << (bit & 7)
+}
 
 /// One line of the picture scaled across, in 256ths.
 @overflow(wrap)
@@ -131,12 +201,13 @@ priv fn scale_line(src: [u8], ch: u64, x: Axis, mut out: Vec<u32>) {
     }
 }
 
-/// Scales `src`, lines of `w` pixels with `ch` bytes each, into `out`: `x.shares` across, `y.shares` down.
+/// Scales `src`, lines of `w` pixels with `ch` bytes each or `PACKED`, into `out`: `x.shares` across, `y.shares` down.
 @overflow(wrap)
 priv fn scale_to(mut t: Scaler, src: [u8], w: u64, ch: u64, x: Axis, y: Axis, mut out: Vec<u8>) {
-    let n = x.shares.len() * ch
+    let n = x.shares.len() * std.num.max<u64>(ch, 1)
     out.clear()
     out.reserve(n * y.shares.len())
+    if ch == PACKED { bit_spans(x, mut t.spans) }
     t.held = [std.u64.MAX, std.u64.MAX]
     for s in y.shares {
         t.sums.clear()
@@ -148,7 +219,8 @@ priv fn scale_to(mut t: Scaler, src: [u8], w: u64, ch: u64, x: Axis, y: Axis, mu
             // Neighboring page lines share a picture line at most at their edge, so two are enough to hold.
             let slot = row & 1
             if t.held[slot] != row {
-                scale_line(src[(row * w * ch)..((row + 1) * w * ch)], ch, x, mut t.lines[slot])
+                if ch == PACKED { scale_bits(src, row * ((w + 7) / 8), t.spans.view_of(), mut t.lines[slot]) }
+                else { scale_line(src[(row * w * ch)..((row + 1) * w * ch)], ch, x, mut t.lines[slot]) }
                 t.held[slot] = row
             }
             add_line(mut t.sums.slice_mut(0, n), t.lines[slot].view_of(), k)
@@ -167,11 +239,13 @@ priv fn add_line(mut sums: [u32], line: [u32], k: u32) {
 priv struct Placed {
     priv colors: Vec<u8>,
     priv cover: Vec<u8>,
+    /// How much of each pixel is ones, in a picture of single bits.
+    priv tones: Vec<u8>,
     priv spare: Vec<u8>,
     priv scaler: Scaler,
 }
 
-priv fn placed_new() -> Placed { Placed { colors: [], cover: [], spare: [], scaler: scaler_new() } }
+priv fn placed_new() -> Placed { Placed { colors: [], cover: [], tones: [], spare: [], scaler: scaler_new() } }
 
 /// Turns `out`, whose lines run down the page and are `h` long, into page lines.
 priv fn turn(mut out: Vec<u8>, mut spare: Vec<u8>, w: u64, h: u64, ch: u64) {
@@ -187,21 +261,27 @@ priv fn place_upright(mut t: Scaler, src: [u8], w: u64, h: u64, ch: u64, u: Upri
     let blend_y = blends(std.f64.abs(u.y1 - u.y0) / h.to_f64(), smooth)
     if u.turned {
         scale_to(mut t, src, w, ch, axis_for(u.x0, u.x1, w, at.y0, at.y1, blend_x), axis_for(u.y0, u.y1, h, at.x0, at.x1, blend_y), mut out)
-        turn(mut out, mut spare, at.x1 - at.x0, at.y1 - at.y0, ch)
+        turn(mut out, mut spare, at.x1 - at.x0, at.y1 - at.y0, std.num.max<u64>(ch, 1))
     } else {
         scale_to(mut t, src, w, ch, axis_for(u.x0, u.x1, w, at.x0, at.x1, blend_x), axis_for(u.y0, u.y1, h, at.y0, at.y1, blend_y), mut out)
     }
 }
 
 /// The same for a slanted picture. `back` leads from the page to the picture's unit square.
-priv fn place_slanted(mut t: Scaler, src: [u8], w0: u64, h0: u64, ch: u64, m: svg.Transform, back: svg.Transform, at: Px, smooth: bool, mut out: Vec<u8>, mut spare: Vec<u8>) {
+priv fn place_slanted(mut t: Scaler, src: [u8], w0: u64, h0: u64, form: u64, m: svg.Transform, back: svg.Transform, at: Px, smooth: bool, mut out: Vec<u8>, mut spare: Vec<u8>) {
     let across = std.f64.hypot(m.a, m.b)
     let down = std.f64.hypot(m.c, m.d)
     let w = px_ceil(std.num.max<f64>(across, 1.0), w0)
     let h = px_ceil(std.num.max<f64>(down, 1.0), h0)
     let shrunk = w < w0 || h < h0
-    if shrunk { scale_to(mut t, src, w0, ch, axis_for(0.0, w.to_f64(), w0, 0, w, false), axis_for(0.0, h.to_f64(), h0, 0, h, false), mut spare) }
-    let from = if shrunk { spare.view_of() } else { src }
+    if shrunk { scale_to(mut t, src, w0, form, axis_for(0.0, w.to_f64(), w0, 0, w, false), axis_for(0.0, h.to_f64(), h0, 0, h, false), mut spare) }
+    else if form == PACKED {
+        spare.clear()
+        spare.reserve(w * h)
+        for y in 0..h { for x in 0..w { spare.push(if (src[y * ((w + 7) / 8) + (x >> 3)] << (x & 7).to_u8()) & 128 != 0 { 255 } else { 0 }) } }
+    }
+    let ch = std.num.max<u64>(form, 1)
+    let from = if shrunk || form == PACKED { spare.view_of() } else { src }
     let blend = shrunk || blends(std.num.min<f64>(across / w.to_f64(), down / h.to_f64()), smooth) || across <= w.to_f64() || down <= h.to_f64()
     out.clear()
     out.reserve((at.x1 - at.x0) * (at.y1 - at.y0) * ch)
@@ -228,6 +308,20 @@ priv fn place_slanted(mut t: Scaler, src: [u8], w0: u64, h0: u64, ch: u64, m: sv
     }
 }
 
+/// Colors for shares of ones: all of `ends[0]` for 0, and of `ends[1]` for 255.
+priv fn color_tones(tones: [u8], ends: [u32; 2], mut out: Vec<u8>) {
+    let table: [u32; 256] = [0; 256]
+    for t in 0..256u32 {
+        for shift in [0u32, 8, 16] {
+            let v = ((ends[0] >> shift) & 255) * (255 - t) + ((ends[1] >> shift) & 255) * t
+            table[t.to_u64()] = table[t.to_u64()] | (((v + 127) / 255) << shift)
+        }
+    }
+    out.resize_u8(tones.len() * 4, 0)
+    let to = out.slice_mut(0, tones.len() * 4)
+    for i in 0..tones.len() { std.bytes.store_u32_le_slice(mut to, i * 4, table[tones[i].to_u64()]) }
+}
+
 /// The box around the unit square under `m`, on the page.
 priv fn square_box(m: svg.Transform) -> Option<PageBox> {
     if !m.is_finite() { return .None }
@@ -250,7 +344,7 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
     let .Some(b) = square_box(m) else { return }
     let slanted = false
     let at = Px { x0: 0, y0: 0, x1: 0, y1: 0 }
-    let ch: u64 = if pic.stencil { 1 } else { 4 }
+    let ch: u64 = if pic.packed { PACKED } else if pic.stencil { 1 } else { 4 }
     if upright(m) is .Some(found) {
         let u = found
         if !pic.stencil {
@@ -267,8 +361,9 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
         at = area
         if pic.stencil { place_upright(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, u, at, pic.smooth, mut p.placed.cover, mut p.placed.spare) }
         else {
-            place_upright(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, u, at, pic.smooth, mut p.placed.colors, mut p.placed.spare)
-            if pic.alpha is .Some(a) { place_upright(mut p.placed.scaler, a.px.view_of(), a.w, a.h, 1, u, at, pic.smooth, mut p.placed.cover, mut p.placed.spare) }
+            if pic.packed { place_upright(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, u, at, pic.smooth, mut p.placed.tones, mut p.placed.spare) }
+            else { place_upright(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, u, at, pic.smooth, mut p.placed.colors, mut p.placed.spare) }
+            if pic.alpha is .Some(a) { place_upright(mut p.placed.scaler, a.px.view_of(), a.w, a.h, if a.packed { PACKED } else { 1 }, u, at, pic.smooth, mut p.placed.cover, mut p.placed.spare) }
         }
     } else {
         let .Some(back) = m.invert() else { return }
@@ -277,8 +372,9 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
         slanted = true
         if pic.stencil { place_slanted(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, m, back, at, pic.smooth, mut p.placed.cover, mut p.placed.spare) }
         else {
-            place_slanted(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, m, back, at, pic.smooth, mut p.placed.colors, mut p.placed.spare)
-            if pic.alpha is .Some(a) { place_slanted(mut p.placed.scaler, a.px.view_of(), a.w, a.h, 1, m, back, at, pic.smooth, mut p.placed.cover, mut p.placed.spare) }
+            if pic.packed { place_slanted(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, m, back, at, pic.smooth, mut p.placed.tones, mut p.placed.spare) }
+            else { place_slanted(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, m, back, at, pic.smooth, mut p.placed.colors, mut p.placed.spare) }
+            if pic.alpha is .Some(a) { place_slanted(mut p.placed.scaler, a.px.view_of(), a.w, a.h, if a.packed { PACKED } else { 1 }, m, back, at, pic.smooth, mut p.placed.cover, mut p.placed.spare) }
         }
         // The square's own edges.
         let square = svg.path_buf_new(5)
@@ -286,6 +382,7 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
         p.shape = shape_of(mut p, square, m, .NonZero, at)
     }
     if tinted && !at.within(p.tint.px) { return }
+    if pic.packed && !pic.stencil { color_tones(p.placed.tones.view_of(), pic.ends, mut p.placed.colors) }
     let w = at.x1 - at.x0
     let covered = pic.stencil || pic.alpha.is_some()
     if pic.stencil {

@@ -10,11 +10,12 @@ priv const MAX_MASK: u64 = 64 * 1024 * 1024
 priv const MAX_SAMPLES: u64 = 512 * 1024 * 1024
 priv const MAX_SIDE: u64 = 1_000_000
 
-/// Coverage or tone, one byte per pixel.
+/// Coverage or tone, one byte per pixel, or if `packed` one bit, which is all or nothing.
 priv struct Plane {
     priv w: u64,
     priv h: u64,
     priv px: Vec<u8>,
+    priv packed: bool = false,
 }
 
 priv struct Picture {
@@ -24,6 +25,10 @@ priv struct Picture {
     /// its alpha unused.
     priv stencil: bool,
     priv px: Vec<u8>,
+    /// Pixels are single bits instead, eight to a byte and each line in bytes of its own. In a stencil ones are painted; else
+    /// `ends` has the colors of zeros and ones.
+    priv packed: bool = false,
+    priv ends: [u32; 2] = [0, 0],
     priv alpha: Option<Plane>,
     /// `alpha` is a soft mask.
     priv soft: bool,
@@ -199,14 +204,14 @@ priv fn load_soft_mask(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.Obj
     let bytes = image_bytes(data, mut doc, id, info)?
     let (s, _) = samples_of(info, 1, move bytes, need)?
     let tones = tone_table(info.decode.view_of(), s.bits)
-    tones_of(s, tones)
+    tones_of(move s, tones)
 }
 
 priv fn load_stencil(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Plane fails { pdf.Error } {
     let info = image_info(mut st, data, mut doc, id, .None)?
     let bytes = image_bytes(data, mut doc, id, info)?
     let .Some(p) = make_picture(st, info, move bytes, 8)? else { fail .Unsupported { what: "image mask" } }
-    Plane { w: p.w, h: p.h, px: std.mem.take(mut p.px) }
+    Plane { w: p.w, h: p.h, px: std.mem.take(mut p.px), packed: p.packed }
 }
 
 /// What each sample of a one-component image comes to, as a byte.
@@ -228,8 +233,13 @@ priv fn sample(line: [u8], at: u64, bits: u64) -> u8 {
     ((line[bit >> 3].to_u64() >> (8 - bits - (bit & 7))) & ((1u64 << bits) - 1)).to_u8()
 }
 
-/// Looks the first component of every pixel up in `table`. A mask too large to keep is averaged down.
-priv fn tones_of(s: Samples, table: [u8; 256]) -> Plane {
+/// Looks the first component of every pixel up in `table`. Single bits stay packed. Another mask too large to keep is
+/// averaged down.
+priv fn tones_of(move s: Samples, table: [u8; 256]) -> Plane {
+    if s.bits == 1 && s.step == 1 && (table[0] == 0 && table[1] == 255 || table[0] == 255 && table[1] == 0) {
+        if table[0] == 255 { for b in mut s.bytes { b = ~b } }
+        return Plane { w: s.w, h: s.h, px: std.mem.take(mut s.bytes), packed: true }
+    }
     let by: u64 = 1
     while (s.w / by) * (s.h / by) > MAX_MASK { by += 1 }
     if by > 1 { return shrunk_tones(s, table, by) }
@@ -294,7 +304,8 @@ priv fn make_picture(st: Spaces, i: ImageInfo, move bytes: Vec<u8>, need: u32) -
         // Zeros paint.
         let table = tone_table(i.decode.view_of(), s.bits)
         for k in 0..256u64 { table[k] = 255 - table[k] }
-        let shape = tones_of(s, table)
+        let shape = tones_of(move s, table)
+        p.packed = shape.packed
         p.w = shape.w
         p.h = shape.h
         p.px = std.mem.take(mut shape.px)
@@ -304,6 +315,13 @@ priv fn make_picture(st: Spaces, i: ImageInfo, move bytes: Vec<u8>, need: u32) -
     if given is .None || space_count(st, space) != s.n {
         let .Some(other) = space_by_count(s.n) else { return .None }
         space = other
+    }
+    if s.n == 1 && s.bits == 1 && s.step == 1 && i.key.len() < 2 {
+        let (lo, hi) = if i.decode.len() >= 2 { (i.decode[0], i.decode[1]) } else { space_span(st, space, 0, 1) }
+        p.ends = [space_color(st, space, [lo]), space_color(st, space, [hi])]
+        p.packed = true
+        p.px = std.mem.take(mut s.bytes)
+        return .Some(move p)
     }
     if s.w * s.h > image.MAX_RASTER_PIXELS { fail bad_image() }
     color_pixels(st, space, i, move s, mut p)
