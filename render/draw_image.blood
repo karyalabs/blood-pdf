@@ -8,6 +8,7 @@ priv fn eighths_for(m: svg.Transform, w: u64, h: u64) -> u32 {
 }
 
 priv fn draw_picture(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, picture: Option<u64>, f: Frame) {
+    if r.hidden { return }
     let .Some(n) = picture else { r.stats.skipped_images += 1; return }
     r.stats.images += 1
     // The bars of a Type 3 glyph keep their weight, as those of other fonts do.

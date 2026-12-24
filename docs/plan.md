@@ -18,7 +18,7 @@ by Poppler as reference, pixel difference and text match per file.
 4. **Transparency and shading** (done). Groups, the 16 blend modes, soft masks and transfer functions
    (`/TR`) of the graphics state, pattern colors, shading types 1 to 7, and encrypted files (RC4 and
    AES) with or without a password. See "Transparency" and "Encryption" below for what is left out.
-5. **Long tail.** JPX, JBIG2, CCITT (done), damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers,
+5. **Long tail.** JPX, JBIG2, CCITT (done), damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers (done),
    form fields without an appearance, repair of broken xref tables (done), the gamma and matrix of CalRGB.
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed.** A sparse-strip or SIMD rasterizer, multi-threaded tiles. Gate: dense vector
@@ -128,6 +128,13 @@ read at all. An encrypted file is mended, unlocked and mended again. The copy ta
 
 Some damage only shows on the page. So the objects a page uses are looked over before it is first drawn, and if one cannot be
 read the document goes over to a clean copy, once.
+
+## Layers
+
+`render/layers.blood` reads which layers (optional content) the document switches on, and skips marked content, forms, images and
+annotations of the ones that are off, in the text layer too. Membership dictionaries and visibility expressions work.
+`Document.layers` lists the layers and `Document.show_layer` switches one. The C interface, the Rust crate and the viewer do not
+offer that yet.
 
 ## Font engine
 
