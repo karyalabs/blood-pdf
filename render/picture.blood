@@ -23,6 +23,8 @@ priv struct Picture {
     priv stencil: bool,
     priv px: Vec<u8>,
     priv alpha: Option<Plane>,
+    /// `alpha` is a soft mask.
+    priv soft: bool,
     /// The color the pixels were already blended with where `alpha` is not full.
     priv matte: Option<[u8; 3]>,
     /// The file asks for smooth enlarging.
@@ -153,6 +155,7 @@ priv fn load_picture(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId
     if soft is .Some(m) {
         // An image whose mask cannot be read is left out: drawn whole it could cover the page.
         p.alpha = .Some(load_soft_mask(mut st, data, mut doc, m, need)?)
+        p.soft = true
         let matte = numbers_at(data, mut doc, m, "Matte")?
         if !matte.is_empty() {
             let c = space_pick(st, info.space ?? RGB, matte.view_of()) ?? 0
@@ -254,7 +257,7 @@ priv fn samples_of(i: ImageInfo, n: u64, move bytes: Vec<u8>, need: u32) -> (Sam
 priv fn make_picture(st: Spaces, i: ImageInfo, move bytes: Vec<u8>, need: u32) -> Option<Picture> fails { pdf.Error } {
     let given: Option<u64> = if i.stencil { .Some(GRAY) } else { i.space }
     let (s, eighths) = samples_of(i, if given is .Some(g) { space_count(st, g) } else { 0 }, move bytes, need)?
-    let p = Picture { w: s.w, h: s.h, stencil: i.stencil, px: [], alpha: .None, matte: .None, smooth: i.smooth, eighths }
+    let p = Picture { w: s.w, h: s.h, stencil: i.stencil, px: [], alpha: .None, soft: false, matte: .None, smooth: i.smooth, eighths }
     if i.stencil {
         // Zeros paint.
         let table = tone_table(i.decode.view_of(), s.bits)

@@ -4,7 +4,6 @@ namespace pdfrender
 priv const GRAY: u64 = 0
 priv const RGB: u64 = 1
 priv const CMYK: u64 = 2
-/// Pattern colors are not drawn yet; `set` leaves them clear.
 priv const PATTERN: u64 = 3
 priv const MAX_COLORANTS: u64 = 32
 
@@ -12,7 +11,8 @@ priv enum Space {
     Gray,
     Rgb,
     Cmyk,
-    Pattern,
+    /// `under` is the space for the colors of patterns that have none of their own.
+    Pattern { under: Option<u64> },
     Lab { range: [f64; 4] },
     Indexed { colors: Vec<u32> },
     /// Separation and DeviceN: `tint` turns amounts of ink into a color of the space `other`.
@@ -27,7 +27,7 @@ priv struct Spaces {
     priv by_id: Map<pdf.ObjId, u64>,
 }
 
-priv fn spaces_new() -> Spaces { Spaces { all: [.Gray, .Rgb, .Cmyk, .Pattern], by_id: Map.new() } }
+priv fn spaces_new() -> Spaces { Spaces { all: [.Gray, .Rgb, .Cmyk, .Pattern { under: .None }], by_id: Map.new() } }
 
 priv fn device_space(name: [u8]) -> Option<u64> {
     if std.bytes.eq(name, "DeviceGray") || std.bytes.eq(name, "G") || std.bytes.eq(name, "CalGray") { return .Some(GRAY) }
@@ -58,6 +58,10 @@ priv fn load_space(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, 
     if pdf.arena_get(doc.arena, id) is .Name(_) { return device_space(std.bytes.of_str(name_text(data, doc, id)).view_of()) }
     let .Some(kind) = array_item(data, mut doc, id, 0)? else { return .None }
     let name = name_text(data, doc, kind)
+    if name == "Pattern" {
+        let .Some(other) = array_item(data, mut doc, id, 1)? else { return .Some(PATTERN) }
+        return .Some(st.add(.Pattern { under: space_number(mut st, data, mut doc, other, depth + 1) }))
+    }
     if device_space(std.bytes.of_str(name).view_of()) is .Some(n) { return .Some(n) }
     let .Some(about) = array_item(data, mut doc, id, 1)? else { return .None }
     if name == "ICCBased" {
@@ -131,10 +135,13 @@ priv fn space_count(st: Spaces, s: u64) -> u64 {
         .Gray | .Indexed { .. } => 1,
         .Rgb | .Lab { .. } => 3,
         .Cmyk => 4,
-        .Pattern => 0,
+        .Pattern { .. } => 0,
         .Tint { inks, .. } | .Clear { inks } => inks,
     }
 }
+
+/// The space a pattern space puts under patterns without colors.
+priv fn space_under(st: Spaces, s: u64) -> Option<u64> { if st.all[s] is .Pattern { under } { under } else { .None } }
 
 /// What the lowest and highest sample of component `k` stand for in an image of `bits` bits.
 priv fn space_span(st: Spaces, s: u64, k: u64, bits: u64) -> (f64, f64) {
@@ -148,7 +155,7 @@ priv fn space_span(st: Spaces, s: u64, k: u64, bits: u64) -> (f64, f64) {
 /// The color a space starts with.
 priv fn space_initial(st: Spaces, s: u64) -> u32 {
     match st.all[s] {
-        .Pattern => 0,
+        .Pattern { .. } => 0,
         .Cmyk => space_color(st, s, [0.0, 0.0, 0.0, 1.0]),
         .Tint { inks, .. } => { let full = Vec.filled<f64>(inks, 1.0); space_color(st, s, full.view_of()) },
         _ => space_color(st, s, [0.0, 0.0, 0.0]),
@@ -157,7 +164,7 @@ priv fn space_initial(st: Spaces, s: u64) -> u32 {
 
 /// The color of the operands `v` in space `s`. When their number does not fit it goes by the number alone.
 priv fn space_pick(st: Spaces, s: u64, v: [f64]) -> Option<u32> {
-    if s != PATTERN && v.len() == space_count(st, s) { return .Some(space_color(st, s, v)) }
+    if !v.is_empty() && v.len() == space_count(st, s) { return .Some(space_color(st, s, v)) }
     .Some(space_color(st, space_by_count(v.len())?, v))
 }
 
@@ -183,7 +190,7 @@ priv fn space_color(st: Spaces, s: u64, v: [f64]) -> u32 {
             while out.len() < space_count(st, other) { out.push(0.0) }
             space_color(st, other, out.view_of())
         },
-        .Pattern | .Clear { .. } => 0,
+        .Pattern { .. } | .Clear { .. } => 0,
     }
 }
 

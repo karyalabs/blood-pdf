@@ -237,15 +237,17 @@ priv fn square_box(m: svg.Transform) -> Option<PageBox> {
 }
 
 /// Whether any of the unit square under `m` can show. Pictures may be moved out by up to a pixel.
-priv fn square_shows(p: Painter, canvas: svg.Canvas, clip: u64, m: svg.Transform) -> bool {
+priv fn square_shows(p: Painter, clip: u64, m: svg.Transform) -> bool {
     let .Some(b) = square_box(m) else { return false }
-    shown_area(p, canvas, clip, b, 1.0).is_some()
+    shown_area(p, clip, b, 1.0).is_some()
 }
 
-/// Draws `pic` on the unit square of `m`. A stencil is painted in `color`, and slivers of one are thickened when
-/// `thick` is set.
-priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Picture, m: svg.Transform, color: u32, thick: bool) {
-    if pic.stencil && color == 0 { return }
+/// Draws `pic` on the unit square of `m`. A stencil is painted in the color or tint of `ink`, and slivers of one are
+/// thickened when `thick` is set.
+priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Picture, m: svg.Transform, ink: Ink, thick: bool) {
+    let color = ink.color
+    let tinted = pic.stencil && ink.tinted
+    if pic.stencil && color == 0 && !tinted || ink.alpha == 0 { return }
     let .Some(b) = square_box(m) else { return }
     let slanted = false
     let at = Px { x0: 0, y0: 0, x1: 0, y1: 0 }
@@ -262,7 +264,7 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
         if u.x0 == u.x1 || u.y0 == u.y1 { return }
         let (x0, x1, y0, y1) = if u.turned { (u.y0, u.y1, u.x0, u.x1) } else { (u.x0, u.x1, u.y0, u.y1) }
         b = PageBox { x0: std.num.min<f64>(x0, x1), y0: std.num.min<f64>(y0, y1), x1: std.num.max<f64>(x0, x1), y1: std.num.max<f64>(y0, y1) }
-        let .Some(area) = shown_area(p, canvas, clip, b, 0.0) else { return }
+        let .Some(area) = shown_area(p, clip, b, 0.0) else { return }
         at = area
         if pic.stencil { place_upright(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, u, at, pic.smooth, mut p.placed.cover, mut p.placed.spare) }
         else {
@@ -271,7 +273,7 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
         }
     } else {
         let .Some(back) = m.invert() else { return }
-        let .Some(area) = shown_area(p, canvas, clip, b, 0.0) else { return }
+        let .Some(area) = shown_area(p, clip, b, 0.0) else { return }
         at = area
         slanted = true
         if pic.stencil { place_slanted(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, m, back, at, pic.smooth, mut p.placed.cover, mut p.placed.spare) }
@@ -284,6 +286,7 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
         square.move_to(0.0, 0.0); square.line_to(1.0, 0.0); square.line_to(1.0, 1.0); square.line_to(0.0, 1.0); square.close()
         draw_layer(mut p, square, m, .NonZero, 0xffff_ffff, at)
     }
+    if tinted && !at.within(p.tint.px) { return }
     let w = at.x1 - at.x0
     let covered = pic.stencil || pic.alpha.is_some()
     if pic.stencil {
@@ -291,19 +294,16 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
         for _ in 0..w { p.placed.line.push_bytes([(color & 255).to_u8(), ((color >> 8) & 255).to_u8(), ((color >> 16) & 255).to_u8(), 255]) }
     }
     for y in at.y0..at.y1 {
-        if clip > 0 { clip_row(p.clips[clip - 1], y, at.x0, at.x1, mut p.cov) } else {
-            p.cov.clear()
-            for _ in 0..w { p.cov.push(255) }
-        }
+        clip_cover(mut p, clip, y, at.x0, at.x1)
         let from = (y - at.y0) * w
-        if slanted { for x in 0..w { p.cov[x] = mul255(p.cov[x], p.layer.pixels[(from + x) * 4 + 3]) } }
-        let dst = canvas.pixels.slice_mut((y * canvas.width + at.x0) * 4, (y * canvas.width + at.x1) * 4)
+        if slanted { for x in 0..w { p.mix.cov[x] = mul255(p.mix.cov[x], p.layer.pixels[(from + x) * 4 + 3]) } }
         if pic.stencil {
-            for x in 0..w { p.cov[x] = mul255(p.cov[x], p.placed.cover[from + x]) }
-            blend_row(mut dst, p.placed.line.view_of(), p.cov.view_of())
+            for x in 0..w { p.mix.cov[x] = mul255(p.mix.cov[x], p.placed.cover[from + x]) }
+            lay_row(mut p.mix, mut canvas, y, at.x0, at.x1, if tinted { p.tint.row(y, at.x0, at.x1) } else { p.placed.line.view_of() }, ink)
             continue
         }
         let line = p.placed.colors.slice_mut(from * 4, (from + w) * 4)
+        if ink.curve > 0 { for x in 0..w { std.bytes.store_u32_le_slice(mut line, x * 4, curved(p.mix, ink.curve, std.bytes.load_u32_le(line, x * 4) | 0xff00_0000u32)) } }
         if pic.matte is .Some(back) && covered {
             for x in 0..w {
                 // Taking the matte's part out leaves the color times its alpha, which is what blending wants.
@@ -317,8 +317,8 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
             }
         } else {
             for x in 0..w { line[x * 4 + 3] = 255 }
-            if covered { for x in 0..w { p.cov[x] = mul255(p.cov[x], p.placed.cover[from + x]) } }
+            if covered { for x in 0..w { p.mix.cov[x] = mul255(p.mix.cov[x], p.placed.cover[from + x]) } }
         }
-        blend_row(mut dst, line, p.cov.view_of())
+        lay_row(mut p.mix, mut canvas, y, at.x0, at.x1, line, ink)
     }
 }

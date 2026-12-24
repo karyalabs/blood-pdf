@@ -1,0 +1,211 @@
+/// Pattern colors. Before a shape is painted with one, `ready_tint` draws the part of the pattern under it into
+/// `Painter.tint`, and the shape then takes its pixels from there.
+namespace pdfrender
+
+/// A color to paint with: a plain one, or one past the number of a pattern. `color` 0 leaves no mark.
+@derive(Copy)
+priv struct Paint {
+    priv color: u32,
+    priv pattern: u64 = 0,
+}
+
+@derive(Copy)
+priv enum PatternKind {
+    Shade { shading: u64 },
+    Tiles { content: u64, x_step: f64, y_step: f64, colored: bool },
+}
+
+@derive(Copy)
+priv struct Pattern {
+    priv from: pdf.ObjId,
+    /// The space the pattern's matrix starts from.
+    priv base: svg.Transform,
+    /// The color of a pattern that has none of its own.
+    priv color: u32,
+    /// From pattern space to page pixels.
+    priv place: svg.Transform,
+    priv kind: PatternKind,
+}
+
+/// Pixels of pattern number `pattern`, less one, over the page pixels `px`.
+pub struct Tint {
+    priv pattern: u64,
+    /// The transfer curves in force, which the content of tiles starts with.
+    priv curve: u64,
+    priv px: Px,
+    priv canvas: svg.Canvas,
+}
+
+priv fn tint_new() -> Tint { Tint { pattern: 0, curve: 0, px: Px { x0: 0, y0: 0, x1: 0, y1: 0 }, canvas: svg.Canvas { width: 0, height: 0, pixels: [] } } }
+
+pub fn Tint.row(t: Tint, y: u64, x0: u64, x1: u64) -> [u8] from { t } {
+    let from = (y - t.px.y0) * t.canvas.width
+    t.canvas.pixels.view_of()[((from + x0 - t.px.x0) * 4)..((from + x1 - t.px.x0) * 4)]
+}
+
+/// Tiles are drawn one by one while their content comes to no more bytes than this, and else copied from one that
+/// was drawn aside.
+priv const MAX_TILE_WORK: u64 = 100_000
+
+/// The paint the name operand of `sc` or `scn` picks, with the numbers before it for a pattern without colors.
+priv fn pattern_paint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, space: u64, f: Frame) -> Paint {
+    let none = Paint { color: 0 }
+    let .Some(id) = resource(data, mut doc, f.resources, "Pattern", r.name.view_of()) else { return none }
+    let color: u32 = 0
+    if !r.nums.is_empty() {
+        if space_under(r.spaces, space) is .Some(u) { color = space_pick(r.spaces, u, r.nums.view_of()) ?? 0 }
+    }
+    // Content tends to go back and forth between a few patterns.
+    let count = r.patterns.len()
+    for i in 0..std.num.min<u64>(count, 64) {
+        let p = r.patterns[count - 1 - i]
+        if p.from == id && p.color == color && same_tf(p.base, f.base) { return Paint { color, pattern: count - i } }
+    }
+    let .Some(p) = (try load_pattern(mut r, data, mut doc, id, color, f.base)).ok() ?? .None else { return none }
+    r.patterns.push(p)
+    Paint { color, pattern: r.patterns.len() }
+}
+
+priv fn load_pattern(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, color: u32, base: svg.Transform) -> Option<Pattern> fails { pdf.Error } {
+    let place = svg.tf_mul(base, matrix_at(data, mut doc, id, "Matrix")? ?? svg.tf_identity())
+    if !place.is_finite() { return .None }
+    if number_at(data, mut doc, id, "PatternType")? == .Some(2.0) {
+        let .Some(sh) = dict_find(data, mut doc, id, "Shading")? else { return .None }
+        let .Some(shading) = shading_number(mut r, data, mut doc, sh) else { return .None }
+        return .Some(Pattern { from: id, base, color, place, kind: .Shade { shading } })
+    }
+    let .Some(content) = content_number(mut r, data, mut doc, id) else { return .None }
+    let .Some(b) = r.contents[content].bbox else { return .None }
+    let x_step = std.f64.abs(number_at(data, mut doc, id, "XStep")? ?? 0.0)
+    let y_step = std.f64.abs(number_at(data, mut doc, id, "YStep")? ?? 0.0)
+    if !(x_step > 1.0e-6) || !x_step.is_finite() { x_step = b.x1 - b.x0 }
+    if !(y_step > 1.0e-6) || !y_step.is_finite() { y_step = b.y1 - b.y0 }
+    let colored = number_at(data, mut doc, id, "PaintType")? != .Some(2.0)
+    .Some(Pattern { from: id, base, color, place, kind: .Tiles { content, x_step, y_step, colored } })
+}
+
+/// Makes `r.paint.tint` hold what `paint` looks like within `margin` pixels of `b`. False when nothing of it shows.
+priv fn ready_tint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, paint: Paint, b: Option<PageBox>, margin: f64, f: Frame) -> bool {
+    let .Some(shape) = b else { return false }
+    let .Some(at) = shown_area(r.paint, gs.clip, shape, margin) else { return false }
+    let again = r.paint.tint.pattern == paint.pattern && r.paint.tint.curve == gs.curve
+    if again && at.within(r.paint.tint.px) { return true }
+    // The first shape may be the only one. After that it pays to draw all that can show.
+    if again { at = r.paint.bounds(gs.clip) }
+    let made = clear_canvas(at)
+    let p = r.patterns[paint.pattern - 1]
+    match p.kind {
+        .Shade { shading } => paint_shading(r.shadings[shading], p.place, mut made, at, true),
+        .Tiles { .. } => {
+            let kept = set_aside(mut r)
+            let holder = gs
+            holder.clip = 0
+            r.stack.push(holder)
+            r.paint.mix.view = at
+            draw_tiles(mut r, data, mut doc, mut made, p, gs.curve, at, f)
+            let _ = r.stack.pop() ?? holder
+            bring_back(mut r, move kept)
+        },
+    }
+    r.paint.tint = Tint { pattern: paint.pattern, curve: gs.curve, px: at, canvas: move made }
+    true
+}
+
+/// Draws one tile with its origin at the origin of `ctm`.
+priv fn draw_tile(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, p: Pattern, curve: u64, ctm: svg.Transform, f: Frame) {
+    let .Tiles { content, colored, .. } = p.kind else { return }
+    let gs = gs_new(ctm)
+    gs.curve = curve
+    if !colored { gs.fill.color = p.color; gs.stroke.color = p.color; gs.locked = true }
+    let inner = gs
+    if r.contents[content].bbox is .Some(b) {
+        let square = box_path(b)
+        inner.clip = clip_to(mut r.paint, 0, 0, square, ctm, .NonZero)
+    }
+    let resources = if r.contents[content].resources.is_some() { r.contents[content].resources } else { f.resources }
+    run_nested(mut r, data, mut doc, mut canvas, content, gs, inner, Frame { resources, floor: 0, depth: f.depth + 1, content: 0, base: ctm })
+}
+
+priv fn box_path(b: PageBox) -> svg.PathBuf {
+    let out = svg.path_buf_new(5)
+    out.move_to(b.x0, b.y0); out.line_to(b.x1, b.y0); out.line_to(b.x1, b.y1); out.line_to(b.x0, b.y1); out.close()
+    out
+}
+
+/// Draws the tiles that reach into `at`, the page pixels `canvas` stands for.
+priv fn draw_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, p: Pattern, curve: u64, at: Px, f: Frame) {
+    let .Tiles { content, x_step, y_step, .. } = p.kind else { return }
+    let .Some(b) = r.contents[content].bbox else { return }
+    let .Some(back) = p.place.invert() else { return }
+    let seen = turned_box(back, at.x0.to_f64(), at.y0.to_f64(), at.x1.to_f64(), at.y1.to_f64())
+    if !seen.valid { return }
+    let i0 = whole(std.f64.floor((seen.min_x - b.x1) / x_step)) + 1
+    let i1 = whole(std.f64.ceil((seen.max_x - b.x0) / x_step)) - 1
+    let j0 = whole(std.f64.floor((seen.min_y - b.y1) / y_step)) + 1
+    let j1 = whole(std.f64.ceil((seen.max_y - b.y0) / y_step)) - 1
+    if i1 < i0 || j1 < j0 { return }
+    let across = (i1 - i0 + 1).to_f64()
+    let count = across * (j1 - j0 + 1).to_f64()
+    if count <= 4.0 || count * (r.contents[content].body.len() + 100).to_f64() <= MAX_TILE_WORK.to_f64() {
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                draw_tile(mut r, data, mut doc, mut canvas, p, curve, svg.tf_mul(p.place, svg.tf_translate(i.to_f64() * x_step, j.to_f64() * y_step)), f)
+                if r.fonts.wanted.is_some() { return }
+            }
+        }
+        return
+    }
+    // One period of the pattern, from the lower left corner of its box.
+    let w = period_pixels(x_step * std.f64.hypot(p.place.a, p.place.b))
+    let h = period_pixels(y_step * std.f64.hypot(p.place.c, p.place.d))
+    let cell = Px { x0: 0, y0: 0, x1: w, y1: h }
+    let one = clear_canvas(cell)
+    r.paint.start(w, h)
+    let to_cell = svg.tf_mul(svg.tf_scale(w.to_f64() / x_step, h.to_f64() / y_step), svg.tf_translate(0.0 - b.x0, 0.0 - b.y0))
+    // Tiles larger than the step reach into their neighbors.
+    let more_x = std.num.min<i64>(whole(std.f64.ceil((b.x1 - b.x0) / x_step - 0.001)) - 1, 8)
+    let more_y = std.num.min<i64>(whole(std.f64.ceil((b.y1 - b.y0) / y_step - 0.001)) - 1, 8)
+    for j in 0..=std.num.max<i64>(more_y, 0) {
+        for i in 0..=std.num.max<i64>(more_x, 0) {
+            let shift = svg.tf_translate((i - std.num.max<i64>(more_x, 0)).to_f64() * x_step, (j - std.num.max<i64>(more_y, 0)).to_f64() * y_step)
+            draw_tile(mut r, data, mut doc, mut one, p, curve, svg.tf_mul(to_cell, shift), f)
+        }
+    }
+    let find = svg.tf_mul(to_cell, back)
+    let straight = upright(p.place).is_some()
+    let fw = w.to_f64()
+    let fh = h.to_f64()
+    for y in at.y0..at.y1 {
+        let row = canvas.pixels.slice_mut((y - at.y0) * canvas.width * 4, (y - at.y0 + 1) * canvas.width * 4)
+        for x in at.x0..at.x1 {
+            let q = find.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+            let px = if straight { std.bytes.load_u32_le(one.pixels.view_of(), (wrapped(q.y, fh) * w + wrapped(q.x, fw)) * 4) } else { smooth_cell(one, q.x - 0.5, q.y - 0.5) }
+            std.bytes.store_u32_le_slice(mut row, (x - at.x0) * 4, px)
+        }
+    }
+}
+
+priv fn period_pixels(v: f64) -> u64 { hold(std.f64.floor(v + 0.5), 1.0, 4096.0).to_u64() }
+
+/// `v` brought into `0..n` in whole periods.
+@inline
+priv fn wrapped(v: f64, n: f64) -> u64 { hold(v - std.f64.floor(v / n) * n, 0.0, n - 0.001).to_u64() }
+
+/// The pixels around a point of a repeating canvas, blended.
+priv fn smooth_cell(c: svg.Canvas, x: f64, y: f64) -> u32 {
+    let fw = c.width.to_f64()
+    let fh = c.height.to_f64()
+    let x0 = wrapped(x, fw)
+    let y0 = wrapped(y, fh)
+    let x1 = if x0 + 1 == c.width { 0 } else { x0 + 1 }
+    let y1 = if y0 + 1 == c.height { 0 } else { y0 + 1 }
+    let fx = ((x - std.f64.floor(x)) * 256.0).to_u32()
+    let fy = ((y - std.f64.floor(y)) * 256.0).to_u32()
+    let out: u32 = 0
+    for k in 0..4u64 {
+        let top = c.pixels[(y0 * c.width + x0) * 4 + k].to_u32() * (256 - fx) + c.pixels[(y0 * c.width + x1) * 4 + k].to_u32() * fx
+        let low = c.pixels[(y1 * c.width + x0) * 4 + k].to_u32() * (256 - fx) + c.pixels[(y1 * c.width + x1) * 4 + k].to_u32() * fx
+        out |= ((top * (256 - fy) + low * fy) >> 16) << (k.to_u32() * 8)
+    }
+    out
+}

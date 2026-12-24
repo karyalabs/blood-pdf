@@ -1,0 +1,106 @@
+namespace pdfrender
+
+priv fn hex_digit(b: u8) -> u8 { if b <= '9' { b - '0' } else { b - 'a' + 10 } }
+
+priv fn hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..(s.len() / 2) { out.push(hex_digit(s.byte(i * 2)) * 16 + hex_digit(s.byte(i * 2 + 1))) }
+    out
+}
+
+test "AES matches the FIPS 197 examples both ways" {
+    let plain = hex("00112233445566778899aabbccddeeff")
+    for (key, sealed) in [
+        ("000102030405060708090a0b0c0d0e0f", "69c4e0d86a7b0430d8cdb78070b4c55a"),
+        ("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "8ea2b7ca516745bfeafc49904b496089"),
+    ] {
+        let k = hex(key)
+        assert cbc_encrypt(k.view_of(), [0, 0, 0, 0], plain.view_of()) == hex(sealed)
+        assert cbc_decrypt(k.view_of(), [0, 0, 0, 0], hex(sealed).view_of()) == plain
+    }
+}
+
+test "RC4 matches a known example" {
+    assert rc4(hex("4b6579").view_of(), hex("506c61696e74657874").view_of()) == hex("bbf316e8d940af0ad3")
+}
+
+/// A 20 by 20 point page whose content is `content`, encrypted as `lock` says.
+priv fn sealed_page(content: str, lock: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let at: Vec<u64> = []
+    let body = hex(content)
+    out.push_str("%PDF-1.7\n")
+    for o in [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 20 20]/Contents 4 0 R/Resources<<>>>>",
+        "",
+        "<<$lock>>",
+    ] {
+        at.push(out.len())
+        out.push_str("${at.len()} 0 obj\n$o")
+        if o == "" {
+            out.push_str("<</Length ${body.len()}>>\nstream\n")
+            out.push_bytes(body.view_of())
+            out.push_str("\nendstream")
+        }
+        out.push_str("\nendobj\n")
+    }
+    let xref = out.len()
+    out.push_str("xref\n0 6\n0000000000 65535 f \n")
+    for off in at {
+        let digits = "$off"
+        for _ in digits.len()..10 { out.push_byte('0') }
+        out.push_str("$digits 00000 n \n")
+    }
+    let id = "<31415926535897932384626433832795>"
+    out.push_str("trailer\n<</Size 6/Root 1 0 R/ID[$id$id]/Encrypt 5 0 R>>\nstartxref\n$xref\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The same red page, sealed by qpdf in each of the four ways, with user password `u` and owner password `o`.
+priv fn sealed_pages() -> Vec<Vec<u8>> {
+    [
+        sealed_page(
+            "d6aa56ee3ce193a29f7c317aad12429b113f90e976a05f",
+            "/Filter/Standard/Length 40/O<853fee3f6550fc3bc212797eaed99cc9be53347583a738e25fdfb1242bf93366>/P -12/R 2/U<d233a934f8a794e352f70550015850f781b97a386736c78724ffbb51bebc0b59>/V 1",
+        ),
+        sealed_page(
+            "675051233d0698c0f7790f2c73cca2b786645d1f42626b",
+            "/Filter/Standard/Length 128/O<2a2f0a1990192c60114730bdcd39f37828a53c89a340dd473c85299dc5258e1c>/P -1028/R 3/U<a09e2aa09050292242ca44e3ea530b0e0021446990b9e4114071a4d9104984c1>/V 2",
+        ),
+        sealed_page(
+            "167773fe20bf7cf80683c4e5da57aa682b6bf51718edb25f35954990fe59837d0a6517157926190bd7fea3e67f2f3dbc",
+            "/CF<</StdCF<</AuthEvent/DocOpen/CFM/AESV2/Length 16>>>>/Filter/Standard/Length 128/O<2a2f0a1990192c60114730bdcd39f37828a53c89a340dd473c85299dc5258e1c>/P -1028/R 4/StmF/StdCF/StrF/StdCF/U<a09e2aa09050292242ca44e3ea530b0e0021446990b9e4114071a4d9104984c1>/V 4",
+        ),
+        sealed_page(
+            "9e9bc134623c125a483ba2204cd3163aa6986d39dea2a5fef0353e07e27f320dcc2c36d69ad8de9633f51691256ca0b7",
+            "/CF<</StdCF<</AuthEvent/DocOpen/CFM/AESV3/Length 32>>>>/Filter/Standard/Length 256/O<959ee63892d7575f342314e9555555cf4a3b859e6fc474b6aa4cbff3e3e77ec1d2c41232bdaf994ec7873002f443a975>/OE<9df6b807c2f5a068d7e3cfcfd8dd323c72a27dc56a1f0398ee695d93e03ff725>/P -1028/Perms<8173de35b26a31f3cc7db999b3c6326e>/R 6/StmF/StdCF/StrF/StdCF/U<6909f47213c4ddc260a3c21cf384bd0177a1d22b7b1027e5f03cd66d618138904d8fdc5b9765bc3e4a1d07fb0b439743>/UE<f48a8599134fde77c32e2a0393d3e8f54b5466478099d25e6d6b9a63b4c970cc>/V 5",
+        ),
+    ]
+}
+
+test "files of every encryption revision open with either password" {
+    for file in sealed_pages() {
+        for password in ["75", "6f"] {
+            let d = Document.open_with(file.view_of(), hex(password).view_of())?
+            let c = d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?
+            assert dot(c, 10, 10) == 0xff0000
+        }
+    }
+}
+
+test "a wrong or missing password is told apart from other failures" {
+    for file in sealed_pages() {
+        for password in ["", "78"] {
+            let .Some(e) = (try Document.open_with(file.view_of(), hex(password).view_of())).err() else { assert false; return }
+            assert needs_password(e)
+        }
+    }
+    let .Some(e) = (try Document.open(hex("00").view_of())).err() else { assert false; return }
+    assert !needs_password(e)
+}
+
+test "a password in UTF-8 is narrowed for the older revisions" {
+    assert narrow(hex("70c3a47377c3b67274").view_of()) == hex("70e47377f67274")
+}

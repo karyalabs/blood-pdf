@@ -18,6 +18,8 @@ priv struct LoadedPage {
     priv content: Vec<u8>,
     priv resources: Option<pdf.ObjId>,
     priv annots: Vec<Appearance>,
+    /// The page blends as a group of its own: where it is still blank there is no white to blend with.
+    priv alone: bool,
 }
 
 /// `data` with free-list generations of 65536 set to 65535, the highest `pkg/pdf` takes; `None` when
@@ -44,6 +46,8 @@ priv fn lower_generations(data: [u8]) -> Option<Vec<u8>> {
 pub struct Document {
     /// A corrected copy of the file, read in place of `data` when the original would not parse.
     priv fixed: Option<Vec<u8>>,
+    /// The length of the original.
+    priv length: u64,
     priv doc: pdf.Doc,
     priv pages: Vec<pdf.PageInfo>,
     priv r: Renderer,
@@ -75,27 +79,35 @@ pub fn Document.copy_text(d: Document, mut text: [u8], mut offsets: [u32], mut b
     true
 }
 
-pub fn Document.open(data: [u8]) -> Document fails { pdf.Error } {
-    open_fixed(data, .None) catch {
-        pdf.Error.InvalidXref { at } => {
-            let .Some(copy) = lower_generations(data) else { fail .InvalidXref { at } }
-            open_fixed(data, .Some(move copy))?
-        },
-        e => fail e,
+pub fn Document.open(data: [u8]) -> Document fails { pdf.Error } { Document.open_with(data, [])? }
+
+/// Opens an encrypted file with its user or owner password, in UTF-8. `needs_password` tells whether a failure asks for one;
+/// files that need none open either way.
+pub fn Document.open_with(data: [u8], password: [u8]) -> Document fails { pdf.Error } {
+    let refusal = try { return open_fixed(data, .None)? } catch { e => e }
+    if refusal is .InvalidXref { .. } {
+        let .Some(copy) = lower_generations(data) else { fail refusal }
+        if refused(copy.view_of()) { return open_fixed(data, .Some(unlock(copy.view_of(), password)?))? }
+        return open_fixed(data, .Some(move copy))?
     }
+    if !is_encrypted(refusal) { fail refusal }
+    open_fixed(data, .Some(unlock(data, password)?))?
 }
+
+/// Whether `data` parses but for being encrypted.
+priv fn refused(data: [u8]) -> bool { if (try pdf.parse_doc(data)).err() is .Some(e) { is_encrypted(e) } else { false } }
 
 priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>) -> Document fails { pdf.Error } {
     let bytes = if fixed is .Some(f) { f.view_of() } else { data }
     let doc = pdf.parse_doc(bytes)?
     let pages = pdf.collect_pages(bytes, mut doc)?
-    Document { fixed: move fixed, doc: move doc, pages: move pages, r: Renderer.new(1024, 1024), loaded: .None, held_text: page_text_new(0.0, 0.0) }
+    Document { fixed: move fixed, length: data.len(), doc: move doc, pages: move pages, r: Renderer.new(1024, 1024), loaded: .None, held_text: page_text_new(0.0, 0.0) }
 }
 
 pub fn Document.page_count(d: Document) -> u64 { d.pages.len() }
 
 /// Whether `data` can be the file this document was opened from.
-pub fn Document.matches(d: Document, data: [u8]) -> bool { d.doc.file_size == data.len() }
+pub fn Document.matches(d: Document, data: [u8]) -> bool { d.length == data.len() }
 
 pub fn Document.stats(d: Document) -> RenderStats { d.r.stats }
 
@@ -122,10 +134,23 @@ pub fn Document.whole_page(mut d: Document, data: [u8], index: u64, scale: f64) 
 /// it names a font, the drawing is not finished.
 pub fn Document.render(mut d: Document, data: [u8], index: u64, scale: f64, tile: Tile) -> svg.Canvas fails { pdf.Error } {
     let canvas = svg.canvas_try_new(tile.w, tile.h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
-    svg.canvas_clear(mut canvas, 0xffff_ffff)
     d.load(data, index)?
+    let alone = if d.loaded is .Some(l) { l.alone } else { false }
+    if !alone { svg.canvas_clear(mut canvas, 0xffff_ffff) }
     d.run_loaded(data, svg.tf_translate(0.0 - tile.x.to_f64(), 0.0 - tile.y.to_f64()), scale, mut canvas)
+    if alone { put_on_white(mut canvas) }
     canvas
+}
+
+priv fn put_on_white(mut c: svg.Canvas) {
+    let row = c.pixels.slice_mut(0, c.pixels.len())
+    for i in 0..(c.width * c.height) { std.bytes.store_u32_le_slice(mut row, i * 4, over_px(std.bytes.load_u32_le(row, i * 4), 0xffff_ffffu32)) }
+}
+
+/// Whether page `p` names itself a transparency group and has something that may blend.
+priv fn blends_alone(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo) -> bool fails { pdf.Error } {
+    let page = pdf.get_obj(data, mut doc, p.obj_num)?
+    group_info(data, mut doc, page)?.is_some() && may_blend(data, mut doc, p.inh_resources)?
 }
 
 /// Decodes page `index`, unless it is the one drawn last.
@@ -136,10 +161,13 @@ priv fn Document.load(mut d: Document, data: [u8], index: u64) fails { pdf.Error
         let content: Vec<u8> = []
         let view = page_view(bytes, mut d.doc, d.pages[index])?
         page_contents(bytes, mut d.doc, d.pages[index], mut content)?
+        let alone = (try blends_alone(bytes, mut d.doc, d.pages[index])).ok() ?? false
         let annots = page_appearances(bytes, mut d.doc, d.pages[index])
-        d.loaded = .Some(LoadedPage { index, view, content: move content, resources: d.pages[index].inh_resources, annots: move annots })
+        d.loaded = .Some(LoadedPage { index, view, content: move content, resources: d.pages[index].inh_resources, annots: move annots, alone })
         d.r.contents.clear()
         d.r.content_ids = Map.new()
+        d.r.shadings.clear()
+        d.r.shading_ids = Map.new()
         forget_pictures(mut d.r.pictures)
     }
 }

@@ -1,11 +1,11 @@
 /// Painting through a clip. `pkg/svg` fills whole canvases, so a shape that crosses the clip's
-/// edge is drawn into a scratch layer the size of the overlap and blended through the clip's coverage.
-/// Shapes that lie fully inside a rectangular clip skip that and draw straight to the page.
+/// edge, or that needs more than plain covering, is drawn into a scratch layer the size of the overlap and
+/// joined to the page row by row. Other shapes draw straight to the page.
 namespace pdfrender
 
 /// Whole pixels, `x0 <= x < x1` and `y0 <= y < y1`.
 @derive(Copy)
-priv struct Px {
+pub struct Px {
     priv x0: u64,
     priv y0: u64,
     priv x1: u64,
@@ -24,20 +24,34 @@ priv struct Clip {
 pub struct Painter {
     priv rsc: svg.RasterScratch,
     priv layer: svg.Canvas,
-    priv cov: Vec<u8>,
+    /// How large the whole page, or the tile of it being drawn, is.
+    priv full: Px,
+    priv mix: Mixer,
     priv clips: Vec<Clip>,
     priv placed: Placed,
+    priv tint: Tint,
 }
 
 pub fn Painter.new(w: u64, h: u64) -> Painter {
     Painter {
         rsc: svg.raster_scratch_new(w, h),
         layer: svg.Canvas { width: 0, height: 0, pixels: [] },
-        cov: [],
+        full: Px { x0: 0, y0: 0, x1: 0, y1: 0 },
+        mix: mixer_new(),
         clips: [],
         placed: placed_new(),
+        tint: tint_new(),
     }
 }
+
+/// Gets ready to draw on a canvas of `w` by `h` pixels that stands for all there is to see.
+pub fn Painter.start(mut p: Painter, w: u64, h: u64) {
+    p.full = Px { x0: 0, y0: 0, x1: w, y1: h }
+    p.mix.view = p.full
+}
+
+/// The page pixels that can show through clip number `clip`.
+pub fn Painter.bounds(p: Painter, clip: u64) -> Px { if clip == 0 { p.mix.view } else { p.clips[clip - 1].px.meet(p.mix.view) } }
 
 priv fn px_floor(v: f64, max: u64) -> u64 {
     if !(v > 0.0) { return 0 }
@@ -50,11 +64,11 @@ priv fn px_ceil(v: f64, max: u64) -> u64 {
     if f < max && f.to_f64() < v { f + 1 } else { f }
 }
 
-priv fn Px.is_empty(p: Px) -> bool { p.x0 >= p.x1 || p.y0 >= p.y1 }
+pub fn Px.is_empty(p: Px) -> bool { p.x0 >= p.x1 || p.y0 >= p.y1 }
 
-priv fn Px.within(a: Px, b: Px) -> bool { a.x0 >= b.x0 && a.y0 >= b.y0 && a.x1 <= b.x1 && a.y1 <= b.y1 }
+pub fn Px.within(a: Px, b: Px) -> bool { a.x0 >= b.x0 && a.y0 >= b.y0 && a.x1 <= b.x1 && a.y1 <= b.y1 }
 
-priv fn Px.meet(a: Px, b: Px) -> Px {
+pub fn Px.meet(a: Px, b: Px) -> Px {
     Px {
         x0: std.num.max<u64>(a.x0, b.x0),
         y0: std.num.max<u64>(a.y0, b.y0),
@@ -147,82 +161,77 @@ priv fn draw_layer(mut p: Painter, path: svg.PathBuf, tf: svg.Transform, rule: s
     svg.raster_fill_solid(mut p.layer, path, moved, rule, color, mut p.rsc)
 }
 
-@inline
-@overflow(wrap)
-priv fn scale_px(px: u32, cov: u32) -> u32 {
-    let rb = (px & 0x00ff_00ff) * cov + 0x0080_0080
-    let ag = ((px >> 8) & 0x00ff_00ff) * cov + 0x0080_0080
-    (((rb + ((rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff) | ((ag + ((ag >> 8) & 0x00ff_00ff)) & 0xff00_ff00)
+/// Writes the coverage of clip number `clip` for row `y`, columns `x0..x1`, where rows are joined.
+priv fn clip_cover(mut p: Painter, clip: u64, y: u64, x0: u64, x1: u64) {
+    if clip > 0 { clip_row(p.clips[clip - 1], y, x0, x1, mut p.mix.cov); return }
+    p.mix.cov.clear()
+    for _ in x0..x1 { p.mix.cov.push(255) }
 }
 
-@overflow(wrap)
-priv fn blend_row(mut dst: [u8], src: [u8], cov: [u8]) {
-    for i in 0..cov.len() {
-        let s = std.bytes.load_u32_le(src, i * 4)
-        if s == 0 || cov[i] == 0 { continue }
-        let c = if cov[i] == 255 { s } else { scale_px(s, cov[i].to_u32()) }
-        let a = c >> 24
-        let d = if a == 255 { c } else { c + scale_px(std.bytes.load_u32_le(dst, i * 4), 255 - a) }
-        std.bytes.store_u32_le_slice(mut dst, i * 4, d)
-    }
+/// Whether the pixels of `at` lie where clip number `clip` hides nothing at all.
+priv fn unclipped(p: Painter, clip: u64, at: Px) -> bool {
+    if clip == 0 { return true }
+    if !(p.clips[clip - 1].mask is .None) { return false }
+    let r = p.clips[clip - 1].rect
+    at.within(Px { x0: px_ceil(r.x0, p.full.x1), y0: px_ceil(r.y0, p.full.y1), x1: px_floor(r.x1, p.full.x1), y1: px_floor(r.y1, p.full.y1) })
 }
 
 /// Fills `path` on `canvas` through clip number `clip` (0 is the whole canvas). Every shape on a
-/// page, glyphs included, is painted here.
-pub fn paint_fill(mut p: Painter, mut canvas: svg.Canvas, clip: u64, path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule, color: u32) {
+/// page, glyphs included, is painted here. For a tinted ink `p.tint` must cover the shape.
+priv fn paint_fill(mut p: Painter, mut canvas: svg.Canvas, clip: u64, path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule, ink: Ink) {
+    if ink.color == 0 && !ink.tinted || ink.alpha == 0 { return }
     let .Some(b) = device_box(path, tf) else { return }
-    let at = px_around(b, canvas.width, canvas.height)
-    if at.is_empty() { return }
-    if clip == 0 {
-        svg.raster_fill_solid(mut canvas, path, tf, rule, color, mut p.rsc)
+    let at = px_around(b, p.full.x1, p.full.y1)
+    let view = p.mix.view
+    if at.meet(view).is_empty() { return }
+    if !ink.tinted && p.mix.is_plain(ink) && unclipped(p, clip, at.meet(view)) {
+        let color = if ink.alpha == 255 { ink.color } else { scale_px(ink.color, ink.alpha.to_u32()) }
+        let moved = if view.x0 == 0 && view.y0 == 0 { tf } else { svg.tf_mul(svg.tf_translate(0.0 - view.x0.to_f64(), 0.0 - view.y0.to_f64()), tf) }
+        svg.raster_fill_solid(mut canvas, path, moved, rule, color, mut p.rsc)
         return
     }
-    let c = clip - 1
-    let bounds = p.clips[c].px
-    if p.clips[c].mask is .None {
-        let r = p.clips[c].rect
-        let whole = Px {
-            x0: px_ceil(r.x0, canvas.width),
-            y0: px_ceil(r.y0, canvas.height),
-            x1: px_floor(r.x1, canvas.width),
-            y1: px_floor(r.y1, canvas.height),
-        }
-        if at.within(whole) {
-            svg.raster_fill_solid(mut canvas, path, tf, rule, color, mut p.rsc)
-            return
-        }
-    }
-    at = at.meet(bounds)
+    at = at.meet(p.bounds(clip))
+    if ink.tinted { at = at.meet(p.tint.px) }
     if at.is_empty() { return }
-    draw_layer(mut p, path, tf, rule, color, at)
+    draw_layer(mut p, path, tf, rule, if ink.tinted { 0xffff_ffffu32 } else { ink.color }, at)
     let w = at.x1 - at.x0
     for y in at.y0..at.y1 {
-        clip_row(p.clips[c], y, at.x0, at.x1, mut p.cov)
-        let from = (y * canvas.width + at.x0) * 4
+        clip_cover(mut p, clip, y, at.x0, at.x1)
         let row = (y - at.y0) * w * 4
-        blend_row(mut canvas.pixels.slice_mut(from, from + w * 4), p.layer.pixels.view_of()[row..(row + w * 4)], p.cov.view_of())
+        if ink.tinted {
+            for x in 0..w { p.mix.cov[x] = mul255(p.mix.cov[x], p.layer.pixels[row + x * 4 + 3]) }
+            lay_row(mut p.mix, mut canvas, y, at.x0, at.x1, p.tint.row(y, at.x0, at.x1), ink)
+        } else { lay_row(mut p.mix, mut canvas, y, at.x0, at.x1, p.layer.pixels.view_of()[row..(row + w * 4)], ink) }
+    }
+}
+
+/// Lays `src`, which holds the pixels of `at`, on `canvas` through clip number `clip`.
+priv fn lay_canvas(mut p: Painter, mut canvas: svg.Canvas, clip: u64, src: svg.Canvas, at: Px, ink: Ink) {
+    let w = (at.x1 - at.x0) * 4
+    for y in at.y0..at.y1 {
+        clip_cover(mut p, clip, y, at.x0, at.x1)
+        let row = (y - at.y0) * w
+        lay_row(mut p.mix, mut canvas, y, at.x0, at.x1, src.pixels.view_of()[row..(row + w)], ink)
     }
 }
 
 /// The pixels within `margin` of `b` that can show through clip number `clip`; `None` when there are none.
-priv fn shown_area(p: Painter, canvas: svg.Canvas, clip: u64, b: PageBox, margin: f64) -> Option<Px> {
-    let at = px_around(PageBox { x0: b.x0 - margin, y0: b.y0 - margin, x1: b.x1 + margin, y1: b.y1 + margin }, canvas.width, canvas.height)
-    if clip > 0 { at = at.meet(p.clips[clip - 1].px) }
+priv fn shown_area(p: Painter, clip: u64, b: PageBox, margin: f64) -> Option<Px> {
+    let at = px_around(PageBox { x0: b.x0 - margin, y0: b.y0 - margin, x1: b.x1 + margin, y1: b.y1 + margin }, p.full.x1, p.full.y1).meet(p.bounds(clip))
     if at.is_empty() { .None } else { .Some(at) }
 }
 
 /// Whether anything within `margin` pixels of `path` can show through clip number `clip`.
-priv fn may_show(p: Painter, canvas: svg.Canvas, clip: u64, path: svg.PathBuf, tf: svg.Transform, margin: f64) -> bool {
+priv fn may_show(p: Painter, clip: u64, path: svg.PathBuf, tf: svg.Transform, margin: f64) -> bool {
     let .Some(b) = device_box(path, tf) else { return false }
-    shown_area(p, canvas, clip, b, margin).is_some()
+    shown_area(p, clip, b, margin).is_some()
 }
 
 /// Narrows clip number `clip` by `path` and returns the new clip's number. `keep` is how many clips
 /// saved graphics states still use; one past that is replaced rather than stacked on.
-priv fn clip_to(mut p: Painter, canvas: svg.Canvas, clip: u64, keep: u64, path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule) -> u64 {
-    let all = Px { x0: 0, y0: 0, x1: canvas.width, y1: canvas.height }
-    let bounds = if clip == 0 { all } else { p.clips[clip - 1].px }
-    let outer = if clip == 0 { PageBox { x0: 0.0, y0: 0.0, x1: canvas.width.to_f64(), y1: canvas.height.to_f64() } } else { p.clips[clip - 1].rect }
+priv fn clip_to(mut p: Painter, clip: u64, keep: u64, path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule) -> u64 {
+    let bounds = p.bounds(clip)
+    let outer = if clip == 0 { PageBox { x0: 0.0, y0: 0.0, x1: p.full.x1.to_f64(), y1: p.full.y1.to_f64() } } else { p.clips[clip - 1].rect }
     let outer_masked = clip > 0 && !(p.clips[clip - 1].mask is .None)
     let nothing = PageBox { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
     let next = Clip { px: Px { x0: 0, y0: 0, x1: 0, y1: 0 }, rect: nothing, mask: .None }
@@ -236,7 +245,7 @@ priv fn clip_to(mut p: Painter, canvas: svg.Canvas, clip: u64, keep: u64, path: 
             x1: std.num.min<f64>(r.x1, outer.x1),
             y1: std.num.min<f64>(r.y1, outer.y1),
         }
-        let at = px_around(both, canvas.width, canvas.height).meet(bounds)
+        let at = px_around(both, p.full.x1, p.full.y1).meet(bounds)
         if !at.is_empty() && both.x0 < both.x1 && both.y0 < both.y1 {
             next = Clip { px: at, rect: both, mask: .None }
             if outer_masked {
@@ -246,7 +255,7 @@ priv fn clip_to(mut p: Painter, canvas: svg.Canvas, clip: u64, keep: u64, path: 
             }
         }
     } else if device_box(path, tf) is .Some(b) {
-        let at = px_around(b, canvas.width, canvas.height).meet(bounds)
+        let at = px_around(b, p.full.x1, p.full.y1).meet(bounds)
         if !at.is_empty() {
             draw_layer(mut p, path, tf, rule, 0xffff_ffff, at)
             let n = (at.x1 - at.x0) * (at.y1 - at.y0)
@@ -267,8 +276,8 @@ priv fn masked(mut p: Painter, c: Clip, outer: u64) -> Vec<u8> {
     let row: Vec<u8> = []
     for y in c.px.y0..c.px.y1 {
         clip_row(c, y, c.px.x0, c.px.x1, mut row)
-        clip_row(p.clips[outer - 1], y, c.px.x0, c.px.x1, mut p.cov)
-        for i in 0..row.len() { out.push(mul255(row[i], p.cov[i])) }
+        clip_row(p.clips[outer - 1], y, c.px.x0, c.px.x1, mut p.mix.cov)
+        for i in 0..row.len() { out.push(mul255(row[i], p.mix.cov[i])) }
     }
     out
 }

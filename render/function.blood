@@ -3,7 +3,9 @@
 namespace pdfrender
 
 priv const MAX_FUNCTION_DEPTH: u64 = 8
-priv const MAX_INPUTS: u64 = 8
+priv const MAX_INPUTS: u64 = 32
+/// Sampled functions look at every corner around a point, twice as many for each input.
+priv const MAX_SAMPLED_INPUTS: u64 = 8
 priv const MAX_OPS: u64 = 65_536
 priv const MAX_STACK: u64 = 100
 
@@ -107,13 +109,13 @@ priv fn load_function(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, depth: u64) -
 }
 
 /// `count` numbers of `bits` bits each, from the highest bit down.
-priv struct BitReader {
+pub struct BitReader {
     priv at: u64 = 0,
     priv acc: u64 = 0,
     priv have: u64 = 0,
 }
 
-priv fn BitReader.take(mut b: BitReader, s: [u8], bits: u64) -> u64 {
+pub fn BitReader.take(mut b: BitReader, s: [u8], bits: u64) -> u64 {
     while b.have < bits {
         b.acc = ((b.acc & 0xffff_ffff) << 8) | (if b.at < s.len() { s[b.at].to_u64() } else { 0 })
         b.at += 1
@@ -127,7 +129,7 @@ priv fn load_sampled(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, inputs: u64, r
     let outputs = range.len() / 2
     let given = numbers_at(data, mut doc, id, "Size")?
     let bits = count_at(data, mut doc, id, "BitsPerSample")?
-    if outputs == 0 || given.len() < inputs || bits == 0 || bits > 32 { fail bad_function() }
+    if inputs > MAX_SAMPLED_INPUTS || outputs == 0 || given.len() < inputs || bits == 0 || bits > 32 { fail bad_function() }
     let sizes: Vec<u64> = []
     let total = outputs
     for i in 0..inputs {
@@ -237,7 +239,7 @@ priv fn between(v: f64, a0: f64, a1: f64, b0: f64, b1: f64) -> f64 { if a1 == a0
 priv fn eval_function(f: Function, input: [f64], mut out: Vec<f64>) {
     let from = out.len()
     let inputs = f.domain.len() / 2
-    let x: [f64; 8] = [0.0; 8]
+    let x: [f64; 32] = [0.0; 32]
     for i in 0..inputs { x[i] = hold(if i < input.len() { input[i] } else { 0.0 }, f.domain[i * 2], f.domain[i * 2 + 1]) }
     match f.rule {
         .Sampled { sizes, encode, values, outputs } => {

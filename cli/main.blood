@@ -26,6 +26,7 @@ priv fn print_text(mut doc: pdfrender.Document, data: [u8], page: u64) needs { s
 
 /// blood-pdf FILE PAGE SCALE OUT.ppm  (PAGE is 1-based; 0 renders every page and writes the last)
 /// blood-pdf FILE PAGE text           (0 prints every page)
+/// The password of an encrypted file comes from BLOOD_PDF_PASSWORD.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let a = std.os.args()
     let text = a.len() == 3 && a[2] == "text"
@@ -34,7 +35,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let page = std.num.parse_u64(a[1]) ?? 1
     let scale = std.num.parse_f64(a[2]) ?? 1.0
     let bytes = data.view_of()
-    let doc = pdfrender.Document.open(bytes) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
+    let doc = pdfrender.Document.open_with(bytes, std.bytes.of_str(std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? "").view_of()) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
     let first = if page == 0 { 0 } else { page - 1 }
     let last = if page == 0 { doc.page_count() } else { page }
     if last > doc.page_count() { std.sys.Stdio.eprintln("no page $page of ${doc.page_count()}"); return 1 }

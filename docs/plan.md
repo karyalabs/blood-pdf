@@ -16,10 +16,11 @@ by Poppler as reference, pixel difference and text match per file.
    and color keys, and the Separation, DeviceN, Indexed, CMYK and Lab colors with the functions
    they use. Older TeX papers, whose glyphs are one-bit images, now show their text. See "Images"
    below for what is left out.
-4. **Transparency and shading.** Groups, the 16 blend modes, soft masks and transfer functions
-   (`/TR`) of the graphics state, pattern colors, shading types 1 to 7, encryption (RC4, AES).
+4. **Transparency and shading** (done). Groups, the 16 blend modes, soft masks and transfer functions
+   (`/TR`) of the graphics state, pattern colors, shading types 1 to 7, and encrypted files (RC4 and
+   AES) with or without a password. See "Transparency" and "Encryption" below for what is left out.
 5. **Long tail.** JPX, JBIG2, CCITT, damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers,
-   form fields without an appearance.
+   form fields without an appearance, repair of broken xref tables, the gamma and matrix of CalRGB.
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed.** A sparse-strip or SIMD rasterizer, multi-threaded tiles. Gate: dense vector
    page at 2x at or under hayro's 26 ms.
@@ -58,6 +59,38 @@ output. `pkg/image` returns CMYK JPEGs with the black already mixed in, so those
 to get the four inks apart.
 
 An image that cannot be decoded is left out, and `Stats.skipped_images` counts it.
+
+## Transparency
+
+A group that needs it is drawn on a canvas of its own, as large as the part of the page its clip shows,
+and then laid over the page as one picture (`render/group.blood`). Groups that would look the same drawn
+straight onto the page are. `render/blend.blood` has the one routine that lays pixels down, with
+opacity, blend mode, mask and transfer curves. A page keeps up to 1 GB of open groups and 256 MB of
+soft masks; past that it is refused, or the mask is left out.
+
+A page that is itself a group, and blends, is drawn on nothing and put on white at the end.
+
+A pattern color is painted into a second canvas first, and shapes then take their pixels from there
+(`render/pattern.blood`). A tiling pattern that repeats often is drawn once and copied. Shadings are
+in `render/shading.blood`, meshes in `render/mesh.blood`.
+
+Where we differ from Poppler on purpose: knockout groups (Poppler ignores them), a soft mask's value
+outside its group, and transfer functions.
+
+Left out for now: overprint, transfer functions on shadings, and text that knocks itself out (`/TK`).
+Blending happens in RGB whatever color space the group names.
+
+## Encryption
+
+`pkg/pdf` refuses encrypted files. `render/unlock.blood` makes a decrypted copy that it accepts: the
+original, with every encrypted object added again behind it, the way an edited PDF gets its changes.
+So such a file takes at least twice its size in memory. Revisions 2 to 6 of the standard method
+work, with the user's or the owner's password, and streams may name a crypt filter of their own.
+
+`Document.open_with`, `Document::open_with_password` in Rust and `BLOOD_PDF_PASSWORD` for the tools take
+the password. A missing or wrong one gives its own error, so a host can ask for it. Left out: files
+locked to certificates, passwords that need Unicode normalization (type them as they normalize), and a
+password prompt in the viewer.
 
 ## Font engine
 

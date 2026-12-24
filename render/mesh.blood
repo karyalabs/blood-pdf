@@ -1,0 +1,344 @@
+/// Mesh shadings: triangles with a color at each corner (types 4 and 5), and patches with curved sides (types 6 and
+/// 7), which are cut into triangles small enough to look smooth.
+namespace pdfrender
+
+priv const MAX_CORNERS: u64 = 4_000_000
+
+/// A point with its color: red, green and blue from 0 to 255, or only the first number, from 0 to 1 along the
+/// shading's table.
+@derive(Copy)
+priv struct Corner {
+    priv x: f64,
+    priv y: f64,
+    priv c: [f64; 3],
+}
+
+/// Four by four control points, line by line, and the colors of corners 0, 3, 15 and 12.
+@derive(Copy)
+priv struct Patch {
+    priv xs: [f64; 16],
+    priv ys: [f64; 16],
+    priv c: [[f64; 3]; 4],
+}
+
+priv struct Mesh {
+    /// Three to a triangle.
+    priv corners: Vec<Corner>,
+    priv patches: Vec<Patch>,
+}
+
+priv fn mesh_new() -> Mesh { Mesh { corners: [], patches: [] } }
+
+/// Reads the packed numbers of a mesh.
+priv struct MeshReader {
+    priv bits: BitReader,
+    priv coord: u64,
+    priv part: u64,
+    priv flag: u64,
+    priv parts: u64,
+    priv decode: Vec<f64>,
+    priv through_table: bool,
+    priv space: u64,
+}
+
+priv fn MeshReader.more(m: MeshReader, s: [u8]) -> bool { m.bits.at < s.len() }
+
+priv fn MeshReader.scaled(mut m: MeshReader, s: [u8], bits: u64, k: u64) -> f64 {
+    let v = m.bits.take(s, bits).to_f64() / ((1u64 << bits) - 1).to_f64()
+    m.decode[k * 2] + v * (m.decode[k * 2 + 1] - m.decode[k * 2])
+}
+
+priv fn MeshReader.point(mut m: MeshReader, s: [u8]) -> (f64, f64) {
+    let x = m.scaled(s, m.coord, 0)
+    (x, m.scaled(s, m.coord, 1))
+}
+
+priv fn MeshReader.color(mut m: MeshReader, st: Spaces, s: [u8]) -> [f64; 3] {
+    let v: Vec<f64> = []
+    for k in 0..m.parts { v.push(m.scaled(s, m.part, k + 2)) }
+    if m.through_table { return [between(v[0], m.decode[4], m.decode[5], 0.0, 1.0), 0.0, 0.0] }
+    let c = space_color(st, m.space, v.view_of())
+    [(c & 255).to_f64(), ((c >> 8) & 255).to_f64(), ((c >> 16) & 255).to_f64()]
+}
+
+/// Each corner starts on a whole byte.
+priv fn MeshReader.corner(mut m: MeshReader, st: Spaces, s: [u8]) -> Corner {
+    let (x, y) = m.point(s)
+    let c = m.color(st, s)
+    m.bits.have = 0
+    Corner { x, y, c }
+}
+
+priv fn load_mesh(st: Spaces, space: u64, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, kind: u64, decode: [f64], through_table: bool) -> Mesh fails { pdf.Error } {
+    let out = mesh_new()
+    let parts = if through_table { 1 } else { space_count(st, space) }
+    let m = MeshReader {
+        bits: BitReader {},
+        coord: count_at(data, mut doc, id, "BitsPerCoordinate")?,
+        part: count_at(data, mut doc, id, "BitsPerComponent")?,
+        flag: if kind == 5 { 0 } else { count_at(data, mut doc, id, "BitsPerFlag")? },
+        parts, decode: decode.to_vec(), through_table, space,
+    }
+    let .Some(bytes) = stream_bytes(data, mut doc, id)? else { return out }
+    if m.coord == 0 || m.coord > 32 || m.part == 0 || m.part > 16 || m.flag > 8 || decode.len() < 4 + 2 * parts { fail .Unsupported { what: "mesh shading" } }
+    let s = bytes.view_of()
+    if kind == 4 { read_free_triangles(mut m, st, s, mut out) }
+    else if kind == 5 { read_lattice(mut m, st, s, count_at(data, mut doc, id, "VerticesPerRow")?, mut out) }
+    else { read_patches(mut m, st, s, kind == 7, mut out) }
+    out
+}
+
+priv fn read_free_triangles(mut m: MeshReader, st: Spaces, s: [u8], mut out: Mesh) {
+    while m.more(s) && out.corners.len() < MAX_CORNERS {
+        let flag = m.bits.take(s, m.flag) & 3
+        let c = m.corner(st, s)
+        let n = out.corners.len()
+        if flag == 0 || n < 3 {
+            let _ = m.bits.take(s, m.flag)
+            let d = m.corner(st, s)
+            let _ = m.bits.take(s, m.flag)
+            // A triangle the data ends in is left out.
+            if m.bits.at > s.len() { return }
+            out.corners.push(c)
+            out.corners.push(d)
+            out.corners.push(m.corner(st, s))
+            continue
+        }
+        // The new corner goes with a side of the triangle before.
+        let a = out.corners[if flag == 1 { n - 2 } else { n - 3 }]
+        let b = out.corners[n - 1]
+        out.corners.push(a)
+        out.corners.push(b)
+        out.corners.push(c)
+    }
+}
+
+priv fn read_lattice(mut m: MeshReader, st: Spaces, s: [u8], across: u64, mut out: Mesh) {
+    if across < 2 || across > MAX_CORNERS { return }
+    let above: Vec<Corner> = []
+    let row: Vec<Corner> = []
+    while m.more(s) && out.corners.len() < MAX_CORNERS {
+        row.push(m.corner(st, s))
+        if row.len() < across { continue }
+        if above.len() == across {
+            for i in 0..(across - 1) {
+                for c in [above[i], above[i + 1], row[i], above[i + 1], row[i], row[i + 1]] { out.corners.push(c) }
+            }
+        }
+        std.mem.swap(mut above, mut row)
+        row.clear()
+    }
+}
+
+/// Where the numbers of a patch go: around the edge first, then the four inside.
+priv const PATCH_ORDER: [u64; 16] = [0, 1, 2, 3, 7, 11, 15, 14, 13, 12, 8, 4, 5, 6, 10, 9]
+
+priv fn read_patches(mut m: MeshReader, st: Spaces, s: [u8], inside: bool, mut out: Mesh) {
+    let given: u64 = if inside { 16 } else { 12 }
+    while m.more(s) && out.patches.len() * 48 < MAX_CORNERS {
+        let flag = m.bits.take(s, m.flag) & 3
+        let p = Patch { xs: [0.0; 16], ys: [0.0; 16], c: [[0.0; 3]; 4] }
+        let from: u64 = 0
+        if flag > 0 {
+            if out.patches.is_empty() { return }
+            // One side and its two colors carry over from the patch before.
+            let old = out.patches[out.patches.len() - 1]
+            for i in 0..4u64 {
+                let k = PATCH_ORDER[(flag * 3 + i) % 12]
+                p.xs[PATCH_ORDER[i]] = old.xs[k]
+                p.ys[PATCH_ORDER[i]] = old.ys[k]
+            }
+            p.c[0] = old.c[flag]
+            p.c[1] = old.c[(flag + 1) % 4]
+            from = 4
+        }
+        for i in from..given {
+            let (x, y) = m.point(s)
+            p.xs[PATCH_ORDER[i]] = x
+            p.ys[PATCH_ORDER[i]] = y
+        }
+        for i in (from / 2)..4 { p.c[i] = m.color(st, s) }
+        if m.bits.at > s.len() { return }
+        if !inside { fill_inside(mut p.xs); fill_inside(mut p.ys) }
+        out.patches.push(p)
+    }
+}
+
+/// The inner control points of a patch that gives only its edge.
+priv fn fill_inside(mut p: [f64; 16]) {
+    // For each: the corner next to it, then the other corners and edge points by how far away they are.
+    for (at, near, n1, n2, s1, s2, f1, f2, far) in [
+        (5u64, 0u64, 1u64, 4u64, 3u64, 12u64, 13u64, 7u64, 15u64), (6, 3, 2, 7, 0, 15, 14, 4, 12),
+        (9, 12, 13, 8, 15, 0, 1, 11, 3), (10, 15, 14, 11, 12, 3, 2, 8, 0),
+    ] {
+        p[at] = (6.0 * (p[n1] + p[n2]) - 4.0 * p[near] - 2.0 * (p[s1] + p[s2]) + 3.0 * (p[f1] + p[f2]) - p[far]) / 9.0
+    }
+}
+
+priv fn draw_mesh(s: Shading, place: svg.Transform, mut canvas: svg.Canvas, at: Px) {
+    let i: u64 = 0
+    while i + 2 < s.mesh.corners.len() {
+        draw_triangle(s, mut canvas, at, moved(s.mesh.corners[i], place), moved(s.mesh.corners[i + 1], place), moved(s.mesh.corners[i + 2], place))
+        i += 3
+    }
+    let above: Vec<Corner> = []
+    let row: Vec<Corner> = []
+    for p in s.mesh.patches { draw_patch(s, mut canvas, at, p, place, mut above, mut row) }
+}
+
+priv fn moved(c: Corner, tf: svg.Transform) -> Corner {
+    let p = tf.apply(c.x, c.y)
+    Corner { x: p.x, y: p.y, c: c.c }
+}
+
+priv fn draw_patch(s: Shading, mut canvas: svg.Canvas, at: Px, given: Patch, place: svg.Transform, mut above: Vec<Corner>, mut row: Vec<Corner>) {
+    let p = given
+    let b = svg.bbox_empty()
+    for i in 0..16u64 {
+        let q = place.apply(p.xs[i], p.ys[i])
+        if !q.x.is_finite() || !q.y.is_finite() { return }
+        p.xs[i] = q.x
+        p.ys[i] = q.y
+        svg.bbox_include(mut b, q.x, q.y)
+    }
+    if b.max_x < at.x0.to_f64() || b.min_x > at.x1.to_f64() || b.max_y < at.y0.to_f64() || b.min_y > at.y1.to_f64() { return }
+    // The longest way across the control points says how finely to cut.
+    let down: f64 = 0.0
+    let over: f64 = 0.0
+    for i in 0..4u64 {
+        let d: f64 = 0.0
+        let o: f64 = 0.0
+        for j in 0..3u64 {
+            d += std.f64.hypot(p.xs[j * 4 + 4 + i] - p.xs[j * 4 + i], p.ys[j * 4 + 4 + i] - p.ys[j * 4 + i])
+            o += std.f64.hypot(p.xs[i * 4 + j + 1] - p.xs[i * 4 + j], p.ys[i * 4 + j + 1] - p.ys[i * 4 + j])
+        }
+        down = std.num.max<f64>(down, d)
+        over = std.num.max<f64>(over, o)
+    }
+    let rows = cuts(down)
+    let cols = cuts(over)
+    // Neighbors share a side but not how finely they are cut, so each side is cut as its own length asks.
+    let left = p.side_cuts(0, 4)
+    let right = p.side_cuts(3, 4)
+    let top = p.side_cuts(0, 1)
+    let bottom = p.side_cuts(12, 1)
+    above.clear()
+    for j in 0..=rows {
+        let v = j.to_f64() / rows.to_f64()
+        row.clear()
+        for i in 0..=cols {
+            let u = i.to_f64() / cols.to_f64()
+            let c = if i == 0 { p.on_side(v, left, true, u) } else if i == cols { p.on_side(v, right, true, u) }
+                else if j == 0 { p.on_side(u, top, false, v) } else if j == rows { p.on_side(u, bottom, false, v) } else { p.point(u, v) }
+            for k in 0..3u64 { c.c[k] = (1.0 - v) * ((1.0 - u) * p.c[0][k] + u * p.c[1][k]) + v * ((1.0 - u) * p.c[3][k] + u * p.c[2][k]) }
+            row.push(c)
+        }
+        if j > 0 {
+            for i in 0..cols {
+                draw_triangle(s, mut canvas, at, above[i], above[i + 1], row[i])
+                draw_triangle(s, mut canvas, at, above[i + 1], row[i], row[i + 1])
+            }
+        }
+        std.mem.swap(mut above, mut row)
+    }
+}
+
+/// How many pieces a curve of `length` pixels is cut into: a power of two, so that finer cuts keep the coarser points.
+priv fn cuts(length: f64) -> u64 {
+    let n: u64 = 1
+    while n < 64 && n.to_f64() * 4.0 < length { n *= 2 }
+    n
+}
+
+/// The cuts of the side whose control points start at `from` and lie `step` apart.
+priv fn Patch.side_cuts(p: Patch, from: u64, step: u64) -> u64 {
+    let d: f64 = 0.0
+    for k in 0..3u64 {
+        let i = from + k * step
+        d += std.f64.hypot(p.xs[i + step] - p.xs[i], p.ys[i + step] - p.ys[i])
+    }
+    cuts(d)
+}
+
+priv fn Patch.point(p: Patch, u: f64, v: f64) -> Corner {
+    let bu = bernstein(u)
+    let bv = bernstein(v)
+    let c = Corner { x: 0.0, y: 0.0, c: [0.0; 3] }
+    for k in 0..16u64 {
+        let w = bv[k / 4] * bu[k % 4]
+        c.x += w * p.xs[k]
+        c.y += w * p.ys[k]
+    }
+    c
+}
+
+/// The point at `t` along a side cut into `n` straight pieces. `across` is where the side lies in the other direction,
+/// `downward` whether it runs along `v`.
+priv fn Patch.on_side(p: Patch, t: f64, n: u64, downward: bool, across: f64) -> Corner {
+    let at = t * n.to_f64()
+    let low = std.f64.floor(at)
+    let a = low / n.to_f64()
+    let c = if downward { p.point(across, a) } else { p.point(a, across) }
+    let f = at - low
+    if f == 0.0 { return c }
+    let b = (low + 1.0) / n.to_f64()
+    let d = if downward { p.point(across, b) } else { p.point(b, across) }
+    c.x += f * (d.x - c.x)
+    c.y += f * (d.y - c.y)
+    c
+}
+
+priv fn bernstein(t: f64) -> [f64; 4] {
+    let r = 1.0 - t
+    [r * r * r, 3.0 * t * r * r, 3.0 * t * t * r, t * t * t]
+}
+
+/// Where the side from `a` down to `b` crosses height `y`. Sides that two triangles share are always walked the
+/// same way, so that no pixel falls between them.
+priv fn crossing(a: Corner, b: Corner, y: f64) -> f64 { a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x) }
+
+priv fn before(a: Corner, b: Corner) -> bool { a.y < b.y || a.y == b.y && a.x < b.x }
+
+/// Fills the pixels whose centers lie in the triangle, with the colors of its corners blended.
+priv fn draw_triangle(s: Shading, mut canvas: svg.Canvas, at: Px, a0: Corner, b0: Corner, c0: Corner) {
+    let a = a0
+    let b = b0
+    let c = c0
+    if before(b, a) { std.mem.swap(mut a, mut b) }
+    if before(c, b) { std.mem.swap(mut b, mut c) }
+    if before(b, a) { std.mem.swap(mut a, mut b) }
+    if !(c.y > a.y) { return }
+    let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+    if area == 0.0 || !area.is_finite() { return }
+    // How each color changes from pixel to pixel.
+    let dx: [f64; 3] = [0.0; 3]
+    let dy: [f64; 3] = [0.0; 3]
+    for k in 0..3u64 {
+        dx[k] = ((b.c[k] - a.c[k]) * (c.y - a.y) - (c.c[k] - a.c[k]) * (b.y - a.y)) / area
+        dy[k] = ((c.c[k] - a.c[k]) * (b.x - a.x) - (b.c[k] - a.c[k]) * (c.x - a.x)) / area
+    }
+    let y0 = px_ceil(a.y - 0.5, at.y1)
+    let y1 = px_ceil(c.y - 0.5, at.y1)
+    let single = !s.table.is_empty()
+    for y in std.num.max<u64>(y0, at.y0)..std.num.max<u64>(std.num.max<u64>(y0, at.y0), y1) {
+        let fy = y.to_f64() + 0.5
+        let long = crossing(a, c, fy)
+        let short = if fy < b.y { crossing(a, b, fy) } else if c.y > b.y { crossing(b, c, fy) } else { b.x }
+        let x0 = std.num.max<u64>(px_ceil(std.num.min<f64>(long, short) - 0.5, at.x1), at.x0)
+        let x1 = px_ceil(std.num.max<f64>(long, short) - 0.5, at.x1)
+        if x0 >= x1 { continue }
+        let row = canvas.pixels.slice_mut(((y - at.y0) * canvas.width + x0 - at.x0) * 4, ((y - at.y0) * canvas.width + x1 - at.x0) * 4)
+        for x in x0..x1 {
+            let ex = x.to_f64() + 0.5 - a.x
+            let ey = fy - a.y
+            let v0 = a.c[0] + ex * dx[0] + ey * dy[0]
+            let px = if single { s.along(v0) } else {
+                0xff00_0000u32 | (tone(a.c[2] + ex * dx[2] + ey * dy[2]) << 16) | (tone(a.c[1] + ex * dx[1] + ey * dy[1]) << 8) | tone(v0)
+            }
+            std.bytes.store_u32_le_slice(mut row, (x - x0) * 4, px)
+        }
+    }
+}
+
+@inline
+priv fn tone(v: f64) -> u32 { (hold(v, 0.0, 255.0) + 0.5).to_u32() }

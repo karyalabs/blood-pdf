@@ -132,7 +132,7 @@ priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
         if canvas.width > 0 {
             if r.fonts.fonts[fi].kind is .Type3 {
                 if t.mode != 3 { show_type3(mut r, data, mut doc, mut canvas, gs, fi, c, place, f) }
-            } else { show_glyph(mut r, mut canvas, gs, fi, g, c, place) }
+            } else { show_glyph(mut r, data, mut doc, mut canvas, gs, fi, g, c, place, f) }
             if r.fonts.wanted.is_some() { return }
         }
         let gap = t.char_gap + (if c.size == 1 && c.value == ' ' { t.word_gap } else { 0.0 })
@@ -140,20 +140,22 @@ priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
     }
 }
 
-priv fn show_glyph(mut r: Renderer, mut canvas: svg.Canvas, gs: Gs, fi: u64, g: u64, c: Code, place: svg.Transform) {
+priv fn show_glyph(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, fi: u64, g: u64, c: Code, place: svg.Transform, f: Frame) {
     let mode = gs.text.mode
     if mode == 3 { return }
     let .Some(i) = glyph_shape(mut r.fonts, fi, g, c) else { return }
     let tf = svg.tf_mul(gs.ctm, place)
     if !tf.is_finite() { return }
     if mode % 4 == 0 || mode % 4 == 2 {
-        paint_fill(mut r.paint, mut canvas, gs.clip, r.fonts.fonts[fi].shapes[i], tf, .NonZero, gs.fill)
+        if gs.fill.pattern == 0 || ready_tint(mut r, data, mut doc, gs, gs.fill, device_box(r.fonts.fonts[fi].shapes[i], tf), 1.0, f) {
+            paint_fill(mut r.paint, mut canvas, gs.clip, r.fonts.fonts[fi].shapes[i], tf, .NonZero, fill_ink(r, gs))
+        }
         r.stats.glyphs += 1
     }
     if mode % 4 == 1 || mode % 4 == 2 {
         r.path.clear()
         append_path(mut r.path, r.fonts.fonts[fi].shapes[i], place)
-        stroke_path(mut r, mut canvas, gs)
+        stroke_path(mut r, data, mut doc, mut canvas, gs, f)
         r.path.clear()
     }
     if mode >= 4 { append_path(mut r.text_clip, r.fonts.fonts[fi].shapes[i], tf) }
@@ -171,7 +173,7 @@ priv fn show_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     let resources = if r.fonts.fonts[fi].resources.is_some() { r.fonts.fonts[fi].resources } else { f.resources }
     let pen = r.pen
     let line_start = r.line_start
-    run_nested(mut r, data, mut doc, mut canvas, n, gs, inner, Frame { resources, floor: 0, depth: f.depth + 1, content: 0 })
+    run_nested(mut r, data, mut doc, mut canvas, n, gs, inner, Frame { resources, floor: 0, depth: f.depth + 1, content: 0, base: f.base })
     r.pen = pen
     r.line_start = line_start
 }
