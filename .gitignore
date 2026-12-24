@@ -1,0 +1,4 @@
+.blood/
+target/
+*.ppm
+*.pdf
