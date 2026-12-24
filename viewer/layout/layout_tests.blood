@@ -1,0 +1,88 @@
+namespace viewer.layout
+
+priv fn letters(n: u64) -> Layout {
+    let sizes: Vec<(f64, f64)> = []
+    for _ in 0..n { sizes.push((612.0, 792.0)) }
+    let l = Layout.new(move sizes)
+    let _ = l.resize(800.0, 600.0, 1.0)
+    l
+}
+
+test "a new window fits the widest page and starts at the top" {
+    let l = letters(3)
+    let s = l.page_spot(0)
+    assert(l.y == 0.0 && s.x == 12.0 && s.y == 12.0 && s.w == 776.0)
+    assert(l.current() == 0)
+}
+
+test "zooming keeps the point under the pointer still" {
+    let l = letters(3)
+    l.scroll(0.0, 1300.0)
+    let page = page_at(l, l.y + 200.0)
+    let s = l.page_spot(page)
+    let fx = (500.0 - s.x) / s.w
+    let fy = (200.0 - s.y) / s.h
+    l.zoom_to(3.0, 500.0, 200.0)
+    let t = l.page_spot(page)
+    assert(std.f64.abs(t.x + fx * t.w - 500.0) <= 1.5)
+    assert(std.f64.abs(t.y + fy * t.h - 200.0) <= 1.5)
+}
+
+test "scrolling stops at both ends" {
+    let l = letters(2)
+    l.scroll(-50.0, -50.0)
+    assert(l.x == 0.0 && l.y == 0.0)
+    l.scroll(0.0, 1.0e9)
+    let s = l.page_spot(1)
+    assert(s.y + s.h + 12.0 == 600.0)
+    assert(l.current() == 1)
+}
+
+test "tiles cover what the window shows and nothing else" {
+    let l = letters(4)
+    l.zoom_to(2.0, 400.0, 300.0)
+    l.scroll(0.0, 1300.0)
+    let area: f64 = 0.0
+    for k in l.tiles() {
+        let s = l.tile_spot(k)
+        assert(l.shows(s))
+        let w = std.num.min<f64>(s.x + s.w, l.vw) - std.num.max<f64>(s.x, 0.0)
+        let h = std.num.min<f64>(s.y + s.h, l.vh) - std.num.max<f64>(s.y, 0.0)
+        area += w * h
+    }
+    let (first, end) = l.visible_pages()
+    let want: f64 = 0.0
+    for i in first..end {
+        let s = l.page_spot(i)
+        let w = std.num.min<f64>(s.x + s.w, l.vw) - std.num.max<f64>(s.x, 0.0)
+        let h = std.num.min<f64>(s.y + s.h, l.vh) - std.num.max<f64>(s.y, 0.0)
+        want += w * h
+    }
+    assert(want > 0.0 && std.f64.abs(area - want) < 1.0)
+}
+
+test "zoom steps stop at the ends" {
+    let l = letters(1)
+    l.zoom_to(1.0, 0.0, 0.0)
+    assert(l.step(true) == 1.1 && l.step(false) == 0.9)
+    l.zoom_to(1000.0, 0.0, 0.0)
+    assert(l.zoom == 16.0 && l.step(true) == 16.0)
+}
+
+test "a document with no pages lays out without failing" {
+    let l = letters(0)
+    l.scroll(0.0, 10.0)
+    l.zoom_to(2.0, 1.0, 1.0)
+    assert(l.tiles().len() == 0 && l.current() == 0)
+}
+
+test "a 2x display lays pages out at twice the pixels for the same zoom" {
+    let sizes: Vec<(f64, f64)> = [(612.0, 792.0)]
+    let l = Layout.new(move sizes)
+    let _ = l.resize(1600.0, 1200.0, 2.0)
+    let s = l.page_spot(0)
+    assert(s.x == 24.0 && s.w == 1552.0)
+    assert(l.scale() == 2.0 * l.zoom)
+    l.zoom_to(1.0, 0.0, 0.0)
+    assert(l.page_spot(0).w == 1224.0)
+}

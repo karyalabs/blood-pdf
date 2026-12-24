@@ -1,4 +1,4 @@
-namespace viewer.render
+namespace cli
 
 priv fn write_ppm(canvas: svg.Canvas, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.with_capacity(canvas.width * canvas.height * 3 + 32)

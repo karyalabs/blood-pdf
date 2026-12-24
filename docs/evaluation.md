@@ -36,3 +36,16 @@ Raster time scales with pixel count, so the gap is `pkg/svg`'s rasterizer, not t
 - Each foreign thread calls `blood_thread_enter()` once.
 - Targets: macOS 15+ arm64 (staticlib needs Apple `libtool`, so build on a Mac), iOS, Linux
   x86-64-v3 and arm64, wasm32. Windows and Android: shared library only.
+
+## Corpus scores
+
+`tools/corpus.py`: page 1 at 1x of all 1,274 PDFs in the pdf.js and PDFBox test folders. A page's
+score is the share of its pixels more than 32 levels from Poppler's. Most pages are mostly text, which
+is not drawn before phase 2, so white paper flatters these numbers.
+
+| | Drawn | Refused | Wrong size | No reference | Within 0.1% / 1% / 5% |
+| --- | --- | --- | --- | --- | --- |
+| Scaffold | 990 | 181 | 67 | 36 | 152 / 380 / 562 |
+| Phase 1 | 1,178 | 60 | 0 | 36 | 170 / 419 / 630 |
+
+Of the 60 refused, 17 are encrypted and 21 have a broken or missing xref table.
