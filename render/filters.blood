@@ -1,5 +1,5 @@
 /// Stream filters. `pkg/pdf` decodes Flate and ASCIIHex but keeps its predictors private and
-/// refuses the rest, so streams go through this chain, which adds ASCII85, LZW and RunLength. A chain
+/// refuses the rest, so streams go through this chain, which adds ASCII85, LZW, RunLength and fax. A chain
 /// that ends in JPEG stops there, and `picture.blood` takes over.
 namespace pdfrender
 
@@ -16,6 +16,7 @@ priv enum Filter {
     AsciiHex
     RunLength
     Jpeg
+    Fax
 }
 
 /// One stage of a chain with its `/DecodeParms`, at the values the format defaults to.
@@ -29,6 +30,7 @@ priv struct Stage {
     priv early: u64 = 1,
     /// JPEG's ColorTransform; `None` leaves it to the file.
     priv transform: Option<u64> = .None,
+    priv fax: FaxParms = FaxParms {},
 }
 
 priv fn filter_named(name: str) -> Filter fails { pdf.Error } {
@@ -38,6 +40,7 @@ priv fn filter_named(name: str) -> Filter fails { pdf.Error } {
     if name == "ASCIIHexDecode" || name == "AHx" { return .AsciiHex }
     if name == "RunLengthDecode" || name == "RL" { return .RunLength }
     if name == "DCTDecode" || name == "DCT" { return .Jpeg }
+    if name == "CCITTFaxDecode" || name == "CCF" { return .Fax }
     fail .Unsupported { what: "stream filter /$name" }
 }
 
@@ -57,6 +60,17 @@ priv fn parm(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str, absent: u6
     }
 }
 
+priv fn fax_parms(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> FaxParms fails { pdf.Error } {
+    FaxParms {
+        k: whole(number_at(data, mut doc, dict, "K")? ?? 0.0),
+        columns: parm(data, mut doc, dict, "Columns", 1728)?,
+        rows: parm(data, mut doc, dict, "Rows", 0)?,
+        black: flag_at(data, mut doc, dict, "BlackIs1")?,
+        align: flag_at(data, mut doc, dict, "EncodedByteAlign")?,
+        ends: dict_find(data, mut doc, dict, "EndOfBlock")? is .None || flag_at(data, mut doc, dict, "EndOfBlock")?,
+    }
+}
+
 priv fn stage_of(data: [u8], mut doc: pdf.Doc, name_id: pdf.ObjId, parms: Option<pdf.ObjId>) -> Stage fails { pdf.Error } {
     let .Name(sp) = pdf.arena_get(doc.arena, name_id) else { fail .Unsupported { what: "invalid /Filter entry" } }
     let name = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
@@ -68,6 +82,7 @@ priv fn stage_of(data: [u8], mut doc: pdf.Doc, name_id: pdf.ObjId, parms: Option
         st.columns = parm(data, mut doc, d, "Columns", 1)?
         st.early = parm(data, mut doc, d, "EarlyChange", 1)?
         if st.filter == .Jpeg && dict_find(data, mut doc, d, "ColorTransform")?.is_some() { st.transform = .Some(parm(data, mut doc, d, "ColorTransform", 1)?) }
+        if st.filter == .Fax { st.fax = fax_parms(data, mut doc, d)? }
     }
     st
 }
@@ -125,6 +140,7 @@ priv fn apply_stage(st: Stage, raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Err
         .Ascii85 => ascii85_decode(raw, limit)?,
         .AsciiHex => asciihex_decode(raw, limit)?,
         .RunLength => runlength_decode(raw, limit)?,
+        .Fax => fax_decode(raw, st.fax, limit)?,
         .Jpeg => fail .Unsupported { what: "JPEG outside an image" },
     }
 }
