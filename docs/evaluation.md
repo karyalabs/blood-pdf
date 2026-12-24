@@ -50,8 +50,11 @@ pages with parts missing.
 | Phase 2 | 1,178 | 60 | 0 | 36 | 238 / 541 / 758 |
 | Phase 3 | 1,178 | 60 | 0 | 36 | 255 / 570 / 792 |
 | Phase 4 | 1,192 | 44 | 2 | 36 | 294 / 644 / 875 |
+| Phases 5 and 6 so far | 1,230 | 4 | 4 | 36 | 632 / 979 / 1,103 |
 
-Of the 44 refused, 21 have a broken or missing xref table and one needs a password.
+Of the 44 refused in phase 4, 21 had a broken or missing xref table. Of the 4 still refused, two need a password,
+one has a damaged encryption dictionary and one a damaged Brotli stream. The 4 of the wrong size are files Poppler
+cannot open.
 
 From phase 1 to 2, 608 pages came closer to Poppler and 90 moved away. Of the 24 that moved furthest,
 most need a later phase (a transparent or hidden shape that is now drawn solid) or have text that
@@ -71,8 +74,14 @@ that looks wrong: it misses a soft mask's value outside its group or the curves 
 We compared several with PDFium as well. `crypt_filters.pdf` is a blank page in Poppler and whole in ours. So are
 `issue19484_1.pdf` and `issue19484_2.pdf`, whose short keys Poppler does not read; they count as wrong size.
 
+From phase 4 on, most of the gain is scans (JBIG2, CCITT, JPX), damaged files that now open, ICC profiles, layers, and
+letters placed where Poppler places them. The Poppler we compare with has no East Asian encoding data. It leaves out
+Chinese, Japanese and Korean text whose font is not embedded, on 18 pages where we draw it, and prints wrong
+letters where a PDF gives glyph numbers of a font it does not carry.
+
 `tools/corpus.py text`: of the 818 pages where `pdftotext -raw` finds words, 663 give at least 99% of
-the same words and 685 at least 90%. Much of the rest is text that `pdftotext` breaks into
+the same words and 685 at least 90% (phase 4). Since damaged files open, it is 685 of 840. `pdftotext` puts direction marks around
+Hebrew and Arabic words, so those never count as the same. Much of the rest is text that `pdftotext` breaks into
 single letters, or codes it cannot map, which it prints as they are.
 
 Speed, whole documents at 2x on a 4-core Linux VM: the 14 pages of `tracemonkey.pdf` (69,096 glyphs)
