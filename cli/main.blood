@@ -53,7 +53,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
         } catch { e => { std.sys.Stdio.eprintln("render failed: ${pdf.format_pdf_error(e)}"); return 1 } }
     }
     let st = doc.stats()
-    std.sys.Stdio.eprintln("pages=${doc.page_count()} ops=${st.ops} fills=${st.fills} strokes=${st.strokes} glyphs=${st.glyphs} images=${st.skipped_images}")
+    std.sys.Stdio.eprintln("pages=${doc.page_count()} ops=${st.ops} fills=${st.fills} strokes=${st.strokes} glyphs=${st.glyphs} images=${st.images} skipped=${st.skipped_images}")
     write_ppm(canvas, a[3]) catch { _ => { std.sys.Stdio.eprintln("write failed"); return 1 } }
     0
 }

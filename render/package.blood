@@ -1,5 +1,5 @@
 /// `pdfrender`: PDF page renderer on Blood's `pkg/pdf` and `pkg/svg`, with a C ABI
-/// (`pdfr_*`) for Rust and other hosts. Draws paths and text, and reads the text back with its boxes.
+/// (`pdfr_*`) for Rust and other hosts. Draws paths, text and images, and reads the text back with its boxes.
 Package {
     name: "pdfrender"
     version: "0.0.1"
@@ -7,6 +7,7 @@ Package {
     deps: [
         Dep { name: "pdf", source: .Blood }
         Dep { name: "svg", source: .Blood }
+        Dep { name: "image", source: .Blood }
         Dep { name: "font" }
     ]
     ffi: Ffi { symbols: ["pdfr_*"] }

@@ -26,6 +26,7 @@ pub struct Painter {
     priv layer: svg.Canvas,
     priv cov: Vec<u8>,
     priv clips: Vec<Clip>,
+    priv placed: Placed,
 }
 
 pub fn Painter.new(w: u64, h: u64) -> Painter {
@@ -34,6 +35,7 @@ pub fn Painter.new(w: u64, h: u64) -> Painter {
         layer: svg.Canvas { width: 0, height: 0, pixels: [] },
         cov: [],
         clips: [],
+        placed: placed_new(),
     }
 }
 
@@ -202,12 +204,17 @@ pub fn paint_fill(mut p: Painter, mut canvas: svg.Canvas, clip: u64, path: svg.P
     }
 }
 
+/// The pixels within `margin` of `b` that can show through clip number `clip`; `None` when there are none.
+priv fn shown_area(p: Painter, canvas: svg.Canvas, clip: u64, b: PageBox, margin: f64) -> Option<Px> {
+    let at = px_around(PageBox { x0: b.x0 - margin, y0: b.y0 - margin, x1: b.x1 + margin, y1: b.y1 + margin }, canvas.width, canvas.height)
+    if clip > 0 { at = at.meet(p.clips[clip - 1].px) }
+    if at.is_empty() { .None } else { .Some(at) }
+}
+
 /// Whether anything within `margin` pixels of `path` can show through clip number `clip`.
 priv fn may_show(p: Painter, canvas: svg.Canvas, clip: u64, path: svg.PathBuf, tf: svg.Transform, margin: f64) -> bool {
     let .Some(b) = device_box(path, tf) else { return false }
-    let at = px_around(PageBox { x0: b.x0 - margin, y0: b.y0 - margin, x1: b.x1 + margin, y1: b.y1 + margin }, canvas.width, canvas.height)
-    if clip > 0 { at = at.meet(p.clips[clip - 1].px) }
-    !at.is_empty()
+    shown_area(p, canvas, clip, b, margin).is_some()
 }
 
 /// Narrows clip number `clip` by `path` and returns the new clip's number. `keep` is how many clips

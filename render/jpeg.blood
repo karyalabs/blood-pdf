@@ -1,0 +1,105 @@
+/// JPEG images, through `pkg/image`. That decoder wants tidy files and answers in RGB, so the file is tidied first,
+/// and CMYK is taken out in two passes.
+namespace pdfrender
+
+priv const JPEG_CAPS: image.Caps = image.Caps { max_pixels: image.MAX_RASTER_PIXELS }
+
+/// Where the parts of a JPEG file that need changing are.
+@derive(Copy)
+priv struct JpegLayout {
+    /// The payload of the frame header, which has the size and the channels.
+    priv frame: u64,
+    /// The first scan's marker.
+    priv scan: u64,
+    priv channels: u64,
+    /// The Adobe marker's transform.
+    priv adobe: Option<u8>,
+}
+
+priv fn bad_jpeg() -> pdf.Error { .Unsupported { what: "JPEG image" } }
+
+priv fn jpeg_layout(s: [u8]) -> JpegLayout fails { pdf.Error } {
+    let p: u64 = 2
+    let out = JpegLayout { frame: 0, scan: 0, channels: 0, adobe: .None }
+    while p + 4 <= s.len() {
+        if s[p] != 0xff { fail bad_jpeg() }
+        let code = s[p + 1]
+        if code == 0xff { p += 1; continue }
+        let size = std.bytes.load_u16_be(s, p + 2).to_u64()
+        if p + 2 + size > s.len() { fail bad_jpeg() }
+        if code == 0xda && out.frame > 0 { out.scan = p; return out }
+        if code >= 0xc0 && code <= 0xc2 && size >= 8 {
+            out.frame = p + 4
+            out.channels = s[p + 9].to_u64()
+            if size < 8 + out.channels * 3 { fail bad_jpeg() }
+        }
+        if code == 0xee && size >= 14 && std.bytes.eq(s[(p + 4)..(p + 9)], "Adobe") { out.adobe = .Some(s[p + 15]) }
+        p += 2 + size
+    }
+    fail bad_jpeg()
+}
+
+/// The file from its start marker on, with an end marker, and saying itself how its colors are coded when only
+/// the PDF does.
+priv fn tidy_jpeg(raw: [u8], transform: Option<u64>) -> Vec<u8> fails { pdf.Error } {
+    let from: u64 = 0
+    while from + 3 <= raw.len() && !(raw[from] == 0xff && raw[from + 1] == 0xd8 && raw[from + 2] == 0xff) { from += 1 }
+    if from + 3 > raw.len() { fail bad_jpeg() }
+    let out = Vec.with_capacity<u8>(raw.len() - from + 18)
+    out.push_bytes([0xff, 0xd8])
+    if transform is .Some(t) && jpeg_layout(raw[from..raw.len()])?.adobe is .None {
+        out.push_bytes([0xff, 0xee, 0, 14, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, if t == 0 { 0 } else { 1 }])
+    }
+    out.push_bytes(raw[(from + 2)..raw.len()])
+    out.push_bytes([0xff, 0xd9])
+    out
+}
+
+priv fn jpeg_pixels(s: [u8], eighths: u32) -> image.Image fails { pdf.Error } {
+    image.jpeg_decode_with(s, JPEG_CAPS, image.JpegOptions { scale: eighths }) catch { _ => fail bad_jpeg() }
+}
+
+/// `s` with some of its channels flattened to the middle tone, by pointing them at a quantizer of zeros.
+priv fn flatten_channels(s: [u8], at: JpegLayout, first: u64, end: u64) -> Vec<u8> fails { pdf.Error } {
+    let used: [bool; 4] = [false; 4]
+    for c in 0..4u64 { if c < first || c >= end { used[(s[at.frame + 8 + c * 3] & 3).to_u64()] = true } }
+    let free: u64 = 0
+    while free < 4 && used[free] { free += 1 }
+    if free == 4 { fail bad_jpeg() }
+    let out = Vec.with_capacity<u8>(s.len() + 69)
+    out.push_bytes(s[0..at.scan])
+    out.push_bytes([0xff, 0xdb, 0, 67, free.to_u8()])
+    for _ in 0..64 { out.push(0) }
+    out.push_bytes(s[at.scan..s.len()])
+    for c in first..end { out[at.frame + 8 + c * 3] = free.to_u8() }
+    out
+}
+
+/// Decodes to one, three or four samples for each pixel, at `need` eighths of full size.
+priv fn jpeg_samples(raw: [u8], transform: Option<u64>, need: u32) -> (Samples, u32) fails { pdf.Error } {
+    let file = tidy_jpeg(raw, transform)?
+    let at = jpeg_layout(file.view_of())?
+    if at.channels != 4 {
+        let i = jpeg_pixels(file.view_of(), need)?
+        let w = i.w.to_u64()
+        return (Samples { w, h: i.h.to_u64(), n: at.channels, step: 4, bits: 8, row: w * 4, bytes: std.mem.take(mut i.pixels) }, need)
+    }
+    // The decoder answers with each ink times black. With black flat that leaves the inks, and with the inks
+    // flat it leaves black, each at half strength.
+    let inks = jpeg_pixels(flatten_channels(file.view_of(), at, 3, 4)?.view_of(), need)?
+    let black = jpeg_pixels(flatten_channels(file.view_of(), at, 0, 3)?.view_of(), need)?
+    let half: u32 = if at.adobe is .Some(t) && t != 0 { 127 } else { 128 }
+    let from_ink: [u8; 256] = [0; 256]
+    let from_black: [u8; 256] = [0; 256]
+    for v in 0..256u64 {
+        from_ink[v] = std.num.min<u32>((v.to_u32() * 255 + 64) / 128, 255).to_u8()
+        from_black[v] = std.num.min<u32>((v.to_u32() * 255 + half / 2) / half, 255).to_u8()
+    }
+    let out = std.mem.take(mut inks.pixels)
+    for p in 0..(out.len() / 4) {
+        for c in 0..3u64 { out[p * 4 + c] = from_ink[out[p * 4 + c]] }
+        out[p * 4 + 3] = from_black[black.pixels[p * 4]]
+    }
+    let w = inks.w.to_u64()
+    (Samples { w, h: inks.h.to_u64(), n: 4, step: 4, bits: 8, row: w * 4, bytes: move out }, need)
+}

@@ -140,6 +140,7 @@ priv fn Document.load(mut d: Document, data: [u8], index: u64) fails { pdf.Error
         d.loaded = .Some(LoadedPage { index, view, content: move content, resources: d.pages[index].inh_resources, annots: move annots })
         d.r.contents.clear()
         d.r.content_ids = Map.new()
+        forget_pictures(mut d.r.pictures)
     }
 }
 

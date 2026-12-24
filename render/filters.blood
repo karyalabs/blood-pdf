@@ -1,5 +1,6 @@
 /// Stream filters. `pkg/pdf` decodes Flate and ASCIIHex but keeps its predictors private and
-/// refuses the rest, so page streams go through this chain, which adds ASCII85, LZW and RunLength.
+/// refuses the rest, so streams go through this chain, which adds ASCII85, LZW and RunLength. A chain
+/// that ends in JPEG stops there, and `picture.blood` takes over.
 namespace pdfrender
 
 priv const MAX_FILTERS: u64 = 8
@@ -14,6 +15,7 @@ priv enum Filter {
     Ascii85
     AsciiHex
     RunLength
+    Jpeg
 }
 
 /// One stage of a chain with its `/DecodeParms`, at the values the format defaults to.
@@ -25,6 +27,8 @@ priv struct Stage {
     priv bits: u64 = 8,
     priv columns: u64 = 1,
     priv early: u64 = 1,
+    /// JPEG's ColorTransform; `None` leaves it to the file.
+    priv transform: Option<u64> = .None,
 }
 
 priv fn filter_named(name: str) -> Filter fails { pdf.Error } {
@@ -33,6 +37,7 @@ priv fn filter_named(name: str) -> Filter fails { pdf.Error } {
     if name == "ASCII85Decode" || name == "A85" { return .Ascii85 }
     if name == "ASCIIHexDecode" || name == "AHx" { return .AsciiHex }
     if name == "RunLengthDecode" || name == "RL" { return .RunLength }
+    if name == "DCTDecode" || name == "DCT" { return .Jpeg }
     fail .Unsupported { what: "stream filter /$name" }
 }
 
@@ -62,6 +67,7 @@ priv fn stage_of(data: [u8], mut doc: pdf.Doc, name_id: pdf.ObjId, parms: Option
         st.bits = parm(data, mut doc, d, "BitsPerComponent", 8)?
         st.columns = parm(data, mut doc, d, "Columns", 1)?
         st.early = parm(data, mut doc, d, "EarlyChange", 1)?
+        if st.filter == .Jpeg && dict_find(data, mut doc, d, "ColorTransform")?.is_some() { st.transform = .Some(parm(data, mut doc, d, "ColorTransform", 1)?) }
     }
     st
 }
@@ -100,11 +106,11 @@ priv fn stages_of(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Vec<Stage> f
 /// data yields what could be decoded, as other viewers do.
 pub fn decode_stream(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Vec<u8> fails { pdf.Error } {
     let stages = stages_of(data, mut doc, dict)?
-    if stages.len() == 0 {
-        let plain = Vec.with_capacity<u8>(raw.len())
-        plain.push_bytes(raw)
-        return plain
-    }
+    run_stages(stages.view_of(), raw)?
+}
+
+priv fn run_stages(stages: [Stage], raw: [u8]) -> Vec<u8> fails { pdf.Error } {
+    if stages.len() == 0 { return raw.to_vec() }
     let cur = apply_stage(stages[0], raw, pdf.MAX_STREAM_DECODE)?
     for i in 1..stages.len() { cur = apply_stage(stages[i], cur.view_of(), pdf.MAX_STREAM_DECODE)? }
     cur
@@ -117,6 +123,7 @@ priv fn apply_stage(st: Stage, raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Err
         .Ascii85 => ascii85_decode(raw, limit)?,
         .AsciiHex => asciihex_decode(raw, limit)?,
         .RunLength => runlength_decode(raw, limit)?,
+        .Jpeg => fail .Unsupported { what: "JPEG outside an image" },
     }
 }
 

@@ -1,0 +1,205 @@
+/// The operators that draw images: `Do` on an image, and `BI`, `ID`, `EI` for one written into the content.
+namespace pdfrender
+
+/// How many eighths of its size a picture of `w` by `h` pixels is needed at under `m`.
+priv fn eighths_for(m: svg.Transform, w: u64, h: u64) -> u32 {
+    let spare = std.num.min<f64>(w.to_f64() / std.num.max<f64>(std.f64.hypot(m.a, m.b), 1.0), h.to_f64() / std.num.max<f64>(std.f64.hypot(m.c, m.d), 1.0))
+    if spare >= 8.0 { 1 } else if spare >= 4.0 { 2 } else if spare >= 2.0 { 4 } else { 8 }
+}
+
+priv fn draw_picture(mut r: Renderer, mut canvas: svg.Canvas, gs: Gs, picture: Option<u64>) {
+    let .Some(n) = picture else { r.stats.skipped_images += 1; return }
+    r.stats.images += 1
+    // The bars of a Type 3 glyph keep their weight, as those of other fonts do.
+    paint_picture(mut r.paint, mut canvas, gs.clip, r.pictures.all[n], gs.ctm, gs.fill, !gs.locked)
+}
+
+/// Draws image XObject `id`.
+priv fn do_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, id: pdf.ObjId, gs: Gs, f: Frame) {
+    if !square_shows(r.paint, canvas, gs.clip, gs.ctm) { return }
+    let w = (try count_at(data, mut doc, id, "Width")).ok() ?? 0
+    let h = (try count_at(data, mut doc, id, "Height")).ok() ?? 0
+    let n = picture_number(mut r, data, mut doc, id, eighths_for(gs.ctm, w, h), f)
+    draw_picture(mut r, mut canvas, gs, n)
+}
+
+/// The operands between `BI` and `ID`. Arrays are flattened into `names`, `nums` and `text`.
+priv struct InlineValue {
+    priv names: Vec<str> = [],
+    priv nums: Vec<f64> = [],
+    priv text: Vec<u8> = [],
+    priv yes: bool = false,
+}
+
+/// Reads one value at `p`. `parms` gets the entries of dictionaries, each with its place in an array.
+priv fn inline_value(s: [u8], mut p: u64, mut parms: Vec<(u64, str, f64)>) -> InlineValue {
+    let v = InlineValue {}
+    let depth: u64 = 0
+    let place: u64 = 0
+    let word: Vec<u8> = []
+    while p < s.len() {
+        let c = s[p]
+        if is_ws(c) { p += 1; continue }
+        if c == '%' { p = skip_until(s, p, '\n'); continue }
+        if c == '[' { depth += 1; p += 1; continue }
+        if c == ']' { p += 1; if depth <= 1 { return v }; depth -= 1; continue }
+        if c == '/' { p = read_name(s, p, mut word); v.names.push(std.text.from_utf8_slice(word.view_of()) ?? "") }
+        else if c == '(' { p = read_literal(s, p, mut v.text) }
+        else if c == '<' && p + 1 < s.len() && s[p + 1] == '<' {
+            p += 2
+            while p < s.len() && s[p] != '>' {
+                if s[p] != '/' { p += 1; continue }
+                p = read_name(s, p, mut word)
+                let key = std.text.from_utf8_slice(word.view_of()) ?? ""
+                while p < s.len() && is_ws(s[p]) { p += 1 }
+                let (n, e) = read_num(s, p)
+                // `true` counts as 1.
+                if e > p { parms.push((place, move key, n)); p = e } else if p < s.len() && s[p] == 't' { parms.push((place, move key, 1.0)) }
+            }
+            p += 2
+        }
+        else if c == '<' { p = read_hex(s, p, mut v.text) }
+        else if (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' {
+            let (n, e) = read_num(s, p)
+            v.nums.push(n)
+            p = std.num.max<u64>(e, p + 1)
+        } else {
+            let a = p
+            while p < s.len() && !is_ws(s[p]) && !is_delim(s[p]) { p += 1 }
+            if p == a { p += 1 }
+            if op_is(s, a, p, "true") { v.yes = true }
+        }
+        place += 1
+        if depth == 0 { return v }
+    }
+    v
+}
+
+priv fn stage_with(mut st: Stage, key: str, value: f64) {
+    let v = whole(value)
+    if v < 0 { return }
+    let n = v.to_u64()
+    if key == "Predictor" { st.predictor = n }
+    else if key == "Colors" { st.colors = n }
+    else if key == "BitsPerComponent" { st.bits = n }
+    else if key == "Columns" { st.columns = n }
+    else if key == "EarlyChange" { st.early = n }
+    else if key == "ColorTransform" { st.transform = .Some(n) }
+}
+
+priv fn inline_space(mut st: Spaces, data: [u8], mut doc: pdf.Doc, f: Frame, v: InlineValue) -> Option<u64> {
+    if v.names.is_empty() { return .None }
+    let first = std.bytes.of_str(v.names[0])
+    if v.names.len() == 1 { return named_space(mut st, data, mut doc, f.resources, first.view_of()) }
+    if v.names[0] != "I" && v.names[0] != "Indexed" || v.nums.is_empty() { return .None }
+    let base = named_space(mut st, data, mut doc, f.resources, std.bytes.of_str(v.names[1]).view_of())?
+    add_indexed(mut st, base, whole(v.nums[0]), v.text.view_of())
+}
+
+/// Where the data that starts at `from` ends: at an `EI` on its own that something like content follows.
+priv fn inline_end(s: [u8], from: u64) -> u64 {
+    let p = from
+    while p + 1 < s.len() {
+        if s[p] == 'E' && s[p + 1] == 'I' && (p == from || is_ws(s[p - 1])) && (p + 2 == s.len() || is_ws(s[p + 2])) {
+            let text = for i in (p + 2)..std.num.min<u64>(p + 12, s.len()) {
+                if s[i] > 126 || (s[i] < 32 && !is_ws(s[i])) { break false }
+            } else { true }
+            if text { return p }
+        }
+        p += 1
+    }
+    s.len()
+}
+
+priv fn long_name(key: str) -> str {
+    match key {
+        "W" => "Width",
+        "H" => "Height",
+        "BPC" => "BitsPerComponent",
+        "IM" => "ImageMask",
+        "I" => "Interpolate",
+        "D" => "Decode",
+        "CS" => "ColorSpace",
+        "F" => "Filter",
+        "DP" => "DecodeParms",
+        _ => key.clone(),
+    }
+}
+
+/// Draws the image whose dictionary starts at `p0`, after `BI`, and returns where the content goes on.
+priv fn inline_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, s: [u8], p0: u64, gs: Gs, f: Frame) -> u64 {
+    let i = ImageInfo {}
+    let p = p0
+    let key: Vec<u8> = []
+    let parms: Vec<(u64, str, f64)> = []
+    let ignored: Vec<(u64, str, f64)> = []
+    let space = InlineValue {}
+    let known = true
+    let short: Vec<str> = []
+    while p < s.len() {
+        if is_ws(s[p]) { p += 1; continue }
+        if s[p] != '/' {
+            if s[p] == 'I' && p + 1 < s.len() && s[p + 1] == 'D' { p += 2; break }
+            p += 1
+            continue
+        }
+        p = read_name(s, p, mut key)
+        let k = std.text.from_utf8_slice(key.view_of()) ?? ""
+        // Where both the short and the long name of an entry are given, the short one counts.
+        let long = long_name(k)
+        if long == k && short.contains(k) {
+            let _ = inline_value(s, mut p, mut ignored)
+            continue
+        }
+        if long != k { short.push(long.clone()); k = move long }
+        if k == "DecodeParms" { parms.clear(); let _ = inline_value(s, mut p, mut parms); continue }
+        let v = inline_value(s, mut p, mut ignored)
+        let n = if v.nums.len() > 0 { whole(v.nums[0]) } else { 0 }
+        let count = if n > 0 { n.to_u64() } else { 0 }
+        if k == "Width" { i.w = count }
+        else if k == "Height" { i.h = count }
+        else if k == "BitsPerComponent" { i.bits = count }
+        else if k == "ImageMask" { i.stencil = v.yes }
+        else if k == "Interpolate" { i.smooth = v.yes }
+        else if k == "Decode" { i.decode = std.mem.take(mut v.nums) }
+        else if k == "ColorSpace" { space = move v }
+        else if k == "Filter" {
+            i.stages.clear()
+            known = true
+            for name in v.names {
+                match (try filter_named(name)).ok() { .Some(filter) => i.stages.push(Stage { filter }), .None => known = false }
+            }
+        }
+    }
+    for (place, name, value) in parms { if place < i.stages.len() { stage_with(mut i.stages[place], name, value) } }
+    // One white space follows ID, or a line end of two characters.
+    if p + 1 < s.len() && s[p] == '\r' && s[p + 1] == '\n' { p += 2 } else if p < s.len() && is_ws(s[p]) { p += 1 }
+    let from = std.num.min<u64>(p, s.len())
+    let at = PictureKey.Inline { content: f.content, at: p0 }
+    let held = r.pictures.by_key.get_cloned(at)
+    if !i.stencil && held is .None { i.space = inline_space(mut r.spaces, data, mut doc, f, space) }
+    let scan = from
+    if known && i.stages.is_empty() && i.w < MAX_SIDE && i.h < MAX_SIDE {
+        // Raw samples may hold anything, and their length is known.
+        let n = if i.stencil { 1 } else if i.space is .Some(c) { space_count(r.spaces, c) } else { 1 }
+        scan = std.num.min<u64>(from + (i.w * n * (if i.stencil { 1 } else { i.bits }) + 7) / 8 * i.h, s.len())
+    }
+    let end = inline_end(s, scan)
+    let after = std.num.min<u64>(end + 2, s.len())
+    let shown = canvas.width > 0 && square_shows(r.paint, canvas, gs.clip, gs.ctm)
+    if held is .None {
+        let made: Option<Picture> = if known && shown { (try inline_picture(r.spaces, i, s[from..std.num.max<u64>(end, from)])).ok() ?? .None } else { .None }
+        // A palette written in place belongs to this picture alone.
+        if space.names.len() > 1 && i.space.is_some() { r.spaces.all.truncate(r.spaces.all.len() - 1) }
+        let n = keep_picture(mut r.pictures, at, move made)
+        draw_picture(mut r, mut canvas, gs, n)
+    } else {
+        let n = held ?? 0
+        draw_picture(mut r, mut canvas, gs, if n < r.pictures.all.len() { .Some(n) } else { .None })
+    }
+    after
+}
+
+priv fn inline_picture(st: Spaces, i: ImageInfo, raw: [u8]) -> Option<Picture> fails { pdf.Error } {
+    make_picture(st, i, before_jpeg(i.stages.view_of(), raw)?, 8)?
+}
