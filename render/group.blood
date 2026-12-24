@@ -28,7 +28,7 @@ priv fn may_blend(data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>) ->
     let .Some(all) = resources else { return true }
     if dict_find(data, mut doc, all, "Pattern")?.is_some() { return true }
     let states = dict_values(data, mut doc, all, "ExtGState")?
-    for s in states { if dict_find(data, mut doc, s, "BM")? is .Some(m) && name_text(data, doc, m) != "Normal" { return true } }
+    for s in states { if flag_at(data, mut doc, s, "OP")? || flag_at(data, mut doc, s, "op")? { return true }; if dict_find(data, mut doc, s, "BM")? is .Some(m) && name_text(data, doc, m) != "Normal" { return true } }
     let objects = dict_values(data, mut doc, all, "XObject")?
     for o in objects { if name_at(data, mut doc, o, "Subtype")? != "Image" { return true } }
     false
@@ -271,6 +271,12 @@ priv fn curve_number(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.ObjI
 priv fn with_transparency(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut next: Gs, state: pdf.ObjId, f: Frame) fails { pdf.Error } {
     if number_at(data, mut doc, state, "ca")? is .Some(v) { next.fill_alpha = (clamp01(v) * 255.0 + 0.5).to_u8() }
     if number_at(data, mut doc, state, "CA")? is .Some(v) { next.stroke_alpha = (clamp01(v) * 255.0 + 0.5).to_u8() }
+    if dict_find(data, mut doc, state, "OP")?.is_some() {
+        next.over_stroke = flag_at(data, mut doc, state, "OP")?
+        next.over_fill = next.over_stroke
+    }
+    if dict_find(data, mut doc, state, "op")?.is_some() { next.over_fill = flag_at(data, mut doc, state, "op")? }
+    if number_at(data, mut doc, state, "OPM")? is .Some(v) { next.over_zeros = v == 1.0 }
     if dict_find(data, mut doc, state, "BM")? is .Some(m) {
         next.mode = .Normal
         if pdf.arena_get(doc.arena, m) is .Array { .. } {
@@ -288,10 +294,16 @@ priv fn with_transparency(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut nex
     if dict_find(data, mut doc, state, "SMask")? is .Some(m) { next.mask = (try mask_number(mut r, data, mut doc, next, m, f)).ok() ?? 0 }
 }
 
+/// The blend mode for `p`. Ink printed over other ink darkens it, which multiplying comes close to on a screen: it is exact
+/// where the two have no ink in common.
+priv fn over_mode(r: Renderer, gs: Gs, p: Paint, on: bool) -> Blend {
+    if r.overprints && on && gs.mode == .Normal && (p.spared == .Some || (p.spared == .Zeros && gs.over_zeros)) { .Multiply } else { gs.mode }
+}
+
 priv fn fill_ink(r: Renderer, gs: Gs) -> Ink {
-    Ink { color: curved(r.paint.mix, gs.curve, gs.fill.color), tinted: gs.fill.pattern > 0, alpha: gs.fill_alpha, mode: gs.mode, mask: gs.mask, curve: gs.curve }
+    Ink { color: curved(r.paint.mix, gs.curve, gs.fill.color), tinted: gs.fill.pattern > 0, alpha: gs.fill_alpha, mode: over_mode(r, gs, gs.fill, gs.over_fill), mask: gs.mask, curve: gs.curve }
 }
 
 priv fn stroke_ink(r: Renderer, gs: Gs) -> Ink {
-    Ink { color: curved(r.paint.mix, gs.curve, gs.stroke.color), tinted: gs.stroke.pattern > 0, alpha: gs.stroke_alpha, mode: gs.mode, mask: gs.mask, curve: gs.curve }
+    Ink { color: curved(r.paint.mix, gs.curve, gs.stroke.color), tinted: gs.stroke.pattern > 0, alpha: gs.stroke_alpha, mode: over_mode(r, gs, gs.stroke, gs.over_stroke), mask: gs.mask, curve: gs.curve }
 }

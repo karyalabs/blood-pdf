@@ -26,6 +26,10 @@ priv struct Gs {
     priv fill_alpha: u8,
     priv stroke_alpha: u8,
     priv mode: Blend,
+    /// Overprint of fills and of strokes, and its mode 1.
+    priv over_fill: bool,
+    priv over_stroke: bool,
+    priv over_zeros: bool,
     /// The soft mask and the transfer curves, as `Ink` numbers them.
     priv mask: u64,
     priv curve: u64,
@@ -37,7 +41,7 @@ priv fn gs_new(ctm: svg.Transform) -> Gs {
     let black = Paint { color: 0xff00_0000u32 }
     Gs {
         ctm, fill: black, stroke: black, lw: 1.0, cap: .Butt, join: .Miter, miter: 10.0, clip: 0, dash: 0, dash_phase: 0.0,
-        fill_space: GRAY, stroke_space: GRAY, locked: false, fill_alpha: 255, stroke_alpha: 255, mode: .Normal, mask: 0, curve: 0,
+        fill_space: GRAY, stroke_space: GRAY, locked: false, fill_alpha: 255, stroke_alpha: 255, mode: .Normal, over_fill: false, over_stroke: false, over_zeros: false, mask: 0, curve: 0,
         text: TextState {},
     }
 }
@@ -76,6 +80,8 @@ pub struct Renderer {
     /// Glyphs shown in a clipping mode since `BT`, in pixels.
     priv text_clip: svg.PathBuf,
     priv layers: Layers,
+    /// The file is made for print, so overprint is shown.
+    priv overprints: bool,
     /// Content of a layer that is off is being read.
     priv hidden: bool,
     priv fonts: FontStore,
@@ -117,6 +123,7 @@ pub fn Renderer.new(w: u64, h: u64) -> Renderer {
         line_start: svg.tf_identity(),
         text_clip: svg.path_buf_new(0),
         layers: layers_none(),
+        overprints: false,
         hidden: false,
         fonts: font_store_new(),
         spaces: spaces_new(),
@@ -250,20 +257,21 @@ priv fn read_name(s: [u8], p0: u64, mut out: Vec<u8>) -> u64 {
 /// Follows `cs` and `CS`. A space that cannot be read is taken for gray.
 priv fn set_space(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame, mut space: u64, mut paint: Paint) {
     space = named_space(mut r.spaces, data, mut doc, f.resources, r.name.view_of()) ?? GRAY
-    paint = Paint { color: space_initial(r.spaces, space) }
+    paint = Paint { color: space_initial(r.spaces, space), spared: if r.spaces.all[space] is .Cmyk { .Zeros } else { space_spares(r.spaces, space, []) } }
 }
 
 /// The operators for plain gray, RGB and CMYK, which are `kind` 0, 1 and 2.
 priv fn plain_color(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame, kind: u64, mut space: u64, mut paint: Paint) {
     space = default_spaces(mut r.spaces, data, mut doc, f.resources)[kind]
     let k = r.nums.len()
-    paint = Paint { color: space_color(r.spaces, space, r.nums.view_of()[(k - [1u64, 3, 4][kind])..k]) }
+    let v = r.nums.view_of()[(k - [1u64, 3, 4][kind])..k]
+    paint = Paint { color: space_color(r.spaces, space, v), spared: space_spares(r.spaces, space, v) }
 }
 
 /// `sc` and `scn`: the color of the operands in `space`, or the pattern a name picks.
 priv fn operand_paint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, space: u64, now: Paint, f: Frame) -> Paint {
     if !r.name.is_empty() { return if r.collect { now } else { pattern_paint(mut r, data, mut doc, space, f) } }
-    match space_pick(r.spaces, space, r.nums.view_of()) { .Some(color) => Paint { color }, .None => now }
+    match space_pick(r.spaces, space, r.nums.view_of()) { .Some(color) => Paint { color, spared: space_spares(r.spaces, space, r.nums.view_of()) }, .None => now }
 }
 
 /// Draws a page's content `s` and then `annots`, with `base` mapping PDF user space to pixels. Stops early, with
