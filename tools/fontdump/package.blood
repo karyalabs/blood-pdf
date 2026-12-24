@@ -1,0 +1,10 @@
+/// `fontdump`: prints what the font engine makes of a font file, for tools/check_fonts.py.
+Package {
+    name: "fontdump"
+    version: "0.0.1"
+    entry: "fontdump.main"
+    caps: [.Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "font" }
+    ]
+}

@@ -1,0 +1,267 @@
+/// Type 2 charstrings, the outlines inside CFF.
+namespace font
+
+/// Runs `code` (a glyph, or a subroutine when `depth` is above 0). The stack lives in `out`.
+priv fn type2_run(d: [u8], c: Cff, pr: Private, code: [u8], depth: u64, mut st: Pen, mut out: Outline) fails { Error } {
+    if depth > MAX_CALL_DEPTH { fail .TooComplex }
+    if depth == 0 { out.stack.clear(); out.aux.clear() }
+    let p: u64 = 0
+    while p < code.len() && !st.done {
+        pen_step(mut st)?
+        let b = code[p].to_u64()
+        p += 1
+        if b >= 32 && b <= 254 { stack_push(mut out, small_number(code, b, mut p)?)?; continue }
+        let n = out.stack.len()
+        match b {
+            28 => { stack_push(mut out, read_i16(code, p)?.to_f64())?; p += 2; continue },
+            255 => { stack_push(mut out, read_u32(code, p)?.to_u32().to_i32().to_f64() / 65536.0)?; p += 4; continue },
+            10 | 29 => {
+                let subrs = if b == 10 { pr.subrs } else { c.global_subrs }
+                let i = stack_pop(mut out)? + subr_bias(subrs.count)
+                if i < 0.0 { fail .Malformed }
+                type2_run(d, c, pr, index_item(d, subrs, i.to_u64())?, depth + 1, mut st, mut out)?
+                continue
+            },
+            11 => { return },
+            12 => {
+                let op = read_u8(code, p)?
+                p += 1
+                if op >= 34 && op <= 37 { type2_flex(op, mut st, mut out)?; out.stack.clear() }
+                else { type2_arith(op, mut out)? }
+                continue
+            },
+            1 | 3 | 18 | 23 => { take_width(n % 2 == 1, pr, mut st, out); st.hints += n / 2 },
+            19 | 20 => {
+                // Stem hints right before a mask may leave their operator out.
+                take_width(n % 2 == 1, pr, mut st, out)
+                st.hints += n / 2
+                p += (st.hints + 7) / 8
+            },
+            21 => {
+                take_width(n > 2, pr, mut st, out)
+                if n < 2 { fail .Malformed }
+                pen_move_by(mut st, out.stack[n - 2], out.stack[n - 1], mut out)
+            },
+            22 | 4 => {
+                take_width(n > 1, pr, mut st, out)
+                if n < 1 { fail .Malformed }
+                let v = out.stack[n - 1]
+                if b == 22 { pen_move_by(mut st, v, 0.0, mut out) } else { pen_move_by(mut st, 0.0, v, mut out) }
+            },
+            14 => {
+                take_width(n == 1 || n == 5, pr, mut st, out)
+                pen_close(mut st, mut out)
+                if n >= 4 {
+                    let dx = out.stack[n - 4]
+                    let dy = out.stack[n - 3]
+                    let base = out.stack[n - 2].to_u8()
+                    let accent = out.stack[n - 1].to_u8()
+                    if st.part { fail .TooComplex }
+                    type2_accented(d, c, pr, dx, dy, base, accent, mut st, mut out)?
+                }
+                st.done = true
+            },
+            _ => type2_draw(b, mut st, mut out),
+        }
+        out.stack.clear()
+    }
+}
+
+priv fn subr_bias(count: u64) -> f64 { if count < 1240 { 107.0 } else if count < 33900 { 1131.0 } else { 32768.0 } }
+
+/// The first operator that clears the stack may find the glyph's width at the bottom of it.
+priv fn take_width(present: bool, pr: Private, mut st: Pen, out: Outline) {
+    if !st.width_known && present { st.width = pr.nominal_width + out.stack[0] }
+    st.width_known = true
+}
+
+/// The deprecated `endchar` with four operands: a base glyph and an accent moved by (dx, dy), both
+/// named by their StandardEncoding codes.
+priv fn type2_accented(d: [u8], c: Cff, pr: Private, dx: f64, dy: f64, base: u8, accent: u8, mut st: Pen, mut out: Outline) fails { Error } {
+    let parts: [(u8, f64, f64); 2] = [(accent, dx, dy), (base, 0.0, 0.0)]
+    for part in parts {
+        let .Some(gid) = sid_glyph(c.charset, encoding_id(.Standard, part.0)) else { fail .NoGlyph }
+        let sub = pen_new(0.0)
+        sub.x = part.1
+        sub.y = part.2
+        sub.steps = st.steps
+        sub.part = true
+        out.stack.clear()
+        type2_run(d, c, pr, index_item(d, c.charstrings, gid)?, 1, mut sub, mut out)?
+        pen_close(mut sub, mut out)
+        st.steps = sub.steps
+    }
+}
+
+/// The path operators. Operands left over at the end of a run are ignored.
+priv fn type2_draw(op: u64, mut st: Pen, mut out: Outline) {
+    let n = out.stack.len()
+    let i: u64 = 0
+    match op {
+        5 => { while i + 2 <= n { pen_line_by(mut st, out.stack[i], out.stack[i + 1], mut out); i += 2 } },
+        6 | 7 => {
+            let flat = op == 6
+            while i < n {
+                let v = out.stack[i]
+                if flat { pen_line_by(mut st, v, 0.0, mut out) } else { pen_line_by(mut st, 0.0, v, mut out) }
+                flat = !flat
+                i += 1
+            }
+        },
+        8 | 24 => {
+            while i + 6 <= n { curve_at(i, mut st, mut out); i += 6 }
+            if op == 24 && i + 2 <= n { pen_line_by(mut st, out.stack[i], out.stack[i + 1], mut out) }
+        },
+        25 => {
+            while i + 8 <= n { pen_line_by(mut st, out.stack[i], out.stack[i + 1], mut out); i += 2 }
+            if i + 6 <= n { curve_at(i, mut st, mut out) }
+        },
+        26 | 27 => {
+            // One extra operand moves the first control point off the axis.
+            let off: f64 = 0.0
+            if n % 4 == 1 { off = out.stack[0]; i = 1 }
+            while i + 4 <= n {
+                let a = out.stack[i]
+                let e = out.stack[i + 3]
+                if op == 26 { pen_curve_by(mut st, off, a, out.stack[i + 1], out.stack[i + 2], 0.0, e, mut out) }
+                else { pen_curve_by(mut st, a, off, out.stack[i + 1], out.stack[i + 2], e, 0.0, mut out) }
+                off = 0.0
+                i += 4
+            }
+        },
+        30 | 31 => alternating_curves(op == 31, mut st, mut out),
+        _ => {},
+    }
+}
+
+priv fn curve_at(i: u64, mut st: Pen, mut out: Outline) {
+    pen_curve_by(mut st, out.stack[i], out.stack[i + 1], out.stack[i + 2], out.stack[i + 3], out.stack[i + 4], out.stack[i + 5], mut out)
+}
+
+/// `hvcurveto` and `vhcurveto`: curves that start along one axis and end along the other.
+priv fn alternating_curves(flat_first: bool, mut st: Pen, mut out: Outline) {
+    let n = out.stack.len()
+    let flat = flat_first
+    let i: u64 = 0
+    while i + 4 <= n {
+        let a = out.stack[i]
+        let bx = out.stack[i + 1]
+        let by = out.stack[i + 2]
+        let e = out.stack[i + 3]
+        let last = if n - i == 5 { out.stack[i + 4] } else { 0.0 }
+        if flat { pen_curve_by(mut st, a, 0.0, bx, by, last, e, mut out) } else { pen_curve_by(mut st, 0.0, a, bx, by, e, last, mut out) }
+        flat = !flat
+        i += 4
+    }
+}
+
+/// Flex: two curves that a renderer may flatten at small sizes. Here they are always curves.
+priv fn type2_flex(op: u64, mut st: Pen, mut out: Outline) fails { Error } {
+    let need: u64 = if op == 34 { 7 } else if op == 35 { 12 } else if op == 36 { 9 } else { 11 }
+    if out.stack.len() < need { fail .Malformed }
+    let a: [f64; 12] = [0.0; 12]
+    for i in 0..need { a[i] = out.stack[i] }
+    match op {
+        34 => {
+            pen_curve_by(mut st, a[0], 0.0, a[1], a[2], a[3], 0.0, mut out)
+            pen_curve_by(mut st, a[4], 0.0, a[5], 0.0 - a[2], a[6], 0.0, mut out)
+        },
+        35 => {
+            pen_curve_by(mut st, a[0], a[1], a[2], a[3], a[4], a[5], mut out)
+            pen_curve_by(mut st, a[6], a[7], a[8], a[9], a[10], a[11], mut out)
+        },
+        36 => {
+            pen_curve_by(mut st, a[0], a[1], a[2], a[3], a[4], 0.0, mut out)
+            pen_curve_by(mut st, a[5], 0.0, a[6], a[7], a[8], 0.0 - (a[1] + a[3] + a[7]), mut out)
+        },
+        _ => {
+            // The last operand goes along the longer axis; the other axis returns to the start.
+            let dx = a[0] + a[2] + a[4] + a[6] + a[8]
+            let dy = a[1] + a[3] + a[5] + a[7] + a[9]
+            let wide = dx.abs() > dy.abs()
+            pen_curve_by(mut st, a[0], a[1], a[2], a[3], a[4], a[5], mut out)
+            pen_curve_by(mut st, a[6], a[7], a[8], a[9], if wide { a[10] } else { 0.0 - dx }, if wide { 0.0 - dy } else { a[10] }, mut out)
+        },
+    }
+}
+
+priv fn type2_arith(op: u64, mut out: Outline) fails { Error } {
+    match op {
+        // `dotsection`, a hint.
+        0 => { out.stack.clear() },
+        5 | 9 | 14 | 26 => {
+            let a = stack_pop(mut out)?
+            let v = if op == 5 { if a == 0.0 { 1.0 } else { 0.0 } }
+                else if op == 9 { a.abs() }
+                else if op == 14 { 0.0 - a }
+                else if a > 0.0 { a.sqrt() } else { 0.0 }
+            out.stack.push(v)
+        },
+        3 | 4 | 10 | 11 | 12 | 15 | 24 => {
+            let b = stack_pop(mut out)?
+            let a = stack_pop(mut out)?
+            let truth = if op == 3 { a != 0.0 && b != 0.0 } else if op == 4 { a != 0.0 || b != 0.0 } else { a == b }
+            let v = if op == 10 { a + b }
+                else if op == 11 { a - b }
+                else if op == 12 { if b == 0.0 { 0.0 } else { a / b } }
+                else if op == 24 { a * b }
+                else if truth { 1.0 } else { 0.0 }
+            out.stack.push(v)
+        },
+        18 => { stack_pop(mut out)?; () },
+        20 => {
+            let i = stack_pop(mut out)?.to_u64()
+            let v = stack_pop(mut out)?
+            if i >= 32 { fail .Malformed }
+            for _ in out.aux.len()..i + 1 { out.aux.push(0.0) }
+            out.aux[i] = v
+        },
+        21 => {
+            let i = stack_pop(mut out)?.to_u64()
+            stack_push(mut out, if i < out.aux.len() { out.aux[i] } else { 0.0 })?
+        },
+        22 => {
+            let v2 = stack_pop(mut out)?
+            let v1 = stack_pop(mut out)?
+            let s2 = stack_pop(mut out)?
+            let s1 = stack_pop(mut out)?
+            out.stack.push(if v1 <= v2 { s1 } else { s2 })
+        },
+        // `random`: any value in (0, 1] will do, and a fixed one keeps renders repeatable.
+        23 => stack_push(mut out, 0.5)?,
+        27 => {
+            let a = stack_pop(mut out)?
+            out.stack.push(a)
+            stack_push(mut out, a)?
+        },
+        28 => {
+            let b = stack_pop(mut out)?
+            let a = stack_pop(mut out)?
+            out.stack.push(b)
+            out.stack.push(a)
+        },
+        29 => {
+            // A negative index means the top element; the saturating cast gives 0.
+            let i = stack_pop(mut out)?.to_u64()
+            let n = out.stack.len()
+            if i >= n { fail .Malformed }
+            let v = out.stack[n - 1 - i]
+            out.stack.push(v)
+        },
+        30 => {
+            let j = stack_pop(mut out)?.to_i64()
+            let count = stack_pop(mut out)?.to_u64()
+            let n = out.stack.len()
+            if count > n { fail .Malformed }
+            if count > 0 { roll(mut out.stack, n - count, j % count.to_i64()) }
+        },
+        _ => { out.stack.clear() },
+    }
+}
+
+/// Rotates `v[from..]` upwards by `by` places (downwards when negative).
+priv fn roll(mut v: Vec<f64>, from: u64, by: i64) {
+    let part = v.view_of()[from..v.len()].to_vec()
+    let n = part.len().to_i64()
+    for i in 0..n { v[from + ((i + by + n) % n).to_u64()] = part[i.to_u64()] }
+}

@@ -1,0 +1,89 @@
+namespace fontdump
+
+priv fn push_num(mut out: std.bytes.Bytes, v: f64) {
+    // Fixed point with 6 decimals: exact enough to compare, and quick to print.
+    let scaled = (v * 1_000_000.0 + (if v < 0.0 { 0.0 - 0.5 } else { 0.5 })).to_i64()
+    out.push_byte(' ')
+    out.push_i64(scaled)
+}
+
+priv fn push_seg(mut out: std.bytes.Bytes, s: font.Seg) {
+    match s {
+        .Move { x, y } => { out.push_byte('M'); push_num(mut out, x); push_num(mut out, y) },
+        .Line { x, y } => { out.push_byte('L'); push_num(mut out, x); push_num(mut out, y) },
+        .Quad { cx, cy, x, y } => {
+            out.push_byte('Q')
+            for v in [cx, cy, x, y] { push_num(mut out, v) }
+        },
+        .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+            out.push_byte('C')
+            for v in [c1x, c1y, c2x, c2y, x, y] { push_num(mut out, v) }
+        },
+        .Close => out.push_byte('Z'),
+    }
+    out.push_byte('\n')
+}
+
+priv fn dump(f: font.Font, mut out: std.bytes.Bytes) {
+    let m = f.matrix
+    out.push_str("F ${f.format} ${f.glyph_count()}")
+    for v in [m.a, m.b, m.c, m.d, m.e, m.f] { push_num(mut out, v * 1_000_000.0) }
+    out.push_byte('\n')
+    for c in 0u32..256 {
+        if f.glyph_for_code(c.to_u8()) is .Some(g) { out.push_str("E $c $g\n") }
+    }
+    // CIDs stand in for names in a CID-keyed font.
+    let cids = Vec.filled<u32>(f.glyph_count().to_u64(), 0)
+    for cid in 1u32..65536 {
+        if f.glyph_for_cid(cid) is .Some(g) { cids[g.to_u64()] = cid }
+    }
+    let shape = font.Outline.new()
+    for gid in 0..f.glyph_count() {
+        let failed: Option<font.Error> = .None
+        f.outline(gid, mut shape) catch { e => { failed = .Some(e) } }
+        out.push_str("G $gid")
+        push_num(mut out, f.advance(gid))
+        let name = f.glyph_name(gid) ?? "cid:${cids[gid.to_u64()]}"
+        out.push_str(if name.is_empty() { " ?" } else { " $name" })
+        if failed is .Some(e) { out.push_str(" !$e") }
+        out.push_byte('\n')
+        for s in shape.segs { push_seg(mut out, s) }
+    }
+}
+
+/// Asks everything the engine answers about every glyph, and counts segments and lookups that hit.
+priv fn exercise(f: font.Font) -> u64 {
+    let shape = font.Outline.new()
+    let n: u64 = 0
+    for gid in 0..f.glyph_count() {
+        if (try f.outline(gid, mut shape)).is_ok() { n += shape.segs.len() }
+        if f.glyph_name(gid) is .Some(name) && gid < 300 && f.glyph_for_name(name).is_some() { n += 1 }
+        if f.advance(gid) > 0.0 { n += 1 }
+        if f.glyph_for_cid(gid).is_some() { n += 1 }
+    }
+    for c in 0u32..256 {
+        if f.glyph_for_code(c.to_u8()).is_some() { n += 1 }
+        if f.glyph_for_char(c * 251).is_some() { n += 1 }
+    }
+    n
+}
+
+/// fontdump FILE [INDEX]: the matrix, encoding and every glyph of one font.
+/// fontdump --quiet FILE...: runs every lookup and outline of each file, and prints totals.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let a = std.os.args()
+    if a.is_empty() { std.sys.Stdio.eprintln("usage: fontdump FILE [INDEX] | --quiet FILE..."); return 2 }
+    let out = std.bytes.Bytes.new()
+    let quiet = a[0] == "--quiet"
+    let failures: u64 = 0
+    for i in 0..a.len() {
+        if quiet && i == 0 { continue }
+        if !quiet && i > 0 { break }
+        let data = std.sys.Fs.read(a[i]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${a[i]}"); return 1 } }
+        let index = if !quiet && a.len() > 1 { std.num.parse_u64(a[1]) ?? 0 } else { 0 }
+        let f = font.Font.parse_face(move data, index) catch { e => { out.push_str("X ${a[i]} $e\n"); failures += 1; continue } }
+        if quiet { out.push_str("${f.glyph_count()} ${exercise(f)} ${a[i]}\n") } else { dump(f, mut out) }
+    }
+    if (try std.sys.Stdio.write_out(out.view_of())).is_err() { return 1 }
+    if failures > 0 && !quiet { 1 } else { 0 }
+}

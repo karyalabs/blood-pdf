@@ -1,0 +1,103 @@
+/// What the Type 1 and Type 2 charstring interpreters share: a current point that draws, and the
+/// limits that stop a hostile charstring.
+namespace font
+
+priv const MAX_CALL_DEPTH: u64 = 16
+priv const MAX_STEPS: u64 = 1_000_000
+priv const MAX_STACK: u64 = 513
+
+@derive(Copy)
+priv struct Pen {
+    priv x: f64,
+    priv y: f64,
+    priv open: bool,
+    priv width: f64,
+    priv width_known: bool,
+    priv steps: u64,
+    // Hints declared so far, which sets the size of a Type 2 hint mask.
+    priv hints: u64,
+    // Left side bearing, Type 1 only.
+    priv bearing: f64,
+    // Between the first and last call of a Type 1 flex.
+    priv in_flex: bool,
+    // Drawing one half of an accented glyph, which may not be accented itself.
+    priv part: bool,
+    // `endchar` was reached, so every caller stops too.
+    priv done: bool,
+}
+
+priv fn pen_new(width: f64) -> Pen {
+    Pen {
+        x: 0.0,
+        y: 0.0,
+        open: false,
+        width,
+        width_known: false,
+        steps: 0,
+        hints: 0,
+        bearing: 0.0,
+        in_flex: false,
+        part: false,
+        done: false,
+    }
+}
+
+priv fn pen_step(mut p: Pen) fails { Error } {
+    p.steps += 1
+    if p.steps > MAX_STEPS { fail .TooComplex }
+}
+
+priv fn pen_close(mut p: Pen, mut out: Outline) {
+    if p.open { out.segs.push(.Close); p.open = false }
+}
+
+/// Starts a new contour. The `Move` waits for the first line or curve.
+priv fn pen_move_by(mut p: Pen, dx: f64, dy: f64, mut out: Outline) {
+    pen_close(mut p, mut out)
+    p.x += dx
+    p.y += dy
+}
+
+priv fn pen_begin(mut p: Pen, mut out: Outline) {
+    if !p.open { out.segs.push(.Move { x: p.x, y: p.y }); p.open = true }
+}
+
+priv fn pen_line_by(mut p: Pen, dx: f64, dy: f64, mut out: Outline) {
+    pen_begin(mut p, mut out)
+    p.x += dx
+    p.y += dy
+    out.segs.push(.Line { x: p.x, y: p.y })
+}
+
+/// Each pair is relative to the point before it.
+priv fn pen_curve_by(mut p: Pen, dx1: f64, dy1: f64, dx2: f64, dy2: f64, dx3: f64, dy3: f64, mut out: Outline) {
+    pen_begin(mut p, mut out)
+    let c1x = p.x + dx1
+    let c1y = p.y + dy1
+    let c2x = c1x + dx2
+    let c2y = c1y + dy2
+    p.x = c2x + dx3
+    p.y = c2y + dy3
+    out.segs.push(.Cubic { c1x, c1y, c2x, c2y, x: p.x, y: p.y })
+}
+
+priv fn stack_push(mut out: Outline, v: f64) fails { Error } {
+    if out.stack.len() >= MAX_STACK { fail .Malformed }
+    out.stack.push(v)
+}
+
+priv fn stack_pop(mut out: Outline) -> f64 fails { Error } {
+    let n = out.stack.len()
+    if n == 0 { fail .Malformed }
+    let v = out.stack[n - 1]
+    out.stack.truncate(n - 1)
+    v
+}
+
+/// Charstring numbers from bytes 32 to 254, the same in both formats.
+priv fn small_number(d: [u8], b: u64, mut p: u64) -> f64 fails { Error } {
+    if b <= 246 { return b.to_f64() - 139.0 }
+    let low = read_u8(d, p)?
+    p += 1
+    if b <= 250 { ((b - 247) * 256 + low + 108).to_f64() } else { 0.0 - ((b - 251) * 256 + low + 108).to_f64() }
+}

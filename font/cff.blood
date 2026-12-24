@@ -1,0 +1,347 @@
+/// CFF font programs: indexes, dicts, charsets, encodings and per-font private data. Offsets are
+/// relative to the start of the CFF data, which every function takes as `d`.
+namespace font
+
+/// An INDEX. Item `i` lies between offsets `i` and `i + 1`, counted from `data`.
+@derive(Copy)
+priv struct Index {
+    priv count: u64,
+    priv off_size: u64,
+    priv offsets: u64,
+    priv data: u64,
+    // First byte after the INDEX.
+    priv end: u64,
+}
+
+priv const NO_INDEX: Index = Index { count: 0, off_size: 1, offsets: 0, data: 0, end: 0 }
+
+/// One font dict's private data. Fonts that are not CID-keyed have exactly one.
+priv struct Private {
+    priv subrs: Index,
+    priv default_width: f64,
+    priv nominal_width: f64,
+    // Takes this dict's glyphs to the font's units, when the two differ.
+    priv adjust: Option<Matrix>,
+}
+
+priv struct Cff {
+    priv charstrings: Index,
+    priv global_subrs: Index,
+    priv strings: Index,
+    // The SID or, in a CID-keyed font, the CID of each glyph.
+    priv charset: Vec<u16>,
+    priv cid_keyed: bool,
+    // CID to glyph, for CID-keyed fonts only; 0 where there is none.
+    priv cid_to_glyph: Vec<u16>,
+    // Built-in encoding: glyph by code, 0 where there is none.
+    priv encoding: Vec<u16>,
+    priv fd_select: u64,
+    priv privates: Vec<Private>,
+    priv matrix: Matrix,
+    priv bbox: Option<[f64; 4]>,
+}
+
+priv fn cff_empty() -> Cff {
+    Cff {
+        charstrings: NO_INDEX,
+        global_subrs: NO_INDEX,
+        strings: NO_INDEX,
+        charset: [],
+        cid_keyed: false,
+        cid_to_glyph: [],
+        encoding: [],
+        fd_select: 0,
+        privates: [],
+        matrix: Matrix.scale(0.001),
+        bbox: .None,
+    }
+}
+
+priv fn index_parse(d: [u8], at: u64) -> Index fails { Error } {
+    let count = read_u16(d, at)?
+    if count == 0 { return Index { end: at + 2, ..NO_INDEX } }
+    let off_size = read_u8(d, at + 2)?
+    if off_size == 0 || off_size > 4 { fail .Malformed }
+    let offsets = at + 3
+    let data = offsets + (count + 1) * off_size - 1
+    let end = data + read_uint(d, offsets + count * off_size, off_size)?
+    Index { count, off_size, offsets, data, end }
+}
+
+priv fn index_item(d: [u8], x: Index, i: u64) -> [u8] fails { Error } {
+    if i >= x.count { fail .Truncated }
+    let from = read_uint(d, x.offsets + i * x.off_size, x.off_size)?
+    let to = read_uint(d, x.offsets + (i + 1) * x.off_size, x.off_size)?
+    if from == 0 || to < from { fail .Malformed }
+    span_of(d, Span { at: x.data + from, len: to - from })
+}
+
+/// Reads a DICT real, whose digits come as nibbles after byte 30.
+priv fn dict_real(d: [u8], mut p: u64) -> f64 fails { Error } {
+    let mantissa: f64 = 0.0
+    let neg = false
+    // Digits after the point count down, the exponent counts either way.
+    let scale: i64 = 0
+    let in_fraction = false
+    let exp: i64 = 0
+    let exp_sign: i64 = 0
+    loop {
+        let byte = read_u8(d, p)?
+        p += 1
+        for half in 0u64..2 {
+            let nibble = if half == 0 { byte >> 4 } else { byte & 15 }
+            if nibble <= 9 {
+                if exp_sign != 0 {
+                    if exp < 1000 { exp = exp * 10 + nibble.to_i64() }
+                } else {
+                    mantissa = mantissa * 10.0 + nibble.to_f64()
+                    if in_fraction { scale -= 1 }
+                }
+            } else if nibble == 10 { in_fraction = true }
+            else if nibble == 11 { exp_sign = 1 }
+            else if nibble == 12 { exp_sign = 0 - 1 }
+            else if nibble == 14 { neg = true }
+            else if nibble == 15 { return power_of_ten(if neg { 0.0 - mantissa } else { mantissa }, scale + exp_sign * exp) }
+        }
+    }
+}
+
+/// `v * 10^exp`. Dividing by an exact power keeps values such as 0.001 correctly rounded.
+priv fn power_of_ten(v: f64, exp: i64) -> f64 {
+    let n = if exp < 0 { 0 - exp } else { exp }
+    let p: f64 = 1.0
+    for _ in 0..(if n > 300 { 300 } else { n }) { p *= 10.0 }
+    if exp < 0 { v / p } else { v * p }
+}
+
+/// Finds operator `op` in a DICT (two-byte operators are 0x0c00 plus the second byte) and leaves
+/// its operands in `out`.
+priv fn dict_find(d: [u8], op: u64, mut out: Vec<f64>) -> bool fails { Error } {
+    let p: u64 = 0
+    out.clear()
+    while p < d.len() {
+        let b = d[p].to_u64()
+        p += 1
+        if b <= 21 {
+            let found = b
+            if b == 12 { found = 0xc00 + read_u8(d, p)?; p += 1 }
+            if found == op { return true }
+            out.clear()
+        } else if b == 28 { out.push(read_i16(d, p)?.to_f64()); p += 2 }
+        else if b == 29 { out.push(read_u32(d, p)?.to_u32().to_i32().to_f64()); p += 4 }
+        else if b == 30 { out.push(dict_real(d, mut p)?) }
+        else if b >= 32 && b <= 246 { out.push(b.to_f64() - 139.0) }
+        else if b >= 247 && b <= 250 { out.push(((b - 247) * 256 + read_u8(d, p)? + 108).to_f64()); p += 1 }
+        else if b >= 251 && b <= 254 { out.push(0.0 - ((b - 251) * 256 + read_u8(d, p)? + 108).to_f64()); p += 1 }
+    }
+    out.clear()
+    false
+}
+
+/// An operand that is an offset, a size or a count; 0 when the operator is missing.
+priv fn dict_uint(d: [u8], op: u64, mut nums: Vec<f64>) -> u64 fails { Error } {
+    if dict_find(d, op, mut nums)? && nums.len() >= 1 { nums[nums.len() - 1].to_u32().to_u64() } else { 0 }
+}
+
+priv fn dict_matrix(d: [u8], mut nums: Vec<f64>) -> Option<Matrix> fails { Error } {
+    if !dict_find(d, 0xc07, mut nums)? || nums.len() < 6 { return .None }
+    let m = Matrix { a: nums[0], b: nums[1], c: nums[2], d: nums[3], e: nums[4], f: nums[5] }
+    if m.invert().is_none() { .None } else { .Some(m) }
+}
+
+/// Reads the private dict that `dict`, a font dict or a top dict, points to.
+priv fn private_parse(d: [u8], dict: [u8], mut nums: Vec<f64>) -> Private fails { Error } {
+    let r = Private { subrs: NO_INDEX, default_width: 0.0, nominal_width: 0.0, adjust: .None }
+    if !dict_find(dict, 18, mut nums)? || nums.len() < 2 { return r }
+    let at = nums[1].to_u32().to_u64()
+    let p = span_of(d, Span { at, len: nums[0].to_u32().to_u64() })
+    if dict_find(p, 20, mut nums)? && nums.len() >= 1 { r.default_width = nums[0] }
+    if dict_find(p, 21, mut nums)? && nums.len() >= 1 { r.nominal_width = nums[0] }
+    let subrs = dict_uint(p, 19, mut nums)?
+    if subrs != 0 { r.subrs = index_parse(d, at + subrs) ?? NO_INDEX }
+    r
+}
+
+priv fn cff_parse(d: [u8]) -> Cff fails { Error } {
+    if read_u8(d, 0)? != 1 { fail .Unsupported }
+    let r = cff_empty()
+    let nums: Vec<f64> = []
+    let names = index_parse(d, read_u8(d, 2)?)?
+    let tops = index_parse(d, names.end)?
+    r.strings = index_parse(d, tops.end)?
+    r.global_subrs = index_parse(d, r.strings.end) ?? NO_INDEX
+    let top = index_item(d, tops, 0)?
+
+    // CharstringType 1 inside CFF was allowed on paper and never used.
+    if dict_find(top, 0xc06, mut nums)? && nums.len() >= 1 && nums[0] != 2.0 { fail .Unsupported }
+    let chars_at = dict_uint(top, 17, mut nums)?
+    if chars_at == 0 { fail .Malformed }
+    r.charstrings = index_parse(d, chars_at)?
+    if dict_find(top, 5, mut nums)? && nums.len() >= 4 { r.bbox = .Some([nums[0], nums[1], nums[2], nums[3]]) }
+    r.cid_keyed = dict_find(top, 0xc1e, mut nums)?
+    let top_matrix = dict_matrix(top, mut nums)?
+    if top_matrix is .Some(m) { r.matrix = m }
+
+    r.charset = charset_parse(d, dict_uint(top, 15, mut nums)?, r.charstrings.count, r.cid_keyed)
+    if r.cid_keyed {
+        r.fd_select = dict_uint(top, 0xc25, mut nums)?
+        let dicts = index_parse(d, dict_uint(top, 0xc24, mut nums)?)?
+        let dict_units = Matrix.scale(1.0)
+        for i in 0..dicts.count {
+            let dict = index_item(d, dicts, i)?
+            let own = dict_matrix(dict, mut nums)?
+            let p = private_parse(d, dict, mut nums)?
+            // The font dicts may hold the whole matrix, or a factor to put before the top one.
+            if top_matrix.is_none() {
+                let m = own ?? Matrix.scale(0.001)
+                if i == 0 { r.matrix = m; dict_units = m.invert() ?? Matrix.scale(1000.0) }
+                else if m != r.matrix { p.adjust = .Some(dict_units.after(m)) }
+            } else if own is .Some(m) && m != Matrix.scale(1.0) {
+                p.adjust = .Some(m)
+            }
+            r.privates.push(p)
+        }
+        if r.privates.is_empty() { fail .Malformed }
+        r.cid_to_glyph = invert_charset(r.charset)
+    } else {
+        r.privates.push(private_parse(d, top, mut nums)?)
+        r.encoding = encoding_parse(d, dict_uint(top, 16, mut nums)?, r.charset)
+    }
+    r
+}
+
+/// Glyph 0 is always `.notdef` (or CID 0). A charset cut short leaves the rest at 0.
+priv fn charset_parse(d: [u8], at: u64, count: u64, cid_keyed: bool) -> Vec<u16> {
+    let v = Vec.with_capacity<u16>(count)
+    if count == 0 { return v }
+    if at <= 2 {
+        for i in 0..count {
+            let sid: u16 = if cid_keyed || (at == 0 && i < 229) { i.to_u16() }
+                else if at == 1 && i < CHARSET_EXPERT.len() { CHARSET_EXPERT[i] }
+                else if at == 2 && i < CHARSET_EXPERT_SUBSET.len() { CHARSET_EXPERT_SUBSET[i] }
+                else { 0 }
+            v.push(sid)
+        }
+        return v
+    }
+    v.push(0)
+    let _ = try charset_read(d, at, count, mut v)
+    for _ in v.len()..count { v.push(0) }
+    v
+}
+
+priv fn charset_read(d: [u8], at: u64, count: u64, mut v: Vec<u16>) fails { Error } {
+    let format = read_u8(d, at)?
+    let p = at + 1
+    while v.len() < count {
+        let first = read_u16(d, p)?
+        p += 2
+        let left: u64 = 0
+        if format == 1 { left = read_u8(d, p)?; p += 1 }
+        else if format == 2 { left = read_u16(d, p)?; p += 2 }
+        else if format != 0 { fail .Malformed }
+        for i in 0..=left { if v.len() < count { v.push(((first + i) & 0xffff).to_u16()) } }
+    }
+}
+
+priv fn invert_charset(charset: Vec<u16>) -> Vec<u16> {
+    let top: u64 = 0
+    for c in charset { if c.to_u64() > top { top = c.to_u64() } }
+    let v = Vec.filled<u16>(top + 1, 0)
+    for gid in 1u64..charset.len() {
+        let cid = charset[gid].to_u64()
+        if v[cid] == 0 { v[cid] = gid.to_u16() }
+    }
+    v
+}
+
+priv fn encoding_parse(d: [u8], at: u64, charset: Vec<u16>) -> Vec<u16> {
+    let v = Vec.filled<u16>(256, 0)
+    if at <= 1 {
+        for code in 0u64..256 {
+            let sid = if at == 0 { ENC_STANDARD[code] } else { ENC_CFF_EXPERT[code] }
+            if sid != 0 { v[code] = (sid_glyph(charset, sid.to_u64()) ?? 0).to_u16() }
+        }
+        return v
+    }
+    let _ = try encoding_read(d, at, charset, mut v)
+    v
+}
+
+priv fn encoding_read(d: [u8], at: u64, charset: Vec<u16>, mut v: Vec<u16>) fails { Error } {
+    let format = read_u8(d, at)?
+    let n = read_u8(d, at + 1)?
+    let p = at + 2
+    let gid: u64 = 1
+    for _ in 0..n {
+        let first = read_u8(d, p)?
+        p += 1
+        let left: u64 = 0
+        if format & 0x7f == 1 { left = read_u8(d, p)?; p += 1 }
+        else if format & 0x7f != 0 { fail .Malformed }
+        for i in 0..=left {
+            if first + i < 256 && gid < charset.len() { v[first + i] = gid.to_u16() }
+            gid += 1
+        }
+    }
+    if format & 0x80 == 0 { return }
+    // Supplement: extra codes for glyphs that already have one.
+    for i in 0..read_u8(d, p)? {
+        let code = read_u8(d, p + 1 + i * 3)?
+        if sid_glyph(charset, read_u16(d, p + 2 + i * 3)?) is .Some(g) { v[code] = g.to_u16() }
+    }
+}
+
+priv fn sid_glyph(charset: Vec<u16>, sid: u64) -> Option<u64> {
+    for i in 0..charset.len() { if charset[i].to_u64() == sid { return .Some(i) } }
+    .None
+}
+
+priv fn sid_name(d: [u8], c: Cff, sid: u64) -> Option<str> {
+    if sid < STANDARD_STRINGS { return .Some(name_str(sid)) }
+    let raw = (try index_item(d, c.strings, sid - STANDARD_STRINGS)).ok()?
+    (try std.text.from_utf8_slice(raw)).ok()
+}
+
+priv fn cff_name_glyph(d: [u8], c: Cff, name: [u8]) -> Option<u64> {
+    if c.cid_keyed { return .None }
+    for sid in 0..STANDARD_STRINGS {
+        if name_is(sid, name) { return sid_glyph(c.charset, sid) }
+    }
+    for i in 0..c.strings.count {
+        let item = (try index_item(d, c.strings, i)).ok()?
+        if item.eq(name) { return sid_glyph(c.charset, STANDARD_STRINGS + i) }
+    }
+    .None
+}
+
+/// Which private dict draws `gid`.
+priv fn private_index(d: [u8], c: Cff, gid: u64) -> u64 fails { Error } {
+    if !c.cid_keyed || c.fd_select == 0 { return 0 }
+    let format = read_u8(d, c.fd_select)?
+    if format == 0 { return read_u8(d, c.fd_select + 1 + gid)? }
+    if format != 3 { fail .Malformed }
+    let lo: u64 = 0
+    let hi = read_u16(d, c.fd_select + 1)?
+    // The last range that starts at or before `gid`.
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if read_u16(d, c.fd_select + 3 + mid * 3)? <= gid { lo = mid } else { hi = mid }
+    }
+    read_u8(d, c.fd_select + 5 + lo * 3)?
+}
+
+/// Draws `gid` and returns its advance, both in the font's units.
+priv fn cff_outline(d: [u8], c: Cff, gid: u64, mut out: Outline) -> f64 fails { Error } {
+    if gid >= c.charstrings.count { fail .NoGlyph }
+    let which = private_index(d, c, gid)?
+    if which >= c.privates.len() { fail .Malformed }
+    let st = pen_new(c.privates[which].default_width)
+    type2_run(d, c, c.privates[which], index_item(d, c.charstrings, gid)?, 0, mut st, mut out)?
+    pen_close(mut st, mut out)
+    if c.privates[which].adjust is .Some(m) {
+        out.transform(m)
+        return st.width * m.a
+    }
+    st.width
+}

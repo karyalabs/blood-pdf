@@ -1,0 +1,526 @@
+/// Type 1 font programs: the PostScript wrapper, the two layers of encryption, and Type 1
+/// charstrings. The wrapper is scanned for the handful of keys that matter, not executed.
+namespace font
+
+@derive(Copy)
+priv struct Type1Glyph {
+    priv name: Span,
+    priv code: Span,
+}
+
+priv struct Type1 {
+    // Clear text, then the decrypted private part. Glyph names point into it.
+    priv text: Vec<u8>,
+    // Decrypted charstrings, end to end.
+    priv code: Vec<u8>,
+    priv subrs: Vec<Span>,
+    priv glyphs: Vec<Type1Glyph>,
+    // Built-in encoding: glyph by code, where there is one.
+    priv encoding: Vec<Option<u32>>,
+    // How much of each master design a multiple master font mixes in; empty for other fonts.
+    priv weights: Vec<f64>,
+    priv matrix: Matrix,
+    priv bbox: Option<[f64; 4]>,
+}
+
+priv fn type1_empty() -> Type1 {
+    Type1 { text: [], code: [], subrs: [], glyphs: [], encoding: [], weights: [], matrix: Matrix.scale(0.001), bbox: .None }
+}
+
+priv const MAX_SUBRS: u64 = 65536
+priv const EEXEC_KEY: u32 = 55665
+priv const CHARSTRING_KEY: u32 = 4330
+
+/// Adobe's stream cipher. Drops the first `skip` bytes, which are padding.
+priv fn decrypt(d: [u8], key: u32, skip: u64, mut out: Vec<u8>) {
+    let r = key
+    for i in 0..d.len() {
+        let c = d[i].to_u32()
+        if i >= skip { out.push((c ^ (r >> 8)).to_u8()) }
+        r = ((c + r) * 52845 + 22719) & 0xffff
+    }
+}
+
+/// Removes the PFB segment headers, if the font has them.
+priv fn strip_pfb(d: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(d.len())
+    let p: u64 = 0
+    while p + 6 <= d.len() && d[p] == 0x80 && (d[p + 1] == 1 || d[p + 1] == 2) {
+        let len = std.bytes.load_u32_le(d, p + 2).to_u64()
+        out.push_bytes(span_of(d, Span { at: p + 6, len }))
+        p += 6 + len
+    }
+    if p == 0 { out.push_bytes(d) }
+    out
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == 12 || c == 0 }
+
+priv fn is_special(c: u8) -> bool {
+    c == '(' || c == ')' || c == '<' || c == '>' || c == '[' || c == ']' || c == '{' || c == '}' || c == '/' || c == '%'
+}
+
+/// The next PostScript token at or after `p`, which moves past it. A name keeps its slash, a string
+/// comes back as its opening parenthesis, and an empty span means the end.
+priv fn next_token(d: [u8], mut p: u64) -> Span {
+    let n = d.len()
+    loop {
+        while p < n && is_space(d[p]) { p += 1 }
+        if p >= n || d[p] != '%' { break }
+        while p < n && d[p] != '\n' && d[p] != '\r' { p += 1 }
+    }
+    if p >= n { return EMPTY }
+    let at = p
+    let c = d[p]
+    p += 1
+    if c == '(' {
+        let depth: u64 = 1
+        while p < n && depth > 0 {
+            if d[p] == '\\' { p += 1 } else if d[p] == '(' { depth += 1 } else if d[p] == ')' { depth -= 1 }
+            p += 1
+        }
+        return Span { at, len: 1 }
+    }
+    if c != '/' && is_special(c) { return Span { at, len: 1 } }
+    while p < n && !is_space(d[p]) && !is_special(d[p]) { p += 1 }
+    Span { at, len: p - at }
+}
+
+priv fn token_is(d: [u8], t: Span, word: str) -> bool {
+    let w: [u8] = word
+    span_of(d, t).eq(w)
+}
+
+/// A PostScript number: `12`, `-0.5`, `1e-3` or `8#101`.
+priv fn token_number(d: [u8], t: Span) -> Option<f64> {
+    let s = span_of(d, t)
+    let n = s.len()
+    for i in 1..n {
+        if s[i] != '#' { continue }
+        let base = whole_number(s[0..i], 10)?
+        if base < 2.0 || base > 36.0 { return .None }
+        return whole_number(s[i + 1..n], base.to_u64())
+    }
+    let i: u64 = 0
+    let neg = false
+    if n > 0 && (s[0] == '-' || s[0] == '+') { neg = s[0] == '-'; i = 1 }
+    let v: f64 = 0.0
+    let digits: u64 = 0
+    let scale: i64 = 0
+    let in_fraction = false
+    while i < n {
+        if s[i] >= '0' && s[i] <= '9' {
+            v = v * 10.0 + (s[i] - '0').to_f64()
+            digits += 1
+            if in_fraction { scale -= 1 }
+        } else if s[i] == '.' && !in_fraction { in_fraction = true }
+        else { break }
+        i += 1
+    }
+    if digits == 0 { return .None }
+    if i < n {
+        if s[i] != 'e' && s[i] != 'E' { return .None }
+        i += 1
+        let down = i < n && s[i] == '-'
+        if i < n && (s[i] == '-' || s[i] == '+') { i += 1 }
+        let e = whole_number(s[i..n], 10)?
+        let exp = if e > 1000.0 { 1000 } else { e.to_i64() }
+        scale += if down { 0 - exp } else { exp }
+    }
+    .Some(power_of_ten(if neg { 0.0 - v } else { v }, scale))
+}
+
+priv fn whole_number(s: [u8], base: u64) -> Option<f64> {
+    if s.is_empty() { return .None }
+    let v: f64 = 0.0
+    for c in s {
+        let digit: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() }
+            else if c >= 'a' && c <= 'z' { (c - 'a').to_u64() + 10 }
+            else if c >= 'A' && c <= 'Z' { (c - 'A').to_u64() + 10 }
+            else { 99 }
+        if digit >= base { return .None }
+        v = v * base.to_f64() + digit.to_f64()
+    }
+    .Some(v)
+}
+
+/// A count or a code: a number from 0 to a million.
+priv fn token_count(d: [u8], t: Span) -> Option<u64> {
+    let v = token_number(d, t)?
+    if v < 0.0 || v > 1_000_000.0 { .None } else { .Some(v.to_u64()) }
+}
+
+/// The clear text, followed by the decrypted private part.
+priv fn type1_text(raw: [u8]) -> Vec<u8> {
+    let d = strip_pfb(raw)
+    let n = d.len()
+    let at: u64 = 0
+    while at + 5 <= n && !d.view_of()[at..at + 5].eq(b"eexec") { at += 1 }
+    // Without an `eexec` everything is in the clear.
+    if at + 5 > n { return d }
+    // The encrypted bytes start after one line end. Their first byte may look like a space too.
+    let p = at + 5
+    while p < n && (d[p] == ' ' || d[p] == '\t') { p += 1 }
+    if p < n && d[p] == '\r' { p += 1 }
+    if p < n && d[p] == '\n' { p += 1 }
+    let out = Vec.with_capacity<u8>(n)
+    out.push_bytes(d.view_of()[0..at])
+    out.push('\n')
+    if is_hex_run(d.view_of()[p..n]) {
+        let bin = Vec.with_capacity<u8>((n - p) / 2)
+        let high: Option<u32> = .None
+        for i in p..n {
+            let c = d[i]
+            let .Some(v) = hex_digit(if c >= 'a' && c <= 'f' { c - 32 } else { c }) else { continue }
+            if high is .Some(h) { bin.push((h * 16 + v).to_u8()); high = .None } else { high = .Some(v) }
+        }
+        decrypt(bin, EEXEC_KEY, 4, mut out)
+    } else {
+        decrypt(d.view_of()[p..n], EEXEC_KEY, 4, mut out)
+    }
+    out
+}
+
+/// The specification says four hex digits settle it, but some encrypted parts start with four by
+/// chance, so this looks at more.
+priv fn is_hex_run(s: [u8]) -> bool {
+    if s.len() < 4 { return false }
+    for i in 0..(if s.len() < 32 { s.len() } else { 32 }) {
+        let c = s[i]
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' || is_space(c)) { return false }
+    }
+    true
+}
+
+priv fn type1_parse(raw: [u8]) -> Type1 fails { Error } {
+    let r = type1_empty()
+    let text = type1_text(raw)
+    let d = text.view_of()
+    let len_iv: Option<u64> = .Some(4)
+    let standard = false
+    let codes: Vec<(u64, Span)> = []
+    let matrix: Option<Matrix> = .None
+    // Later copies are read only to get past their binary parts.
+    let again = type1_empty()
+    let p: u64 = 0
+    loop {
+        let t = next_token(d, mut p)
+        if t.len == 0 { break }
+        if d[t.at] != '/' { continue }
+        // A synthetic font holds the font it was made from after its own keys, so the first copy of
+        // each key counts.
+        if token_is(d, t, "/FontMatrix") && matrix.is_none() {
+            if number_array(d, p, 6) is .Some(v) {
+                let m = Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
+                if m.invert().is_some() { matrix = .Some(m) }
+            }
+        } else if token_is(d, t, "/FontBBox") && r.bbox.is_none() {
+            if number_array(d, p, 4) is .Some(v) { r.bbox = .Some([v[0], v[1], v[2], v[3]]) }
+        } else if token_is(d, t, "/WeightVector") && r.weights.is_empty() {
+            r.weights = number_list(d, p)
+        } else if token_is(d, t, "/lenIV") {
+            let v = token_number(d, next_token(d, mut p)) ?? 4.0
+            // A negative value means the charstrings are not encrypted.
+            len_iv = if v < 0.0 { .None } else { .Some(v.to_u64()) }
+        } else if token_is(d, t, "/Encoding") && codes.is_empty() && !standard {
+            standard = read_encoding(d, mut p, mut codes)
+        } else if token_is(d, t, "/Subrs") {
+            if r.subrs.is_empty() { read_subrs(d, mut p, len_iv, mut r) } else { read_subrs(d, mut p, len_iv, mut again) }
+        } else if token_is(d, t, "/CharStrings") {
+            if r.glyphs.is_empty() { read_charstrings(d, mut p, len_iv, mut r) } else { read_charstrings(d, mut p, len_iv, mut again) }
+        }
+    }
+    if r.glyphs.is_empty() { fail .Unsupported }
+    if matrix is .Some(m) { r.matrix = m }
+    r.encoding = Vec.filled<Option<u32>>(256, .None)
+    if standard {
+        for code in 0u64..256 {
+            let id = ENC_STANDARD[code].to_u64()
+            if id != 0 { r.encoding[code] = named_glyph(d, r.glyphs, id) }
+        }
+    }
+    for c in codes { r.encoding[c.0] = glyph_index(d, r.glyphs, span_of(d, c.1)) }
+    r.text = move text
+    r
+}
+
+priv fn glyph_index(d: [u8], glyphs: Vec<Type1Glyph>, name: [u8]) -> Option<u32> {
+    for i in 0..glyphs.len() { if span_of(d, glyphs[i].name).eq(name) { return .Some(i.to_u32()) } }
+    .None
+}
+
+priv fn named_glyph(d: [u8], glyphs: Vec<Type1Glyph>, id: u64) -> Option<u32> {
+    for i in 0..glyphs.len() { if name_is(id, span_of(d, glyphs[i].name)) { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// The numbers in brackets after `from`, up to 16, the most masters a font can have.
+priv fn number_list(d: [u8], from: u64) -> Vec<f64> {
+    let v: Vec<f64> = []
+    let p = from
+    if !token_is(d, next_token(d, mut p), "[") { return v }
+    while v.len() < 16 && token_number(d, next_token(d, mut p)) is .Some(x) { v.push(x) }
+    v
+}
+
+/// Exactly `n` numbers in brackets or braces.
+priv fn number_array(d: [u8], from: u64, n: u64) -> Option<Vec<f64>> {
+    let p = from
+    let open = next_token(d, mut p)
+    if !token_is(d, open, "[") && !token_is(d, open, "{") { return .None }
+    let v = Vec.with_capacity<f64>(n)
+    for _ in 0..n { v.push(token_number(d, next_token(d, mut p))?) }
+    .Some(v)
+}
+
+/// Collects `dup CODE /NAME put` lines, or answers true for `StandardEncoding`.
+priv fn read_encoding(d: [u8], mut p: u64, mut codes: Vec<(u64, Span)>) -> bool {
+    let first = next_token(d, mut p)
+    if token_is(d, first, "StandardEncoding") { return true }
+    if token_is(d, first, "[") {
+        for code in 0u64..256 {
+            let t = next_token(d, mut p)
+            if t.len == 0 || d[t.at] != '/' { break }
+            codes.push((code, Span { at: t.at + 1, len: t.len - 1 }))
+        }
+        return false
+    }
+    loop {
+        let t = next_token(d, mut p)
+        if t.len == 0 || token_is(d, t, "def") || token_is(d, t, "readonly") { return false }
+        if !token_is(d, t, "dup") { continue }
+        let code = token_count(d, next_token(d, mut p))
+        let name = next_token(d, mut p)
+        if name.len == 0 || d[name.at] != '/' { continue }
+        if code is .Some(c) && c < 256 { codes.push((c, Span { at: name.at + 1, len: name.len - 1 })) }
+    }
+}
+
+/// Reads `LENGTH RD bytes` and appends the decrypted charstring to `r.code`.
+priv fn read_binary(d: [u8], mut p: u64, len_iv: Option<u64>, mut r: Type1) -> Option<Span> {
+    let len = token_count(d, next_token(d, mut p))?
+    // `RD` or `-|`, then exactly one space.
+    next_token(d, mut p)
+    p += 1
+    if p + len > d.len() { p = d.len(); return .None }
+    let at = r.code.len()
+    let body = d[p..p + len]
+    if len_iv is .Some(skip) { decrypt(body, CHARSTRING_KEY, skip, mut r.code) } else { r.code.push_bytes(body) }
+    p += len
+    .Some(Span { at, len: r.code.len() - at })
+}
+
+priv fn read_subrs(d: [u8], mut p: u64, len_iv: Option<u64>, mut r: Type1) {
+    // `/Subrs [] def` has none.
+    if token_count(d, next_token(d, mut p)).is_none() { return }
+    loop {
+        let before = p
+        let t = next_token(d, mut p)
+        if t.len == 0 { return }
+        if d[t.at] == '/' { p = before; return }
+        if token_is(d, t, "def") || token_is(d, t, "ND") || token_is(d, t, "|-") { return }
+        if !token_is(d, t, "dup") { continue }
+        let index = token_count(d, next_token(d, mut p))
+        let code = read_binary(d, mut p, len_iv, mut r)
+        if index is .Some(i) && code is .Some(s) && i < MAX_SUBRS {
+            for _ in r.subrs.len()..i + 1 { r.subrs.push(EMPTY) }
+            r.subrs[i] = s
+        }
+    }
+}
+
+priv fn read_charstrings(d: [u8], mut p: u64, len_iv: Option<u64>, mut r: Type1) {
+    if token_count(d, next_token(d, mut p)).is_none() { return }
+    loop {
+        let t = next_token(d, mut p)
+        if t.len == 0 || token_is(d, t, "end") { return }
+        if d[t.at] != '/' { continue }
+        if read_binary(d, mut p, len_iv, mut r) is .Some(code) {
+            r.glyphs.push(Type1Glyph { name: Span { at: t.at + 1, len: t.len - 1 }, code })
+        }
+    }
+}
+
+/// Draws glyph `gid` and returns its advance, both in the font's units.
+priv fn type1_outline(f: Type1, gid: u64, mut out: Outline) -> f64 fails { Error } {
+    if gid >= f.glyphs.len() { fail .NoGlyph }
+    let st = pen_new(0.0)
+    out.stack.clear()
+    out.aux.clear()
+    out.flex.clear()
+    type1_run(f, f.glyphs[gid].code, 0, mut st, mut out)?
+    pen_close(mut st, mut out)
+    st.width
+}
+
+/// Runs `s`: a glyph, or a subroutine when `depth` is above 0.
+priv fn type1_run(f: Type1, s: Span, depth: u64, mut st: Pen, mut out: Outline) fails { Error } {
+    if depth > MAX_CALL_DEPTH { fail .TooComplex }
+    let code = span_of(f.code, s)
+    let p: u64 = 0
+    while p < code.len() && !st.done {
+        pen_step(mut st)?
+        let b = code[p].to_u64()
+        p += 1
+        if b >= 32 && b <= 254 { stack_push(mut out, small_number(code, b, mut p)?)?; continue }
+        if b == 255 { stack_push(mut out, read_u32(code, p)?.to_u32().to_i32().to_f64())?; p += 4; continue }
+        if b == 11 { return }
+        if b == 10 {
+            let i = stack_pop(mut out)?
+            if i < 0.0 || i.to_u64() >= f.subrs.len() { fail .Malformed }
+            type1_run(f, f.subrs[i.to_u64()], depth + 1, mut st, mut out)?
+            continue
+        }
+        let op = b
+        if b == 12 { op = 0xc00 + read_u8(code, p)?; p += 1 }
+        if op == 0xc0c {
+            let den = stack_pop(mut out)?
+            let num = stack_pop(mut out)?
+            out.stack.push(if den == 0.0 { 0.0 } else { num / den })
+            continue
+        }
+        if op == 0xc10 { call_other(f, mut st, mut out)?; continue }
+        if op == 0xc11 {
+            let n = out.aux.len()
+            let v = if n > 0 { out.aux[n - 1] } else { 0.0 }
+            if n > 0 { out.aux.truncate(n - 1) }
+            stack_push(mut out, v)?
+            continue
+        }
+        type1_op(f, op, mut st, mut out)?
+        out.stack.clear()
+    }
+}
+
+/// Operators that use the whole stack and clear it.
+priv fn type1_op(f: Type1, op: u64, mut st: Pen, mut out: Outline) fails { Error } {
+    let a: [f64; 6] = [0.0; 6]
+    let need: u64 = match op {
+        4 | 6 | 7 | 22 => 1,
+        5 | 13 | 21 => 2,
+        30 | 31 | 0xc07 => 4,
+        0xc06 => 5,
+        8 => 6,
+        _ => 0,
+    }
+    let n = out.stack.len()
+    if n < need { fail .Malformed }
+    // The operands are the top of the stack; some fonts leave junk below them.
+    for i in 0..need { a[i] = out.stack[n - need + i] }
+    match op {
+        13 => type1_origin(a[0], 0.0, a[1], mut st),
+        0xc07 => type1_origin(a[0], a[1], a[2], mut st),
+        21 => type1_move(a[0], a[1], mut st, mut out),
+        22 => type1_move(a[0], 0.0, mut st, mut out),
+        4 => type1_move(0.0, a[0], mut st, mut out),
+        5 => pen_line_by(mut st, a[0], a[1], mut out),
+        6 => pen_line_by(mut st, a[0], 0.0, mut out),
+        7 => pen_line_by(mut st, 0.0, a[0], mut out),
+        8 => pen_curve_by(mut st, a[0], a[1], a[2], a[3], a[4], a[5], mut out),
+        30 => pen_curve_by(mut st, 0.0, a[0], a[1], a[2], a[3], 0.0, mut out),
+        31 => pen_curve_by(mut st, a[0], 0.0, a[1], a[2], 0.0, a[3], mut out),
+        9 => pen_close(mut st, mut out),
+        14 => { pen_close(mut st, mut out); st.done = true },
+        0xc06 => {
+            if st.part { fail .TooComplex }
+            let dx = st.bearing + a[1] - a[0]
+            type1_accented(f, dx, a[2], a[3].to_u8(), a[4].to_u8(), mut st, mut out)?
+            st.done = true
+        },
+        // Hints, `setcurrentpoint` after a flex, and operators nobody defined.
+        _ => {},
+    }
+}
+
+/// `hsbw` and `sbw`: where the glyph starts and how far it advances. A part of an accented glyph
+/// already has its offset in the pen.
+priv fn type1_origin(sbx: f64, sby: f64, width: f64, mut st: Pen) {
+    st.x = if st.part { st.x + sbx } else { sbx }
+    st.y = if st.part { st.y + sby } else { sby }
+    st.bearing = sbx
+    st.width = width
+}
+
+priv fn type1_move(dx: f64, dy: f64, mut st: Pen, mut out: Outline) {
+    if st.in_flex { st.x += dx; st.y += dy } else { pen_move_by(mut st, dx, dy, mut out) }
+}
+
+/// `callothersubr`. Flex arrives as seven moves between othersubrs 1 and 0; anything else just
+/// hands its arguments to the `pop`s that follow.
+priv fn call_other(f: Type1, mut st: Pen, mut out: Outline) fails { Error } {
+    let which = stack_pop(mut out)?
+    let count = stack_pop(mut out)?.to_u64()
+    let n = out.stack.len()
+    if count > n { fail .Malformed }
+    out.aux.clear()
+    if which == 1.0 {
+        // The curves start here, even when they start the contour.
+        pen_begin(mut st, mut out)
+        st.in_flex = true
+        out.flex.clear()
+    } else if which == 2.0 && st.in_flex {
+        if out.flex.len() >= 14 { fail .Malformed }
+        out.flex.push(st.x)
+        out.flex.push(st.y)
+    } else if which == 0.0 && st.in_flex {
+        st.in_flex = false
+        if out.flex.len() != 14 { fail .Malformed }
+        type1_flex(mut st, mut out)
+        out.aux.push(st.y)
+        out.aux.push(st.x)
+    } else if which >= 14.0 && which <= 18.0 && !f.weights.is_empty() {
+        blend(f.weights, which.to_u64(), n - count, mut out)?
+    } else {
+        for i in 0..count { out.aux.push(out.stack[n - 1 - i]) }
+    }
+    out.stack.truncate(n - count)
+}
+
+/// Othersubrs 14 to 18 of a multiple master font. The arguments are 1, 2, 3, 4 or 6 values for the
+/// first master, then for each value how far every other master is from it.
+priv fn blend(weights: Vec<f64>, which: u64, base: u64, mut out: Outline) fails { Error } {
+    let values = if which == 18 { 6 } else { which - 13 }
+    let others = weights.len() - 1
+    if out.stack.len() - base < values * weights.len() { fail .Malformed }
+    // The first value has to come off the PostScript stack last.
+    for back in 1..=values {
+        let i = values - back
+        let v = out.stack[base + i]
+        for k in 0..others { v += weights[k + 1] * out.stack[base + values + i * others + k] }
+        out.aux.push(v)
+    }
+}
+
+/// Point 0 is only a reference; points 1 to 6 are two curves, in absolute coordinates.
+priv fn type1_flex(mut st: Pen, mut out: Outline) {
+    for half in 0u64..2 {
+        let i = 2 + half * 6
+        out.segs.push(.Cubic {
+            c1x: out.flex[i],
+            c1y: out.flex[i + 1],
+            c2x: out.flex[i + 2],
+            c2y: out.flex[i + 3],
+            x: out.flex[i + 4],
+            y: out.flex[i + 5],
+        })
+    }
+    st.x = out.flex[12]
+    st.y = out.flex[13]
+}
+
+/// `seac`: a base glyph and an accent moved by (dx, dy), named by their StandardEncoding codes.
+priv fn type1_accented(f: Type1, dx: f64, dy: f64, base: u8, accent: u8, mut st: Pen, mut out: Outline) fails { Error } {
+    let parts: [(u8, f64, f64); 2] = [(base, 0.0, 0.0), (accent, dx, dy)]
+    for part in parts {
+        let .Some(gid) = named_glyph(f.text, f.glyphs, encoding_id(.Standard, part.0)) else { fail .NoGlyph }
+        let sub = pen_new(0.0)
+        sub.x = part.1
+        sub.y = part.2
+        sub.steps = st.steps
+        sub.part = true
+        out.stack.clear()
+        type1_run(f, f.glyphs[gid.to_u64()].code, 1, mut sub, mut out)?
+        pen_close(mut sub, mut out)
+        st.steps = sub.steps
+    }
+}
