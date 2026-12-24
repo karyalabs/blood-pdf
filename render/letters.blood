@@ -1,0 +1,152 @@
+/// Letters kept once drawn. A page shows the same few letters over and over, so the coverage of each is kept and only
+/// laid on the page again. For that a letter starts at a whole pixel down and a quarter of one across, the rule Poppler
+/// has too: a line of text then sits on one row of pixels all along.
+namespace pdfrender
+
+/// How many places within a pixel a letter can start at.
+priv const LETTER_STEPS: f64 = 4.0
+/// Letters of a size past this many pixels start at a whole one.
+priv const LARGE_LETTER: f64 = 39.0
+/// Pixels past which a letter is drawn from its outline each time.
+priv const MAX_LETTER: u64 = 16384
+/// Bytes of coverage and sizes of text to keep.
+priv const MAX_LETTERS: u64 = 4 * 1024 * 1024
+priv const MAX_SIZES: u64 = 128
+
+/// The coverage of a letter: `w` by `h` bytes of `Letters.cov` from `start` on, its corner `x` and `y` pixels from where the
+/// letter starts. `w` is a multiple of 8.
+@derive(Copy)
+priv struct Letter {
+    priv x: i64,
+    priv y: i64,
+    priv w: u64,
+    priv h: u64,
+    priv start: u64,
+}
+
+/// The letters of one font at one size and slant.
+priv struct LetterSize {
+    priv font: u64,
+    priv tf: svg.Transform,
+    /// By four times the shape's number, plus the quarter pixel it starts at: one past its number in `Letters.all`.
+    /// 0 is not drawn yet, and `NO_LETTER` is too large to keep.
+    priv ids: Vec<u32>,
+}
+
+priv const NO_LETTER: u32 = 0xffff_ffff
+
+priv struct Letters {
+    priv sizes: Vec<LetterSize>,
+    /// The size used last.
+    priv at: u64,
+    priv all: Vec<Letter>,
+    priv cov: Vec<u8>,
+}
+
+priv fn letters_new() -> Letters { Letters { sizes: [], at: 0, all: [], cov: [] } }
+
+/// `tf` with the start of the letter moved to where letters may start.
+priv fn letter_place(tf: svg.Transform) -> svg.Transform {
+    let steps = if std.f64.abs(tf.c) + std.f64.abs(tf.d) > LARGE_LETTER { 1.0 } else { LETTER_STEPS }
+    svg.Transform { a: tf.a, b: tf.b, c: tf.c, d: tf.d, e: std.f64.floor(tf.e * steps) / steps, f: std.f64.floor(tf.f) }
+}
+
+priv fn LetterSize.is(s: LetterSize, font: u64, tf: svg.Transform) -> bool {
+    s.font == font && s.tf.a == tf.a && s.tf.b == tf.b && s.tf.c == tf.c && s.tf.d == tf.d
+}
+
+/// The number of the size that `font` has under `tf`.
+priv fn letter_size(mut l: Letters, font: u64, tf: svg.Transform) -> u64 {
+    if l.at < l.sizes.len() && l.sizes[l.at].is(font, tf) { return l.at }
+    for i in 0..l.sizes.len() { if l.sizes[i].is(font, tf) { l.at = i; return i } }
+    if l.sizes.len() >= MAX_SIZES || l.cov.len() >= MAX_LETTERS { l.sizes.clear(); l.all.clear(); l.cov.clear() }
+    l.at = l.sizes.len()
+    l.sizes.push(LetterSize { font, tf, ids: [] })
+    l.at
+}
+
+/// Fills letter number `shape` of `font`, whose outline is `path`, like `paint_fill`. `tf` must come from `letter_place`.
+priv fn paint_letter(mut p: Painter, mut canvas: svg.Canvas, clip: u64, font: u64, shape: u64, path: svg.PathBuf, tf: svg.Transform, ink: Ink) {
+    if ink.color == 0 && !ink.tinted || ink.alpha == 0 { return }
+    let far = 1.0e6
+    if std.f64.abs(tf.e) > far || std.f64.abs(tf.f) > far { return paint_fill(mut p, mut canvas, clip, path, tf, .NonZero, ink) }
+    let left = std.f64.floor(tf.e)
+    let k = shape * 4 + ((tf.e - left) * LETTER_STEPS).to_u64()
+    let size = letter_size(mut p.letters, font, tf)
+    while p.letters.sizes[size].ids.len() <= k { p.letters.sizes[size].ids.push(0) }
+    let id = p.letters.sizes[size].ids[k]
+    if id == 0 {
+        id = draw_letter(mut p, path, svg.Transform { a: tf.a, b: tf.b, c: tf.c, d: tf.d, e: tf.e - left, f: 0.0 })
+        p.letters.sizes[size].ids[k] = id
+    }
+    if id == NO_LETTER { return paint_fill(mut p, mut canvas, clip, path, tf, .NonZero, ink) }
+    let g = p.letters.all[id.to_u64() - 1]
+    let x = left.to_i64() + g.x
+    let y = tf.f.to_i64() + g.y
+    let view = p.mix.view
+    let whole = x >= view.x0.to_i64() && y >= view.y0.to_i64() && x + g.w.to_i64() <= view.x1.to_i64() && y + g.h.to_i64() <= view.y1.to_i64()
+    let at = Px { x0: on_page(x), y0: on_page(y), x1: on_page(x + g.w.to_i64()), y1: on_page(y + g.h.to_i64()) }
+    if whole && !ink.tinted && p.mix.is_plain(ink) && unclipped(p, clip, at) {
+        let color = if ink.alpha == 255 { ink.color } else { scale_px(ink.color, ink.alpha.to_u32()) }
+        let origin = ((at.y0 - view.y0) * canvas.width + at.x0 - view.x0) * 4
+        lay_letter(mut canvas.pixels.slice_mut(0, canvas.pixels.len()), origin, canvas.width * 4, p.letters.cov.view_of()[g.start..(g.start + g.w * g.h)], g.w, color)
+        return
+    }
+    at = at.meet(p.bounds(clip))
+    if ink.tinted { at = at.meet(p.tint.px) }
+    if at.is_empty() { return }
+    let w = at.x1 - at.x0
+    if !ink.tinted { flat_row(mut p.flat, ink.color, w) }
+    for row in at.y0..at.y1 {
+        let from = g.start + (row.to_i64() - y).to_u64() * g.w + (at.x0.to_i64() - x).to_u64()
+        p.mix.cov.clear()
+        p.mix.cov.push_bytes(p.letters.cov.view_of()[from..(from + w)])
+        if clip > 0 { cut_row(p.clips[clip - 1], row, at.x0, mut p.mix.cov.slice_mut(0, w)) }
+        let src = if ink.tinted { p.tint.row(row, at.x0, at.x1) } else { p.flat.view_of()[0..(w * 4)] }
+        lay_row(mut p.mix, mut canvas, row, at.x0, at.x1, src, ink)
+    }
+}
+
+@inline
+priv fn on_page(v: i64) -> u64 { if v > 0 { v.to_u64() } else { 0 } }
+
+/// Keeps the coverage of `path` and answers its id for `LetterSize.ids`.
+priv fn draw_letter(mut p: Painter, path: svg.PathBuf, tf: svg.Transform) -> u32 {
+    let .Some(b) = device_box(path, tf) else { return NO_LETTER }
+    let x = std.f64.floor(b.x0)
+    let y = std.f64.floor(b.y0)
+    let across = std.f64.ceil(b.x1) - x
+    let down = std.f64.ceil(b.y1) - y
+    let most = MAX_LETTER.to_f64()
+    if !(across * down <= most && across <= most && down <= most) { return NO_LETTER }
+    let w = (across.to_u64() + 7) / 8 * 8
+    let h = down.to_u64()
+    let cov = shape_of(mut p, path, svg.Transform { a: tf.a, b: tf.b, c: tf.c, d: tf.d, e: tf.e - x, f: tf.f - y }, .NonZero, Px { x0: 0, y0: 0, x1: w, y1: h })
+    p.letters.all.push(Letter { x: x.to_i64(), y: y.to_i64(), w, h, start: p.letters.cov.len() })
+    p.letters.cov.push_bytes(cov.view_of())
+    p.letters.all.len().to_u32()
+}
+
+/// Lays `color` on `pixels` from byte `origin` on, where `cov`, rows of `w` pixels, lets it show.
+@overflow(wrap)
+priv fn lay_letter(mut pixels: [u8], origin: u64, stride: u64, cov: [u8], w: u64, color: u32) {
+    let all = std.simd.u32x8.splat(color)
+    let full = std.simd.u32x8.splat(255)
+    if w == 0 || pixels.len < 32 { return }
+    let last = pixels.len - 32
+    let row = origin
+    let i: u64 = 0
+    while i + w <= cov.len {
+        let to = row
+        for _ in 0..(w / 8) {
+            let share = std.bytes.load_u64_le(cov, i)
+            if share != 0 && to <= last {
+                let s = if share == 0xffff_ffff_ffff_ffff { all } else { scale_px_8(all, lanes_of(cov, i)) }
+                std.simd.u32x8.store(s + scale_px_8(std.simd.u32x8.load(pixels, to), full - (s >> 24u32)), mut pixels, to)
+            }
+            to += 32
+            i += 8
+        }
+        row += stride
+    }
+}

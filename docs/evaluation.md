@@ -119,5 +119,16 @@ same VM:
 | Dense vector A4 page | 1x / 2x / 4x | 37 / 92 / 275 ms | 30 / 70 / 191 ms | 18 / 41 / 90 ms |
 | `issue13447.pdf` (many clips) | 2x | 177 ms | 28 ms | |
 
-Scores against Poppler did not change. This VM is slower than the one of the trial, where the dense page took
+Scores against Poppler did not change. Then letters were kept once drawn:
+
+| Page | Scale | Before | After | hayro |
+| --- | --- | --- | --- | --- |
+| A page full of text | 1x / 2x | 10.2 / 13.5 ms | 0.9 / 2.3 ms | 5.2 / 7.8 ms |
+| `tracemonkey.pdf`, page 1 | 2x | 14.5 ms | 2.8 ms | 8.1 ms |
+
+Letters now start where Poppler starts them, which brings most text pages closer: of the 1,274 files, 636 / 979 / 1,099
+are within 0.1 / 1 / 5% of Poppler, up from 301 / 757 / 999. 604 pages came closer and 21 moved away, by at most two
+points in a hundred. One file more counts than before, since Poppler finished it in time this once.
+
+This VM is slower than the one of the trial, where the dense page took
 57 ms and hayro 26 ms.
