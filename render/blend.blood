@@ -101,27 +101,60 @@ priv fn over_px(top: u32, below: u32) -> u32 {
     if a == 255 { top } else if a == 0 { below } else { top + scale_px(below, 255 - a) }
 }
 
+/// `scale_px` for 8 pixels, each with its own share.
+@inline(always)
+@overflow(wrap)
+priv fn scale_px_8(px: simd<u32, 8>, cov: simd<u32, 8>) -> simd<u32, 8> {
+    let m = std.simd.u32x8.splat(0x00ff_00ff)
+    let half = std.simd.u32x8.splat(0x0080_0080)
+    let rb = (px & m) * cov + half
+    let ag = ((px >> 8u32) & m) * cov + half
+    (((rb + ((rb >> 8u32) & m)) >> 8u32) & m) | ((ag + ((ag >> 8u32) & m)) & std.simd.u32x8.splat(0xff00_ff00))
+}
+
+/// 8 bytes from `at` on, each in a lane of its own.
+@inline(always)
+@overflow(wrap)
+priv fn lanes_of(s: [u8], at: u64) -> simd<u32, 8> {
+    let b = s[at..(at + 8)]
+    std.simd.u32x8.from_array([b[0].to_u32(), b[1].to_u32(), b[2].to_u32(), b[3].to_u32(), b[4].to_u32(), b[5].to_u32(), b[6].to_u32(), b[7].to_u32()])
+}
+
+@overflow(wrap)
 priv fn blend_row(mut dst: [u8], src: [u8], cov: [u8]) {
-    for i in 0..cov.len() {
-        let s = std.bytes.load_u32_le(src, i * 4)
-        if s == 0 || cov[i] == 0 { continue }
-        let c = if cov[i] == 255 { s } else { scale_px(s, cov[i].to_u32()) }
-        std.bytes.store_u32_le_slice(mut dst, i * 4, over_px(c, std.bytes.load_u32_le(dst, i * 4)))
+    let n = cov.len
+    if dst.len != n * 4 || src.len != n * 4 { return }
+    let full = std.simd.u32x8.splat(255)
+    let i: u64 = 0
+    while n - i >= 8 {
+        let share = std.bytes.load_u64_le(cov, i)
+        if share == 0 { i += 8; continue }
+        let s = std.simd.u32x8.load(src, i * 4)
+        if share != 0xffff_ffff_ffff_ffff { s = scale_px_8(s, lanes_of(cov, i)) }
+        std.simd.u32x8.store(s + scale_px_8(std.simd.u32x8.load(dst, i * 4), full - (s >> 24u32)), mut dst, i * 4)
+        i += 8
+    }
+    while i < n {
+        let s = scale_px(std.bytes.load_u32_le(src, i * 4), cov[i].to_u32())
+        std.bytes.store_u32_le_slice(mut dst, i * 4, over_px(s, std.bytes.load_u32_le(dst, i * 4)))
+        i += 1
     }
 }
 
 /// Fills `m.dim` with the opacity of `ink` along row `y`.
 priv fn dim_row(mut m: Mixer, ink: Ink, y: u64, x0: u64, x1: u64) {
     m.dim.clear()
-    if ink.mask == 0 { for _ in x0..x1 { m.dim.push(ink.alpha) }; return }
+    if ink.mask == 0 { m.dim.resize_u8(x1 - x0, ink.alpha); return }
     let k = ink.mask - 1
     let px = m.masks[k].px
-    let outside = mul255(m.masks[k].outside, ink.alpha)
-    let inside = y >= px.y0 && y < px.y1
-    let row = if inside { (y - px.y0) * (px.x1 - px.x0) } else { 0 }
-    for x in x0..x1 {
-        m.dim.push(if inside && x >= px.x0 && x < px.x1 { mul255(m.masks[k].cells[row + x - px.x0], ink.alpha) } else { outside })
+    m.dim.resize_u8(x1 - x0, m.masks[k].outside)
+    let a = std.num.max<u64>(x0, px.x0)
+    let z = std.num.min<u64>(x1, px.x1)
+    if y >= px.y0 && y < px.y1 && a < z {
+        let from = (y - px.y0) * (px.x1 - px.x0) + a - px.x0
+        let _ = std.slice.copy_bytes(mut m.dim.slice_mut(a - x0, z - x0), m.masks[k].cells.view_of()[from..(from + z - a)])
     }
+    if ink.alpha != 255 { dim_all(mut m.dim.slice_mut(0, x1 - x0), ink.alpha) }
 }
 
 /// Lays `src`, premultiplied pixels for columns `x0..x1` of row `y`, on `canvas` where `m.cov` lets it show.
@@ -129,12 +162,13 @@ priv fn lay_row(mut m: Mixer, mut canvas: svg.Canvas, y: u64, x0: u64, x1: u64, 
     let w = x1 - x0
     let from = ((y - m.view.y0) * canvas.width + x0 - m.view.x0) * 4
     let dst = canvas.pixels.slice_mut(from, from + w * 4)
-    if ink.alpha == 255 && m.is_plain(ink) { blend_row(mut dst, src, m.cov.view_of()); return }
-    dim_row(mut m, ink, y, x0, x1)
     if !m.knockout {
-        for i in 0..w { m.cov[i] = mul255(m.cov[i], m.dim[i]) }
+        if ink.mask > 0 {
+            dim_row(mut m, ink, y, x0, x1)
+            mul_row(mut m.cov.slice_mut(0, w), m.dim.view_of())
+        } else if ink.alpha != 255 { dim_all(mut m.cov.slice_mut(0, w), ink.alpha) }
         if ink.mode == .Normal { blend_row(mut dst, src, m.cov.view_of()); return }
-    }
+    } else { dim_row(mut m, ink, y, x0, x1) }
     for i in 0..w {
         let s = std.bytes.load_u32_le(src, i * 4)
         if s == 0 || m.cov[i] == 0 { continue }

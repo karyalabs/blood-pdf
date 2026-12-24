@@ -107,3 +107,17 @@ Transparency, patterns and encryption add 0.20 MB to the command line tool (1.22
 Damage: 17,184 broken copies of the test files, each drawn and read, gave no trap and no hang. Another
 51,200 broken copies of files with images and functions gave none either, nor did 31,000 of files with transparency, patterns
 or encryption.
+
+## Speed
+
+`blood-pdf FILE PAGE SCALE time RUNS` prints the best time to open a file, to draw a page for the first time and to
+draw it again. Drawn again on a 4-core Linux VM, before and after the rasterizer of our own, with hayro 0.10 on the
+same VM:
+
+| Page | Scale | Before | After | hayro |
+| --- | --- | --- | --- | --- |
+| Dense vector A4 page | 1x / 2x / 4x | 37 / 92 / 275 ms | 30 / 70 / 191 ms | 18 / 41 / 90 ms |
+| `issue13447.pdf` (many clips) | 2x | 177 ms | 28 ms | |
+
+Scores against Poppler did not change. This VM is slower than the one of the trial, where the dense page took
+57 ms and hayro 26 ms.

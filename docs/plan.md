@@ -21,8 +21,9 @@ by Poppler as reference, pixel difference and text match per file.
 5. **Long tail.** JPX, JBIG2 (done), CCITT (done), damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers (done),
    form fields without an appearance, repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
-6. **Speed.** A sparse-strip or SIMD rasterizer, multi-threaded tiles. Gate: dense vector
-   page at 2x at or under hayro's 26 ms.
+6. **Speed** (under way). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
+   between. Next: letters kept once drawn, patterns and shadings, JPEGs, multi-threaded tiles. Gate: dense vector
+   page at 2x at or under hayro on the same machine. See "Speed" in `docs/evaluation.md`.
 
 ## Text
 
