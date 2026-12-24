@@ -1,0 +1,38 @@
+namespace viewer.layout
+
+priv fn e(depth: u64, open: bool, page: u64) -> Entry { Entry { depth, open, page: .Some(page) } }
+
+priv fn three() -> Layout {
+    let l = Layout.new([(612.0, 792.0), (612.0, 792.0), (612.0, 792.0)])
+    let _ = l.resize(800.0, 600.0, 1.0)
+    l
+}
+
+test "following a destination brings its place to the top" {
+    let l = three()
+    l.follow(pdfrender.Destination { page: 1, fit: .Zoom(2.0), x: .Some(50.0), y: .Some(300.0) })
+    let s = l.page_spot(1)
+    assert(l.zoom == 2.0 && s.y == 12.0 - 600.0 && s.x == 12.0 - 100.0)
+    l.follow(pdfrender.Destination { page: 0, fit: .Keep, x: .None, y: .None })
+    assert(l.zoom == 2.0 && l.page_spot(0).y == 12.0)
+    l.follow(pdfrender.Destination { page: 2, fit: .Page, x: .None, y: .None })
+    assert(l.fit is .Page && l.current() == 2)
+    l.follow(pdfrender.Destination { page: 1, fit: .Area(pdfrender.Area { x0: 100.0, y0: 100.0, x1: 200.0, y1: 150.0 }), x: .Some(100.0), y: .Some(100.0) })
+    assert(std.f64.abs(l.zoom - 7.76) < 0.001 && std.f64.abs(l.page_spot(1).y + 764.0) <= 1.0)
+}
+
+test "only web and mail addresses open" {
+    for good in ["https://a.b/c?d", "HTTP://x", "mailto:a@b.c"] { assert(may_open(good)) }
+    for bad in ["", "file:///etc/passwd", "javascript:alert(1)", "https://", "-x https://a", "https://a b", "https://a\nb", "/bin/sh"] { assert(!may_open(bad)) }
+}
+
+test "a closed entry hides everything inside it" {
+    let o = Outline { entries: [e(0, true, 0), e(1, false, 1), e(2, true, 2), e(3, true, 3), e(1, true, 4), e(0, true, 6)] }
+    let shut = o.rows()
+    assert(shut == [0, 1, 4, 5])
+    assert(o.current(shut.view_of(), 3) == .Some(1) && o.current(shut.view_of(), 5) == .Some(4))
+    o.toggle(1)
+    let all = o.rows()
+    assert(all.len() == 6 && o.current(all.view_of(), 3) == .Some(3))
+    assert(o.has_children(0) && o.has_children(1) && !o.has_children(3) && !o.has_children(5))
+}

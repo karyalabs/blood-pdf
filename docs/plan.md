@@ -119,7 +119,10 @@ Each turn of the loop does one piece of work: a missing tile first, then the tex
 then one more page of the search. The search starts at the reader's page, stops at 10,000 matches, and
 keeps each page's text so that the next one is quicker.
 
-Left out for now: clickable links and the outline, which wait for the engine calls.
+A link in a file can name any program's address, so only `http`, `https` and `mailto` ones open. The address goes
+to the system's opener as one argument, never through a shell.
+
+Left out for now: links to other files, and reaching links without a pointer.
 
 ## Damaged files
 

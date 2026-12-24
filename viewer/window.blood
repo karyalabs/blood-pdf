@@ -11,6 +11,11 @@ priv const MAX_TILES: u64 = 128
 /// Pages whose characters are kept with their boxes.
 priv const MAX_WORDS: u64 = 24
 
+/// The outline's width, the height of its rows, and the places gone from that Back remembers.
+priv const SIDE_PT: f32 = 260.0
+priv const ROW_PT: f32 = 26.0
+priv const MAX_BACK: u64 = 100
+
 /// Which text field has the keyboard.
 @derive(Copy, Eq)
 priv enum Typing {
@@ -37,16 +42,33 @@ pub enum Msg {
     Press { x: f32, y: f32, clicks: u32, extend: bool }
     Drag { x: f32, y: f32 }
     Release
-    /// The pointer moved on to text, or off it.
-    Over { text: bool }
+    /// The pointer moved on to something else.
+    Hover { over: Over }
     SelectAll
     Copy
     Find
     EditQuery { change: ui.FieldChange }
     NextHit { forward: bool }
+    ToggleOutline
+    ScrollOutline { dy: f32 }
+    /// Opens or closes entry `i` of the outline.
+    Fold { i: u64 }
+    /// Goes where entry `i` of the outline leads.
+    Entry { i: u64 }
+    /// Goes back to before the last link or outline entry.
+    Back
     /// Leaves a text field, closes the search or drops the selection, whichever there is.
     Escape
     Close
+}
+
+/// What is under the pointer.
+@derive(Copy, Eq)
+pub enum Over {
+    Nothing
+    Text
+    /// Link `i` of a page.
+    Link { page: u64, i: u64 }
 }
 
 @derive(Copy)
@@ -60,6 +82,7 @@ priv struct Loaded {
 priv struct PageWords {
     priv page: u64,
     priv words: viewer.layout.Words,
+    priv links: Vec<pdfrender.Link>,
     priv used: u64,
 }
 
@@ -91,17 +114,32 @@ pub struct App {
     priv selection: Option<Selection>,
     /// Where the pointer is, in points, while it drags a selection.
     priv drag: Option<(f32, f32)>,
-    priv over_text: bool,
+    priv over: Over,
+    /// Where the button went down on a link. It is followed when the button comes up there again.
+    priv pressed: Option<(Over, f32, f32)>,
+    /// An address to hand to the system.
+    priv address: Option<str>,
+    priv outline: viewer.layout.Outline,
+    priv items: Vec<pdfrender.OutlineItem>,
+    priv outline_open: bool,
+    /// How far the outline is scrolled, in points.
+    priv outline_y: f32,
+    priv back: Vec<viewer.layout.Mark>,
     priv copying: bool,
 }
 
-priv fn App.new(move title: str, move sizes: Vec<(f64, f64)>) -> App {
+priv fn page_of(t: pdfrender.Target) -> Option<u64> { if t is .Page(d) { .Some(d.page) } else { .None } }
+
+priv fn App.new(move title: str, move sizes: Vec<(f64, f64)>, move items: Vec<pdfrender.OutlineItem>) -> App {
+    let entries: Vec<viewer.layout.Entry> = []
+    for it in items { entries.push(viewer.layout.Entry { depth: it.depth, open: it.open, page: page_of(it.target) }) }
     let plain: Vec<Option<str>> = []
     for _ in 0..sizes.len() { plain.push(.None) }
     App {
         layout: viewer.layout.Layout.new(move sizes), title: move title, tiles: [], failed: [], words: [], plain: move plain,
         typing: .Nothing, page_field: ui.TextField {}, finding: false, query: ui.TextField {}, finder: viewer.layout.Finder.new(),
-        reveal: false, selection: .None, drag: .None, over_text: false, copying: false,
+        reveal: false, selection: .None, drag: .None, over: .Nothing, pressed: .None, address: .None, copying: false,
+        outline: viewer.layout.Outline { entries: move entries }, items: move items, outline_open: false, outline_y: 0.0, back: [],
     }
 }
 
@@ -119,11 +157,51 @@ pub fn App.find_words(a: App, page: u64) -> Option<u64> {
     .None
 }
 
-/// Whether the pointer is on text that can be selected.
-pub fn App.on_text(a: App, x: f32, y: f32) -> bool {
+/// What is at a point of the window. Links win over text, and later links over earlier ones.
+pub fn App.under(a: App, x: f32, y: f32) -> Over {
     let m = a.mark_at(x, y)
-    let .Some(i) = a.find_words(m.page) else { return false }
-    if a.words[i].words.nearest(m.x, m.y) is .Some(near) { near.1 < 3.0 } else { false }
+    let .Some(at) = a.find_words(m.page) else { return .Nothing }
+    let n = a.words[at].links.len()
+    for k in 0..n {
+        let i = n - 1 - k
+        for r in a.words[at].links[i].areas {
+            if m.x >= r.x0 && m.x <= r.x1 && m.y >= r.y0 && m.y <= r.y1 { return .Link { page: m.page, i } }
+        }
+    }
+    if a.words[at].words.nearest(m.x, m.y) is .Some(near) && near.1 < 3.0 { .Text } else { .Nothing }
+}
+
+/// Where the link under the pointer leads, in words.
+pub fn App.hint(a: App) -> str {
+    let .Link { page, i } = a.over else { return "" }
+    let .Some(at) = a.find_words(page) else { return "" }
+    if i >= a.words[at].links.len() { return "" }
+    match a.words[at].links[i].target {
+        .Nothing => "",
+        .Page(d) => "Page ${d.page + 1}",
+        .Uri(u) => if viewer.layout.may_open(u) { u.clone() } else { "Not opened from here: $u" },
+        .File { path, .. } => "In another file: $path",
+    }
+}
+
+priv fn App.leave(mut a: App) {
+    if a.back.len() >= MAX_BACK { let _ = try a.back.remove(0) }
+    a.back.push(a.layout.mark_at(0.0, 0.0))
+}
+
+priv fn App.go(mut a: App, t: pdfrender.Target) {
+    match t {
+        .Page(d) => { a.leave(); a.layout.follow(d) },
+        .Uri(u) => if viewer.layout.may_open(u) { a.address = .Some(u.clone()) },
+        _ => {},
+    }
+}
+
+priv fn App.follow_link(mut a: App, page: u64, i: u64) {
+    let .Some(at) = a.find_words(page) else { return }
+    if i >= a.words[at].links.len() { return }
+    let t = a.words[at].links[i].target.clone()
+    a.go(t)
 }
 
 /// The selected characters of a page. Takes nothing from an end whose page has not been read yet.
@@ -176,14 +254,35 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Press { x, y, clicks, extend } => {
             let m = a.mark_at(x, y)
             a.drag = .Some((x, y))
+            let under = a.under(x, y)
+            a.pressed = if clicks == 1 && !extend && under is .Link { .. } { .Some((under, x, y)) } else { .None }
             let unit: viewer.layout.Unit = if clicks >= 3 { .Line } else if clicks == 2 { .Word } else { .Letter }
             let before = a.selection
             a.selection = .Some(Selection { anchor: m, head: m, unit, all: false })
             if extend && before is .Some(s) && !s.all { a.selection = .Some(Selection { head: m, ..s }) }
         },
-        .Drag { x, y } => a.drag_to(x, y),
-        .Release => a.drag = .None,
-        .Over { text } => a.over_text = text,
+        .Drag { x, y } => {
+            if a.pressed is .Some(p) && std.f32.abs(p.1 - x) + std.f32.abs(p.2 - y) > 4.0 { a.pressed = .None }
+            a.drag_to(x, y)
+        },
+        .Release => {
+            a.drag = .None
+            if a.pressed is .Some(p) && p.0 is .Link { page: on, i } {
+                a.pressed = .None
+                a.selection = .None
+                a.over = .Nothing
+                a.follow_link(on, i)
+            }
+        },
+        .Hover { over } => a.over = over,
+        .ToggleOutline => a.outline_open = !a.outline_open && a.items.len() > 0,
+        .ScrollOutline { dy } => a.scroll_outline(dy),
+        .Fold { i } => { a.outline.toggle(i); a.scroll_outline(0.0) },
+        .Entry { i } => { let t = a.items[i].target.clone(); a.go(t) },
+        .Back => if (try a.back.pop()).ok() is .Some(m) {
+            a.layout.go_to(m.page)
+            a.layout.scroll(0.0, a.layout.page_spot(m.page).y + m.y * a.layout.scale())
+        },
         .SelectAll => {
             let m = viewer.layout.Mark { page: 0, x: 0.0, y: 0.0 }
             a.selection = .Some(Selection { anchor: m, head: m, unit: .Letter, all: true })
@@ -207,6 +306,14 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Close => cmds.quit(),
     }
     move cmds
+}
+
+/// The height the outline has, in points.
+pub fn App.side_height(a: App) -> f32 { (a.layout.vh / a.layout.backing).to_f32() }
+
+priv fn App.scroll_outline(mut a: App, dy: f32) {
+    let most = std.num.max<f32>(a.outline.rows().len().to_f32() * ROW_PT + 16.0 - a.side_height(), 0.0)
+    a.outline_y = std.num.clamp<f32>(a.outline_y + dy, 0.0, most)
 }
 
 priv fn App.drag_to(mut a: App, x: f32, y: f32) {
@@ -271,6 +378,8 @@ priv fn load_one(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts:
 /// Reads the text of a page. `boxes` keeps its characters too, for the pointer and the highlights.
 priv fn read_page(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, page: u64, boxes: bool, turn: u64) needs { std.sys.Fs, std.sys.Env } {
     let words = viewer.layout.Words.of("", [])
+    let links: Vec<pdfrender.Link> = []
+    if boxes { links = (try doc.links(data, page)).ok() ?? [] }
     let text = try {
         let t = doc.page_text(data, page)?
         while fonts.supply(mut doc) { t = doc.page_text(data, page)? }
@@ -285,7 +394,7 @@ priv fn read_page(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts
         for i in 0..a.words.len() { if a.words[i].used < a.words[oldest].used { oldest = i } }
         a.words.remove(oldest) catch { std.NotFound { .. } => return }
     }
-    a.words.push(PageWords { page, words: move words, used: turn })
+    a.words.push(PageWords { page, words: move words, links: move links, used: turn })
 }
 
 /// Reads a page's characters unless they are there. Returns whether it had to.
@@ -316,6 +425,23 @@ priv fn selected_text(mut a: App, mut doc: pdfrender.Document, data: [u8], mut f
     out
 }
 
+/// Hands an address to the system's browser or mail program, and does not wait for it.
+priv fn open_address(address: str) needs { std.sys.Process } {
+    if !viewer.layout.may_open(address) { return }
+    let (program, args): (str, Vec<str>) = match std.os.target() {
+        .MacOs => ("open", [address.clone()]),
+        .Windows => ("rundll32", ["url.dll,FileProtocolHandler", address.clone()]),
+        _ => ("xdg-open", [address.clone()]),
+    }
+    let command = std.sys.Command { program: move program, args: move args, cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(command, how) catch { std.sys.IoError { .. } => return }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child: left, .. }) => left.abort(),
+    }
+}
+
 /// What a turn of the loop got done.
 @derive(Copy, Eq)
 priv enum Did {
@@ -327,13 +453,14 @@ priv enum Did {
 
 /// Does the most pressing piece of work: a copy, the hit to scroll to, a missing tile, the text of the pages
 /// in the window, then the next page of the search.
-priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) -> Did needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
+priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) -> Did needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } {
     if a.copying {
         a.copying = false
         let text = selected_text(mut a, mut doc, data, mut fonts, turn)
         if text != "" { let _ = sh.clipboard_write(text) }
         return .Hidden
     }
+    if std.mem.take(mut a.address) is .Some(address) { open_address(address); return .Hidden }
     if a.reveal {
         a.reveal = false
         if a.finder.current() is .Some(hit) {
@@ -362,23 +489,23 @@ priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hos
 
 /// Shows a file until its window closes, asking for its password first if it needs one that `password`
 /// is not. Returns 2 when no window can open.
-pub fn show(title: str, data: [u8], password: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } fails { pdf.Error } {
+pub fn show(title: str, data: [u8], password: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } fails { pdf.Error } {
     let opened: Option<pdfrender.Document> = .None
     try { opened = .Some(pdfrender.Document.open_with(data, std.bytes.of_str(password).view_of())?) } catch { e => if !pdfrender.needs_password(e) { fail e } }
     let sh = ui.Window.open(WINDOW_W, WINDOW_H, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }
     defer sh.close()
-    let _ = sh.set_min_size(560.0, 320.0)
+    let _ = sh.set_min_size(720.0, 320.0)
     if opened is .None { opened = ask_password(title, data, mut sh, password != "")? }
     let .Some(doc) = move opened else { return 0 }
     read(title, data, mut doc, mut sh)?
     0
 }
 
-priv fn read(title: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env } fails { pdf.Error } {
+priv fn read(title: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } fails { pdf.Error } {
     let sizes: Vec<(f64, f64)> = []
     for i in 0..doc.page_count() { sizes.push(doc.page_size(data, i)?) }
-    let a = App.new(title.clone(), move sizes)
+    let a = App.new(title.clone(), move sizes, (try doc.outline(data)).ok() ?? [])
     let w = ui.Scene.open<Msg>(256, WINDOW_W, WINDOW_H)
     let ev = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let fonts = hostfonts.HostFonts.new()
@@ -388,7 +515,8 @@ priv fn read(title: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Win
         let vp = w.vp()
         let backing = if sh.window_display() is .Some(d) && d.scale > 0.0 { d.scale.to_f64() } else { 1.0 }
         let vh = std.num.max<f64>((vp.h - BAR_PT * (if a.finding { 2.0 } else { 1.0 })).to_f64(), 1.0)
-        if a.layout.resize(std.f64.round(vp.w.to_f64() * backing), std.f64.round(vh * backing), backing) { w.invalidate() }
+        let vw = std.num.max<f64>((vp.w - (if a.outline_open { SIDE_PT } else { 0.0 })).to_f64(), 1.0)
+        if a.layout.resize(std.f64.round(vw * backing), std.f64.round(vh * backing), backing) { a.scroll_outline(0.0); w.invalidate() }
         let typing: Typing = if w.focused() == query_id() { .Query } else if w.focused() == page_id() { .Page } else { .Nothing }
         if typing != a.typing {
             a.typing = typing
@@ -404,7 +532,8 @@ priv fn read(title: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Win
         if scrolled || did is .Shown { w.invalidate() }
         let kind = w.step_host_with(a, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
-        let _ = sh.set_cursor(if a.over_text || a.drag.is_some() { .Text } else { .Default })
+        let shape: ui.PointerCursor = if a.over is .Link { .. } { .Pointer } else if a.over is .Text || a.drag.is_some() { .Text } else { .Default }
+        let _ = sh.set_cursor(shape)
         let into = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
         // Nothing changes without input, so only work left or an animation cuts the wait short.
         let wait: u64 = if !(did is .Nothing) { 0 } else if scrolled || w.wants_frame() { 16 } else { 1000 }
