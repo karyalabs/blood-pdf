@@ -33,13 +33,31 @@ pub struct Spot {
     pub h: f64,
 }
 
+/// What the zoom follows as the window changes size.
+@derive(Copy, Eq)
+pub enum Fit {
+    /// The zoom was set by hand and stays.
+    Free
+    /// The widest page is as wide as the window.
+    Width
+    /// The largest page fits in the window whole.
+    Page
+}
+
+/// A place on a page, in points from its top left corner.
+@derive(Copy)
+pub struct Mark {
+    pub page: u64,
+    pub x: f64,
+    pub y: f64,
+}
+
 pub struct Layout {
     /// Page sizes in points.
     priv sizes: Vec<(f64, f64)>,
     priv pages: Vec<PageAt>,
     pub zoom: f64,
-    /// Keeps the widest page as wide as the window until the zoom is set by hand.
-    pub fit: bool,
+    pub fit: Fit,
     /// Device pixels per screen point.
     pub backing: f64,
     /// Scroll position, and the window's and the column's size.
@@ -52,7 +70,7 @@ pub struct Layout {
 }
 
 pub fn Layout.new(move sizes: Vec<(f64, f64)>) -> Layout {
-    Layout { sizes: move sizes, pages: [], zoom: 1.0, fit: true, backing: 1.0, x: 0.0, y: 0.0, vw: 0.0, vh: 0.0, w: 0.0, h: 0.0 }
+    Layout { sizes: move sizes, pages: [], zoom: 1.0, fit: .Width, backing: 1.0, x: 0.0, y: 0.0, vw: 0.0, vh: 0.0, w: 0.0, h: 0.0 }
 }
 
 pub fn Layout.scale(l: Layout) -> f64 { l.zoom * l.backing }
@@ -64,10 +82,13 @@ priv fn between(v: f64, lo: f64, hi: f64) -> f64 { if !(v > lo) { lo } else if v
 priv fn gap(l: Layout) -> f64 { std.f64.round(GAP_PT * l.backing) }
 
 priv fn place(mut l: Layout) {
-    if l.fit {
+    if !(l.fit is .Free) {
         let widest: f64 = 1.0
-        for s in l.sizes { widest = std.num.max<f64>(widest, s.0) }
-        l.zoom = between((l.vw - 2.0 * gap(l)) / l.backing / widest, MIN_ZOOM, MAX_ZOOM)
+        let tallest: f64 = 1.0
+        for s in l.sizes { widest = std.num.max<f64>(widest, s.0); tallest = std.num.max<f64>(tallest, s.1) }
+        let zoom = (l.vw - 2.0 * gap(l)) / l.backing / widest
+        if l.fit is .Page { zoom = std.num.min<f64>(zoom, (l.vh - 2.0 * gap(l)) / l.backing / tallest) }
+        l.zoom = between(zoom, MIN_ZOOM, MAX_ZOOM)
     }
     let scale = l.scale()
     let g = gap(l)
@@ -140,14 +161,22 @@ pub fn Layout.scroll(mut l: Layout, dx: f64, dy: f64) {
 }
 
 pub fn Layout.zoom_to(mut l: Layout, zoom: f64, ax: f64, ay: f64) {
-    l.fit = false
+    l.fit = .Free
     l.zoom = between(zoom, MIN_ZOOM, MAX_ZOOM)
     replace_about(mut l, ax, ay)
 }
 
 pub fn Layout.fit_width(mut l: Layout) {
-    l.fit = true
+    l.fit = .Width
     replace_about(mut l, l.vw / 2.0, 0.0)
+}
+
+/// Shows the current page whole.
+pub fn Layout.fit_page(mut l: Layout) {
+    let i = l.current()
+    l.fit = .Page
+    place(mut l)
+    l.go_to(i)
 }
 
 /// The next zoom step up or down from the current zoom.
@@ -168,6 +197,30 @@ pub fn Layout.current(l: Layout) -> u64 { page_at(l, l.y + l.vh / 3.0) }
 pub fn Layout.go_to(mut l: Layout, i: u64) {
     if i >= l.pages.len() { return }
     l.y = l.pages[i].y - gap(l)
+    settle(mut l)
+}
+
+/// The page nearest to a point of the window, and where on it that is. The point may be off the page.
+pub fn Layout.mark_at(l: Layout, x: f64, y: f64) -> Mark {
+    if l.pages.len() == 0 { return Mark { page: 0, x: 0.0, y: 0.0 } }
+    let page = page_at(l, l.y + y)
+    let s = l.page_spot(page)
+    Mark { page, x: (x - s.x) / l.scale(), y: (y - s.y) / l.scale() }
+}
+
+/// Where a box on page `page` appears in the window.
+pub fn Layout.area_spot(l: Layout, page: u64, a: Area) -> Spot {
+    let p = l.page_spot(page)
+    let k = l.scale()
+    Spot { x: p.x + a.x0 * k, y: p.y + a.y0 * k, w: (a.x1 - a.x0) * k, h: (a.y1 - a.y0) * k }
+}
+
+/// Scrolls until a box on a page is well inside the window; stays put when it already is.
+pub fn Layout.reveal(mut l: Layout, page: u64, a: Area) {
+    if page >= l.pages.len() { return }
+    let s = l.area_spot(page, a)
+    if s.y < l.vh * 0.1 || s.y + s.h > l.vh * 0.9 { l.y += s.y - l.vh * 0.35 }
+    if s.x < 0.0 || s.x + s.w > l.vw { l.x += s.x - std.num.max<f64>((l.vw - s.w) / 2.0, 0.0) }
     settle(mut l)
 }
 
