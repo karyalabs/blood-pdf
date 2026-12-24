@@ -14,13 +14,15 @@ priv struct JpegLayout {
     priv channels: u64,
     /// The Adobe marker's transform.
     priv adobe: Option<u8>,
+    /// Its three channels must be brightness and color: it has a JFIF marker, or less detail in the colors.
+    priv ycc: bool,
 }
 
 priv fn bad_jpeg() -> pdf.Error { .Unsupported { what: "JPEG image" } }
 
 priv fn jpeg_layout(s: [u8]) -> JpegLayout fails { pdf.Error } {
     let p: u64 = 2
-    let out = JpegLayout { frame: 0, scan: 0, channels: 0, adobe: .None }
+    let out = JpegLayout { frame: 0, scan: 0, channels: 0, adobe: .None, ycc: false }
     while p + 4 <= s.len() {
         if s[p] != 0xff { fail bad_jpeg() }
         let code = s[p + 1]
@@ -32,7 +34,9 @@ priv fn jpeg_layout(s: [u8]) -> JpegLayout fails { pdf.Error } {
             out.frame = p + 4
             out.channels = s[p + 9].to_u64()
             if size < 8 + out.channels * 3 { fail bad_jpeg() }
+            if out.channels == 3 && s[p + 11] != s[p + 14] { out.ycc = true }
         }
+        if code == 0xe0 && size >= 7 && std.bytes.eq(s[(p + 4)..(p + 8)], "JFIF") { out.ycc = true }
         if code == 0xee && size >= 14 && std.bytes.eq(s[(p + 4)..(p + 9)], "Adobe") { out.adobe = .Some(s[p + 15]) }
         p += 2 + size
     }
@@ -47,7 +51,9 @@ priv fn tidy_jpeg(raw: [u8], transform: Option<u64>) -> Vec<u8> fails { pdf.Erro
     if from + 3 > raw.len() { fail bad_jpeg() }
     let out = Vec.with_capacity<u8>(raw.len() - from + 18)
     out.push_bytes([0xff, 0xd8])
-    if transform is .Some(t) && jpeg_layout(raw[from..raw.len()])?.adobe is .None {
+    let at = jpeg_layout(raw[from..raw.len()])?
+    // Some producers say 0 whatever the file holds.
+    if transform is .Some(t) && at.adobe is .None && !(t == 0 && at.channels == 3 && at.ycc) {
         out.push_bytes([0xff, 0xee, 0, 14, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, if t == 0 { 0 } else { 1 }])
     }
     out.push_bytes(raw[(from + 2)..raw.len()])
@@ -56,7 +62,10 @@ priv fn tidy_jpeg(raw: [u8], transform: Option<u64>) -> Vec<u8> fails { pdf.Erro
 }
 
 priv fn jpeg_pixels(s: [u8], eighths: u32) -> image.Image fails { pdf.Error } {
-    image.jpeg_decode_with(s, JPEG_CAPS, image.JpegOptions { scale: eighths }) catch { _ => fail bad_jpeg() }
+    let options = image.JpegOptions { scale: eighths }
+    if (try image.jpeg_decode_with(s, JPEG_CAPS, options)).ok() is .Some(i) { return i }
+    let mended = mend_jpeg(s)?
+    image.jpeg_decode_with(mended.view_of(), JPEG_CAPS, options) catch { _ => fail bad_jpeg() }
 }
 
 /// `s` with some of its channels flattened to the middle tone, by pointing them at a quantizer of zeros.

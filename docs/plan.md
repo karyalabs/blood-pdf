@@ -18,7 +18,7 @@ by Poppler as reference, pixel difference and text match per file.
 4. **Transparency and shading** (done). Groups, the 16 blend modes, soft masks and transfer functions
    (`/TR`) of the graphics state, pattern colors, shading types 1 to 7, and encrypted files (RC4 and
    AES) with or without a password. See "Transparency" and "Encryption" below for what is left out.
-5. **Long tail.** JPX (done), JBIG2 (done), CCITT (done), damaged JPEGs, CJK encodings (done), right-to-left text order (done), hidden layers (done),
+5. **Long tail.** JPX (done), JBIG2 (done), CCITT (done), damaged JPEGs (done), CJK encodings (done), right-to-left text order (done), hidden layers (done),
    form fields without an appearance, repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed** (under way). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
@@ -57,6 +57,10 @@ as their letters.
 Left out for now: the other CIDs.
 
 ## Images
+
+A JPEG the decoder turns down goes through `mend_jpeg.blood` once: it copies the scan code by code and puts
+blocks without detail where the data is lost or wrong, so a file that was cut off shows its first part.
+A progressive file loses its last scan instead.
 
 `render/picture.blood` decodes an image and its mask, `render/place.blood` scales and paints it. A page
 keeps up to 384 MB of decoded images, so one that repeats is decoded once. A JPEG is decoded at the
