@@ -45,7 +45,7 @@ priv fn list_fonts(mut paths: Map<str, str>, dir: str, depth: u64) needs { std.s
     for e in entries {
         let path = "$dir/${e.name}"
         let name = std.text.ascii_lower_str(e.name)
-        if name.ends_with(".ttf") || name.ends_with(".otf") || name.ends_with(".t1") {
+        if name.ends_with(".ttf") || name.ends_with(".otf") || name.ends_with(".ttc") || name.ends_with(".t1") {
             if !paths.contains(name) { paths.insert(name, path) }
         } else if depth < MAX_DEPTH && !name.contains(".") { list_fonts(mut paths, path, depth + 1) }
     }

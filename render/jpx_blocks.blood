@@ -1,0 +1,286 @@
+/// JPEG 2000 code blocks: the bits of small squares of wavelet samples, highest bits first, three passes to a bit.
+namespace pdfrender
+
+// What is known of a sample. The lowest eight bits say which neighbors are not zero, the next four which of the nearest
+// ones are negative.
+priv const NEAR_NE: u32 = 1
+priv const NEAR_SE: u32 = 2
+priv const NEAR_SW: u32 = 4
+priv const NEAR_NW: u32 = 8
+priv const NEAR_N: u32 = 16
+priv const NEAR_E: u32 = 32
+priv const NEAR_S: u32 = 64
+priv const NEAR_W: u32 = 128
+priv const MINUS_N: u32 = 256
+priv const MINUS_E: u32 = 512
+priv const MINUS_S: u32 = 1024
+priv const MINUS_W: u32 = 2048
+priv const NEAR_ANY: u32 = 255
+/// This sample is not zero, has been refined before, and has had its bit in this round.
+priv const SET: u32 = 4096
+priv const REFINED: u32 = 8192
+priv const SEEN: u32 = 16384
+/// Everything about the line below, which some files keep out of the contexts at the end of a stripe.
+priv const BELOW: u32 = 64 | 2 | 4 | 1024
+
+priv const RUN_CONTEXT: u64 = 17
+priv const EVEN_CONTEXT: u64 = 18
+
+// How blocks are coded, from the file's header.
+priv const STYLE_RAW: u32 = 1
+priv const STYLE_RESET: u32 = 2
+priv const STYLE_ENDS: u32 = 4
+priv const STYLE_CAUSAL: u32 = 8
+priv const STYLE_MARKS: u32 = 32
+
+/// The context for whether a sample is not zero, by its eight neighbors: for bands that are smooth down, then for
+/// those smooth across, then for the rest.
+priv const NEAR_CONTEXTS: [u8; 768] = [
+    0, 1, 1, 2, 1, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+    5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+    8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
+    7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+    8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
+    0, 1, 1, 2, 1, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+    5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
+    7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+    7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
+    7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
+    0, 3, 3, 6, 3, 6, 6, 8, 3, 6, 6, 8, 6, 8, 8, 8, 1, 4, 4, 7, 4, 7, 7, 8, 4, 7, 7, 8, 7, 8, 8, 8,
+    1, 4, 4, 7, 4, 7, 7, 8, 4, 7, 7, 8, 7, 8, 8, 8, 2, 5, 5, 7, 5, 7, 7, 8, 5, 7, 7, 8, 7, 8, 8, 8,
+    1, 4, 4, 7, 4, 7, 7, 8, 4, 7, 7, 8, 7, 8, 8, 8, 2, 5, 5, 7, 5, 7, 7, 8, 5, 7, 7, 8, 7, 8, 8, 8,
+    2, 5, 5, 7, 5, 7, 7, 8, 5, 7, 7, 8, 7, 8, 8, 8, 2, 5, 5, 7, 5, 7, 7, 8, 5, 7, 7, 8, 7, 8, 8, 8,
+    1, 4, 4, 7, 4, 7, 7, 8, 4, 7, 7, 8, 7, 8, 8, 8, 2, 5, 5, 7, 5, 7, 7, 8, 5, 7, 7, 8, 7, 8, 8, 8,
+    2, 5, 5, 7, 5, 7, 7, 8, 5, 7, 7, 8, 7, 8, 8, 8, 2, 5, 5, 7, 5, 7, 7, 8, 5, 7, 7, 8, 7, 8, 8, 8,
+    2, 5, 5, 7, 5, 7, 7, 8, 5, 7, 7, 8, 7, 8, 8, 8, 2, 5, 5, 7, 5, 7, 7, 8, 5, 7, 7, 8, 7, 8, 8, 8,
+    2, 5, 5, 7, 5, 7, 7, 8, 5, 7, 7, 8, 7, 8, 8, 8, 2, 5, 5, 7, 5, 7, 7, 8, 5, 7, 7, 8, 7, 8, 8, 8,
+]
+/// The context for a sign, times 2, plus 1 when the bit is turned around; by the four nearest neighbors and their signs.
+priv const SIGN_CONTEXTS: [u8; 256] = [
+    18, 20, 24, 26, 20, 20, 26, 26, 24, 26, 24, 26, 26, 26, 26, 26, 18, 21, 24, 22, 20, 18, 26, 24, 24, 22, 24, 22, 26, 24, 26, 24,
+    18, 20, 25, 23, 20, 20, 23, 23, 24, 26, 18, 20, 26, 26, 20, 20, 18, 21, 25, 27, 20, 18, 23, 25, 24, 22, 18, 21, 26, 24, 20, 18,
+    18, 20, 24, 26, 21, 18, 22, 24, 24, 26, 24, 26, 22, 24, 22, 24, 18, 21, 24, 22, 21, 21, 22, 22, 24, 22, 24, 22, 22, 22, 22, 22,
+    18, 20, 25, 23, 21, 18, 27, 25, 24, 26, 18, 20, 22, 24, 21, 18, 18, 21, 25, 27, 21, 21, 27, 27, 24, 22, 18, 21, 22, 22, 21, 21,
+    18, 20, 24, 26, 20, 20, 26, 26, 25, 23, 18, 20, 23, 23, 20, 20, 18, 21, 24, 22, 20, 18, 26, 24, 25, 27, 18, 21, 23, 25, 20, 18,
+    18, 20, 25, 23, 20, 20, 23, 23, 25, 23, 25, 23, 23, 23, 23, 23, 18, 21, 25, 27, 20, 18, 23, 25, 25, 27, 25, 27, 23, 25, 23, 25,
+    18, 20, 24, 26, 21, 18, 22, 24, 25, 23, 18, 20, 27, 25, 21, 18, 18, 21, 24, 22, 21, 21, 22, 22, 25, 27, 18, 21, 27, 27, 21, 21,
+    18, 20, 25, 23, 21, 18, 27, 25, 25, 23, 25, 23, 27, 25, 27, 25, 18, 21, 25, 27, 21, 21, 27, 27, 25, 27, 25, 27, 27, 27, 27, 27,
+]
+
+/// Bits written plainly, in passes that skip the arithmetic coder. A 0 follows each byte of ones.
+@derive(Copy)
+priv struct RawBits {
+    priv at: u64 = 0,
+    priv end: u64 = 0,
+    priv byte: u32 = 0,
+    priv left: u32 = 0,
+}
+
+@overflow(wrap)
+priv fn raw_bit(mut b: RawBits, s: [u8]) -> u32 {
+    if b.left == 0 {
+        b.left = if b.byte == 255 { 7 } else { 8 }
+        b.byte = if b.at < b.end { s[b.at].to_u32() } else { 255 }
+        b.at += 1
+    }
+    b.left -= 1
+    (b.byte >> b.left) & 1
+}
+
+/// Where a block's bits come from: the arithmetic decoder, or plainly.
+@derive(Copy)
+priv struct BlockBits {
+    priv mq: Mq = Mq {},
+    priv raw: RawBits = RawBits {},
+    priv plain: bool = false,
+}
+
+/// Room for one block, reused. Samples are kept a column after another, with an empty border around what is known of them.
+priv struct BlockRoom {
+    priv known: Vec<u32>,
+    /// Twice each sample, so that half of its last bit fits.
+    priv values: Vec<i32>,
+    priv bytes: Vec<u8>,
+    priv contexts: Vec<u8>,
+}
+
+/// The size of a block and what its passes need to know.
+@derive(Copy)
+priv struct BlockShape {
+    priv w: u64,
+    priv h: u64,
+    priv kind: u64,
+    priv causal: bool,
+}
+
+priv fn room_new() -> BlockRoom { BlockRoom { known: [], values: [], bytes: [], contexts: Vec.filled<u8>(19, 0) } }
+
+priv fn reset_contexts(mut c: Vec<u8>) {
+    for i in 0..19u64 { c[i] = 0 }
+    c[0] = 8
+    c[RUN_CONTEXT] = 6
+    c[EVEN_CONTEXT] = 92
+}
+
+/// Tells the neighbors of the sample at `i` that it is not zero.
+@inline(always)
+@overflow(wrap)
+priv fn spread_word(mut f: [u32], i: u64, t: u64, minus: u32) {
+    f[i - t - 1] = f[i - t - 1] | NEAR_SE
+    f[i - t] = f[i - t] | NEAR_E | (minus * MINUS_E)
+    f[i - t + 1] = f[i - t + 1] | NEAR_NE
+    f[i - 1] = f[i - 1] | NEAR_S | (minus * MINUS_S)
+    f[i] = f[i] | SET
+    f[i + 1] = f[i + 1] | NEAR_N | (minus * MINUS_N)
+    f[i + t - 1] = f[i + t - 1] | NEAR_SW
+    f[i + t] = f[i + t] | NEAR_W | (minus * MINUS_W)
+    f[i + t + 1] = f[i + t + 1] | NEAR_NW
+}
+
+@inline(always)
+priv fn sign_bit(mut q: Mq, s: [u8], mut c: [u8], known: u32) -> u32 {
+    let e = SIGN_CONTEXTS[((known >> 4) & 255).to_u64()]
+    mq_bit(mut q, s, mut c, (e >> 1).to_u64()) ^ (e & 1).to_u32()
+}
+
+/// Samples with a neighbor that is not zero.
+@overflow(wrap)
+priv fn pass_near(mut b: BlockBits, s: [u8], mut c: [u8], mut f: [u32], mut v: [i32], p: BlockShape, one: i32) {
+    let t = p.h + 2
+    let q = b.mq
+    let y0: u64 = 0
+    while y0 < p.h {
+        let y1 = std.num.min<u64>(y0 + 4, p.h)
+        for x in 0..p.w {
+            let base = (x + 1) * t + 1
+            for y in y0..y1 {
+                let i = base + y
+                let known = f[i]
+                if p.causal && y & 3 == 3 { known = known & ~BELOW }
+                if known & NEAR_ANY == 0 || known & SET != 0 { continue }
+                let bit = if b.plain { raw_bit(mut b.raw, s) } else { mq_bit(mut q, s, mut c, NEAR_CONTEXTS[p.kind * 256 + (known & NEAR_ANY).to_u64()].to_u64()) }
+                if bit == 1 {
+                    let minus = if b.plain { raw_bit(mut b.raw, s) } else { sign_bit(mut q, s, mut c, known) }
+                    v[x * p.h + y] = if minus == 1 { 0 - (one | (one >> 1)) } else { one | (one >> 1) }
+                    spread_word(mut f, i, t, minus)
+                }
+                f[i] = f[i] | SEEN
+            }
+        }
+        y0 += 4
+    }
+    b.mq = q
+}
+
+/// One more bit for samples that were not zero before this round.
+@overflow(wrap)
+priv fn pass_refine(mut b: BlockBits, s: [u8], mut c: [u8], mut f: [u32], mut v: [i32], p: BlockShape, one: i32) {
+    let t = p.h + 2
+    let q = b.mq
+    let half = one >> 1
+    let y0: u64 = 0
+    while y0 < p.h {
+        let y1 = std.num.min<u64>(y0 + 4, p.h)
+        for x in 0..p.w {
+            let base = (x + 1) * t + 1
+            for y in y0..y1 {
+                let i = base + y
+                let known = f[i]
+                if known & (SET | SEEN) != SET { continue }
+                if p.causal && y & 3 == 3 { known = known & ~BELOW }
+                let bit = if b.plain { raw_bit(mut b.raw, s) } else {
+                    mq_bit(mut q, s, mut c, if known & REFINED != 0 { 16 } else if known & NEAR_ANY != 0 { 15 } else { 14 })
+                }
+                let by = if bit == 1 { half } else { 0 - half }
+                let at = x * p.h + y
+                v[at] += if v[at] < 0 { 0 - by } else { by }
+                f[i] = f[i] | REFINED
+            }
+        }
+        y0 += 4
+    }
+    b.mq = q
+}
+
+/// All that the other two left out.
+@overflow(wrap)
+priv fn pass_rest(mut b: BlockBits, s: [u8], mut c: [u8], mut f: [u32], mut v: [i32], p: BlockShape, one: i32) {
+    let t = p.h + 2
+    let q = b.mq
+    let y0: u64 = 0
+    while y0 < p.h {
+        let y1 = std.num.min<u64>(y0 + 4, p.h)
+        for x in 0..p.w {
+            let base = (x + 1) * t + 1
+            let y = y0
+            let found = false
+            if y1 - y0 == 4 {
+                let last = f[base + y0 + 3]
+                if p.causal { last = last & ~BELOW }
+                if (f[base + y0] | f[base + y0 + 1] | f[base + y0 + 2] | last) & (NEAR_ANY | SET | SEEN) == 0 {
+                    // Four quiet samples share one bit; if it is set, two more say which is the first that is not zero.
+                    if mq_bit(mut q, s, mut c, RUN_CONTEXT) == 0 { continue }
+                    let high = mq_bit(mut q, s, mut c, EVEN_CONTEXT)
+                    y += (high * 2 + mq_bit(mut q, s, mut c, EVEN_CONTEXT)).to_u64()
+                    found = true
+                }
+            }
+            while y < y1 {
+                let i = base + y
+                let known = f[i]
+                if p.causal && y & 3 == 3 { known = known & ~BELOW }
+                if known & (SET | SEEN) == 0 {
+                    if found || mq_bit(mut q, s, mut c, NEAR_CONTEXTS[p.kind * 256 + (known & NEAR_ANY).to_u64()].to_u64()) == 1 {
+                        let minus = sign_bit(mut q, s, mut c, known)
+                        v[x * p.h + y] = if minus == 1 { 0 - (one | (one >> 1)) } else { one | (one >> 1) }
+                        spread_word(mut f, i, t, minus)
+                    }
+                }
+                found = false
+                y += 1
+            }
+            for k in y0..y1 { f[base + k] = f[base + k] & ~SEEN }
+        }
+        y0 += 4
+    }
+    b.mq = q
+}
+
+/// Decodes a block of `planes` bits into `m.values`. `runs` are the stretches of `m.bytes` that stand on their own: length and number
+/// of passes.
+priv fn decode_block(mut m: BlockRoom, p: BlockShape, planes: u32, style: u32, runs: [(u64, u32)]) {
+    m.known = Vec.filled<u32>((p.w + 2) * (p.h + 2), 0)
+    m.values = Vec.filled<i32>(p.w * p.h, 0)
+    if planes == 0 || planes > 30 { return }
+    reset_contexts(mut m.contexts)
+    let plane = planes
+    let kind: u32 = 2
+    let done: u32 = 0
+    let from: u64 = 0
+    let b = BlockBits {}
+    for (len, passes) in runs {
+        b.plain = style & STYLE_RAW != 0 && done >= 10 && kind != 2
+        if b.plain { b.raw = RawBits { at: from, end: from + len } } else { b.mq = mq_start(m.bytes.view_of(), from, from + len) }
+        for _ in 0..passes {
+            if plane == 0 { return }
+            let one = 1i32 << plane.to_i32()
+            if kind == 0 { pass_near(mut b, m.bytes.view_of(), mut m.contexts, mut m.known, mut m.values, p, one) }
+            else if kind == 1 { pass_refine(mut b, m.bytes.view_of(), mut m.contexts, mut m.known, mut m.values, p, one) }
+            else {
+                pass_rest(mut b, m.bytes.view_of(), mut m.contexts, mut m.known, mut m.values, p, one)
+                if style & STYLE_MARKS != 0 { for _ in 0..4 { let _ = mq_bit(mut b.mq, m.bytes.view_of(), mut m.contexts, EVEN_CONTEXT) } }
+            }
+            if style & STYLE_RESET != 0 { reset_contexts(mut m.contexts) }
+            done += 1
+            kind += 1
+            if kind == 3 { kind = 0; plane -= 1 }
+        }
+        from += len
+    }
+}

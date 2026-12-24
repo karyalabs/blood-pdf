@@ -6,10 +6,12 @@
 /// draws again.
 namespace pdfrender
 
-/// Stand-ins: sans, serif and fixed-width, each regular, bold, italic and bold italic; Symbol; Dingbats.
-pub const STANDIN_FONTS: u64 = 14
+/// Stand-ins: sans, serif and fixed-width, each regular, bold, italic and bold italic; Symbol; Dingbats;
+/// Japanese, simplified Chinese, traditional Chinese and Korean.
+pub const STANDIN_FONTS: u64 = 18
 priv const SYMBOL_SLOT: u64 = 12
 priv const DINGBATS_SLOT: u64 = 13
+priv const JAPANESE_SLOT: u64 = 14
 
 priv const FLAG_FIXED: i64 = 1
 priv const FLAG_SERIF: i64 = 2
@@ -33,6 +35,16 @@ priv struct WidthRun {
     priv width: f64,
 }
 
+/// CIDs `lo..=hi` move `drop` ems down and hang from `x`, `y`.
+@derive(Copy)
+priv struct DownRun {
+    priv lo: u32,
+    priv hi: u32,
+    priv drop: f64,
+    priv x: f64,
+    priv y: f64,
+}
+
 @derive(Copy, Eq)
 priv enum Shape {
     Unbuilt,
@@ -52,6 +64,10 @@ priv struct PdfFont {
     /// The embedded font program; a stand-in from `slot` serves when there is none.
     priv program: Option<font.Font>,
     priv slot: u64,
+    /// Which East Asian font the text needs, if the PDF says.
+    priv script: Script,
+    /// `BaseFont` in small letters.
+    priv name: str,
     priv symbolic: bool,
     priv base: Option<font.Encoding>,
     priv differences: Map<u32, str>,
@@ -71,6 +87,8 @@ priv struct PdfFont {
     /// Where vertical text hangs from and how far it moves, in ems.
     priv hang: f64,
     priv drop: f64,
+    /// Codes (or CIDs) that move or hang otherwise.
+    priv down: Vec<DownRun>,
     priv index: Map<u64, u64>,
     priv glyphs: Vec<Glyph>,
     priv shapes: Vec<svg.PathBuf>,
@@ -129,6 +147,10 @@ pub fn standin_files(slot: u64) -> str {
         11 => "Courier New Bold Italic.ttf|courbi.ttf|LiberationMono-BoldItalic.ttf|NimbusMonoPS-BoldItalic.otf|NimbusMonoPS-BoldItalic.t1|DejaVuSansMono-Bold.ttf|DroidSansMono.ttf",
         12 => "Symbol.ttf|StandardSymbolsPS.otf|StandardSymbolsPS.t1|DejaVuSans.ttf|opens___.ttf|NotoSansSymbols-Regular-Subsetted.ttf",
         13 => "ZapfDingbats.ttf|D050000L.otf|D050000L.t1|DejaVuSans.ttf|seguisym.ttf|NotoSansSymbols-Regular-Subsetted.ttf",
+        14 => "Hiragino Sans GB.ttc|YuGothR.ttc|meiryo.ttc|msgothic.ttc|NotoSansCJK-Regular.ttc|NotoSansCJKjp-Regular.otf|ipaexg.ttf|ipag.ttf|wqy-zenhei.ttc|DroidSansFallbackFull.ttf|DroidSansFallback.ttf|Arial Unicode.ttf",
+        15 => "Hiragino Sans GB.ttc|STHeiti Light.ttc|msyh.ttc|simsun.ttc|NotoSansCJK-Regular.ttc|NotoSansCJKsc-Regular.otf|wqy-microhei.ttc|wqy-zenhei.ttc|DroidSansFallbackFull.ttf|DroidSansFallback.ttf|Arial Unicode.ttf",
+        16 => "STHeiti Light.ttc|msjh.ttc|mingliu.ttc|NotoSansCJK-Regular.ttc|NotoSansCJKtc-Regular.otf|wqy-microhei.ttc|wqy-zenhei.ttc|DroidSansFallbackFull.ttf|DroidSansFallback.ttf|Arial Unicode.ttf",
+        17 => "AppleSDGothicNeo.ttc|malgun.ttf|gulim.ttc|NotoSansCJK-Regular.ttc|NotoSansCJKkr-Regular.otf|NanumGothic.ttf|UnDotum.ttf|wqy-zenhei.ttc|DroidSansFallbackFull.ttf|Arial Unicode.ttf",
         _ => "",
     }
 }
@@ -192,6 +214,8 @@ priv fn load_font(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> PdfFont fail
         kind: if subtype == "Type0" { .Composite } else if subtype == "Type3" { .Type3 } else { .Simple },
         program: .None,
         slot: 0,
+        script: .Other,
+        name: "",
         symbolic: false,
         base: .None,
         differences: Map.new(),
@@ -206,6 +230,7 @@ priv fn load_font(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> PdfFont fail
         descent: 0.0,
         hang: 0.88,
         drop: -1.0,
+        down: [],
         index: Map.new(),
         glyphs: [],
         shapes: [],
@@ -241,6 +266,9 @@ priv fn load_font(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> PdfFont fail
     }
     f.symbolic = flags & FLAG_SYMBOLIC != 0
     f.slot = standin_slot(name, flags)
+    f.name = std.text.ascii_lower_str(name)
+    // A program that maps nothing has only boxes to show for ordinary text; a stand-in has letters.
+    if f.kind is .Simple && !f.symbolic && f.program is .Some(p) && p.is_unmapped() { f.program = .None }
     if f.program is .Some(p) {
         if f.ascent == 0.0 { f.ascent = p.ascent * p.matrix.d }
         if f.descent == 0.0 { f.descent = p.descent * p.matrix.d }
@@ -308,7 +336,7 @@ priv fn load_simple(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, descriptor: O
     }
     if f.program.is_none() && f.base.is_none() && !(f.kind is .Type3) {
         f.base = .Some(if f.slot == SYMBOL_SLOT { .Symbol } else if f.slot == DINGBATS_SLOT { .ZapfDingbats }
-            else if subtype == "TrueType" { .WinAnsi } else { .Standard })
+            else { .Standard })
     }
     let .Some(list) = dict_find(data, mut doc, dict, "Widths")? else { return }
     let first = (number_at(data, mut doc, dict, "FirstChar")? ?? 0.0).to_u32()
@@ -335,6 +363,18 @@ priv fn load_composite(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, holder: pd
             f.drop = num_of(data, doc, array_item(data, mut doc, v, 1)? ?? v) / 1000.0
         }
     }
+    f.script = match f.codes.kind {
+        .ShiftJis | .EucJp | .Jis => .Japanese,
+        .Gbk => .Simplified,
+        .Big5 => .Traditional,
+        .Uhc => .Korean,
+        _ => .Other,
+    }
+    if f.script is .Other && dict_find(data, mut doc, holder, "CIDSystemInfo")? is .Some(info) && dict_find(data, mut doc, info, "Ordering")? is .Some(o) {
+        f.script = script_of_ordering(string_bytes(data, doc, o).view_of())
+    }
+    if f.program.is_none() && f.script is .Japanese && f.codes.kind is .Identity { f.codes.extra = japan_chars() }
+    if f.codes.vertical { load_down(data, mut doc, holder, mut f)? }
     let .Some(list) = dict_find(data, mut doc, holder, "W")? else { return }
     let i: u64 = 0
     while i + 1 < array_len(doc, list) {
@@ -354,6 +394,45 @@ priv fn load_composite(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, holder: pd
         }
     }
     f.widths.sort_by { a, b => a.lo.cmp(b.lo) }
+}
+
+/// Reads `/W2`, how far glyphs of vertical text move and where they hang from.
+priv fn load_down(data: [u8], mut doc: pdf.Doc, holder: pdf.ObjId, mut f: PdfFont) fails { pdf.Error } {
+    let .Some(list) = dict_find(data, mut doc, holder, "W2")? else { return }
+    let i: u64 = 0
+    while i + 1 < array_len(doc, list) {
+        let first = num_of(data, doc, array_item(data, mut doc, list, i)? ?? list).to_u32()
+        let second = array_item(data, mut doc, list, i + 1)? ?? list
+        let v: [f64; 3] = [0.0; 3]
+        if pdf.arena_get(doc.arena, second) is .Array { len, .. } {
+            for k in 0..len.to_u64() / 3 {
+                for j in 0..3u64 { v[j] = num_of(data, doc, array_item(data, mut doc, second, k * 3 + j)? ?? second) / 1000.0 }
+                let cid = first.wrapping_add(k.to_u32())
+                f.down.push(DownRun { lo: cid, hi: cid, drop: v[0], x: v[1], y: v[2] })
+            }
+            i += 2
+        } else {
+            if i + 5 > array_len(doc, list) { break }
+            for j in 0..3u64 { v[j] = num_of(data, doc, array_item(data, mut doc, list, i + 2 + j)? ?? list) / 1000.0 }
+            f.down.push(DownRun { lo: first, hi: num_of(data, doc, second).to_u32(), drop: v[0], x: v[1], y: v[2] })
+            i += 5
+        }
+    }
+    f.down.sort_by { a, b => a.lo.cmp(b.lo) }
+}
+
+/// How far glyph `c`, `width` ems wide, moves the pen down in vertical text, and where in it the pen is.
+priv fn hanging(f: PdfFont, c: Code, width: f64) -> DownRun {
+    let usual = DownRun { lo: 0, hi: 0, drop: f.drop, x: width / 2.0, y: f.hang }
+    if f.down.is_empty() { return usual }
+    let .Some(cid) = code_cid(f.codes, c) else { return usual }
+    let lo: u64 = 0
+    let hi = f.down.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if f.down[mid].lo <= cid { lo = mid + 1 } else { hi = mid }
+    }
+    if lo > 0 && cid <= f.down[lo - 1].hi { f.down[lo - 1] } else { usual }
 }
 
 /// The code at `at` in a shown string, which must not end before it.
@@ -396,13 +475,13 @@ priv fn code_text(f: PdfFont, c: Code, mut out: Vec<u32>) -> bool {
     if unicode_push(f.unicode, c.value, mut out) { return true }
     if f.kind is .Composite {
         if f.codes_are_text { out.push(utf16_scalar(c)); return true }
-        if f.codes.kind is .Identity && f.program.is_none() && c.value >= 3 && c.value <= 97 {
-            // The codes are glyph numbers in a font nobody has. Arial, Times New Roman and most other
-            // TrueType fonts for Windows number their first glyphs in ASCII order.
-            out.push(c.value + 29)
-            return true
+        if f.codes.kind is .Identity && f.program.is_none() {
+            // The codes are glyph numbers in a font nobody has.
+            let known = if f.script is .Other { windows_glyph_char(f.name, c.value) } else { cid_char(f.script, f.codes.extra.view_of(), c.value) }
+            if known is .Some(ch) { out.push(ch); return true }
         }
         if !(f.codes.kind is .Utf16) {
+            if legacy_char(f.codes, c) is .Some(ch) { out.push(ch); return true }
             let .Some(p) = f.program else { return false }
             let .Some(gid) = own_glyph(f, p, c) else { return false }
             let .Some(ch) = f.reverse.get_cloned(gid) else { return false }
@@ -469,8 +548,30 @@ priv fn standin_glyph(f: PdfFont, p: font.Font, c: Code, mut scalars: Vec<u32>) 
         if p.glyph_for_name(name) is .Some(g) { return .Some(g) }
         scalars.clear()
     }
-    if code_text(f, c, mut scalars) && scalars.len() > 0 && p.glyph_for_char(scalars[0]) is .Some(g) { return .Some(g) }
+    if code_text(f, c, mut scalars) && scalars.len() > 0 {
+        if f.codes.vertical && p.glyph_for_char(upright_form(scalars[0])) is .Some(g) { return .Some(g) }
+        if p.glyph_for_char(scalars[0]) is .Some(g) { return .Some(g) }
+    }
     if f.slot >= SYMBOL_SLOT && f.kind is .Simple { p.glyph_for_code(c.value.to_u8()) } else { .None }
+}
+
+/// The stand-in to draw code `c` of font `fi` with: an East Asian font for what Latin ones lack.
+priv fn code_slot(mut st: FontStore, fi: u64, c: Code) -> u64 {
+    let slot = st.fonts[fi].slot
+    if !(st.fonts[fi].kind is .Composite) { return slot }
+    st.scalars.clear()
+    if !code_text(st.fonts[fi], c, mut st.scalars) || st.scalars.len() == 0 { return slot }
+    let ch = st.scalars[0]
+    let script = if st.fonts[fi].script is .Other { script_of_char(ch) } else { st.fonts[fi].script }
+    let other = match script {
+        .Other => slot,
+        .Japanese => JAPANESE_SLOT,
+        .Simplified => JAPANESE_SLOT + 1,
+        .Traditional => JAPANESE_SLOT + 2,
+        .Korean => JAPANESE_SLOT + 3,
+    }
+    // Without such a font, the Latin letters of the text can still be drawn.
+    if other != slot && ch < 0x250 && st.standins[other] is .Absent { slot } else { other }
 }
 
 /// The number of `c`'s glyph in font `fi`, whose width is then known. `None` when that takes a
@@ -478,14 +579,14 @@ priv fn standin_glyph(f: PdfFont, p: font.Font, c: Code, mut scalars: Vec<u32>) 
 priv fn glyph_number(mut st: FontStore, fi: u64, c: Code) -> Option<u64> {
     let key = range_key(c.size, c.value)
     if st.fonts[fi].index.get_cloned(key) is .Some(g) { return .Some(g) }
-    let cid = if st.fonts[fi].kind is .Composite { code_cid(st.fonts[fi].codes, c) ?? c.value } else { c.value }
+    let cid = if st.fonts[fi].kind is .Composite { code_cid(st.fonts[fi].codes, c) ?? std.u32.MAX } else { c.value }
     let width: f64 = 0.0
     if listed_width(st.fonts[fi], cid) is .Some(w) {
         width = w * (if st.fonts[fi].kind is .Type3 { st.fonts[fi].matrix.a } else { 0.001 })
     } else if st.fonts[fi].program is .Some(p) {
         if own_glyph(st.fonts[fi], p, c) is .Some(gid) { width = p.advance(gid) * p.matrix.a }
     } else {
-        let slot = st.fonts[fi].slot
+        let slot = code_slot(mut st, fi, c)
         match st.standins[slot] {
             .Unasked => { st.wanted = .Some(slot); return .None },
             .Have(p) => {
@@ -541,7 +642,7 @@ priv fn glyph_shape(mut st: FontStore, fi: u64, g: u64, c: Code) -> Option<u64> 
         m = p.matrix
         if gid is .Some(n) && (try p.outline(n, mut st.outline)).is_err() { st.outline.segs.clear() }
     } else {
-        let slot = st.fonts[fi].slot
+        let slot = code_slot(mut st, fi, c)
         match st.standins[slot] {
             .Unasked => { st.wanted = .Some(slot); return .None },
             .Have(p) => {
@@ -552,6 +653,13 @@ priv fn glyph_shape(mut st: FontStore, fi: u64, g: u64, c: Code) -> Option<u64> 
                     let natural = p.advance(gid) * m.a
                     let room = st.fonts[fi].glyphs[g].width
                     if room > 0.0 && natural > room * 1.02 { squeeze = room / natural }
+                    // `standin_glyph` left the character in `scalars`.
+                    if st.fonts[fi].codes.vertical && st.fonts[fi].kind is .Composite && st.scalars.len() > 0 && lies_down(st.scalars[0])
+                        && p.glyph_for_char(upright_form(st.scalars[0])) == .Some(gid) && p.glyph_for_char(st.scalars[0]) == .Some(gid) {
+                        // A quarter turn about the middle of an ideograph.
+                        m = font.Matrix { a: 0.0 - m.b, b: 0.0 - m.a, c: m.d, d: 0.0 - m.c, e: 0.12, f: 0.88 }
+                        squeeze = 1.0
+                    }
                 }
             },
             .Absent => {},
