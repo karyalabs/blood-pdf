@@ -18,11 +18,12 @@ by Poppler as reference, pixel difference and text match per file.
 4. **Transparency and shading** (done). Groups, the 16 blend modes, soft masks and transfer functions
    (`/TR`) of the graphics state, pattern colors, shading types 1 to 7, and encrypted files (RC4 and
    AES) with or without a password. See "Transparency" and "Encryption" below for what is left out.
-5. **Long tail.** JPX, JBIG2 (done), CCITT (done), damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers (done),
+5. **Long tail.** JPX (done), JBIG2 (done), CCITT (done), damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers (done),
    annotations and form fields without an appearance (done), page labels and document details (done), repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
-6. **Speed.** A sparse-strip or SIMD rasterizer, multi-threaded tiles. Gate: dense vector
-   page at 2x at or under hayro's 26 ms.
+6. **Speed** (under way). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
+   between. Next: letters kept once drawn, patterns and shadings, JPEGs, multi-threaded tiles. Gate: dense vector
+   page at 2x at or under hayro on the same machine. See "Speed" in `docs/evaluation.md`.
 
 ## Text
 
@@ -69,6 +70,11 @@ damage, and lines that are missing are white.
 halftones, and `jbig2_symbol.blood` has the dictionaries and text. All 96 `bitmap-*` files of the pdf.js set,
 which hold one picture coded in as many ways, come out the same to the pixel. Left out: the extended template with 12
 free pixels, and colored text.
+
+`render/jpx.blood` reads JPEG 2000: the boxes and headers there, tiles and packets in `jpx_tile.blood`, the bits of blocks in
+`jpx_blocks.blood` and the wavelets in `jpx_wave.blood`. An image shown small is decoded at a half, a quarter or an eighth of
+its size. Lossless files match OpenJPEG exactly, and lossy ones to within one level. Left out: packet headers kept apart from
+their packets (`PPM`, `PPT`).
 
 ## Transparency
 

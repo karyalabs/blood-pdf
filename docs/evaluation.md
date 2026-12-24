@@ -71,6 +71,13 @@ that looks wrong: it misses a soft mask's value outside its group or the curves 
 We compared several with PDFium as well. `crypt_filters.pdf` is a blank page in Poppler and whole in ours. So are
 `issue19484_1.pdf` and `issue19484_2.pdf`, whose short keys Poppler does not read; they count as wrong size.
 
+Annotations and form fields without a stream of their own (phase 5) moved 17 pages closer to Poppler and 19 away,
+and with them 308 / 763 / 1,009 pages are within 0.1% / 1% / 5%, against 304 / 760 / 1,007 just before. Those that moved away
+mostly have borders, comb lines, check marks or letters that Poppler leaves out and PDFium draws. On 71 files we took the fields' own
+streams away and drew them again: by eye they come out very close to the originals. 695 of 840 pages now give 99% of
+the words of `pdftotext`, against 685. Page labels are the same as PDFium's on all 41 files that have them, and titles, authors and dates
+on all but 3 of 1,240. 29,434 runs over broken copies of files with annotations, fields or labels gave no trap and no hang.
+
 `tools/corpus.py text`: of the 818 pages where `pdftotext -raw` finds words, 663 give at least 99% of
 the same words and 685 at least 90%. Much of the rest is text that `pdftotext` breaks into
 single letters, or codes it cannot map, which it prints as they are.
@@ -107,3 +114,17 @@ Transparency, patterns and encryption add 0.20 MB to the command line tool (1.22
 Damage: 17,184 broken copies of the test files, each drawn and read, gave no trap and no hang. Another
 51,200 broken copies of files with images and functions gave none either, nor did 31,000 of files with transparency, patterns
 or encryption.
+
+## Speed
+
+`blood-pdf FILE PAGE SCALE time RUNS` prints the best time to open a file, to draw a page for the first time and to
+draw it again. Drawn again on a 4-core Linux VM, before and after the rasterizer of our own, with hayro 0.10 on the
+same VM:
+
+| Page | Scale | Before | After | hayro |
+| --- | --- | --- | --- | --- |
+| Dense vector A4 page | 1x / 2x / 4x | 37 / 92 / 275 ms | 30 / 70 / 191 ms | 18 / 41 / 90 ms |
+| `issue13447.pdf` (many clips) | 2x | 177 ms | 28 ms | |
+
+Scores against Poppler did not change. This VM is slower than the one of the trial, where the dense page took
+57 ms and hayro 26 ms.
