@@ -71,11 +71,11 @@ that looks wrong: it misses a soft mask's value outside its group or the curves 
 We compared several with PDFium as well. `crypt_filters.pdf` is a blank page in Poppler and whole in ours. So are
 `issue19484_1.pdf` and `issue19484_2.pdf`, whose short keys Poppler does not read; they count as wrong size.
 
-Annotations and form fields without a stream of their own (phase 5) moved 17 pages closer to Poppler and 19 away,
-and with them 308 / 763 / 1,009 pages are within 0.1% / 1% / 5%, against 304 / 760 / 1,007 just before. Those that moved away
+Annotations and form fields without a stream of their own (phase 5) moved 19 pages closer to Poppler and 18 away,
+and with them 639 / 982 / 1,108 pages are within 0.1% / 1% / 5%, against 632 / 978 / 1,102 just before. Those that moved away
 mostly have borders, comb lines, check marks or letters that Poppler leaves out and PDFium draws. On 71 files we took the fields' own
-streams away and drew them again: by eye they come out very close to the originals. 695 of 840 pages now give 99% of
-the words of `pdftotext`, against 685. Page labels are the same as PDFium's on all 41 files that have them, and titles, authors and dates
+streams away and drew them again: by eye they come out very close to the originals. 696 of 840 pages now give 99% of
+the words of `pdftotext`, against 686. Page labels are the same as PDFium's on all 41 files that have them, and titles, authors and dates
 on all but 3 of 1,240. 29,434 runs over broken copies of files with annotations, fields or labels gave no trap and no hang.
 
 `tools/corpus.py text`: of the 818 pages where `pdftotext -raw` finds words, 663 give at least 99% of
@@ -126,5 +126,16 @@ same VM:
 | Dense vector A4 page | 1x / 2x / 4x | 37 / 92 / 275 ms | 30 / 70 / 191 ms | 18 / 41 / 90 ms |
 | `issue13447.pdf` (many clips) | 2x | 177 ms | 28 ms | |
 
-Scores against Poppler did not change. This VM is slower than the one of the trial, where the dense page took
+Scores against Poppler did not change. Then letters were kept once drawn:
+
+| Page | Scale | Before | After | hayro |
+| --- | --- | --- | --- | --- |
+| A page full of text | 1x / 2x | 10.2 / 13.5 ms | 0.9 / 2.3 ms | 5.2 / 7.8 ms |
+| `tracemonkey.pdf`, page 1 | 2x | 14.5 ms | 2.8 ms | 8.1 ms |
+
+Letters now start where Poppler starts them, which brings most text pages closer: of the 1,274 files, 636 / 979 / 1,099
+are within 0.1 / 1 / 5% of Poppler, up from 301 / 757 / 999. 604 pages came closer and 21 moved away, by at most two
+points in a hundred. One file more counts than before, since Poppler finished it in time this once.
+
+This VM is slower than the one of the trial, where the dense page took
 57 ms and hayro 26 ms.

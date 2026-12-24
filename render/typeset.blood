@@ -17,7 +17,7 @@ priv struct Face {
 
 /// One character, its code in the font, and its width in ems.
 @derive(Copy)
-priv struct Letter {
+priv struct Typed {
     priv scalar: u32,
     priv code: Code,
     priv width: f64,
@@ -96,7 +96,7 @@ priv fn use_font(mut r: Renderer, data: [u8], mut doc: pdf.Doc, resources: Optio
 
 /// The codes and widths of `text` in `f`, which changes to `Any` when its font lacks a character. `None`
 /// when that takes a font from the host.
-priv fn letters(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, mut f: Face, text: [u32]) -> Option<Vec<Letter>> {
+priv fn letters(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, mut f: Face, text: [u32]) -> Option<Vec<Typed>> {
     let codes = codes_for(r.fonts.fonts[f.font], text)
     if codes.is_none() {
         f.name = "Any"
@@ -104,14 +104,14 @@ priv fn letters(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, mut f
         // Widths come from the font the host finds.
         r.fonts.fonts[f.font].other_width = .None
     }
-    let out: Vec<Letter> = []
+    let out: Vec<Typed> = []
     for i in 0..text.len() {
         let c = text[i]
         if c == '\r' { if i + 1 < text.len() && text[i + 1] == '\n' { continue } else { c = '\n' } }
-        if c == '\n' || c == 0x2028 || c == 0x2029 { out.push(Letter { scalar: '\n', code: Code { value: 0, size: 0 }, width: 0.0 }); continue }
+        if c == '\n' || c == 0x2028 || c == 0x2029 { out.push(Typed { scalar: '\n', code: Code { value: 0, size: 0 }, width: 0.0 }); continue }
         let code = if codes is .Some(list) { list[i] } else { utf16_code(c) }
         let g = glyph_number(mut r.fonts, f.font, code)?
-        out.push(Letter { scalar: c, code, width: r.fonts.fonts[f.font].glyphs[g].width })
+        out.push(Typed { scalar: c, code, width: r.fonts.fonts[f.font].glyphs[g].width })
     }
     .Some(out)
 }
@@ -156,14 +156,14 @@ priv fn codes_for(f: PdfFont, text: [u32]) -> Option<Vec<Code>> {
 
 priv const NO_CODE: u32 = 0xffff_ffff
 
-priv fn letters_width(s: [Letter]) -> f64 {
+priv fn letters_width(s: [Typed]) -> f64 {
     let w: f64 = 0.0
     for l in s { w += l.width }
     w
 }
 
 /// Breaks text into lines no wider than `room` ems: at its line ends, then at spaces, then anywhere.
-priv fn broken_lines(s: [Letter], room: f64) -> Vec<Line> {
+priv fn broken_lines(s: [Typed], room: f64) -> Vec<Line> {
     let out: Vec<Line> = []
     let from: u64 = 0
     let i: u64 = 0
@@ -194,7 +194,7 @@ priv fn broken_lines(s: [Letter], room: f64) -> Vec<Line> {
 }
 
 /// Shows `s` with its baseline starting at `x`, `y`.
-priv fn put_letters(mut o: Ops, f: Face, s: [Letter], x: f64, y: f64) {
+priv fn put_letters(mut o: Ops, f: Face, s: [Typed], x: f64, y: f64) {
     if s.len() == 0 { return }
     put_op(mut o, [], "BT")
     o.out.push_str(f.color)
@@ -216,7 +216,7 @@ priv fn put_font(mut o: Ops, f: Face) {
 
 priv fn put_hex(mut o: Ops, b: u8) { for d in [b >> 4, b & 15] { o.out.push_byte(if d < 10 { '0' + d } else { 'a' + (d - 10) }) } }
 
-priv fn put_codes(mut o: Ops, s: [Letter]) {
+priv fn put_codes(mut o: Ops, s: [Typed]) {
     o.out.push_byte('<')
     for l in s { for i in 0..l.code.size { put_hex(mut o, ((l.code.value >> ((l.code.size - 1 - i) * 8).to_u32()) & 0xff).to_u8()) } }
     o.out.push_str("> Tj\n")
@@ -228,7 +228,7 @@ priv const LEADING: f64 = 1.15
 priv const RISE: f64 = 0.93
 
 /// Shows `lines` from `top` down between `left` and `right`. `quad` 0 sets them left, 1 centered, 2 right.
-priv fn put_lines(mut o: Ops, f: Face, s: [Letter], lines: [Line], quad: u64, left: f64, top: f64, right: f64) {
+priv fn put_lines(mut o: Ops, f: Face, s: [Typed], lines: [Line], quad: u64, left: f64, top: f64, right: f64) {
     let y = top - f.size * RISE
     for l in lines {
         let spare = right - left - l.width * f.size

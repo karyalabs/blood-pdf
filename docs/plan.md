@@ -18,20 +18,23 @@ by Poppler as reference, pixel difference and text match per file.
 4. **Transparency and shading** (done). Groups, the 16 blend modes, soft masks and transfer functions
    (`/TR`) of the graphics state, pattern colors, shading types 1 to 7, and encrypted files (RC4 and
    AES) with or without a password. See "Transparency" and "Encryption" below for what is left out.
-5. **Long tail.** JPX (done), JBIG2 (done), CCITT (done), damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers (done),
+5. **Long tail.** JPX (done), JBIG2 (done), CCITT (done), damaged JPEGs, CJK encodings (done), right-to-left text order, hidden layers (done),
    annotations and form fields without an appearance (done), page labels and document details (done), repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed** (under way). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
-   between. Next: letters kept once drawn, patterns and shadings, JPEGs, multi-threaded tiles. Gate: dense vector
+   between, and `render/letters.blood` keeps the coverage of each letter. Next: patterns and shadings, JPEGs, multi-threaded tiles. Gate: dense vector
    page at 2x at or under hayro on the same machine. See "Speed" in `docs/evaluation.md`.
 
 ## Text
 
 `render/pdffont.blood` finds the glyph, width and text of each character code. Glyphs are paths,
-built once for each font and filled by the same rasterizer as everything else.
+built once for each font and filled by the same rasterizer as everything else. The result is kept for
+each size, so a letter starts at a whole pixel down and a quarter of one across, as in Poppler: it can be
+up to a pixel from its exact place, and in return a line of text looks the same all along.
 
 A PDF may name a font without carrying it. `pdfrender` has no file access, so it stops and asks the
-host for a stand-in by slot: sans, serif and fixed-width in four styles, Symbol, Dingbats. The host
+host for a stand-in by slot: sans, serif and fixed-width in four styles, Symbol, Dingbats, and one font each
+for Japanese, simplified Chinese, traditional Chinese and Korean. The host
 supplies a system font and draws again. The Rust crate does this by itself, and `hostfonts` does it
 for the viewer and the command line tool.
 
@@ -39,8 +42,14 @@ The text layer keeps the order the page draws its text in. It adds spaces and li
 page leaves room, and drops text drawn twice in one place. `rust/src/text.rs` has search, highlight
 boxes and hit testing on top.
 
-Left out for now: the predefined CJK CMaps (except `Identity` and the UTF-16 ones), per-glyph vertical
-metrics (`W2`), and reordering of right-to-left text that is stored in visual order.
+Text in a font that is not embedded is found through its characters. Glyph numbers of the common Windows
+fonts have a table (`winglyphs.blood`), since producers write them without saying what they mean. The East
+Asian encodings (Shift-JIS, EUC, GBK, Big5, UHC) have their character sets (`cjk_data.blood`, 75 KB, written by
+`tools/cjk_tables.py`). CIDs are known for ASCII, half-width kana and JIS X 0208 only, so an embedded Chinese or
+Korean font under one of these encodings still draws nothing. In vertical text, a stand-in's brackets and
+dashes are swapped for their upright forms or turned.
+
+Left out for now: the other CIDs, and reordering of right-to-left text that is stored in visual order.
 
 ## Images
 

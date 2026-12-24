@@ -226,7 +226,7 @@ priv fn line_content(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, 
     if lead < 0.0 { past = 0.0 - past; gap = 0.0 - gap }
     // A caption on the line leaves a gap in it.
     let face: Option<Face> = .None
-    let text: Vec<Letter> = []
+    let text: Vec<Typed> = []
     if dict_find(data, mut doc, a, "Cap")? is .Some(c) && pdf.arena_get(doc.arena, c) is .Bool(true) {
         let words = markup_text(data, mut doc, a)?
         let f = face_of(mut r, data, mut doc, form, "/Helv 9 Tf 0 g", [])

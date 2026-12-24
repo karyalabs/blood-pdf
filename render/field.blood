@@ -320,7 +320,7 @@ priv fn list_rows(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, a: 
 }
 
 /// Text of several lines, at the largest size that fits when the field leaves that open.
-priv fn put_block(mut o: Ops, mut face: Face, text: [Letter], quad: u64, left: f64, right: f64, top: f64) {
+priv fn put_block(mut o: Ops, mut face: Face, text: [Typed], quad: u64, left: f64, right: f64, top: f64) {
     let asked = face.size
     if asked == 0.0 { face.size = 12.0 }
     let lines = broken_lines(text, (right - left) / face.size)
@@ -332,7 +332,7 @@ priv fn put_block(mut o: Ops, mut face: Face, text: [Letter], quad: u64, left: f
 }
 
 /// One character in the middle of each of `cells` equal cells.
-priv fn put_cells(mut o: Ops, mut face: Face, text: [Letter], cells: u64, quad: u64, w: f64, h: f64, edge: f64) {
+priv fn put_cells(mut o: Ops, mut face: Face, text: [Typed], cells: u64, quad: u64, w: f64, h: f64, edge: f64) {
     let cell = w / cells.to_f64()
     if face.size == 0.0 { face.size = std.num.min<f64>(fitting(h - edge * 2.0, w, 0.0), cell) }
     let shown = std.num.min<u64>(text.len(), cells)
