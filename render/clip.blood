@@ -34,6 +34,7 @@ pub struct Painter {
     priv placed: Placed,
     priv tint: Tint,
     priv letters: Letters,
+    priv waiting: Waiting,
 }
 
 pub fn Painter.new() -> Painter {
@@ -48,6 +49,7 @@ pub fn Painter.new() -> Painter {
         placed: placed_new(),
         tint: tint_new(),
         letters: letters_new(),
+        waiting: waiting_new(),
     }
 }
 
@@ -246,10 +248,13 @@ priv fn paint_fill(mut p: Painter, mut canvas: svg.Canvas, clip: u64, path: svg.
     let w = at.x1 - at.x0
     if plain {
         let color = if ink.alpha == 255 { ink.color } else { scale_px(ink.color, ink.alpha.to_u32()) }
+        if p.waiting.open && at.x0 == view.x0 && at.y0 == view.y0 && at.x1 == view.x1 && at.y1 == view.y1 { return paint_later(mut p, mut canvas, rule is .EvenOdd, color) }
+        p.settle(mut canvas)
         let origin = ((at.y0 - view.y0) * canvas.width + at.x0 - view.x0) * 4
-        p.ras.paint(mut canvas.pixels.slice_mut(0, canvas.pixels.len()), origin, canvas.width * 4, w, rule is .EvenOdd, color)
+        p.ras.paint(mut canvas.pixels.slice_mut(0, canvas.pixels.len()), origin, canvas.width * 4, w, rule is .EvenOdd, color, 0, at.y1 - at.y0)
         return
     }
+    p.settle(mut canvas)
     if p.row.len() < w { p.row.resize_u8(w, 0) }
     if !ink.tinted { flat_row(mut p.flat, ink.color, w) }
     for row in p.ras.min_y..p.ras.max_y {
@@ -272,6 +277,7 @@ priv fn flat_row(mut out: Vec<u8>, color: u32, n: u64) {
 
 /// Lays `src`, which holds the pixels of `at`, on `canvas` through clip number `clip`.
 priv fn lay_canvas(mut p: Painter, mut canvas: svg.Canvas, clip: u64, src: svg.Canvas, at: Px, ink: Ink) {
+    p.settle(mut canvas)
     let w = (at.x1 - at.x0) * 4
     for y in at.y0..at.y1 {
         clip_cover(mut p, clip, y, at.x0, at.x1)

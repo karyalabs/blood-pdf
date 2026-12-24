@@ -1,13 +1,14 @@
 /// Filling shapes: exact signed area on 16-bit fixed point, one row at a time. The edges, and the arithmetic that turns them
-/// into area, are `pkg/svg`'s (see NOTICE.md), so a shape comes out the same to the pixel. What differs is the sweep: a row
-/// notes which blocks of 8 pixels an edge crosses, visits only those, 8 pixels at once, and fills what lies between them
-/// in one go. A row can also be asked for as coverage, for clips and for paints that need more than laying a color down.
+/// into area, are `pkg/svg`'s (see NOTICE.md). What differs is the sweep: edges are taken 8 rows at a time, and a row notes
+/// which blocks of 8 pixels an edge crosses, visits only those, 8 pixels at once, and fills what lies between them in one go. A row can also be asked for as coverage, for clips and for paints that need more than laying a color down.
 namespace pdfrender
 
 priv const FP_SHIFT: u32 = 16
 priv const FP_ONE: i32 = 65536
 priv const FP_ONE_F: f32 = 65536.0f32
 priv const FP_TWO_MASK: i32 = 131071
+/// Rows that an edge is worked out for at once.
+priv const BAND: u64 = 8
 priv const EDGE_NONE: u32 = 0xFFFF_FFFF
 priv const MAX_CANVAS_DIM: u64 = 32768
 priv const MAX_RASTER_EDGES: u64 = 1_048_576
@@ -23,12 +24,16 @@ priv const WAITING: u64 = 512
 /// The edges of the shape being filled and the row at hand, reused from shape to shape.
 pub struct Raster {
     priv edges: Vec<Edge>,
+    /// The first edge that starts in each band.
     priv heads: Vec<u32>,
     priv active: Vec<u32>,
-    /// Change of covered area from each pixel to the next, all zero between rows.
+    /// Change of covered area from each pixel to the next, for the rows of a band one after the other; zero again once a row is
+    /// done with.
     priv delta: Vec<i32>,
-    /// A bit for each block of 8 pixels with anything in `delta`, all zero between rows.
+    /// A bit for each block of 8 pixels with anything in `delta`, likewise.
     priv marks: Vec<u64>,
+    /// The area that comes into each row of the band from the left.
+    priv lefts: [i32; 8],
     /// Blocks waiting to be laid on the page: where each starts, in bytes, and the running totals of its pixels.
     priv places: Vec<u64>,
     priv totals: Vec<i32>,
@@ -38,17 +43,23 @@ pub struct Raster {
     priv curve_steps: u64,
 }
 
-priv fn raster_new() -> Raster { Raster { edges: [], heads: [], active: [], delta: [], marks: [], places: [], totals: [], min_y: 0, max_y: 0, curve_stack: [], curve_steps: 0 } }
+priv fn raster_new() -> Raster { Raster { edges: [], heads: [], active: [], delta: [], marks: [], lefts: [0; 8], places: [], totals: [], min_y: 0, max_y: 0, curve_stack: [], curve_steps: 0 } }
 
 /// Makes room for an area of `w` by `h` pixels.
 priv fn Raster.fit(mut s: Raster, w: u64, h: u64) {
-    grow<u32>(mut s.heads, h + 1, EDGE_NONE)
-    // One pixel past the end takes what an edge in the last one leaves over.
-    grow<i32>(mut s.delta, w + 16, 0)
-    grow<u64>(mut s.marks, w / 512 + 2, 0)
+    grow<u32>(mut s.heads, h / BAND + 1, EDGE_NONE)
+    grow<i32>(mut s.delta, delta_row(w) * BAND, 0)
+    grow<u64>(mut s.marks, marks_row(w) * BAND, 0)
     grow<u64>(mut s.places, WAITING, 0)
     grow<i32>(mut s.totals, WAITING * 8, 0)
 }
+
+/// How long a row of `Raster.delta` is for `w` pixels. A few past the end take what an edge in the last one leaves over.
+@inline(always)
+priv fn delta_row(w: u64) -> u64 { w + 16 }
+
+@inline(always)
+priv fn marks_row(w: u64) -> u64 { w / 512 + 2 }
 
 /// Lengthens `v` to `n` with copies of `x`.
 priv fn grow<T: Clone>(mut v: Vec<T>, n: u64, x: T) {
@@ -109,8 +120,8 @@ priv fn push_edge_f32(mut edges: Vec<Edge>, mut heads: [u32], mut min_y: u64, mu
     if ey > e.h { ey = e.h }
     if ey <= sy { return }
     let idx = edges.len().to_u32()
-    let prev = heads[sy]
-    heads[sy] = idx
+    let prev = heads[sy / BAND]
+    heads[sy / BAND] = idx
     edges.push(Edge { x: e.x0, dx_dy: e.dx_dy, y0: e.y0, y1: e.y1, dir: e.dir, next: prev })
     if sy < min_y { min_y = sy }
     if ey > max_y { max_y = ey }
@@ -348,6 +359,15 @@ priv fn flatten_cubic_edges_fast(
 @overflow(wrap)
 priv fn fp_round(v: f32) -> i32 { std.f32.to_bits(v + 12_582_912.0f32).to_i32() - 0x4b40_0000 }
 
+/// `fp_round` for 8 at once.
+@inline(always)
+@overflow(wrap)
+priv fn fp_round_8(v: simd<f32, 8>) -> simd<i32, 8> {
+    let bits: [u8; 32] = [0; 32]
+    std.simd.f32x8.store(v + std.simd.f32x8.splat(12_582_912.0f32), mut bits, 0)
+    std.simd.i32x8.load(bits, 0) - std.simd.i32x8.splat(0x4b40_0000)
+}
+
 priv fn clear_edges(mut sc: Raster, h: u64) {
     sc.edges.clear()
     sc.active.clear()
@@ -359,12 +379,8 @@ priv fn clear_edges(mut sc: Raster, h: u64) {
 /// keeping `sc.heads` filled with `EDGE_NONE` for the next reused fill without adding hot-path cost.
 @cold
 priv fn abort_edges(mut sc: Raster, h: u64) {
-    let hi = if sc.max_y < sc.heads.len() { sc.max_y } else { sc.heads.len() }
-    let y = sc.min_y
-    while y < hi {
-        sc.heads[y] = EDGE_NONE
-        y += 1
-    }
+    let hi = std.num.min<u64>(sc.max_y / BAND + 1, sc.heads.len())
+    for i in (sc.min_y / BAND)..hi { sc.heads[i] = EDGE_NONE }
     clear_edges(mut sc, h)
 }
 
@@ -377,7 +393,7 @@ priv fn build_edges(path: svg.PathBuf, tf: svg.Transform, w: u64, h: u64, mut sc
     let hf = h.to_i32().to_f64()
     let hff = hf.to_f32()
     let wf_cull = w.to_i32().to_f64() + 1.0
-    let heads = sc.heads.slice_mut(0, h)
+    let heads = sc.heads.slice_mut(0, h / BAND + 1)
     let min_y = h; let max_y: u64 = 0
     let has_sub = false; let has_closed = false
     let cx: f64 = 0.0; let cy: f64 = 0.0; let sx: f64 = 0.0; let sy: f64 = 0.0
@@ -534,47 +550,92 @@ priv fn add_part(mut delta: [i32], mut marks: [u64], x0_in: f32, x1_in: f32, dy_
     add_wide(mut delta, mut marks, x0, x1, dy_fp, w, wf, mut left_wind)
 }
 
-/// Adds every edge's part of row `y`. Answers the area that comes in from the left.
+/// Adds the part of edge `e` that lies in the band that starts at row `top`.
 @overflow(wrap)
-priv fn step_row(mut heads: [u32], mut edges: [Edge], mut active: Vec<u32>, mut delta: [i32], mut marks: [u64], y: u64, w: u64, wf: f32) -> i32 {
-    if delta.len <= w || y >= heads.len { return 0 }
-    let yf = y.to_i32().to_f32()
-    let y1_row = yf + 1.0f32
-    let left_wind: i32 = 0
-    let orig_alen = active.len()
-    if orig_alen > 0 {
-        let act = active.slice_mut(0, orig_alen)
-        let alen = orig_alen
-        let i: u64 = 0
-        while i < alen {
-            let eidx = act[i].to_u64()
-            let e = edges[eidx]
-            if e.y1 > y1_row {
-                let x1 = e.x + e.dx_dy
-                add_part(mut delta, mut marks, e.x, x1, if e.dir > 0.0f32 { FP_ONE } else { 0 - FP_ONE }, w, wf, mut left_wind)
-                edges[eidx].x = x1
-                i += 1
-            } else {
-                let dy = e.y1 - yf
-                if dy > 0.0f32 { add_part(mut delta, mut marks, e.x, e.x + dy * e.dx_dy, fp_round((dy * e.dir) * FP_ONE_F), w, wf, mut left_wind) }
-                alen -= 1
-                act[i] = act[alen]
-            }
+priv fn add_edge(e: Edge, mut delta: [i32], mut marks: [u64], mut lefts: [i32; 8], top: u64, w: u64, wf: f32) {
+    let base = top.to_i32().to_f32()
+    let from = (if e.y0 > base { e.y0 } else { base }) - base
+    let to = (if e.y1 < base + 8.0f32 { e.y1 } else { base + 8.0f32 }) - base
+    // Where it is at the top row, or would be.
+    let x = e.x + (base - e.y0) * e.dx_dy
+    let xa = x + from * e.dx_dy
+    let xb = x + to * e.dx_dy
+    let first = from.to_i32().to_u64()
+    let end = std.f32.ceil(to).to_i32().to_u64()
+    if end > BAND || first >= end { return }
+    let wide = delta_row(w)
+    let long = marks_row(w)
+    if std.f32.abs(e.dx_dy) > 1.0f32 || !(xa >= 0.0f32 && xb >= 0.0f32 && xa <= wf && xb <= wf) {
+        for r in first..end {
+            let rf = r.to_i32().to_f32()
+            let ya = if from > rf { from } else { rf }
+            let yb = if to < rf + 1.0f32 { to } else { rf + 1.0f32 }
+            if !(yb > ya) { continue }
+            add_part(mut delta[(r * wide)..((r + 1) * wide)], mut marks[(r * long)..((r + 1) * long)], x + ya * e.dx_dy, x + yb * e.dx_dy, fp_round((yb - ya) * e.dir * FP_ONE_F), w, wf, mut lefts[r])
         }
-        if alen != orig_alen { active.truncate(alen) }
+        return
     }
-    let head = heads[y]
-    heads[y] = EDGE_NONE
+    // Within a row it now reaches over one pixel or two. All eight rows are worked out, and the ones it is in used.
+    let rows = std.simd.f32x8.from_array([0.0f32, 1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32])
+    let one = std.simd.f32x8.splat(1.0f32)
+    let half = std.simd.f32x8.splat(0.5f32)
+    let low = std.simd.f32x8.splat(from)
+    let high = std.simd.f32x8.splat(to)
+    let ya = std.simd.f32x8.min(std.simd.f32x8.max(rows, low), high)
+    let yb = std.simd.f32x8.max(std.simd.f32x8.min(rows + one, high), low)
+    let slope = std.simd.f32x8.splat(e.dx_dy)
+    let start = std.simd.f32x8.splat(x)
+    let p = start + ya * slope
+    let q = start + yb * slope
+    let x0 = std.simd.f32x8.min(p, q)
+    let x1 = std.simd.f32x8.max(p, q)
+    // At a whole number this may give the pixel before, which then takes nothing.
+    let cell = (x0 - half + std.simd.f32x8.splat(12_582_912.0f32)) - std.simd.f32x8.splat(12_582_912.0f32)
+    let right = cell + one
+    let mid = std.simd.f32x8.min(x1, right)
+    let tall = (yb - ya) * std.simd.f32x8.splat(FP_ONE_F * e.dir)
+    let near = std.simd.f32x8.select(x1 <= right, tall, tall * (mid - x0) / (x1 - x0))
+    let all = fp_round_8(tall)
+    let near_i = fp_round_8(near)
+    let a = fp_round_8(near * (one - ((x0 + mid) * half - cell)))
+    let b = fp_round_8((tall - near) * (one - (x1 - right) * half))
+    let at = fp_round_8(cell).to_array()
+    let v0 = a.to_array()
+    let v1 = (near_i - a + b).to_array()
+    let v2 = (all - near_i - b).to_array()
+    for r in first..end {
+        let ix = std.num.max<i32>(at[r], 0).to_u64()
+        if ix >= w { if ix == w { delta[r * wide + ix] += v0[r] + v1[r] + v2[r] }; continue }
+        let o = r * wide + ix
+        add_3(mut delta[o..(o + 3)], v0[r], v1[r], v2[r])
+        mark(mut marks[(r * long)..((r + 1) * long)], ix, ix + (if v2[r] == 0 { 1u64 } else { 2 }))
+    }
+}
+
+/// Adds every edge's part of the band that starts at row `top`.
+@overflow(wrap)
+priv fn Raster.step(mut sc: Raster, top: u64, w: u64) {
+    let wf = w.to_i32().to_f32()
+    let delta = sc.delta.slice_mut(0, delta_row(w) * BAND)
+    let marks = sc.marks.slice_mut(0, marks_row(w) * BAND)
+    sc.lefts = [0; 8]
+    let below = (top + BAND).to_i32().to_f32()
+    let left = sc.active.len()
+    let i: u64 = 0
+    while i < left {
+        let e = sc.edges[sc.active[i].to_u64()]
+        add_edge(e, mut delta, mut marks, mut sc.lefts, top, w, wf)
+        if e.y1 > below { i += 1 } else { left -= 1; sc.active[i] = sc.active[left] }
+    }
+    sc.active.truncate(left)
+    let head = sc.heads[top / BAND]
+    sc.heads[top / BAND] = EDGE_NONE
     while head != EDGE_NONE {
-        let eidx = head.to_u64()
-        let e = edges[eidx]
-        let dy = (if e.y1 < y1_row { e.y1 } else { y1_row }) - e.y0
-        let x1 = e.x + dy * e.dx_dy
-        if dy > 0.0f32 { add_part(mut delta, mut marks, e.x, x1, fp_round((dy * e.dir) * FP_ONE_F), w, wf, mut left_wind) }
-        if e.y1 > y1_row { edges[eidx].x = x1; active.push(head) }
+        let e = sc.edges[head.to_u64()]
+        add_edge(e, mut delta, mut marks, mut sc.lefts, top, w, wf)
+        if e.y1 > below { sc.active.push(head) }
         head = e.next
     }
-    left_wind
 }
 
 @inline(always)
@@ -619,20 +680,21 @@ priv fn lanes_u32(v: simd<i32, 8>) -> simd<u32, 8> {
 }
 
 /// Fills the shape in `sc`, built for an area of `w` pixels across, with the premultiplied `color`. The area's first pixel is
-/// at byte `origin` of `pixels`, and each row starts `stride` bytes after the one before.
+/// at byte `origin` of `pixels`, and each row starts `stride` bytes after the one before. Only rows `from..to` are filled, which
+/// must follow on what was filled before, and break off after whole bands.
 @overflow(wrap)
-pub fn Raster.paint(mut sc: Raster, mut pixels: [u8], origin: u64, stride: u64, w: u64, even_odd: bool, color: u32) {
+pub fn Raster.paint(mut sc: Raster, mut pixels: [u8], origin: u64, stride: u64, w: u64, even_odd: bool, color: u32, from: u64, to: u64) {
     if sc.min_y >= sc.max_y || w == 0 { return }
-    let heads = sc.heads.slice_mut(0, sc.max_y)
-    let edges = sc.edges.slice_mut(0, sc.edges.len())
-    let delta = sc.delta.slice_mut(0, sc.delta.len())
-    let marks = sc.marks.slice_mut(0, w / 512 + 2)
-    let wf = w.to_i32().to_f32()
-    let places = sc.places.slice_mut(0, WAITING)
-    let totals = sc.totals.slice_mut(0, WAITING * 8)
+    let held = (std.mem.take(mut sc.places), std.mem.take(mut sc.totals))
+    let places = held.0.slice_mut(0, WAITING)
+    let totals = held.1.slice_mut(0, WAITING * 8)
     let count: u64 = 0
-    for y in sc.min_y..sc.max_y {
-        let acc = step_row(mut heads, mut edges, mut sc.active, mut delta, mut marks, y, w, wf)
+    for y in std.num.max<u64>(sc.min_y, from)..std.num.min<u64>(sc.max_y, to) {
+        let r = y % BAND
+        if r == 0 || y == sc.min_y { sc.step(y - r, w) }
+        let acc = sc.lefts[r]
+        let delta = sc.delta.slice_mut(r * delta_row(w), (r + 1) * delta_row(w))
+        let marks = sc.marks.slice_mut(r * marks_row(w), (r + 1) * marks_row(w))
         let row = origin + y * stride
         let x: u64 = 0
         for k in 0..marks.len {
@@ -668,6 +730,8 @@ pub fn Raster.paint(mut sc: Raster, mut pixels: [u8], origin: u64, stride: u64, 
         }
     }
     lay_blocks(mut pixels, places[0..count], totals, even_odd, color)
+    sc.places = move held.0
+    sc.totals = move held.1
 }
 
 /// Lays `color` on 8 pixels from each of `places` on, by the running `totals` of each.
@@ -716,11 +780,11 @@ priv fn put_8(mut to: [u8], totals: [i32], even_odd: bool) {
 pub fn Raster.cover(mut sc: Raster, y: u64, even_odd: bool, mut out: [u8]) -> (u64, u64) {
     let w = out.len
     if w == 0 { return (0, 0) }
-    let heads = sc.heads.slice_mut(0, sc.max_y)
-    let edges = sc.edges.slice_mut(0, sc.edges.len())
-    let delta = sc.delta.slice_mut(0, sc.delta.len())
-    let marks = sc.marks.slice_mut(0, w / 512 + 2)
-    let acc = step_row(mut heads, mut edges, mut sc.active, mut delta, mut marks, y, w, w.to_i32().to_f32())
+    let r = y % BAND
+    if r == 0 || y == sc.min_y { sc.step(y - r, w) }
+    let acc = sc.lefts[r]
+    let delta = sc.delta.slice_mut(r * delta_row(w), (r + 1) * delta_row(w))
+    let marks = sc.marks.slice_mut(r * marks_row(w), (r + 1) * marks_row(w))
     let totals = sc.totals.slice_mut(0, 8)
     let first = if acc != 0 { 0 } else { w }
     let x: u64 = 0
