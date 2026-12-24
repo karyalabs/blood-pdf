@@ -1,0 +1,177 @@
+/// Text objects: the text state, the pen, and showing strings. Glyphs are paths, drawn like any other.
+namespace pdfrender
+
+/// A string for a text operator, as a range of `Renderer.strs`, or a number between strings of `TJ`.
+@derive(Copy)
+priv enum Item {
+    Text { from: u64, to: u64 },
+    Shift(f64),
+}
+
+/// The text part of the graphics state.
+@derive(Copy)
+priv struct TextState {
+    /// One past the font's number in the store; 0 before any `Tf`.
+    priv font: u64 = 0,
+    priv size: f64 = 0.0,
+    priv char_gap: f64 = 0.0,
+    priv word_gap: f64 = 0.0,
+    priv stretch: f64 = 1.0,
+    priv leading: f64 = 0.0,
+    priv rise: f64 = 0.0,
+    priv mode: u64 = 0,
+}
+
+priv fn append_path(mut out: svg.PathBuf, path: svg.PathBuf, tf: svg.Transform) {
+    for s in path.cmds {
+        match s {
+            .Move { x, y } => { let p = tf.apply(x, y); out.move_to(p.x, p.y) },
+            .Line { x, y } => { let p = tf.apply(x, y); out.line_to(p.x, p.y) },
+            .Quad { cx, cy, x, y } => { let c = tf.apply(cx, cy); let p = tf.apply(x, y); out.quad_to(c.x, c.y, p.x, p.y) },
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let c1 = tf.apply(c1x, c1y)
+                let c2 = tf.apply(c2x, c2y)
+                let p = tf.apply(x, y)
+                out.cubic_to(c1.x, c1.y, c2.x, c2.y, p.x, p.y)
+            },
+            .Close => out.close(),
+        }
+    }
+}
+
+priv fn next_line(mut r: Renderer, x: f64, y: f64) {
+    r.line_start = svg.tf_mul(r.line_start, svg.tf_translate(x, y))
+    r.pen = r.line_start
+}
+
+/// Moves the pen by `d` in unscaled text space, along the line.
+priv fn move_pen(mut r: Renderer, t: TextState, vertical: bool, d: f64) {
+    r.pen = svg.tf_mul(r.pen, if vertical { svg.tf_translate(0.0, d) } else { svg.tf_translate(d * t.stretch, 0.0) })
+}
+
+/// Runs a text operator, `op` being its name.
+priv fn text_op(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, mut gs: Gs, op: [u8], f: Frame) {
+    let k = r.nums.len()
+    let last = if k > 0 { r.nums[k - 1] } else { 0.0 }
+    if op.len() == 1 {
+        if op[0] == '"' && k >= 2 { gs.text.word_gap = r.nums[k - 2]; gs.text.char_gap = last }
+        next_line(mut r, 0.0, 0.0 - gs.text.leading)
+        show_items(mut r, data, mut doc, mut canvas, gs, f)
+        return
+    }
+    match op[1] {
+        'j' | 'J' => show_items(mut r, data, mut doc, mut canvas, gs, f),
+        'd' if k >= 2 => next_line(mut r, r.nums[k - 2], last),
+        'D' if k >= 2 => { gs.text.leading = 0.0 - last; next_line(mut r, r.nums[k - 2], last) },
+        'm' if k >= 6 => {
+            r.line_start = svg.Transform { a: r.nums[k - 6], b: r.nums[k - 5], c: r.nums[k - 4], d: r.nums[k - 3], e: r.nums[k - 2], f: last }
+            r.pen = r.line_start
+        },
+        '*' => next_line(mut r, 0.0, 0.0 - gs.text.leading),
+        'f' if k >= 1 => { gs.text.size = last; gs.text.font = font_named(mut r, data, mut doc, f) },
+        'c' if k >= 1 => gs.text.char_gap = last,
+        'w' if k >= 1 => gs.text.word_gap = last,
+        'z' if k >= 1 => gs.text.stretch = last / 100.0,
+        'L' if k >= 1 => gs.text.leading = last,
+        's' if k >= 1 => gs.text.rise = last,
+        'r' if k >= 1 => gs.text.mode = if last >= 0.0 && last < 8.0 { last.to_u64() } else { 0 },
+        _ => {},
+    }
+}
+
+/// `TextState.font` for the resource the last name operand names.
+priv fn font_named(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame) -> u64 {
+    let .Some(dict) = resource(data, mut doc, f.resources, "Font", r.name.view_of()) else { return 0 }
+    match font_number(mut r.fonts, data, mut doc, dict) { .Some(i) => i + 1, .None => 0 }
+}
+
+/// Shows the operands of a text-showing operator.
+priv fn show_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame) {
+    if gs.text.font == 0 { return }
+    let vertical = r.fonts.fonts[gs.text.font - 1].kind is .Composite && r.fonts.fonts[gs.text.font - 1].codes.vertical
+    // A Type 3 glyph runs content of its own, which reuses these buffers.
+    let items = std.mem.take(mut r.items)
+    let strs = std.mem.take(mut r.strs)
+    for it in items {
+        match it {
+            .Shift(v) => move_pen(mut r, gs.text, vertical, 0.0 - v / 1000.0 * gs.text.size),
+            .Text { from, to } => show_text(mut r, data, mut doc, mut canvas, gs, strs.view_of()[from..to], vertical, f),
+        }
+        if r.fonts.wanted.is_some() { break }
+    }
+    r.items = move items
+    r.strs = move strs
+}
+
+priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, s: [u8], vertical: bool, f: Frame) {
+    let t = gs.text
+    let fi = t.font - 1
+    let sized = svg.Transform { a: t.size * t.stretch, b: 0.0, c: 0.0, d: t.size, e: 0.0, f: t.rise }
+    let at: u64 = 0
+    while at < s.len() {
+        let c = font_code(r.fonts.fonts[fi], s, at)
+        at += c.size
+        let .Some(g) = glyph_number(mut r.fonts, fi, c) else { return }
+        let width = r.fonts.fonts[fi].glyphs[g].width
+        let hang = r.fonts.fonts[fi].hang
+        let drop = r.fonts.fonts[fi].drop
+        // From ems to user space.
+        let place = svg.tf_mul(r.pen, if vertical { svg.tf_mul(sized, svg.tf_translate(0.0 - width / 2.0, 0.0 - hang)) } else { sized })
+        if r.collect {
+            r.scalars.clear()
+            if !code_text(r.fonts.fonts[fi], c, mut r.scalars) { r.scalars.push(0xfffd) }
+            let space = GlyphSpace {
+                tf: svg.tf_mul(gs.ctm, place),
+                x1: width,
+                y0: if vertical { hang + drop } else { r.fonts.fonts[fi].descent },
+                y1: if vertical { hang } else { r.fonts.fonts[fi].ascent },
+                vertical,
+            }
+            text_add(mut r.sink, r.scalars.view_of(), space)
+        }
+        if canvas.width > 0 {
+            if r.fonts.fonts[fi].kind is .Type3 {
+                if t.mode != 3 { show_type3(mut r, data, mut doc, mut canvas, gs, fi, c, place, f) }
+            } else { show_glyph(mut r, mut canvas, gs, fi, g, c, place) }
+            if r.fonts.wanted.is_some() { return }
+        }
+        let gap = t.char_gap + (if c.size == 1 && c.value == ' ' { t.word_gap } else { 0.0 })
+        move_pen(mut r, t, vertical, if vertical { drop * t.size + gap } else { width * t.size + gap })
+    }
+}
+
+priv fn show_glyph(mut r: Renderer, mut canvas: svg.Canvas, gs: Gs, fi: u64, g: u64, c: Code, place: svg.Transform) {
+    let mode = gs.text.mode
+    if mode == 3 { return }
+    let .Some(i) = glyph_shape(mut r.fonts, fi, g, c) else { return }
+    let tf = svg.tf_mul(gs.ctm, place)
+    if !tf.is_finite() { return }
+    if mode % 4 == 0 || mode % 4 == 2 {
+        paint_fill(mut r.paint, mut canvas, gs.clip, r.fonts.fonts[fi].shapes[i], tf, .NonZero, gs.fill)
+        r.stats.glyphs += 1
+    }
+    if mode % 4 == 1 || mode % 4 == 2 {
+        r.path.clear()
+        append_path(mut r.path, r.fonts.fonts[fi].shapes[i], place)
+        stroke_path(mut r, mut canvas, gs)
+        r.path.clear()
+    }
+    if mode >= 4 { append_path(mut r.text_clip, r.fonts.fonts[fi].shapes[i], tf) }
+}
+
+/// Runs the content stream that draws a Type 3 glyph.
+priv fn show_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, fi: u64, c: Code, place: svg.Transform, f: Frame) {
+    let .Some(procs) = r.fonts.fonts[fi].procs else { return }
+    let .Some(name) = code_name(r.fonts.fonts[fi], c.value) else { return }
+    let .Some(id) = (try dict_find(data, mut doc, procs, name)).ok() ?? .None else { return }
+    let .Some(n) = content_number(mut r, data, mut doc, id) else { return }
+    let inner = gs
+    inner.ctm = svg.tf_mul(gs.ctm, svg.tf_mul(place, r.fonts.fonts[fi].matrix))
+    inner.text = TextState {}
+    let resources = if r.fonts.fonts[fi].resources.is_some() { r.fonts.fonts[fi].resources } else { f.resources }
+    let pen = r.pen
+    let line_start = r.line_start
+    run_nested(mut r, data, mut doc, mut canvas, n, gs, inner, Frame { resources, floor: 0, depth: f.depth + 1 })
+    r.pen = pen
+    r.line_start = line_start
+}

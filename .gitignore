@@ -2,3 +2,6 @@
 target/
 *.ppm
 *.pdf
+__pycache__/
+corpus/
+/blood-pdf

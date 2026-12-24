@@ -1,0 +1,8 @@
+/// `viewer.layout`: where pages and tiles sit in the viewer's window. Apart from the window so that its
+/// tests need no display libraries.
+Package {
+    name: "viewer.layout"
+    version: "0.0.1"
+    caps: []
+    deps: [Dep { name: "pdfrender" }]
+}

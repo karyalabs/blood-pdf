@@ -1,0 +1,8 @@
+/// `hostfonts`: finds system fonts for text whose font the PDF does not carry. `pdfrender` cannot read
+/// files, so the command line tool and the viewer answer its requests with this.
+Package {
+    name: "hostfonts"
+    version: "0.0.1"
+    caps: [.Fs, .Env]
+    deps: [Dep { name: "pdfrender" }]
+}

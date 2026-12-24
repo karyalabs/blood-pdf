@@ -1,0 +1,132 @@
+/// Glyph names: the PDF base encodings, and names to Unicode by the Adobe Glyph List rules.
+namespace font
+
+/// The encodings a PDF can name, and the built-in encodings of its two symbol fonts.
+@derive(Copy, Eq, Show)
+pub enum Encoding {
+    Standard,
+    WinAnsi,
+    MacRoman,
+    MacExpert,
+    Symbol,
+    ZapfDingbats,
+}
+
+priv fn name_is(id: u64, name: [u8]) -> bool {
+    let text: [u8] = NAME_TEXT
+    text[NAME_AT[id].to_u64()..NAME_AT[id + 1].to_u64()].eq(name)
+}
+
+priv fn name_str(id: u64) -> str {
+    NAME_TEXT[NAME_AT[id].to_u64()..NAME_AT[id + 1].to_u64()]
+}
+
+priv fn encoding_id(e: Encoding, code: u8) -> u64 {
+    let c = code.to_u64()
+    let id = match e {
+        .Standard => ENC_STANDARD[c],
+        .WinAnsi => ENC_WIN_ANSI[c],
+        .MacRoman => ENC_MAC_ROMAN[c],
+        .MacExpert => ENC_MAC_EXPERT[c],
+        .Symbol => ENC_SYMBOL[c],
+        .ZapfDingbats => ENC_ZAPF_DINGBATS[c],
+    }
+    id.to_u64()
+}
+
+/// The glyph name `e` gives `code`, or `.None` where the encoding leaves the code unused.
+pub fn Encoding.name(e: Encoding, code: u8) -> Option<str> {
+    let id = encoding_id(e, code)
+    if id == 0 { .None } else { .Some(name_str(id)) }
+}
+
+/// The code MacRomanEncoding gives a glyph name.
+priv fn mac_code(name: [u8]) -> Option<u64> {
+    for c in 0u64..256 {
+        let id = ENC_MAC_ROMAN[c].to_u64()
+        if id != 0 && name_is(id, name) { return .Some(c) }
+    }
+    .None
+}
+
+priv fn hex_digit(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u32()) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u32() + 10) }
+    .None
+}
+
+/// Uppercase hex, all of `s`. `.None` for a surrogate or a value past U+10FFFF.
+priv fn hex_scalar(s: [u8]) -> Option<u32> {
+    if s.len() < 4 || s.len() > 6 { return .None }
+    let v: u32 = 0
+    for i in 0..s.len() { v = v * 16 + hex_digit(s[i])? }
+    if v > 0x10_ffffu32 || (v >= 0xd800u32 && v < 0xe000u32) { .None } else { .Some(v) }
+}
+
+/// Finds `name` in the sorted glyph list and appends its scalars.
+priv fn push_listed(name: [u8], mut out: Vec<u32>) -> bool {
+    let t: [u8] = GLYPH_LIST
+    let lo: u64 = 0
+    let hi = t.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let row = mid
+        while row > lo && t[row - 1] != '\n' { row -= 1 }
+        let end = row
+        while end < hi && t[end] != '\n' { end += 1 }
+        let key = row
+        while key < end && t[key] != ' ' { key += 1 }
+        match std.slice.cmp(t[row..key], name) {
+            .Less => { lo = end + 1 },
+            .Greater => { hi = row },
+            .Equal => {
+                while key < end {
+                    let from = key + 1
+                    key = from
+                    while key < end && t[key] != ' ' { key += 1 }
+                    if hex_scalar(t[from..key]) is .Some(v) { out.push(v) }
+                }
+                return true
+            },
+        }
+    }
+    false
+}
+
+priv fn push_component(name: [u8], mut out: Vec<u32>) {
+    let n = name.len()
+    if n == 0 || push_listed(name, mut out) { return }
+    if n >= 7 && (n - 3) % 4 == 0 && name[0] == 'u' && name[1] == 'n' && name[2] == 'i' {
+        let keep = out.len()
+        let at: u64 = 3
+        while at < n {
+            let .Some(v) = hex_scalar(name[at..at + 4]) else { out.truncate(keep); return }
+            out.push(v)
+            at += 4
+        }
+        return
+    }
+    if name[0] == 'u' && hex_scalar(name[1..n]) is .Some(v) { out.push(v) }
+}
+
+/// Appends the text a glyph name stands for: `fi`, `uni0041`, `u1F600`, `f_f_i` and `a.alt` all
+/// work. Appends nothing for a name that says nothing about its text.
+pub fn push_unicode(name: str, mut out: Vec<u32>) {
+    let b: [u8] = name
+    let end: u64 = 0
+    while end < b.len() && b[end] != '.' { end += 1 }
+    let from: u64 = 0
+    for i in 0..=end {
+        if i == end || b[i] == '_' {
+            push_component(b[from..i], mut out)
+            from = i + 1
+        }
+    }
+}
+
+/// The one scalar a glyph name stands for; `.None` when it is none or several.
+priv fn single_unicode(name: str) -> Option<u32> {
+    let v: Vec<u32> = []
+    push_unicode(name, mut v)
+    if v.len() == 1 { .Some(v[0]) } else { .None }
+}

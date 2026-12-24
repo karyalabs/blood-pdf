@@ -1,0 +1,130 @@
+/// The text of a page: every character with the box it is drawn in, for selection, search and copy.
+/// Characters come in the order the page draws them, with spaces and line ends put in where the page
+/// only leaves room.
+namespace pdfrender
+
+/// One Unicode scalar, `len` bytes at `offset` in the text. Its box is in points on the page as shown,
+/// from the top left corner. Spaces and line ends that the page does not draw have an empty box.
+@derive(Copy)
+pub struct TextChar {
+    pub offset: u32,
+    pub len: u32,
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+
+pub struct PageText {
+    pub text: std.bytes.Bytes,
+    pub chars: Vec<TextChar>,
+    priv scalars: Vec<u32>,
+    // Page size, and where the last character ended, its direction and its height.
+    priv w: f64,
+    priv h: f64,
+    priv end: svg.Pt,
+    priv dir: svg.Pt,
+    priv em: f64,
+    priv blank: bool,
+}
+
+/// A gap this wide, in ems, separates words.
+priv const WORD_GAP: f64 = 0.15
+/// A step this far off the baseline, in ems, starts a line.
+priv const LINE_STEP: f64 = 0.6
+/// So does one this far back along it.
+priv const BACK_STEP: f64 = 1.0
+/// Text drawn twice for weight or a shadow is found by looking back this many characters.
+priv const LOOK_BACK: u64 = 200
+
+/// The space one glyph takes, in ems before `tf`, which takes it to the page as shown.
+@derive(Copy)
+priv struct GlyphSpace {
+    priv tf: svg.Transform,
+    priv x1: f64,
+    priv y0: f64,
+    priv y1: f64,
+    /// The pen moves from (x, `y1`) to (x, `y0`) rather than from left to right.
+    priv vertical: bool,
+}
+
+priv fn page_text_new(w: f64, h: f64) -> PageText {
+    PageText {
+        text: std.bytes.Bytes.new(), chars: [], scalars: [], w, h,
+        end: svg.Pt { x: 0.0, y: 0.0 }, dir: svg.Pt { x: 1.0, y: 0.0 }, em: 0.0, blank: true,
+    }
+}
+
+priv fn push_char(mut t: PageText, scalar: u32, b: svg.BBox) {
+    let offset = t.text.len().to_u32()
+    t.scalars.push(scalar)
+    let len = t.text.push_scalar(scalar).to_u32()
+    t.chars.push(TextChar { offset, len, x0: b.min_x.to_f32(), y0: b.min_y.to_f32(), x1: b.max_x.to_f32(), y1: b.max_y.to_f32() })
+}
+
+priv fn is_blank(c: u32) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0xa0 || (c >= 0x2000 && c <= 0x200a) || c == 0x3000 }
+
+/// The box of `x0..x1` by `y0..y1` after `tf`.
+priv fn turned_box(tf: svg.Transform, x0: f64, y0: f64, x1: f64, y1: f64) -> svg.BBox {
+    let b = svg.bbox_empty()
+    for p in [tf.apply(x0, y0), tf.apply(x1, y0), tf.apply(x0, y1), tf.apply(x1, y1)] { svg.bbox_include(mut b, p.x, p.y) }
+    b
+}
+
+/// Whether the same character was just drawn in the same place.
+priv fn drawn_before(t: PageText, scalar: u32, b: svg.BBox, near: f64) -> bool {
+    let n = t.chars.len()
+    let from = n.saturating_sub(LOOK_BACK)
+    for i in from..n {
+        let c = t.chars[n - 1 - (i - from)]
+        if std.f64.abs(c.x0.to_f64() - b.min_x) < near && std.f64.abs(c.y0.to_f64() - b.min_y) < near && c.x1 > c.x0 {
+            if t.scalars[n - 1 - (i - from)] == scalar { return true }
+        }
+    }
+    false
+}
+
+/// Adds the text of one glyph.
+priv fn text_add(mut t: PageText, scalars: [u32], g: GlyphSpace) {
+    if scalars.len() == 0 { return }
+    let start = if g.vertical { g.tf.apply(g.x1 / 2.0, g.y1) } else { g.tf.apply(0.0, 0.0) }
+    let end = if g.vertical { g.tf.apply(g.x1 / 2.0, g.y0) } else { g.tf.apply(g.x1, 0.0) }
+    let whole = turned_box(g.tf, 0.0, g.y0, g.x1, g.y1)
+    if !whole.valid || whole.max_x < 0.0 || whole.max_y < 0.0 || whole.min_x > t.w || whole.min_y > t.h { return }
+    let em = if g.vertical { std.f64.hypot(g.tf.a, g.tf.b) } else { std.f64.hypot(g.tf.c, g.tf.d) }
+    let along = if g.vertical { svg.Pt { x: 0.0 - g.tf.c, y: 0.0 - g.tf.d } } else { svg.Pt { x: g.tf.a, y: g.tf.b } }
+    let reach = std.f64.hypot(along.x, along.y)
+    if !(em > 0.0) || !(reach > 0.0) { return }
+    let dir = svg.Pt { x: along.x / reach, y: along.y / reach }
+    let blank = scalars.len() == 1 && is_blank(scalars[0])
+    if t.chars.len() > 0 {
+        let size = std.num.max<f64>(em, t.em)
+        let dx = start.x - t.end.x
+        let dy = start.y - t.end.y
+        let ahead = (dx * dir.x + dy * dir.y) / size
+        let aside = std.f64.abs(dx * dir.y - dy * dir.x) / size
+        if (ahead < -0.02 || aside > 0.02) && drawn_before(t, scalars[0], whole, em * 0.1) { return }
+        let turned = dir.x * t.dir.x + dir.y * t.dir.y < 0.9
+        let gap = svg.BBox { valid: true, min_x: t.end.x, min_y: t.end.y, max_x: t.end.x, max_y: t.end.y }
+        if turned || aside > LINE_STEP || ahead < 0.0 - BACK_STEP {
+            push_char(mut t, '\n', gap)
+            t.blank = true
+        } else if ahead > WORD_GAP && !t.blank && !blank {
+            push_char(mut t, ' ', gap)
+        }
+    }
+    // A ligature's characters share its box.
+    let n = scalars.len().to_f64()
+    for i in 0..scalars.len() {
+        let c = scalars[i]
+        let ok = c >= 32 && c <= 0x10_ffff && !(c >= 0xd800 && c < 0xe000)
+        let k = i.to_f64()
+        let b = if g.vertical { turned_box(g.tf, 0.0, g.y1 + (g.y0 - g.y1) * k / n, g.x1, g.y1 + (g.y0 - g.y1) * (k + 1.0) / n) }
+            else { turned_box(g.tf, g.x1 * k / n, g.y0, g.x1 * (k + 1.0) / n, g.y1) }
+        push_char(mut t, if ok { c } else if c < 32 { ' ' } else { 0xfffd }, b)
+    }
+    t.blank = blank
+    t.end = end
+    t.dir = dir
+    t.em = em
+}

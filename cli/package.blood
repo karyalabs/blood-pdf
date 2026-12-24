@@ -1,0 +1,13 @@
+/// `cli`: draws one page of a PDF to a PPM file. Needs no display, so the corpus script runs it.
+Package {
+    name: "cli"
+    version: "0.0.1"
+    entry: "cli.main"
+    caps: [.Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "pdf", source: .Blood }
+        Dep { name: "svg", source: .Blood }
+        Dep { name: "pdfrender" }
+        Dep { name: "hostfonts", caps: [.Fs, .Env] }
+    ]
+}

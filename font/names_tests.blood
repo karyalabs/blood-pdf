@@ -1,0 +1,49 @@
+namespace font
+
+priv fn text_of(name: str) -> Vec<u32> {
+    let v: Vec<u32> = []
+    push_unicode(name, mut v)
+    v
+}
+
+test "encodings name their codes" {
+    assert Encoding.Standard.name('A') == .Some("A")
+    assert Encoding.Standard.name(0x27) == .Some("quoteright")
+    assert Encoding.WinAnsi.name(0x27) == .Some("quotesingle")
+    assert Encoding.WinAnsi.name(0x80) == .Some("Euro")
+    assert Encoding.WinAnsi.name(0x81) == .Some("bullet")
+    assert Encoding.MacRoman.name(0xca) == .Some("space")
+    assert Encoding.Symbol.name('a') == .Some("alpha")
+    assert Encoding.ZapfDingbats.name(0x21) == .Some("a1")
+    assert Encoding.Standard.name(0) == .None
+}
+
+test "names map to text" {
+    assert text_of("A") == [0x41u32]
+    assert text_of("zukatakana") == [0x30bau32]
+    assert text_of("a1") == [0x2701u32]
+    assert text_of("dalethatafpatah") == [0x5d3u32, 0x5b2]
+    assert text_of("uni00410042") == [0x41u32, 0x42]
+    assert text_of("u1F600") == [0x1f600u32]
+    assert text_of("f_f_i.alt") == [0x66u32, 0x66, 0x69]
+    assert text_of(".notdef").is_empty()
+    assert text_of("uniD800").is_empty()
+    assert text_of("g42").is_empty()
+    assert text_of("").is_empty()
+}
+
+test "every listed name is found" {
+    let t: [u8] = GLYPH_LIST
+    let row: u64 = 0
+    let n: u64 = 0
+    while row < t.len() {
+        let end = row
+        while t[end] != ' ' { end += 1 }
+        let v: Vec<u32> = []
+        assert push_listed(t[row..end], mut v) && v.len() >= 1
+        while end < t.len() && t[end] != '\n' { end += 1 }
+        row = end + 1
+        n += 1
+    }
+    assert n > 4400
+}

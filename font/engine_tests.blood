@@ -1,0 +1,336 @@
+/// Tests on small fonts built here, so the repository holds no font files. tools/check_fonts.py
+/// compares real fonts with FreeType.
+namespace font
+
+priv fn u16s(xs: [i64]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for x in xs { out.push_u16_be((x & 0xffff).to_u16()) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// An sfnt file with these tables, in this order.
+priv fn sfnt_file(tables: [(str, Vec<u8>)]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(0x1_0000)
+    out.push_u16_be(tables.len().to_u16())
+    for _ in 0u64..6 { out.push_byte(0) }
+    let at = 12 + tables.len() * 16
+    for t in tables {
+        out.push_str(t.0)
+        out.push_u32_be(0)
+        out.push_u32_be(at.to_u32())
+        out.push_u32_be(t.1.len().to_u32())
+        at += t.1.len()
+    }
+    for t in tables { out.push_bytes(t.1) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Three glyphs: empty, a triangle, and two triangles made of components. `cmap` has 'A' and 'B'
+/// in format 4.
+priv fn tiny_truetype() -> Vec<u8> {
+    let head = u16s([0i64; 27])
+    head[18] = 0x08
+    let hhea = u16s([1, 0, 800, 0 - 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2])
+    // One contour, x and y as words: (10, 0) (110, 0) (60, 100), all on the curve but the last.
+    let triangle = u16s([1, 10, 0, 110, 100, 2, 0])
+    triangle.push_bytes([1u8, 1, 0])
+    triangle.push_bytes(u16s([10, 100, 0 - 50, 0, 0, 100]))
+    triangle.push(0)
+    // Component flags: words, xy, more. The second is half size.
+    let pair = u16s([0 - 1, 10, 0, 310, 100, 0x23, 1, 0, 0, 0x0b, 1, 200, 7, 0x2000])
+    let end1 = triangle.len().to_i64() / 2
+    let end2 = end1 + pair.len().to_i64() / 2
+    let glyf = triangle.clone()
+    glyf.push_bytes(pair)
+    let cmap = u16s([
+        0, 1, 3, 1, 0, 12,
+        4, 32, 0, 4, 0, 0, 0, 0x42, 0 - 1, 0, 0x41, 0 - 1, 1 - 0x41, 1, 0, 0,
+    ])
+    sfnt_file([
+        ("cmap", move cmap),
+        ("glyf", move glyf),
+        ("head", move head),
+        ("hhea", move hhea),
+        ("hmtx", u16s([500, 0, 600, 10, 10])),
+        ("loca", u16s([0, 0, end1, end2])),
+        ("maxp", u16s([1, 0, 3])),
+    ])
+}
+
+priv fn drawn(f: Font, gid: u32) -> Vec<Seg> fails { Error } {
+    let out = Outline.new()
+    f.outline(gid, mut out)?
+    out.segs.clone()
+}
+
+test "a TrueType font: metrics, cmap and outlines" {
+    let f = Font.parse(tiny_truetype())?
+    assert f.format == .TrueType && f.glyph_count() == 3
+    assert f.matrix == Matrix.scale(1.0 / 2048.0)
+    assert f.ascent == 800.0 && f.descent == 0.0 - 200.0
+    assert f.glyph_for_char(0x41) == .Some(1u32) && f.glyph_for_char(0x42) == .Some(2u32)
+    assert f.glyph_for_char(0x43).is_none() && f.glyph_for_char(0x1_0041).is_none()
+    assert f.glyph_for_name("B") == .Some(2u32) && f.glyph_for_name("uni0041") == .Some(1u32)
+    assert f.glyph_for_cid(2) == .Some(2u32) && f.glyph_for_cid(3).is_none()
+    // The last advance repeats for the glyphs after it.
+    assert f.advance(0) == 500.0 && f.advance(1) == 600.0 && f.advance(2) == 600.0 && f.advance(9) == 0.0
+    assert drawn(f, 0)?.is_empty()
+    let one: Vec<Seg> = [
+        .Move { x: 10.0, y: 0.0 },
+        .Line { x: 110.0, y: 0.0 },
+        .Quad { cx: 60.0, cy: 100.0, x: 10.0, y: 0.0 },
+        .Close,
+    ]
+    assert drawn(f, 1)? == one
+    let two = drawn(f, 2)?
+    assert two.len() == 8 && two[0] == one[0]
+    assert two[4] == .Move { x: 205.0, y: 7.0 } && two[5] == .Line { x: 255.0, y: 7.0 }
+    let missing = try drawn(f, 3)
+    assert missing is .Err(e) && e == .NoGlyph
+}
+
+test "a contour with no point on the curve starts between two" {
+    let out = Outline.new()
+    for p in [(0.0f64, 0.0f64), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)] {
+        out.points.push(TtPoint { x: p.0, y: p.1, on: false, last: false })
+    }
+    push_contour(mut out, 0, 4)
+    assert out.segs.len() == 6
+    assert out.segs[0] == .Move { x: 0.0, y: 5.0 }
+    assert out.segs[1] == .Quad { cx: 0.0, cy: 0.0, x: 5.0, y: 0.0 }
+    assert out.segs[4] == .Quad { cx: 0.0, cy: 10.0, x: 0.0, y: 5.0 }
+}
+
+test "cmap formats 0, 6 and 12" {
+    let zero = u16s([0, 262, 0])
+    for i in 0u64..256 { zero.push(if i == 65 { 7 } else { 0 }) }
+    assert cmap_glyph(zero, .Some(Cmap { at: 0, format: 0, sorted: false }), 65) == .Some(7u64)
+    assert cmap_glyph(zero, .Some(Cmap { at: 0, format: 0, sorted: false }), 256).is_none()
+    let six = u16s([6, 14, 0, 100, 2, 5, 6])
+    let c6: Option<Cmap> = .Some(Cmap { at: 0, format: 6, sorted: false })
+    assert cmap_glyph(six, c6, 101) == .Some(6u64)
+    assert cmap_glyph(six, c6, 99).is_none() && cmap_glyph(six, c6, 102).is_none()
+    let twelve = u16s([12, 0, 0, 40, 0, 0, 0, 2, 0, 10, 0, 12, 0, 3, 1, 0, 1, 5, 0, 20])
+    let c12: Option<Cmap> = .Some(Cmap { at: 0, format: 12, sorted: false })
+    assert cmap_glyph(twelve, c12, 12) == .Some(5u64)
+    assert cmap_glyph(twelve, c12, 0x1_0005) == .Some(25u64)
+    assert cmap_glyph(twelve, c12, 13).is_none()
+}
+
+priv fn push_index(mut out: std.bytes.Bytes, items: [Vec<u8>]) {
+    out.push_u16_be(items.len().to_u16())
+    if items.is_empty() { return }
+    out.push_byte(1)
+    let at: u8 = 1
+    out.push_byte(at)
+    for x in items { at += x.len().to_u8(); out.push_byte(at) }
+    for x in items { out.push_bytes(x) }
+}
+
+/// A CFF font with `.notdef`, `A` and `dieresis`, one local subroutine, a default width of 500 and
+/// a nominal width of 600.
+priv fn tiny_cff(a: Vec<u8>, subr: Vec<u8>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([1u8, 0, 4, 1])
+    push_index(mut out, [b"T"])
+    // Every top dict offset is a 3-byte number, so the dict is always 17 bytes long.
+    let top_end = out.len() + 5 + 17
+    let empty = top_end + 4
+    let charset = empty
+    let private_at = charset + 5
+    // Private: 500 defaultWidthX, 600 nominalWidthX, 9 Subrs.
+    let private: Vec<u8> = [28, 1, 0xf4, 20, 28, 2, 0x58, 21, 148, 19]
+    let subrs_at = private_at + private.len()
+    private[8] = (139 + private.len()).to_u8()
+    let chars_at = subrs_at + 2 + 1 + 2 + subr.len()
+    let top: Vec<u8> = []
+    for pair in [(charset, 15u8), (chars_at, 17)] {
+        top.push(28)
+        top.push_bytes(u16s([pair.0.to_i64()]))
+        top.push(pair.1)
+    }
+    top.push(28)
+    top.push_bytes(u16s([private.len().to_i64()]))
+    top.push(29)
+    top.push_bytes(u16s([0, private_at.to_i64()]))
+    top.push(18)
+    assert top.len() == 17
+    push_index(mut out, [move top])
+    push_index(mut out, [])
+    push_index(mut out, [])
+    out.push_bytes([0u8, 0, 34, 0, 131])
+    out.push_bytes(private)
+    push_index(mut out, [subr.clone()])
+    assert out.len() == chars_at
+    // The accent: 0 0 rmoveto 5 hlineto endchar.
+    push_index(mut out, [[14], a.clone(), [139, 139, 21, 144, 6, 14]])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "a CFF font: names, encoding, widths, subroutines and curves" {
+    // 50 (width) 10 20 rmoveto, subr 0, 1 2 3 4 vhcurveto, endchar. Subr 0: 30 hlineto return.
+    let f = Font.parse(tiny_cff([189, 149, 159, 21, 32, 10, 140, 141, 142, 143, 30, 14], [169, 6, 11]))?
+    assert f.format == .Cff && f.glyph_count() == 3
+    assert f.glyph_name(1) == .Some("A") && f.glyph_for_name("A") == .Some(1u32)
+    assert f.glyph_for_code('A') == .Some(1u32) && f.glyph_for_code('B').is_none()
+    assert f.glyph_for_char(0x41) == .Some(1u32)
+    assert f.advance(0) == 500.0 && f.advance(1) == 650.0
+    let want: Vec<Seg> = [
+        .Move { x: 10.0, y: 20.0 },
+        .Line { x: 40.0, y: 20.0 },
+        .Cubic { c1x: 40.0, c1y: 21.0, c2x: 42.0, c2y: 24.0, x: 46.0, y: 24.0 },
+        .Close,
+    ]
+    assert drawn(f, 1)? == want
+}
+
+test "an accented CFF glyph is its accent and its base" {
+    // 7 9 dieresis dieresis endchar, by StandardEncoding code 200.
+    let f = Font.parse(tiny_cff([146, 148, 247, 92, 247, 92, 14], [11]))?
+    let got = drawn(f, 1)?
+    assert got.len() == 6
+    assert got[0] == .Move { x: 7.0, y: 9.0 } && got[3] == .Move { x: 0.0, y: 0.0 }
+}
+
+test "charstrings that never end are stopped" {
+    // The subroutine calls itself; then `A` names itself as its own accent.
+    let looping = Font.parse(tiny_cff([32, 10], [32, 10]))?
+    assert (try drawn(looping, 1)) is .Err(e) && e == .TooComplex
+    let nested = Font.parse(tiny_cff([139, 139, 204, 204, 14], [11]))?
+    assert (try drawn(nested, 1)) is .Err(e) && e == .TooComplex
+}
+
+const TYPE1_HEAD: str = """
+%!FontType1
+/FontMatrix [0.002 0 1e-4 .002 0 0] readonly def
+/FontBBox {0 -100 500 700} readonly def
+/Encoding 256 array 0 1 255 {1 index exch /.notdef put} for
+dup 8#101 /square put
+dup 66 /bend put
+readonly def
+"""
+
+/// Adobe's cipher, forwards.
+priv fn encrypt(d: [u8], key: u32) -> Vec<u8> {
+    let r = key
+    let out: Vec<u8> = []
+    for b in d {
+        let c = (b.to_u32() ^ (r >> 8)) & 0xff
+        out.push(c.to_u8())
+        r = ((c + r) * 52845 + 22719) & 0xffff
+    }
+    out
+}
+
+/// A Type 1 font with a square and a flex. `len_iv` is written only when it is not the default.
+priv fn tiny_type1(charstring_key: Option<u32>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    if charstring_key.is_none() { out.push_str("/lenIV -1 def ") }
+    out.push_str("/CharStrings 3 dict dup begin\n")
+    // 0 100 hsbw endchar
+    let blank: Vec<u8> = [139, 239, 13, 14]
+    // 20 300 hsbw 10 vmoveto 50 hlineto 50 vlineto -50 hlineto closepath endchar
+    let square: Vec<u8> = [159, 247, 192, 13, 149, 4, 189, 6, 189, 7, 89, 6, 9, 14]
+    // 0 100 hsbw 0 1 callothersubr, seven moves each followed by 0 2 callothersubr, then
+    // 50 60 0 3 0 callothersubr pop pop setcurrentpoint, 5 vlineto closepath endchar
+    let bend: Vec<u8> = [139, 239, 13, 139, 140, 12, 16]
+    for m in [(30u8, 0u8), (1, 2), (3, 4), (5, 6), (7, 0), (8, 1), (6, 2)] {
+        bend.push_bytes([139 + m.0, 139 + m.1, 21, 139, 141, 12, 16])
+    }
+    bend.push_bytes([189u8, 199, 139, 142, 139, 12, 16, 12, 17, 12, 17, 12, 33, 144, 7, 9, 14])
+    for g in [("/.notdef", blank), ("/square", square), ("/bend", bend)] {
+        let body = g.1.clone()
+        if charstring_key is .Some(key) {
+            let padded: Vec<u8> = [0, 0, 0, 0]
+            padded.push_bytes(body)
+            body = encrypt(padded, key)
+        }
+        out.push_str("${g.0} ${body.len()} RD ")
+        out.push_bytes(body)
+        out.push_str(" ND\n")
+    }
+    out.push_str("end\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn check_type1(data: Vec<u8>) fails { Error } {
+    let f = Font.parse(data.clone())?
+    assert f.format == .Type1 && f.glyph_count() == 3
+    assert f.matrix.a == 0.002 && f.matrix.c == 0.0001
+    assert f.ascent == 700.0 && f.descent == 0.0 - 100.0
+    assert f.glyph_for_code('A') == .Some(1u32) && f.glyph_for_code('B') == .Some(2u32)
+    assert f.glyph_for_name("bend") == .Some(2u32) && f.glyph_name(1) == .Some("square")
+    assert f.advance(1) == 300.0
+    let square = drawn(f, 1)?
+    assert square.len() == 5 && square[0] == .Move { x: 20.0, y: 10.0 } && square[4] == .Close
+    let bend = drawn(f, 2)?
+    // The contour opens with the flex itself, so its start has to be drawn too.
+    assert bend[0] == .Move { x: 0.0, y: 0.0 }
+    assert bend[1] == .Cubic { c1x: 31.0, c1y: 2.0, c2x: 34.0, c2y: 6.0, x: 39.0, y: 12.0 }
+    assert bend[2] == .Cubic { c1x: 46.0, c1y: 12.0, c2x: 54.0, c2y: 13.0, x: 60.0, y: 15.0 }
+    assert bend[3] == .Line { x: 60.0, y: 20.0 }
+}
+
+test "a Type 1 font: clear, encrypted, hex and PFB" {
+    let clear = std.bytes.of_str(TYPE1_HEAD)
+    clear.push_bytes(tiny_type1(.None))
+    check_type1(clear)?
+
+    let head = std.bytes.of_str(TYPE1_HEAD)
+    head.push_bytes(b"currentfile eexec\r")
+    let padded: Vec<u8> = [0, 0, 0, 0]
+    padded.push_bytes(tiny_type1(.Some(CHARSTRING_KEY)))
+    let secret = encrypt(padded, EEXEC_KEY)
+    let binary = head.clone()
+    binary.push_bytes(secret)
+    check_type1(binary)?
+
+    let hex = std.bytes.Bytes.new()
+    hex.push_bytes(head)
+    for i in 0..secret.len() {
+        for d in [secret[i] >> 4, secret[i] & 15] { hex.push_byte(if d < 10 { '0' + d } else { 'a' + (d - 10) }) }
+        if i % 32 == 31 { hex.push_byte('\n') }
+    }
+    check_type1(std.bytes.Bytes.into_vec(move hex))?
+
+    let pfb = std.bytes.Bytes.new()
+    for part in [(1u8, head), (2, secret)] {
+        pfb.push_byte(0x80)
+        pfb.push_byte(part.0)
+        pfb.push_u32_le(part.1.len().to_u32())
+        pfb.push_bytes(part.1)
+    }
+    pfb.push_bytes([0x80u8, 3])
+    check_type1(std.bytes.Bytes.into_vec(move pfb))?
+}
+
+test "PostScript numbers" {
+    let d: [u8] = b"-12 .5 1e-3 16#fF 0.19438E-3 x 5x - 99#1"
+    let want: Vec<Option<f64>> = [.Some(0.0 - 12.0), .Some(0.5), .Some(0.001), .Some(255.0), .Some(0.00019438), .None, .None, .None, .None]
+    let p: u64 = 0
+    for w in want { assert token_number(d, next_token(d, mut p)) == w }
+}
+
+test "fonts cut short anywhere fail or draw, and never trap" {
+    let clear = std.bytes.of_str(TYPE1_HEAD)
+    clear.push_bytes(tiny_type1(.None))
+    let whole: Vec<Vec<u8>> = [
+        tiny_truetype(),
+        tiny_cff([189, 149, 159, 21, 32, 10, 140, 141, 142, 143, 30, 14], [169, 6, 11]),
+        move clear,
+    ]
+    let parsed: u64 = 0
+    for data in whole {
+        for n in 0..data.len() {
+            let .Ok(f) = try Font.parse(data.view_of()[0..n].to_vec()) else { continue }
+            parsed += 1
+            for gid in 0u32..4 {
+                let drawn_ok = (try drawn(f, gid)).is_ok()
+                assert !drawn_ok || f.advance(gid) >= 0.0
+            }
+            assert f.glyph_for_code('A') is .None || f.glyph_count() > 0
+        }
+    }
+    assert parsed > 0
+}

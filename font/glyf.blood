@@ -1,0 +1,213 @@
+/// TrueType outlines. Instructions are skipped: PDF viewers draw at any scale, unhinted.
+namespace font
+
+priv const MAX_COMPONENT_DEPTH: u64 = 8
+priv const MAX_COMPONENTS: u64 = 512
+
+// Simple glyph flags.
+priv const ON_CURVE: u8 = 1
+priv const X_SHORT: u8 = 2
+priv const Y_SHORT: u8 = 4
+priv const REPEAT: u8 = 8
+priv const X_SAME: u8 = 16
+priv const Y_SAME: u8 = 32
+
+// Component flags.
+priv const ARGS_ARE_WORDS: u64 = 1
+priv const ARGS_ARE_XY: u64 = 2
+priv const HAS_SCALE: u64 = 8
+priv const MORE_COMPONENTS: u64 = 0x20
+priv const HAS_XY_SCALE: u64 = 0x40
+priv const HAS_2X2: u64 = 0x80
+priv const USE_MY_METRICS: u64 = 0x200
+priv const SCALED_OFFSET: u64 = 0x800
+
+/// The glyph's bytes, empty for a glyph with no outline.
+priv fn glyf_data(d: [u8], s: Sfnt, gid: u64) -> [u8] fails { Error } {
+    if gid >= s.num_glyphs { fail .NoGlyph }
+    let loca = span_of(d, s.loca)
+    let from = if s.long_loca { read_u32(loca, gid * 4)? } else { read_u16(loca, gid * 2)? * 2 }
+    let to = if s.long_loca { read_u32(loca, gid * 4 + 4)? } else { read_u16(loca, gid * 2 + 2)? * 2 }
+    if to == from { return d[0..0] }
+    // Some subset fonts leave out the end of a glyph. The glyph itself says where it stops.
+    let len = if to > from { to - from } else { s.glyf.len }
+    span_of(span_of(d, s.glyf), Span { at: from, len })
+}
+
+priv fn glyf_outline(d: [u8], s: Sfnt, gid: u64, mut out: Outline) fails { Error } {
+    let g = glyf_data(d, s, gid)?
+    if g.is_empty() { return }
+    out.points.clear()
+    let budget = MAX_COMPONENTS
+    let dx = glyf_points(d, s, gid, 0, mut budget, mut out)?
+    if dx != 0.0 { for q in mut out.points { q.x += dx } }
+    let from: u64 = 0
+    for i in 0..out.points.len() {
+        if out.points[i].last { push_contour(mut out, from, i + 1); from = i + 1 }
+    }
+}
+
+/// Appends the points of `gid`, in its own coordinates. Answers how far to shift the finished glyph
+/// so that it starts where `hmtx` says, which is what FreeType and Acrobat do.
+priv fn glyf_points(d: [u8], s: Sfnt, gid: u64, depth: u64, mut budget: u64, mut out: Outline) -> f64 fails { Error } {
+    if depth > MAX_COMPONENT_DEPTH || budget == 0 { fail .TooComplex }
+    budget -= 1
+    let g = glyf_data(d, s, gid)?
+    if g.is_empty() { return 0.0 }
+    let contours = read_i16(g, 0)?
+    let shift = if left_bearing(d, s, gid) is .Some(lsb) { lsb - read_i16(g, 2)?.to_f64() } else { 0.0 }
+    if contours >= 0 {
+        simple_points(g, contours.to_u64(), mut out)?
+        return shift
+    }
+
+    let base = out.points.len()
+    let p: u64 = 10
+    loop {
+        let flags = read_u16(g, p)?
+        let child = read_u16(g, p + 2)?
+        p += 4
+        let arg1: i64 = 0
+        let arg2: i64 = 0
+        if flags & ARGS_ARE_WORDS != 0 {
+            arg1 = read_i16(g, p)?
+            arg2 = read_i16(g, p + 2)?
+            p += 4
+        } else {
+            arg1 = read_u8(g, p)?.to_u8().to_i8().to_i64()
+            arg2 = read_u8(g, p + 1)?.to_u8().to_i8().to_i64()
+            p += 2
+        }
+        let m = Matrix.scale(1.0)
+        if flags & HAS_SCALE != 0 {
+            m = Matrix.scale(read_f2dot14(g, p)?)
+            p += 2
+        } else if flags & HAS_XY_SCALE != 0 {
+            m.a = read_f2dot14(g, p)?
+            m.d = read_f2dot14(g, p + 2)?
+            p += 4
+        } else if flags & HAS_2X2 != 0 {
+            m.a = read_f2dot14(g, p)?
+            m.b = read_f2dot14(g, p + 2)?
+            m.c = read_f2dot14(g, p + 4)?
+            m.d = read_f2dot14(g, p + 6)?
+            p += 8
+        }
+        let start = out.points.len()
+        let child_shift = glyf_points(d, s, child, depth + 1, mut budget, mut out)?
+        if flags & USE_MY_METRICS != 0 { shift = child_shift }
+        let end = out.points.len()
+        for i in start..end {
+            let q = out.points[i]
+            out.points[i].x = m.a * q.x + m.c * q.y
+            out.points[i].y = m.b * q.x + m.d * q.y
+        }
+        let dx = arg1.to_f64()
+        let dy = arg2.to_f64()
+        if flags & ARGS_ARE_XY == 0 {
+            // The arguments are point numbers, one placed so far and one new, to bring together.
+            let mask: i64 = if flags & ARGS_ARE_WORDS != 0 { 0xffff } else { 0xff }
+            let to = base + (arg1 & mask).to_u64()
+            let from = start + (arg2 & mask).to_u64()
+            if to >= start || from >= end { fail .Malformed }
+            dx = out.points[to].x - out.points[from].x
+            dy = out.points[to].y - out.points[from].y
+        } else if flags & SCALED_OFFSET != 0 {
+            dx *= (m.a * m.a + m.c * m.c).sqrt()
+            dy *= (m.b * m.b + m.d * m.d).sqrt()
+        }
+        for i in start..end {
+            out.points[i].x += dx
+            out.points[i].y += dy
+        }
+        if flags & MORE_COMPONENTS == 0 { break }
+    }
+    shift
+}
+
+priv fn read_f2dot14(g: [u8], at: u64) -> f64 fails { Error } { read_i16(g, at)?.to_f64() / 16384.0 }
+
+priv fn simple_points(g: [u8], contours: u64, mut out: Outline) fails { Error } {
+    if contours == 0 { return }
+    let base = out.points.len()
+    let n = read_u16(g, 10 + (contours - 1) * 2)? + 1
+    let p = 10 + contours * 2
+    p += 2 + read_u16(g, p)?
+
+    out.flags.clear()
+    while out.flags.len() < n {
+        let f = read_u8(g, p)?.to_u8()
+        p += 1
+        out.flags.push(f)
+        if f & REPEAT != 0 {
+            let times = read_u8(g, p)?
+            p += 1
+            for _ in 0..times { if out.flags.len() < n { out.flags.push(f) } }
+        }
+    }
+    let x: i64 = 0
+    for i in 0..n {
+        let f = out.flags[i]
+        x += read_delta(g, mut p, f & X_SHORT != 0, f & X_SAME != 0)?
+        out.points.push(TtPoint { x: x.to_f64(), y: 0.0, on: f & ON_CURVE != 0, last: false })
+    }
+    let y: i64 = 0
+    for i in 0..n {
+        let f = out.flags[i]
+        y += read_delta(g, mut p, f & Y_SHORT != 0, f & Y_SAME != 0)?
+        out.points[base + i].y = y.to_f64()
+    }
+    for c in 0..contours {
+        let end = read_u16(g, 10 + c * 2)?
+        if end >= n { fail .Malformed }
+        out.points[base + end].last = true
+    }
+}
+
+/// One coordinate step. `same` is the sign of a short step, or "no step" for a long one.
+priv fn read_delta(g: [u8], mut p: u64, short: bool, same: bool) -> i64 fails { Error } {
+    if short {
+        let v = read_u8(g, p)?.to_i64()
+        p += 1
+        return if same { v } else { 0 - v }
+    }
+    if same { return 0 }
+    let v = read_i16(g, p)?
+    p += 2
+    v
+}
+
+/// Turns points `from..to` into a closed contour, adding the on-curve points TrueType leaves out.
+priv fn push_contour(mut out: Outline, from: u64, to: u64) {
+    if to - from < 2 { return }
+    let first = out.points[from]
+    let last = out.points[to - 1]
+    let sx = first.x
+    let sy = first.y
+    let i = from
+    if first.on { i += 1 } else if last.on { sx = last.x; sy = last.y } else {
+        sx = (first.x + last.x) / 2.0
+        sy = (first.y + last.y) / 2.0
+    }
+    out.segs.push(.Move { x: sx, y: sy })
+    let ctrl: Option<TtPoint> = .None
+    while i < to {
+        let q = out.points[i]
+        i += 1
+        if ctrl is .Some(c) {
+            if q.on {
+                out.segs.push(.Quad { cx: c.x, cy: c.y, x: q.x, y: q.y })
+                ctrl = .None
+            } else {
+                out.segs.push(.Quad { cx: c.x, cy: c.y, x: (c.x + q.x) / 2.0, y: (c.y + q.y) / 2.0 })
+                ctrl = .Some(q)
+            }
+        } else if q.on {
+            out.segs.push(.Line { x: q.x, y: q.y })
+        } else {
+            ctrl = .Some(q)
+        }
+    }
+    if ctrl is .Some(c) { out.segs.push(.Quad { cx: c.x, cy: c.y, x: sx, y: sy }) }
+    out.segs.push(.Close)
+}

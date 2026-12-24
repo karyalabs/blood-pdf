@@ -1,0 +1,51 @@
+/// Annotations: the appearance streams that comments, stamps and form fields bring along. One without
+/// an appearance is not drawn.
+namespace pdfrender
+
+priv const HIDDEN: i64 = 2
+priv const NO_VIEW: i64 = 32
+
+/// An appearance stream, and where its form space lands on the page.
+@derive(Copy)
+priv struct Appearance {
+    priv stream: pdf.ObjId,
+    priv place: svg.Transform,
+}
+
+/// The appearances page `p` shows, in drawing order. Damaged annotations are left out.
+priv fn page_appearances(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo) -> Vec<Appearance> {
+    let out: Vec<Appearance> = []
+    let .Some(page) = (try pdf.get_obj(data, mut doc, p.obj_num)).ok() else { return out }
+    let .Some(list) = (try dict_find(data, mut doc, page, "Annots")).ok() ?? .None else { return out }
+    for i in 0..array_len(doc, list) {
+        let .Some(a) = (try array_item(data, mut doc, list, i)).ok() ?? .None else { continue }
+        let shown = (try appearance_of(data, mut doc, a)).ok() ?? .None
+        if shown is .Some(found) { out.push(found) }
+    }
+    out
+}
+
+priv fn appearance_of(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Option<Appearance> fails { pdf.Error } {
+    let flags = (number_at(data, mut doc, a, "F")? ?? 0.0).to_i64()
+    if flags & (HIDDEN | NO_VIEW) != 0 || name_at(data, mut doc, a, "Subtype")? == "Popup" { return .None }
+    let .Some(all) = dict_find(data, mut doc, a, "AP")? else { return .None }
+    let .Some(stream) = dict_find(data, mut doc, all, "N")? else { return .None }
+    if pdf.arena_get(doc.arena, stream) is .Dict { .. } {
+        // One stream for each state, as check boxes have.
+        let state = name_at(data, mut doc, a, "AS")?
+        let .Some(s) = dict_find(data, mut doc, stream, state)? else { return .None }
+        stream = s
+    }
+    let rect_id = dict_find(data, mut doc, a, "Rect")?
+    let .Some(rect) = read_box(data, mut doc, rect_id)? else { return .None }
+    let bbox_id = dict_find(data, mut doc, stream, "BBox")?
+    let .Some(bbox) = read_box(data, mut doc, bbox_id)? else { return .None }
+    // The stream's box, once its matrix has turned it, is stretched to fill the annotation's.
+    let b = turned_box(matrix_at(data, mut doc, stream, "Matrix")? ?? svg.tf_identity(), bbox.x0, bbox.y0, bbox.x1, bbox.y1)
+    let w = b.max_x - b.min_x
+    let h = b.max_y - b.min_y
+    if !b.valid || !(w > 0.0) || !(h > 0.0) { return .None }
+    let sx = (rect.x1 - rect.x0) / w
+    let sy = (rect.y1 - rect.y0) / h
+    .Some(Appearance { stream, place: svg.Transform { a: sx, b: 0.0, c: 0.0, d: sy, e: rect.x0 - b.min_x * sx, f: rect.y0 - b.min_y * sy } })
+}

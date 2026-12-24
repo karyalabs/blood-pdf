@@ -1,0 +1,286 @@
+/// The sfnt container (TrueType and OpenType): table directory, metrics, `cmap` and `post`.
+namespace font
+
+/// A usable `cmap` subtable: where it starts, and its format.
+@derive(Copy)
+priv struct Cmap {
+    priv at: u64,
+    priv format: u64,
+    // Format 4 segments come in ascending order, so a binary search is safe.
+    priv sorted: bool,
+}
+
+priv struct Sfnt {
+    priv num_glyphs: u64,
+    priv units_per_em: f64,
+    priv ascent: f64,
+    priv descent: f64,
+    priv bbox: Option<[f64; 4]>,
+    priv long_loca: bool,
+    priv loca: Span,
+    priv glyf: Span,
+    priv cff: Span,
+    priv hmtx: Span,
+    // How many glyphs have their own advance in `hmtx`.
+    priv num_advances: u64,
+    priv post: Span,
+    priv unicode: Option<Cmap>,
+    priv symbol: Option<Cmap>,
+    priv mac: Option<Cmap>,
+}
+
+priv fn sfnt_empty() -> Sfnt {
+    Sfnt {
+        num_glyphs: 0,
+        units_per_em: 1000.0,
+        ascent: 0.0,
+        descent: 0.0,
+        bbox: .None,
+        long_loca: false,
+        loca: EMPTY,
+        glyf: EMPTY,
+        cff: EMPTY,
+        hmtx: EMPTY,
+        num_advances: 0,
+        post: EMPTY,
+        unicode: .None,
+        symbol: .None,
+        mac: .None,
+    }
+}
+
+/// Where face `index` of a font file or collection starts.
+priv fn face_offset(d: [u8], index: u64) -> u64 fails { Error } {
+    if read_u32(d, 0)? != 0x7474_6366 {
+        if index != 0 { fail .Unsupported }
+        return 0
+    }
+    if index >= read_u32(d, 8)? { fail .Unsupported }
+    read_u32(d, 12 + index * 4)?
+}
+
+/// Subset fonts drop tables they think nobody needs, so only outlines are required here.
+priv fn sfnt_parse(d: [u8], index: u64) -> Sfnt fails { Error } {
+    let s = sfnt_empty()
+    let base = face_offset(d, index)?
+    let count = read_u16(d, base + 4)?
+    let head = EMPTY
+    let hhea = EMPTY
+    let maxp = EMPTY
+    let cmap = EMPTY
+    for i in 0..count {
+        let rec = base + 12 + i * 16
+        // A directory cut short still has the tables before the cut.
+        if rec + 16 > d.len() { break }
+        let at = read_u32(d, rec + 8)?
+        if at >= d.len() { continue }
+        let room = d.len() - at
+        let len = read_u32(d, rec + 12)?
+        let t = Span { at, len: if len < room { len } else { room } }
+        let tag = d[rec..rec + 4]
+        if tag.eq(b"head") { head = t }
+        else if tag.eq(b"hhea") { hhea = t }
+        else if tag.eq(b"maxp") { maxp = t }
+        else if tag.eq(b"cmap") { cmap = t }
+        else if tag.eq(b"loca") { s.loca = t }
+        else if tag.eq(b"glyf") { s.glyf = t }
+        else if tag.eq(b"CFF ") { s.cff = t }
+        else if tag.eq(b"hmtx") { s.hmtx = t }
+        else if tag.eq(b"post") { s.post = t }
+    }
+    if s.cff.len == 0 && s.loca.len == 0 { fail .Unsupported }
+
+    let h = span_of(d, head)
+    if h.len() >= 52 {
+        let upem = read_u16(h, 18)?
+        if upem != 0 { s.units_per_em = upem.to_f64() }
+        s.bbox = .Some([
+            read_i16(h, 36)?.to_f64(),
+            read_i16(h, 38)?.to_f64(),
+            read_i16(h, 40)?.to_f64(),
+            read_i16(h, 42)?.to_f64(),
+        ])
+        s.long_loca = read_i16(h, 50)? != 0
+    }
+    s.num_glyphs = read_u16(span_of(d, maxp), 4) ?? 0
+    let entries = s.loca.len / (if s.long_loca { 4 } else { 2 })
+    if s.cff.len == 0 && (s.num_glyphs == 0 || s.num_glyphs >= entries) {
+        s.num_glyphs = if entries > 0 { entries - 1 } else { 0 }
+    }
+    let hh = span_of(d, hhea)
+    if hh.len() >= 36 {
+        s.ascent = read_i16(hh, 4)?.to_f64()
+        s.descent = read_i16(hh, 6)?.to_f64()
+        s.num_advances = read_u16(hh, 34)?
+    }
+    let whole = s.hmtx.len / 4
+    if s.num_advances > whole { s.num_advances = whole }
+    // A damaged `cmap` costs the lookups, not the font.
+    let _ = try pick_cmaps(d, cmap, mut s)
+    s
+}
+
+priv fn pick_cmaps(d: [u8], cmap: Span, mut s: Sfnt) fails { Error } {
+    if cmap.len < 4 { return }
+    let best: u64 = 0
+    for i in 0..read_u16(d, cmap.at + 2)? {
+        let rec = cmap.at + 4 + i * 8
+        let platform = read_u16(d, rec)?
+        let encoding = read_u16(d, rec + 2)?
+        let at = cmap.at + read_u32(d, rec + 4)?
+        let format = read_u16(d, at) ?? 0xffff
+        let known = format == 0 || format == 4 || format == 6 || format == 10 || format == 12 || format == 13
+        if !known { continue }
+        let sub = Cmap { at, format, sorted: format == 4 && cmap4_sorted(d, at) }
+        if platform == 1 && encoding == 0 { s.mac = .Some(sub); continue }
+        if platform == 3 && encoding == 0 { s.symbol = .Some(sub); continue }
+        let rank: u64 = if platform == 3 && encoding == 10 { 4 }
+            else if platform == 0 && format >= 10 { 3 }
+            else if platform == 3 && encoding == 1 { 2 }
+            else if platform == 0 { 1 }
+            else { 0 }
+        if rank > best { best = rank; s.unicode = .Some(sub) }
+    }
+}
+
+priv fn cmap4_sorted(d: [u8], at: u64) -> bool {
+    let segs = (read_u16(d, at + 6) ?? 0) / 2
+    let before: u64 = 0
+    for i in 0..segs {
+        let end = read_u16(d, at + 14 + i * 2) ?? 0
+        if end < before { return false }
+        before = end
+    }
+    true
+}
+
+/// The glyph a `cmap` subtable gives `code`. Glyph 0 and damaged entries count as no glyph.
+priv fn cmap_glyph(d: [u8], sub: Option<Cmap>, code: u64) -> Option<u64> {
+    let .Some(c) = sub else { return .None }
+    let gid = match c.format {
+        0 => cmap0(d, c.at, code) ?? 0,
+        4 => cmap4(d, c, code) ?? 0,
+        6 => cmap_trimmed(d, c.at + 6, 2, code) ?? 0,
+        10 => cmap_trimmed(d, c.at + 12, 4, code) ?? 0,
+        _ => cmap_groups(d, c, code) ?? 0,
+    }
+    if gid == 0 { .None } else { .Some(gid) }
+}
+
+priv fn cmap0(d: [u8], at: u64, code: u64) -> u64 fails { Error } {
+    if code > 255 { 0 } else { read_u8(d, at + 6 + code)? }
+}
+
+priv fn cmap4(d: [u8], c: Cmap, code: u64) -> u64 fails { Error } {
+    if code > 0xffff { return 0 }
+    let segs = read_u16(d, c.at + 6)? / 2
+    let ends = c.at + 14
+    let starts = ends + segs * 2 + 2
+    let i: u64 = 0
+    if c.sorted {
+        let hi = segs
+        while i < hi {
+            let mid = (i + hi) / 2
+            if read_u16(d, ends + mid * 2)? < code { i = mid + 1 } else { hi = mid }
+        }
+    } else {
+        while i < segs && (read_u16(d, ends + i * 2)? < code || read_u16(d, starts + i * 2)? > code) { i += 1 }
+    }
+    if i >= segs { return 0 }
+    let start = read_u16(d, starts + i * 2)?
+    if start > code { return 0 }
+    let delta = read_u16(d, starts + segs * 2 + i * 2)?
+    let range_at = starts + segs * 4 + i * 2
+    let range = read_u16(d, range_at)?
+    // Some writers end the table with a 0xffff range instead of zero.
+    if range == 0 || range == 0xffff { return (code + delta) & 0xffff }
+    let gid = read_u16(d, range_at + range + (code - start) * 2)?
+    if gid == 0 { 0 } else { (gid + delta) & 0xffff }
+}
+
+/// Formats 6 and 10: a first code, a count and one glyph per code, with `size`-byte header fields.
+priv fn cmap_trimmed(d: [u8], at: u64, size: u64, code: u64) -> u64 fails { Error } {
+    let first = read_uint(d, at, size)?
+    let count = read_uint(d, at + size, size)?
+    if code < first || code - first >= count { return 0 }
+    read_u16(d, at + size * 2 + (code - first) * 2)?
+}
+
+/// Formats 12 and 13: sorted groups of (first code, last code, glyph).
+priv fn cmap_groups(d: [u8], c: Cmap, code: u64) -> u64 fails { Error } {
+    let lo: u64 = 0
+    let hi = read_u32(d, c.at + 12)?
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let rec = c.at + 16 + mid * 12
+        // A count past the end of the data only means the search starts too high.
+        if rec + 12 > d.len() { hi = mid; continue }
+        let first = read_u32(d, rec)?
+        if code < first { hi = mid; continue }
+        if code > read_u32(d, rec + 4)? { lo = mid + 1; continue }
+        let gid = read_u32(d, rec + 8)?
+        return if c.format == 13 { gid } else { gid + (code - first) }
+    }
+    0
+}
+
+priv fn hmtx_advance(d: [u8], s: Sfnt, gid: u64) -> Option<f64> {
+    if s.num_advances == 0 { return .None }
+    let i = if gid < s.num_advances { gid } else { s.num_advances - 1 }
+    let v = (try read_u16(d, s.hmtx.at + i * 4)).ok()?
+    .Some(v.to_f64())
+}
+
+priv fn left_bearing(d: [u8], s: Sfnt, gid: u64) -> Option<f64> {
+    if s.num_advances == 0 { return .None }
+    let rel = if gid < s.num_advances { gid * 4 + 2 } else { s.num_advances * 4 + (gid - s.num_advances) * 2 }
+    .Some((read_i16(span_of(d, s.hmtx), rel) ?? 0).to_f64())
+}
+
+/// The bytes of `post` name `index` (counting from the first custom name).
+priv fn post_custom(p: [u8], count: u64, index: u64) -> [u8] fails { Error } {
+    let at = 34 + count * 2
+    for _ in 0..index { at += 1 + read_u8(p, at)? }
+    let len = read_u8(p, at)?
+    span_of(p, Span { at: at + 1, len })
+}
+
+priv fn post_name(d: [u8], s: Sfnt, gid: u64) -> Option<str> {
+    let p = span_of(d, s.post)
+    let version = read_u32(p, 0) ?? 0
+    if version == 0x1_0000 { return if gid < 258 { .Some(name_str(MAC_ORDER[gid].to_u64())) } else { .None } }
+    if version != 0x2_0000 { return .None }
+    let count = read_u16(p, 32) ?? 0
+    if gid >= count { return .None }
+    let index = (try read_u16(p, 34 + gid * 2)).ok()?
+    if index < 258 { return .Some(name_str(MAC_ORDER[index].to_u64())) }
+    let raw = (try post_custom(p, count, index - 258)).ok()?
+    (try std.text.from_utf8_slice(raw)).ok()
+}
+
+priv fn post_glyph(d: [u8], s: Sfnt, name: [u8]) -> Option<u64> {
+    let p = span_of(d, s.post)
+    let version = read_u32(p, 0) ?? 0
+    let standard: Option<u64> = .None
+    for i in 0u64..258 {
+        if name_is(MAC_ORDER[i].to_u64(), name) { standard = .Some(i); break }
+    }
+    if version == 0x1_0000 { return standard }
+    if version != 0x2_0000 { return .None }
+    let count = read_u16(p, 32) ?? 0
+    let custom: Option<u64> = .None
+    let at = 34 + count * 2
+    let i: u64 = 258
+    while at < p.len() {
+        let len = p[at].to_u64()
+        if len == name.len() && span_of(p, Span { at: at + 1, len }).eq(name) { custom = .Some(i); break }
+        at += 1 + len
+        i += 1
+    }
+    for gid in 0..count {
+        let index = (try read_u16(p, 34 + gid * 2)).ok()?
+        if standard is .Some(v) && v == index { return .Some(gid) }
+        if custom is .Some(v) && v == index { return .Some(gid) }
+    }
+    .None
+}

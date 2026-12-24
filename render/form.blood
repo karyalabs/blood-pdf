@@ -1,0 +1,100 @@
+/// Content streams within content streams: form XObjects and Type 3 glyphs. Each is decoded once a
+/// page and kept until another page is drawn.
+namespace pdfrender
+
+/// How deep content may nest.
+priv const MAX_NESTING: u64 = 24
+/// Bytes of nested content one drawing may run, so that forms that use forms cannot take forever.
+priv const MAX_NESTED_BYTES: u64 = 512 * 1024 * 1024
+
+priv struct Content {
+    // Taken out while it runs, which also stops content from drawing itself.
+    priv body: Vec<u8>,
+    priv matrix: svg.Transform,
+    priv bbox: Option<PageBox>,
+    priv resources: Option<pdf.ObjId>,
+}
+
+/// Where content runs: its resources, the saved graphics states that belong to whoever ran it, and how
+/// deep it is.
+@derive(Copy)
+priv struct Frame {
+    priv resources: Option<pdf.ObjId>,
+    priv floor: u64,
+    priv depth: u64,
+}
+
+/// Entry `name` of the resource category `kind`.
+priv fn resource(data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>, kind: str, name: [u8]) -> Option<pdf.ObjId> {
+    let all = (try pdf.resolve_obj(data, mut doc, resources?)).ok()?
+    let group = ((try dict_find(data, mut doc, all, kind)).ok() ?? .None)?
+    let id = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), group, name)?
+    (try pdf.resolve_obj(data, mut doc, id)).ok()
+}
+
+/// The number of the content stream `id`, decoded on first use.
+priv fn content_number(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<u64> {
+    if r.content_ids.get_cloned(id) is .Some(n) { return if n < r.contents.len() { .Some(n) } else { .None } }
+    match (try load_content(data, mut doc, id)).ok() ?? .None {
+        .Some(c) => {
+            r.contents.push(move c)
+            r.content_ids.insert(id, r.contents.len() - 1)
+            .Some(r.contents.len() - 1)
+        },
+        .None => { r.content_ids.insert(id, std.u64.MAX); .None },
+    }
+}
+
+priv fn load_content(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<Content> fails { pdf.Error } {
+    let .Some(body) = stream_bytes(data, mut doc, id)? else { return .None }
+    let bbox = dict_find(data, mut doc, id, "BBox")?
+    .Some(Content {
+        body: move body,
+        matrix: matrix_at(data, mut doc, id, "Matrix")? ?? svg.tf_identity(),
+        bbox: read_box(data, mut doc, bbox)?,
+        resources: dict_find(data, mut doc, id, "Resources")?,
+    })
+}
+
+/// Runs content `n` from state `inner`, and leaves `outer` as it was.
+priv fn run_nested(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, n: u64, outer: Gs, inner: Gs, f: Frame) {
+    if f.depth > MAX_NESTING || r.contents[n].body.is_empty() { return }
+    r.nested += r.contents[n].body.len()
+    if r.nested > MAX_NESTED_BYTES { return }
+    let body = std.mem.take(mut r.contents[n].body)
+    r.stack.push(outer)
+    let floor = r.stack.len()
+    run(mut r, data, mut doc, mut canvas, body.view_of(), inner, Frame { resources: f.resources, floor, depth: f.depth })
+    r.stack.truncate(floor - 1)
+    r.paint.clips.truncate(outer.clip)
+    r.path.clear()
+    r.pending_clip = .None
+    r.contents[n].body = move body
+}
+
+/// Draws the XObject the last name operand names, if it is a form.
+priv fn do_xobject(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame) {
+    let .Some(id) = resource(data, mut doc, f.resources, "XObject", r.name.view_of()) else { return }
+    let kind = (try dict_find(data, mut doc, id, "Subtype")).ok() ?? .None
+    if kind is .Some(k) && pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), k, "Image") { r.stats.skipped_images += 1; return }
+    do_form(mut r, data, mut doc, mut canvas, id, gs, f)
+}
+
+/// Draws form `id` in the space of `gs.ctm`.
+priv fn do_form(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, id: pdf.ObjId, gs: Gs, f: Frame) {
+    let .Some(n) = content_number(mut r, data, mut doc, id) else { return }
+    let inner = gs
+    inner.ctm = svg.tf_mul(gs.ctm, r.contents[n].matrix)
+    if r.contents[n].bbox is .Some(b) {
+        r.path.clear()
+        r.path.move_to(b.x0, b.y0); r.path.line_to(b.x1, b.y0); r.path.line_to(b.x1, b.y1); r.path.line_to(b.x0, b.y1); r.path.close()
+        if canvas.width > 0 { inner.clip = clip_to(mut r.paint, canvas, gs.clip, gs.clip, r.path, inner.ctm, .NonZero) }
+        r.path.clear()
+    }
+    let resources = if r.contents[n].resources.is_some() { r.contents[n].resources } else { f.resources }
+    let pen = r.pen
+    let line_start = r.line_start
+    run_nested(mut r, data, mut doc, mut canvas, n, gs, inner, Frame { resources, floor: 0, depth: f.depth + 1 })
+    r.pen = pen
+    r.line_start = line_start
+}

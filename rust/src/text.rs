@@ -1,0 +1,144 @@
+//! The text of a page, for selection, search and copy.
+
+use std::ops::Range;
+
+/// A rectangle in points on the page as shown, from its top left corner. Multiply by the scale a page
+/// is rendered at to get pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+
+/// A page's characters, in the order the page draws them. Spaces and line ends are put in where the
+/// page only leaves room; those have an empty box.
+///
+/// Every position in this API is a byte offset into `text`.
+#[derive(Debug, Clone, Default)]
+pub struct PageText {
+    pub text: String,
+    /// Where each character starts, and its box.
+    pub(crate) chars: Vec<(u32, Rect)>,
+}
+
+impl PageText {
+    /// Each character's offset and box.
+    pub fn chars(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
+        self.chars.iter().map(|&(at, rect)| (at as usize, rect))
+    }
+
+    /// Where `needle` occurs, whatever the case. Any run of white space matches any other, so a phrase
+    /// is found across a line end.
+    pub fn find(&self, needle: &str) -> Vec<Range<usize>> {
+        // Folded characters, each with the range of `text` it came from.
+        let fold = |s: &str| {
+            let mut out: Vec<(char, usize, usize)> = Vec::with_capacity(s.len());
+            for (at, c) in s.char_indices() {
+                let end = at + c.len_utf8();
+                if c.is_whitespace() {
+                    match out.last_mut() {
+                        Some(last) if last.0 == ' ' => last.2 = end,
+                        _ => out.push((' ', at, end)),
+                    }
+                } else {
+                    out.extend(c.to_lowercase().map(|l| (l, at, end)));
+                }
+            }
+            out
+        };
+        let want: Vec<char> = fold(needle.trim()).iter().map(|c| c.0).collect();
+        if want.is_empty() { return Vec::new(); }
+        let hay = fold(&self.text);
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + want.len() <= hay.len() {
+            let found = &hay[i..i + want.len()];
+            if found.iter().map(|c| c.0).eq(want.iter().copied()) {
+                out.push(found[0].1..found[want.len() - 1].2);
+                i += want.len();
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// Boxes to highlight for `range`: one for each stretch of text on a line.
+    pub fn rects(&self, range: Range<usize>) -> Vec<Rect> {
+        let from = self.chars.partition_point(|c| (c.0 as usize) < range.start);
+        let mut out: Vec<Rect> = Vec::new();
+        for &(at, r) in &self.chars[from..] {
+            if at as usize >= range.end { break; }
+            if r.x1 <= r.x0 || r.y1 <= r.y0 { continue; }
+            if let Some(last) = out.last_mut() {
+                // The same line when most of the shorter one's height, or width for text that runs
+                // down the page, is shared, and the two are next to each other.
+                let shared_y = last.y1.min(r.y1) - last.y0.max(r.y0);
+                let shared_x = last.x1.min(r.x1) - last.x0.max(r.x0);
+                let height = (last.y1 - last.y0).min(r.y1 - r.y0);
+                let width = (last.x1 - last.x0).min(r.x1 - r.x0);
+                let near = height.max(width) * 1.5;
+                if (shared_y > height * 0.5 && shared_x > -near) || (shared_x > width * 0.5 && shared_y > -near * 0.1) {
+                    *last = Rect { x0: last.x0.min(r.x0), y0: last.y0.min(r.y0), x1: last.x1.max(r.x1), y1: last.y1.max(r.y1) };
+                    continue;
+                }
+            }
+            out.push(r);
+        }
+        out
+    }
+
+    /// The offset nearest the point, for turning a click or a drag into a range. It falls before or
+    /// after the nearest character, depending on which half the point is in.
+    pub fn offset_at(&self, x: f32, y: f32) -> Option<usize> {
+        let away = |v: f32, lo: f32, hi: f32| (lo - v).max(v - hi).max(0.0);
+        let boxed = |c: &&(u32, Rect)| c.1.x1 > c.1.x0;
+        // Lines first: a point beside a line belongs to it, however close another line's text is.
+        let far = |c: &(u32, Rect)| away(y, c.1.y0, c.1.y1) * 4.0 + away(x, c.1.x0, c.1.x1);
+        let (at, r) = *self.chars.iter().filter(boxed).min_by(|a, b| far(a).total_cmp(&far(b)))?;
+        let at = at as usize;
+        if x <= (r.x0 + r.x1) / 2.0 { return Some(at); }
+        Some(at + self.text[at..].chars().next()?.len_utf8())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two lines of 10-point squares: `Ab c` over `ab`.
+    fn sample() -> PageText {
+        let text = "Ab c\nab".to_string();
+        let sq = |x: f32, y: f32| Rect { x0: x, y0: y, x1: x + 10.0, y1: y + 10.0 };
+        let gap = |x: f32, y: f32| Rect { x0: x, y0: y, x1: x, y1: y };
+        let chars = vec![(0, sq(0.0, 0.0)), (1, sq(10.0, 0.0)), (2, gap(20.0, 10.0)), (3, sq(25.0, 0.0)), (4, gap(35.0, 10.0)), (5, sq(0.0, 12.0)), (6, sq(10.0, 12.0))];
+        PageText { text, chars }
+    }
+
+    #[test]
+    fn search_ignores_case_and_line_ends() {
+        let t = sample();
+        assert_eq!(t.find("AB"), vec![0..2, 5..7]);
+        assert_eq!(t.find("c a"), vec![3..6]);
+        assert_eq!(t.find("  "), vec![]);
+        assert_eq!(t.find("abc"), vec![]);
+    }
+
+    #[test]
+    fn highlights_are_one_box_a_line() {
+        let got = sample().rects(0..7);
+        assert_eq!(got, vec![Rect { x0: 0.0, y0: 0.0, x1: 35.0, y1: 10.0 }, Rect { x0: 0.0, y0: 12.0, x1: 20.0, y1: 22.0 }]);
+        assert_eq!(sample().rects(2..3), vec![]);
+    }
+
+    #[test]
+    fn points_find_the_nearest_edge() {
+        let t = sample();
+        assert_eq!(t.offset_at(2.0, 5.0), Some(0));
+        assert_eq!(t.offset_at(18.0, 5.0), Some(2));
+        assert_eq!(t.offset_at(500.0, 15.0), Some(7));
+        assert_eq!(PageText::default().offset_at(1.0, 1.0), None);
+    }
+}

@@ -1,0 +1,64 @@
+/// Bounds-checked big-endian reads. Fonts inside PDFs are often cut short or damaged, so every
+/// offset a font supplies goes through these.
+namespace font
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// Not a font program this engine reads.
+    Unsupported,
+    /// An offset or a length points past the end of the data.
+    Truncated,
+    /// The data breaks the format's rules.
+    Malformed,
+    /// The font has no glyph with that id.
+    NoGlyph,
+    /// Subroutines or components nest or repeat past the engine's limits.
+    TooComplex,
+}
+
+/// A run of bytes: offset and length.
+@derive(Copy)
+priv struct Span {
+    priv at: u64,
+    priv len: u64,
+}
+
+priv const EMPTY: Span = Span { at: 0, len: 0 }
+
+priv fn span_of(d: [u8], s: Span) -> [u8] {
+    let from = if s.at < d.len() { s.at } else { d.len() }
+    let to = if s.len < d.len() - from { from + s.len } else { d.len() }
+    d[from..to]
+}
+
+@inline
+priv fn read_u8(d: [u8], at: u64) -> u64 fails { Error } {
+    if at >= d.len() { fail .Truncated }
+    d[at].to_u64()
+}
+
+@inline
+priv fn read_u16(d: [u8], at: u64) -> u64 fails { Error } {
+    if at >= d.len() || d.len() - at < 2 { fail .Truncated }
+    std.bytes.load_u16_be(d, at).to_u64()
+}
+
+@inline
+priv fn read_i16(d: [u8], at: u64) -> i64 fails { Error } {
+    if at >= d.len() || d.len() - at < 2 { fail .Truncated }
+    std.bytes.load_i16_be(d, at).to_i64()
+}
+
+@inline
+priv fn read_u32(d: [u8], at: u64) -> u64 fails { Error } {
+    if at >= d.len() || d.len() - at < 4 { fail .Truncated }
+    std.bytes.load_u32_be(d, at).to_u64()
+}
+
+/// A big-endian number of `size` bytes, 1 to 4.
+priv fn read_uint(d: [u8], at: u64, size: u64) -> u64 fails { Error } {
+    if at >= d.len() || d.len() - at < size { fail .Truncated }
+    let v: u64 = 0
+    for i in 0..size { v = (v << 8) | d[at + i].to_u64() }
+    v
+}

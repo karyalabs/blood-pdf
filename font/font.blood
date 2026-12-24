@@ -1,20 +1,29 @@
-/// Font engine entry points. Work starts with the sfnt table directory and `cmap`.
+/// Font engine for PDF: parses an embedded or system font, finds glyphs the ways a PDF asks for
+/// them, and draws glyph outlines.
+///
+///     let f = font.Font.parse(move bytes)?
+///     let out = font.Outline.new()
+///     f.outline(gid, mut out)?        // font units; `f.matrix` takes them to a 1-unit em
+///     let w = f.advance(gid)          // font units too
 namespace font
 
 /// Kinds of font program this engine reads.
 @derive(Copy, Eq, Show)
 pub enum Format {
-    TrueType
-    Cff
-    Type1
-    Unknown
+    /// TrueType outlines in an sfnt file or collection.
+    TrueType,
+    /// CFF, bare or in an OpenType file.
+    Cff,
+    Type1,
+    Unknown,
 }
 
 /// Guesses the font program's format from its first bytes.
 pub fn sniff(data: [u8]) -> Format {
     if data.len() < 4 { return .Unknown }
     let tag = std.bytes.load_u32_be(data, 0)
-    if tag == 0x0001_0000u32 || tag == 0x7472_7565u32 { return .TrueType }
+    // 1.0, `true` or `ttcf`.
+    if tag == 0x0001_0000u32 || tag == 0x7472_7565u32 || tag == 0x7474_6366u32 { return .TrueType }
     if tag == 0x4f54_544fu32 { return .Cff }
     if data[0] == 1 && data[1] == 0 { return .Cff }
     if data[0] == '%' && data[1] == '!' { return .Type1 }
@@ -22,10 +31,170 @@ pub fn sniff(data: [u8]) -> Format {
     .Unknown
 }
 
-test "sniff recognises font programs" {
-    assert sniff([0u8, 1, 0, 0]) == .TrueType
-    assert sniff([79u8, 84, 84, 79]) == .Cff
-    assert sniff([1u8, 0, 4, 2]) == .Cff
-    assert sniff([37u8, 33, 80, 83]) == .Type1
-    assert sniff([9u8, 9, 9, 9]) == .Unknown
+/// A parsed font. It owns its data and never changes, so threads can share it.
+pub struct Font {
+    pub format: Format,
+    /// Takes font units to text space, where the em is 1 unit.
+    pub matrix: Matrix,
+    /// Highest and lowest reach of the glyphs in font units, for text boxes. `descent` is negative.
+    pub ascent: f64,
+    pub descent: f64,
+    priv data: Vec<u8>,
+    priv sfnt: Sfnt,
+    // The CFF data inside `data`.
+    priv cff_at: Span,
+    priv cff: Cff,
+    priv type1: Type1,
+}
+
+/// Parses a font program, or the first font of a collection.
+pub fn Font.parse(move data: Vec<u8>) -> Font fails { Error } { Font.parse_face(move data, 0)? }
+
+/// Parses font `index` of a collection. Other font programs only have font 0.
+pub fn Font.parse_face(move data: Vec<u8>, index: u64) -> Font fails { Error } {
+    let format = sniff(data)
+    let f = Font {
+        format,
+        matrix: Matrix.scale(0.001),
+        ascent: 0.0,
+        descent: 0.0,
+        data: [],
+        sfnt: sfnt_empty(),
+        cff_at: EMPTY,
+        cff: cff_empty(),
+        type1: type1_empty(),
+    }
+    let bbox: Option<[f64; 4]> = .None
+    if format is .Unknown || (index > 0 && read_u32(data, 0)? != 0x7474_6366) { fail .Unsupported }
+    if format is .Type1 {
+        f.type1 = type1_parse(data)?
+        f.matrix = f.type1.matrix
+        bbox = f.type1.bbox
+    } else {
+        // An sfnt file says what is inside by its tables; its first bytes are often wrong.
+        if format is .Cff && data[0] == 1 { f.cff_at = Span { at: 0, len: data.len() } } else {
+            f.sfnt = sfnt_parse(data, index)?
+            f.cff_at = f.sfnt.cff
+            f.ascent = f.sfnt.ascent
+            f.descent = f.sfnt.descent
+            f.matrix = Matrix.scale(1.0 / f.sfnt.units_per_em)
+            bbox = f.sfnt.bbox
+        }
+        f.format = if f.cff_at.len > 0 { .Cff } else { .TrueType }
+        if f.cff_at.len > 0 {
+            f.cff = cff_parse(span_of(data, f.cff_at))?
+            f.matrix = f.cff.matrix
+            if bbox.is_none() { bbox = f.cff.bbox }
+        }
+        f.data = move data
+    }
+    if f.ascent == 0.0 && f.descent == 0.0 && bbox is .Some(b) {
+        f.ascent = b[3]
+        f.descent = b[1]
+    }
+    f
+}
+
+pub fn Font.glyph_count(f: Font) -> u32 {
+    let n = match f.format {
+        .Type1 => f.type1.glyphs.len(),
+        .Cff => f.cff.charstrings.count,
+        _ => f.sfnt.num_glyphs,
+    }
+    n.to_u32()
+}
+
+priv fn known_glyph(f: Font, gid: Option<u64>) -> Option<u32> {
+    let g = gid?.to_u32()
+    if g < f.glyph_count() { .Some(g) } else { .None }
+}
+
+/// Replaces `out` with the glyph's outline in font units. A blank glyph leaves it empty; so does a
+/// failure, so a caller may skip the glyph and go on.
+pub fn Font.outline(f: Font, gid: u32, mut out: Outline) fails { Error } {
+    out.segs.clear()
+    errdefer out.segs.clear()
+    let g = gid.to_u64()
+    match f.format {
+        .Type1 => { type1_outline(f.type1, g, mut out)?; () },
+        .Cff => { cff_outline(span_of(f.data, f.cff_at), f.cff, g, mut out)?; () },
+        _ => glyf_outline(f.data, f.sfnt, g, mut out)?,
+    }
+}
+
+/// How far the glyph moves the pen, in font units; 0 for a glyph that is missing or damaged. This
+/// runs the charstring of a Type 1 or bare CFF font, so cache it next to the outline.
+pub fn Font.advance(f: Font, gid: u32) -> f64 {
+    let g = gid.to_u64()
+    if gid >= f.glyph_count() { return 0.0 }
+    if hmtx_advance(f.data, f.sfnt, g) is .Some(w) { return w }
+    let out = Outline.new()
+    match f.format {
+        .Type1 => type1_outline(f.type1, g, mut out) ?? 0.0,
+        .Cff => cff_outline(span_of(f.data, f.cff_at), f.cff, g, mut out) ?? 0.0,
+        _ => 0.0,
+    }
+}
+
+/// The glyph for a Unicode scalar. Fonts without a Unicode `cmap` are searched by glyph name.
+pub fn Font.glyph_for_char(f: Font, ch: u32) -> Option<u32> {
+    if f.sfnt.unicode.is_some() { return known_glyph(f, cmap_glyph(f.data, f.sfnt.unicode, ch.to_u64())) }
+    if f.format is .TrueType || f.cff.cid_keyed { return .None }
+    for gid in 0..f.glyph_count() {
+        if f.glyph_name(gid) is .Some(name) && single_unicode(name) is .Some(u) && u == ch { return .Some(gid) }
+    }
+    .None
+}
+
+/// The glyph the font itself gives a one-byte code: its built-in encoding, or for TrueType the
+/// symbol `cmap` and then the Macintosh one. Use it when the PDF names no encoding.
+pub fn Font.glyph_for_code(f: Font, code: u8) -> Option<u32> {
+    let c = code.to_u64()
+    if f.format is .Type1 { return f.type1.encoding[c] }
+    if f.format is .Cff && !f.cff.cid_keyed && f.cff.encoding[c] != 0 {
+        return known_glyph(f, .Some(f.cff.encoding[c].to_u64()))
+    }
+    let symbol = f.sfnt.symbol
+    // Symbol fonts keep their codes in a private use block, usually U+F000.
+    for high in [0xf000u64, 0, 0xf100, 0xf200] {
+        if cmap_glyph(f.data, symbol, high + c) is .Some(g) { return known_glyph(f, .Some(g)) }
+    }
+    if cmap_glyph(f.data, f.sfnt.mac, c) is .Some(g) { return known_glyph(f, .Some(g)) }
+    known_glyph(f, cmap_glyph(f.data, f.sfnt.unicode, c))
+}
+
+/// The glyph with this name. TrueType fonts go through Unicode, then MacRoman, then the names in
+/// `post`, the order PDF 32000-1 section 9.6.6.4 sets.
+pub fn Font.glyph_for_name(f: Font, name: str) -> Option<u32> {
+    let b: [u8] = name
+    if f.format is .Type1 { return glyph_index(f.type1.text, f.type1.glyphs, b) }
+    if f.format is .Cff { return known_glyph(f, cff_name_glyph(span_of(f.data, f.cff_at), f.cff, b)) }
+    if f.sfnt.unicode.is_some() && single_unicode(name) is .Some(u) {
+        if cmap_glyph(f.data, f.sfnt.unicode, u.to_u64()) is .Some(g) { return known_glyph(f, .Some(g)) }
+    }
+    if mac_code(b) is .Some(c) {
+        if cmap_glyph(f.data, f.sfnt.mac, c) is .Some(g) { return known_glyph(f, .Some(g)) }
+    }
+    known_glyph(f, post_glyph(f.data, f.sfnt, b))
+}
+
+/// The glyph for a CID. Only CID-keyed CFF has a map of its own; elsewhere the CID is the glyph,
+/// and any `CIDToGIDMap` is the PDF's business.
+pub fn Font.glyph_for_cid(f: Font, cid: u32) -> Option<u32> {
+    if !(f.format is .Cff) || !f.cff.cid_keyed { return known_glyph(f, .Some(cid.to_u64())) }
+    if cid == 0 { return .Some(0) }
+    let c = cid.to_u64()
+    if c >= f.cff.cid_to_glyph.len() || f.cff.cid_to_glyph[c] == 0 { return .None }
+    known_glyph(f, .Some(f.cff.cid_to_glyph[c].to_u64()))
+}
+
+/// The glyph's name, where the font has one.
+pub fn Font.glyph_name(f: Font, gid: u32) -> Option<str> {
+    let g = gid.to_u64()
+    if gid >= f.glyph_count() { return .None }
+    match f.format {
+        .Type1 => (try std.text.from_utf8_slice(span_of(f.type1.text, f.type1.glyphs[g].name))).ok(),
+        .Cff => if f.cff.cid_keyed { .None } else { sid_name(span_of(f.data, f.cff_at), f.cff, f.cff.charset[g].to_u64()) },
+        _ => post_name(f.data, f.sfnt, g),
+    }
 }
