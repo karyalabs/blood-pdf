@@ -1,5 +1,10 @@
 //! Safe Rust API over the Blood PDF renderer. All `unsafe` lives in this file.
 
+mod fonts;
+mod text;
+
+pub use text::{PageText, Rect};
+
 use std::sync::{Arc, Mutex};
 
 mod ffi {
@@ -11,6 +16,15 @@ mod ffi {
         pub fn pdfr_render(
             handle: u64, p: *const u8, n: usize, index: u64, scale: f64,
             x: u32, y: u32, w: u32, h: u32, out: *mut u8, out_len: usize,
+        ) -> i64;
+        pub fn pdfr_font_wanted(handle: u64, p: *const u8, n: usize) -> i64;
+        pub fn pdfr_font_files(slot: u64, out: *mut u8, out_len: usize) -> i64;
+        pub fn pdfr_add_font(handle: u64, p: *const u8, n: usize, slot: u64, font: *const u8, font_len: usize) -> i64;
+        pub fn pdfr_text(handle: u64, p: *const u8, n: usize, index: u64, size: *mut u64, size_len: usize) -> i64;
+        #[allow(clippy::too_many_arguments)]
+        pub fn pdfr_text_copy(
+            handle: u64, p: *const u8, n: usize, text: *mut u8, text_len: usize,
+            offsets: *mut u32, offsets_len: usize, boxes: *mut f32, boxes_len: usize,
         ) -> i64;
         pub fn blood_thread_enter() -> i32;
         pub fn blood_last_trap_code() -> i32;
@@ -102,16 +116,39 @@ fn open_handle(bytes: &[u8]) -> Result<(u64, usize), Error> {
     Ok((handle, pages as usize))
 }
 
+/// What a call answers when the page needs a font from the system.
+const FONT_WANTED: i64 = -8;
+
 impl Inner {
-    /// Runs `call` with a handle of this thread's own.
-    fn with_handle(&self, call: impl FnOnce(u64) -> i64) -> Result<i64, Error> {
+    /// Gives `handle` the system font its last call stopped for.
+    fn supply_font(&self, handle: u64) -> i64 {
+        let (p, n) = (self.bytes.as_ptr(), self.bytes.len());
+        let mut names = [0u8; 1024];
+        // SAFETY: the document's bytes, `names` and the font are valid for each call, and `names` is
+        // exclusively borrowed.
+        unsafe {
+            let slot = ffi::pdfr_font_wanted(handle, p, n);
+            if slot < 0 { return slot; }
+            let len = ffi::pdfr_font_files(slot as u64, names.as_mut_ptr(), names.len());
+            let names = std::str::from_utf8(&names[..len.max(0) as usize]).unwrap_or("");
+            let font = fonts::for_slot(slot as usize, names);
+            ffi::pdfr_add_font(handle, p, n, slot as u64, font.as_ptr(), font.len())
+        }
+    }
+
+    /// Runs `call` with a handle of this thread's own, again for each system font it turns out to need.
+    fn with_handle(&self, mut call: impl FnMut(u64) -> i64) -> Result<i64, Error> {
         enter_thread();
         let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
         let handle = match idle {
             Some(h) => h,
             None => open_handle(&self.bytes)?.0,
         };
-        let code = call(handle);
+        let mut code = call(handle);
+        while code == FONT_WANTED {
+            code = self.supply_font(handle);
+            if code == 0 { code = call(handle); }
+        }
         // SAFETY: reads this thread's trap state.
         if code == 0 && unsafe { ffi::blood_last_trap_code() } != 0 {
             // The trapped call never gave the document back, so the handle is spent.
@@ -185,6 +222,30 @@ impl Document {
         })?;
         Ok(Bitmap { width, height, rgba })
     }
+
+    /// The text of `page`, with a box for each character.
+    pub fn text(&self, page: usize) -> Result<PageText, Error> {
+        let bytes = &self.0.bytes;
+        let (p, n) = (bytes.as_ptr(), bytes.len());
+        let (mut text, mut offsets, mut boxes) = (Vec::new(), Vec::new(), Vec::new());
+        self.0.with_handle(|h| {
+            let mut size = [0u64; 2];
+            // SAFETY: `size` is exclusively borrowed, and the input slice is read-only.
+            let code = unsafe { ffi::pdfr_text(h, p, n, page as u64, size.as_mut_ptr(), size.len()) };
+            if code != 0 { return code; }
+            text = vec![0u8; size[0] as usize];
+            offsets = vec![0u32; size[1] as usize];
+            boxes = vec![0f32; size[1] as usize * 4];
+            // SAFETY: the three buffers are exclusively borrowed and sized as asked.
+            unsafe {
+                ffi::pdfr_text_copy(
+                    h, p, n, text.as_mut_ptr(), text.len(), offsets.as_mut_ptr(), offsets.len(), boxes.as_mut_ptr(), boxes.len(),
+                )
+            }
+        })?;
+        let chars = offsets.iter().zip(boxes.chunks_exact(4)).map(|(&at, b)| (at, Rect { x0: b[0], y0: b[1], x1: b[2], y1: b[3] }));
+        Ok(PageText { chars: chars.collect(), text: String::from_utf8(text).map_err(|_| Error::Internal)? })
+    }
 }
 
 #[cfg(test)]
@@ -193,11 +254,15 @@ mod tests {
 
     /// A one-page PDF with two shapes, one of them clipped.
     fn sample() -> Vec<u8> {
-        let content = "q 10 10 m 90 20 l 40 95 l h W n 0.2 0.5 0.9 rg 0 0 100 100 re f Q 3 w 5 5 m 95 60 l S";
+        one_page("q 10 10 m 90 20 l 40 95 l h W n 0.2 0.5 0.9 rg 0 0 100 100 re f Q 3 w 5 5 m 95 60 l S")
+    }
+
+    /// A one-page PDF that draws `content` and may use Helvetica as `/F`, which it does not carry.
+    fn one_page(content: &str) -> Vec<u8> {
         let objects = [
             "<</Type/Catalog/Pages 2 0 R>>".to_string(),
             "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string(),
-            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R>>".to_string(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>".to_string(),
             format!("<</Length {}>>\nstream\n{content}\nendstream", content.len()),
         ];
         let mut out = String::from("%PDF-1.4\n");
@@ -226,6 +291,20 @@ mod tests {
         assert_eq!(doc.page_size(1), Err(Error::NoSuchPage));
         assert_eq!(doc.render(0, 1e6).err(), Some(Error::TooLarge));
         assert!(doc.render(0, 1.0).is_ok());
+    }
+
+    #[test]
+    fn text_comes_with_boxes() {
+        let doc = Document::open(one_page("BT /F 20 Tf 10 70 Td (Hello) Tj 0 -30 Td (big) Tj 40 0 Td (World) Tj ET")).unwrap();
+        let t = doc.text(0).unwrap();
+        assert_eq!(t.text, "Hello\nbig World");
+        let hit = t.find("world");
+        assert_eq!(hit, vec![10..15]);
+        let r = t.rects(hit[0].clone())[0];
+        // The baseline is 60 points down the page.
+        assert!((r.x0 - 50.0).abs() < 0.01 && r.x1 > 80.0 && r.y0 < 45.0 && r.y1 > 60.0 && r.y1 < 70.0, "{r:?}");
+        assert_eq!(t.offset_at(r.x0 + 1.0, 55.0), Some(10));
+        assert_eq!(doc.text(1).err(), Some(Error::NoSuchPage));
     }
 
     #[test]

@@ -6,22 +6,40 @@ by Poppler as reference, pixel difference and text match per file.
 
 1. **Skeleton** (done). Workspace, `font` stub, `pdfrender`, Rust crate, document handles
    (open once, render many), tiles, ASCII85/LZW/RunLength filters, clipping paths, the corpus
-   script, and a `pkg/ui` window that scrolls and zooms. Left for later phases: dashed lines
-   and Form XObjects (small, and worth doing with phase 2 since many files put their text in
-   forms), Separation and ICC colors (phase 3), and repair of broken xref tables (phase 5).
-2. **Text.** `font`: sfnt tables, `cmap`, `hmtx`, TrueType `glyf` outlines, CFF and Type1
-   charstrings (done; see "Font engine" below). Next in `render`: glyphs as paths through the same rasterizer with a glyph cache. ToUnicode
-   maps and a text layer (glyph boxes plus Unicode) for selection, search and copy. The 14
-   standard fonts come from system fonts. Gate: glyphs match FreeType on a font set; arXiv
-   papers and the IRS W-4 read correctly.
+   script, and a `pkg/ui` window that scrolls and zooms. Left for later phases: Separation and
+   ICC colors (phase 3), and repair of broken xref tables (phase 5).
+2. **Text** (done). Fonts, glyphs, and a text layer with a box for every character. Also form
+   XObjects, dashed lines, Type 3 fonts drawn with paths, and the appearances of annotations and
+   form fields. See "Text" below for what is left out. Still to look at by eye: an arXiv paper of
+   each kind and the IRS W-4, which the machine this was built on could not download.
 3. **Images.** Image XObjects, inline images, JPEG via `pkg/image`, masks and soft masks,
-   Indexed, CMYK and Lab.
+   Separation, Indexed, CMYK and Lab. Start with one-bit masks: the Type 3 fonts of older TeX
+   papers draw every glyph with one, so those papers have a text layer but blank pages today.
 4. **Transparency and shading.** Groups, the 16 blend modes, shading types 1 to 7,
    encryption (RC4, AES).
-5. **Long tail.** JPX, JBIG2, CCITT, CJK CMaps, Type3 fonts, annotations and forms.
+5. **Long tail.** JPX, JBIG2, CCITT, CJK CMaps, right-to-left text order, hidden layers,
+   form fields without an appearance.
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed.** A sparse-strip or SIMD rasterizer, multi-threaded tiles. Gate: dense vector
    page at 2x at or under hayro's 26 ms.
+
+## Text
+
+`render/pdffont.blood` finds the glyph, width and text of each character code. Glyphs are paths,
+built once for each font and filled by the same rasterizer as everything else.
+
+A PDF may name a font without carrying it. `pdfrender` has no file access, so it stops and asks the
+host for a stand-in by slot: sans, serif and fixed-width in four styles, Symbol, Dingbats. The host
+supplies a system font and draws again. The Rust crate does this by itself, and `hostfonts` does it
+for the viewer and the command line tool.
+
+The text layer keeps the order the page draws its text in. It adds spaces and line ends where the
+page leaves room, and drops text drawn twice in one place. `rust/src/text.rs` has search, highlight
+boxes and hit testing on top.
+
+Left out for now: the predefined CJK CMaps (except `Identity` and the UTF-16 ones), per-glyph vertical
+metrics (`W2`), and reordering of right-to-left text that is stored in visual order. The viewer does
+not select or search yet.
 
 ## Font engine
 

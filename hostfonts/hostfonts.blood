@@ -1,0 +1,52 @@
+namespace hostfonts
+
+/// Folders under a font folder are searched this deep.
+priv const MAX_DEPTH: u64 = 6
+
+/// Where the host keeps each font file, by lower-case name. Folders are listed on first use.
+pub struct HostFonts {
+    priv paths: Map<str, str>,
+    priv listed: bool,
+}
+
+pub fn HostFonts.new() -> HostFonts { HostFonts { paths: Map.new(), listed: false } }
+
+/// Gives `doc` the font its last call stopped for. False when it did not stop, so call `render` or
+/// `page_text` again for as long as this answers true.
+pub fn HostFonts.supply(mut h: HostFonts, mut doc: pdfrender.Document) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let .Some(slot) = doc.font_wanted() else { return false }
+    doc.add_font(slot, h.read(slot))
+    true
+}
+
+/// The best font file for `slot`; empty when the host has none.
+pub fn HostFonts.read(mut h: HostFonts, slot: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } {
+    if !h.listed {
+        h.listed = true
+        let roots = [
+            "/System/Library/Fonts", "/Library/Fonts", "C:/Windows/Fonts", "/usr/share/fonts", "/usr/local/share/fonts",
+            "/run/current-system/sw/share/X11/fonts", "/system/fonts",
+        ]
+        for r in roots { list_fonts(mut h.paths, r, 0) }
+        if std.sys.Env.var("HOME") is .Some(home) {
+            for r in ["Library/Fonts", ".local/share/fonts", ".fonts"] { list_fonts(mut h.paths, "$home/$r", 0) }
+        }
+    }
+    for name in pdfrender.standin_files(slot).split("|") {
+        if h.paths.get_cloned(std.text.ascii_lower_str(name)) is .Some(path) {
+            if (try std.sys.Fs.read(path)).ok() is .Some(bytes) { return bytes }
+        }
+    }
+    []
+}
+
+priv fn list_fonts(mut paths: Map<str, str>, dir: str, depth: u64) needs { std.sys.Fs } {
+    let .Some(entries) = (try std.sys.Fs.list(dir)).ok() else { return }
+    for e in entries {
+        let path = "$dir/${e.name}"
+        let name = std.text.ascii_lower_str(e.name)
+        if name.ends_with(".ttf") || name.ends_with(".otf") || name.ends_with(".t1") {
+            if !paths.contains(name) { paths.insert(name, path) }
+        } else if depth < MAX_DEPTH && !name.contains(".") { list_fonts(mut paths, path, depth + 1) }
+    }
+}

@@ -1,5 +1,5 @@
-/// A vector-only content-stream interpreter: paths, fills, strokes, clips, colors, CTM.
-/// Text, images, shadings and transparency are skipped.
+/// The content-stream interpreter: paths, fills, strokes, clips, colors and the transform here, text in
+/// `text.blood`, forms in `form.blood`. Images, shadings and transparency are skipped.
 namespace pdfrender
 
 @derive(Copy)
@@ -13,6 +13,15 @@ priv struct Gs {
     priv miter: f64,
     /// The clip in force, as `paint_fill` numbers them.
     priv clip: u64,
+    /// One past the dash pattern's number in `Renderer.dashes`; 0 draws solid lines.
+    priv dash: u64,
+    priv dash_phase: f64,
+    /// Colors are amounts of ink (Separation), so 1 is dark.
+    priv fill_ink: bool,
+    priv stroke_ink: bool,
+    /// Set in a Type 3 glyph that takes its color from the text around it.
+    priv locked: bool,
+    priv text: TextState,
 }
 
 @derive(Copy)
@@ -20,7 +29,7 @@ pub struct RenderStats {
     pub ops: u64,
     pub fills: u64,
     pub strokes: u64,
-    pub skipped_text: u64,
+    pub glyphs: u64,
     pub skipped_images: u64,
 }
 
@@ -33,6 +42,26 @@ pub struct Renderer {
     priv nums: Vec<f64>,
     /// Set by `W` or `W*`; the next painting operator clips to its path.
     priv pending_clip: Option<svg.FillRule>,
+    // Operands other than numbers: the last name, and strings with the numbers of the last array.
+    priv name: Vec<u8>,
+    priv strs: Vec<u8>,
+    priv items: Vec<Item>,
+    priv dashes: Vec<Vec<f64>>,
+    priv dashed: svg.PathBuf,
+    // The text matrix and the text line matrix.
+    priv pen: svg.Transform,
+    priv line_start: svg.Transform,
+    /// Glyphs shown in a clipping mode since `BT`, in pixels.
+    priv text_clip: svg.PathBuf,
+    priv fonts: FontStore,
+    priv contents: Vec<Content>,
+    priv content_ids: Map<pdf.ObjId, u64>,
+    /// Bytes of nested content run so far.
+    priv nested: u64,
+    /// Where the text goes when that is what is wanted.
+    priv collect: bool,
+    priv sink: PageText,
+    priv scalars: Vec<u32>,
     pub stats: RenderStats,
 }
 
@@ -45,7 +74,22 @@ pub fn Renderer.new(w: u64, h: u64) -> Renderer {
         stack: [],
         nums: Vec.with_capacity<f64>(16),
         pending_clip: .None,
-        stats: RenderStats { ops: 0, fills: 0, strokes: 0, skipped_text: 0, skipped_images: 0 },
+        name: [],
+        strs: [],
+        items: [],
+        dashes: [],
+        dashed: svg.path_buf_new(0),
+        pen: svg.tf_identity(),
+        line_start: svg.tf_identity(),
+        text_clip: svg.path_buf_new(0),
+        fonts: font_store_new(),
+        contents: [],
+        content_ids: Map.new(),
+        nested: 0,
+        collect: false,
+        sink: page_text_new(0.0, 0.0),
+        scalars: [],
+        stats: RenderStats { ops: 0, fills: 0, strokes: 0, glyphs: 0, skipped_images: 0 },
     }
 }
 
@@ -58,9 +102,12 @@ priv fn pack_rgb(r: f64, g: f64, b: f64) -> u32 {
     0xff00_0000u32 | (bi << 16) | (gi << 8) | ri
 }
 
-priv fn color_from(nums: [f64]) -> Option<u32> {
+priv fn color_from(nums: [f64], ink: bool) -> Option<u32> {
     let n = nums.len()
-    if n == 1 { return .Some(pack_rgb(nums[0], nums[0], nums[0])) }
+    if n == 1 {
+        let v = if ink { 1.0 - nums[0] } else { nums[0] }
+        return .Some(pack_rgb(v, v, v))
+    }
     if n == 3 { return .Some(pack_rgb(nums[0], nums[1], nums[2])) }
     if n == 4 {
         let k = nums[3]
@@ -143,7 +190,10 @@ priv fn stroke_path(mut r: Renderer, mut canvas: svg.Canvas, gs: Gs) {
     let st = svg.StrokeStyle { width: lw, cap: gs.cap, join: gs.join, miter_limit: gs.miter }
     let tol = if scale > 0.0 { 0.25 / scale } else { 0.25 }
     r.stroked.clear()
-    svg.expand_stroke(r.path, st, tol, mut r.ssc, mut r.stroked)
+    if gs.dash > 0 {
+        dash_path(r.path, r.dashes[gs.dash - 1], gs.dash_phase, tol, mut r.dashed)
+        svg.expand_stroke(r.dashed, st, tol, mut r.ssc, mut r.stroked)
+    } else { svg.expand_stroke(r.path, st, tol, mut r.ssc, mut r.stroked) }
     paint_fill(mut r.paint, mut canvas, gs.clip, r.stroked, gs.ctm, .NonZero, gs.stroke)
 }
 
@@ -157,14 +207,71 @@ priv fn end_path(mut r: Renderer, canvas: svg.Canvas, mut gs: Gs) {
     r.path.clear()
 }
 
-/// Interprets `s` into `canvas` with `base` mapping PDF user space to pixels.
-pub fn run_content(mut r: Renderer, s: [u8], base: svg.Transform, mut canvas: svg.Canvas) {
-    let gs = Gs { ctm: base, fill: 0xff00_0000u32, stroke: 0xff00_0000u32, lw: 1.0, cap: .Butt, join: .Miter, miter: 10.0, clip: 0 }
+/// Reads the name at `p0` onto `out`, without its slash, and returns where it ends.
+priv fn read_name(s: [u8], p0: u64, mut out: Vec<u8>) -> u64 {
+    out.clear()
+    let p = p0 + 1
+    while p < s.len() && !is_ws(s[p]) && !is_delim(s[p]) {
+        let c = s[p]
+        p += 1
+        if c == '#' && p + 2 <= s.len() {
+            // `read_hex` starts after an opening bracket.
+            let before = out.len()
+            let _ = read_hex(s[p - 1..p + 2], 0, mut out)
+            if out.len() == before { out.push(c) } else { p += 2 }
+        } else { out.push(c) }
+    }
+    p
+}
+
+/// Follows `cs` and `CS`: whether the color space the last name operand names counts ink.
+priv fn space_is_ink(r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame) -> bool {
+    let .Some(id) = resource(data, mut doc, f.resources, "ColorSpace", r.name.view_of()) else { return false }
+    let .Some(kind) = (try array_item(data, mut doc, id, 0)).ok() ?? .None else { return false }
+    let name = name_text(data, doc, kind)
+    name == "Separation" || name == "DeviceN"
+}
+
+priv fn set_space(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame, mut ink: bool, mut color: u32) {
+    if std.bytes.eq(r.name.view_of(), "Pattern") { ink = false; color = 0; return }
+    ink = space_is_ink(r, data, mut doc, f)
+    color = 0xff00_0000u32
+}
+
+/// Draws a page's content `s` and then `annots`, with `base` mapping PDF user space to pixels. Stops early, with
+/// `r.fonts.wanted` set, when it needs a stand-in font the host has not been asked for. With `r.collect`
+/// set and an empty canvas it collects the page's text and draws nothing.
+priv fn run_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resources: Option<pdf.ObjId>, annots: Vec<Appearance>, base: svg.Transform, mut canvas: svg.Canvas) {
+    let gs = Gs {
+        ctm: base, fill: 0xff00_0000u32, stroke: 0xff00_0000u32, lw: 1.0, cap: .Butt, join: .Miter, miter: 10.0, clip: 0,
+        dash: 0, dash_phase: 0.0, fill_ink: false, stroke_ink: false, locked: false, text: TextState {},
+    }
     r.stack.clear()
+    r.paint.clips.clear()
+    r.dashes.clear()
+    r.text_clip.clear()
+    r.nested = 0
+    r.fonts.wanted = .None
+    run(mut r, data, mut doc, mut canvas, s, gs, Frame { resources, floor: 0, depth: 0 })
+    for a in annots {
+        if r.fonts.wanted.is_some() { return }
+        r.stack.clear()
+        r.paint.clips.clear()
+        let over = gs
+        over.ctm = svg.tf_mul(base, a.place)
+        do_form(mut r, data, mut doc, mut canvas, a.stream, over, Frame { resources: .None, floor: 0, depth: 0 })
+    }
+}
+
+priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, s: [u8], start: Gs, f: Frame) {
+    let gs = start
     r.path.clear()
     r.nums.clear()
-    r.paint.clips.clear()
+    r.items.clear()
+    r.strs.clear()
+    r.name.clear()
     r.pending_clip = .None
+    let in_array = false
     let cx: f64 = 0.0
     let cy: f64 = 0.0
     let p: u64 = 0
@@ -175,28 +282,33 @@ pub fn run_content(mut r: Renderer, s: [u8], base: svg.Transform, mut canvas: sv
         if c == '%' { p = skip_until(s, p, '\n'); continue }
         if (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' {
             let (v, e) = read_num(s, p)
-            r.nums.push(v)
+            if in_array { r.items.push(.Shift(v)) } else { r.nums.push(v) }
             p = if e == p { p + 1 } else { e }
             continue
         }
-        if c == '(' { p = skip_string(s, p); continue }
+        if c == '(' {
+            let from = r.strs.len()
+            p = read_literal(s, p, mut r.strs)
+            r.items.push(.Text { from, to: r.strs.len() })
+            continue
+        }
         if c == '<' {
-            if p + 1 < n && s[p + 1] == '<' { p += 2 } else { p = skip_until(s, p, '>') }
+            if p + 1 < n && s[p + 1] == '<' { p += 2; continue }
+            let from = r.strs.len()
+            p = read_hex(s, p, mut r.strs)
+            r.items.push(.Text { from, to: r.strs.len() })
             continue
         }
         if c == '>' { p += 1; continue }
-        if c == '[' || c == ']' { p += 1; continue }
-        if c == '/' {
-            p += 1
-            while p < n && !is_ws(s[p]) && !is_delim(s[p]) { p += 1 }
-            continue
-        }
+        if c == '[' || c == ']' { in_array = c == '['; p += 1; continue }
+        if c == '/' { p = read_name(s, p, mut r.name); continue }
         if is_delim(c) { p += 1; continue }
         // operator
         let a = p
         while p < n && !is_ws(s[p]) && !is_delim(s[p]) { p += 1 }
         let b = p
         r.stats.ops += 1
+        in_array = false
         let k = r.nums.len()
         let o0 = s[a]
         let len = b - a
@@ -224,16 +336,22 @@ pub fn run_content(mut r: Renderer, s: [u8], base: svg.Transform, mut canvas: sv
             else if o0 == 'b' { r.path.close(); fill_path(mut r, mut canvas, gs, .NonZero); stroke_path(mut r, mut canvas, gs); end_path(mut r, canvas, mut gs) }
             else if o0 == 'n' { end_path(mut r, canvas, mut gs) }
             else if o0 == 'q' { r.stack.push(gs) }
-            else if o0 == 'Q' { if r.stack.len() > 0 { gs = r.stack.pop() ?? gs; r.paint.clips.truncate(gs.clip) } }
+            else if o0 == 'Q' { if r.stack.len() > f.floor { gs = r.stack.pop() ?? gs; r.paint.clips.truncate(gs.clip) } }
             else if o0 == 'W' { r.pending_clip = .Some(.NonZero) }
             else if o0 == 'w' && k >= 1 { gs.lw = r.nums[k - 1] }
-            else if o0 == 'J' && k >= 1 { let v = r.nums[k - 1]; gs.cap = if v == 1.0 { .Round } else if v == 2.0 { .Square } else { .Butt } }
-            else if o0 == 'j' && k >= 1 { let v = r.nums[k - 1]; gs.join = if v == 1.0 { .Round } else if v == 2.0 { .Bevel } else { .Miter } }
+            else if o0 == 'J' && k >= 1 { gs.cap = cap_of(r.nums[k - 1]) }
+            else if o0 == 'j' && k >= 1 { gs.join = join_of(r.nums[k - 1]) }
             else if o0 == 'M' && k >= 1 { gs.miter = r.nums[k - 1] }
-            else if o0 == 'g' && k >= 1 { gs.fill = pack_rgb(r.nums[k - 1], r.nums[k - 1], r.nums[k - 1]) }
-            else if o0 == 'G' && k >= 1 { gs.stroke = pack_rgb(r.nums[k - 1], r.nums[k - 1], r.nums[k - 1]) }
-            else if o0 == 'k' && k >= 4 { gs.fill = color_from(r.nums[(k - 4)..k]) ?? gs.fill }
-            else if o0 == 'K' && k >= 4 { gs.stroke = color_from(r.nums[(k - 4)..k]) ?? gs.stroke }
+            else if o0 == 'g' && k >= 1 { gs.fill_ink = false; gs.fill = pack_rgb(r.nums[k - 1], r.nums[k - 1], r.nums[k - 1]) }
+            else if o0 == 'G' && k >= 1 { gs.stroke_ink = false; gs.stroke = pack_rgb(r.nums[k - 1], r.nums[k - 1], r.nums[k - 1]) }
+            else if o0 == 'k' && k >= 4 { gs.fill_ink = false; gs.fill = color_from(r.nums[(k - 4)..k], false) ?? gs.fill }
+            else if o0 == 'K' && k >= 4 { gs.stroke_ink = false; gs.stroke = color_from(r.nums[(k - 4)..k], false) ?? gs.stroke }
+            else if o0 == 'd' && k >= 1 {
+                let given: Vec<f64> = []
+                for it in r.items { if it is .Shift(v) { given.push(v) } }
+                set_dash(mut r, mut gs, given.view_of(), r.nums[k - 1])
+            }
+            else if o0 == '\'' || o0 == '"' { text_op(mut r, data, mut doc, mut canvas, mut gs, s[a..b], f) }
         } else if len == 2 {
             let o1 = s[a + 1]
             if o0 == 'r' && o1 == 'e' && k >= 4 {
@@ -245,21 +363,82 @@ pub fn run_content(mut r: Renderer, s: [u8], base: svg.Transform, mut canvas: sv
                 let m = svg.Transform { a: r.nums[k - 6], b: r.nums[k - 5], c: r.nums[k - 4], d: r.nums[k - 3], e: r.nums[k - 2], f: r.nums[k - 1] }
                 gs.ctm = svg.tf_mul(gs.ctm, m)
             }
-            else if o0 == 'r' && o1 == 'g' && k >= 3 { gs.fill = pack_rgb(r.nums[k - 3], r.nums[k - 2], r.nums[k - 1]) }
-            else if o0 == 'R' && o1 == 'G' && k >= 3 { gs.stroke = pack_rgb(r.nums[k - 3], r.nums[k - 2], r.nums[k - 1]) }
+            else if o0 == 'r' && o1 == 'g' && k >= 3 { gs.fill_ink = false; gs.fill = pack_rgb(r.nums[k - 3], r.nums[k - 2], r.nums[k - 1]) }
+            else if o0 == 'R' && o1 == 'G' && k >= 3 { gs.stroke_ink = false; gs.stroke = pack_rgb(r.nums[k - 3], r.nums[k - 2], r.nums[k - 1]) }
             else if o0 == 'f' && o1 == '*' { fill_path(mut r, mut canvas, gs, .EvenOdd); end_path(mut r, canvas, mut gs) }
             else if o0 == 'B' && o1 == '*' { fill_path(mut r, mut canvas, gs, .EvenOdd); stroke_path(mut r, mut canvas, gs); end_path(mut r, canvas, mut gs) }
             else if o0 == 'b' && o1 == '*' { r.path.close(); fill_path(mut r, mut canvas, gs, .EvenOdd); stroke_path(mut r, mut canvas, gs); end_path(mut r, canvas, mut gs) }
             else if o0 == 'W' && o1 == '*' { r.pending_clip = .Some(.EvenOdd) }
-            else if o0 == 's' && o1 == 'c' { gs.fill = color_from(r.nums.view_of()) ?? gs.fill }
-            else if o0 == 'S' && o1 == 'C' { gs.stroke = color_from(r.nums.view_of()) ?? gs.stroke }
-            else if o0 == 'B' && o1 == 'T' { r.stats.skipped_text += 1 }
-            else if o0 == 'D' && o1 == 'o' { r.stats.skipped_images += 1 }
+            else if o0 == 's' && o1 == 'c' { gs.fill = color_from(r.nums.view_of(), gs.fill_ink) ?? gs.fill }
+            else if o0 == 'S' && o1 == 'C' { gs.stroke = color_from(r.nums.view_of(), gs.stroke_ink) ?? gs.stroke }
+            else if o0 == 'T' { text_op(mut r, data, mut doc, mut canvas, mut gs, s[a..b], f) }
+            else if o0 == 'B' && o1 == 'T' { r.pen = svg.tf_identity(); r.line_start = r.pen }
+            else if o0 == 'E' && o1 == 'T' {
+                if !r.text_clip.is_empty() {
+                    let keep = if r.stack.len() > 0 { r.stack[r.stack.len() - 1].clip } else { 0 }
+                    gs.clip = clip_to(mut r.paint, canvas, gs.clip, keep, r.text_clip, svg.tf_identity(), .NonZero)
+                    r.text_clip.clear()
+                }
+            }
+            else if o0 == 'g' && o1 == 's' { set_state(mut r, data, mut doc, mut gs, f) }
+            else if o0 == 'c' && o1 == 's' { set_space(mut r, data, mut doc, f, mut gs.fill_ink, mut gs.fill) }
+            else if o0 == 'C' && o1 == 'S' { set_space(mut r, data, mut doc, f, mut gs.stroke_ink, mut gs.stroke) }
+            else if o0 == 'D' && o1 == 'o' { do_xobject(mut r, data, mut doc, mut canvas, gs, f) }
+            else if o0 == 'd' && o1 == '1' { gs.locked = true }
             else if o0 == 'I' && o1 == 'D' { p = skip_inline_image(s, p + 1); r.stats.skipped_images += 1 }
         } else if len == 3 {
-            if op_is(s, a, b, "scn") { gs.fill = color_from(r.nums.view_of()) ?? gs.fill }
-            else if op_is(s, a, b, "SCN") { gs.stroke = color_from(r.nums.view_of()) ?? gs.stroke }
+            // A name picks a pattern. Those are not drawn yet, and nothing looks better than a solid shape.
+            if op_is(s, a, b, "scn") { gs.fill = if !r.name.is_empty() { 0 } else { color_from(r.nums.view_of(), gs.fill_ink) ?? gs.fill } }
+            else if op_is(s, a, b, "SCN") { gs.stroke = if !r.name.is_empty() { 0 } else { color_from(r.nums.view_of(), gs.stroke_ink) ?? gs.stroke } }
         }
+        if gs.locked { gs.fill = start.fill; gs.stroke = start.fill }
+        if r.fonts.wanted.is_some() { return }
         r.nums.clear()
+        r.items.clear()
+        r.strs.clear()
+        r.name.clear()
     }
+}
+
+priv fn cap_of(v: f64) -> svg.LineCap { if v == 1.0 { .Round } else if v == 2.0 { .Square } else { .Butt } }
+
+priv fn join_of(v: f64) -> svg.LineJoin { if v == 1.0 { .Round } else if v == 2.0 { .Bevel } else { .Miter } }
+
+priv fn set_dash(mut r: Renderer, mut gs: Gs, lengths: [f64], phase: f64) {
+    gs.dash = 0
+    gs.dash_phase = phase
+    if dash_pattern(lengths) is .Some(p) {
+        r.dashes.push(move p)
+        gs.dash = r.dashes.len()
+    }
+}
+
+/// `gs`: applies the parts of an ExtGState that have operators of their own. A damaged one changes nothing.
+priv fn set_state(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut gs: Gs, f: Frame) {
+    let .Some(state) = resource(data, mut doc, f.resources, "ExtGState", r.name.view_of()) else { return }
+    gs = (try with_state(mut r, data, mut doc, gs, state)).ok() ?? gs
+}
+
+priv fn with_state(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, state: pdf.ObjId) -> Gs fails { pdf.Error } {
+    let next = gs
+    next.lw = number_at(data, mut doc, state, "LW")? ?? next.lw
+    if number_at(data, mut doc, state, "LC")? is .Some(v) { next.cap = cap_of(v) }
+    if number_at(data, mut doc, state, "LJ")? is .Some(v) { next.join = join_of(v) }
+    next.miter = number_at(data, mut doc, state, "ML")? ?? next.miter
+    if dict_find(data, mut doc, state, "D")? is .Some(d) {
+        if array_item(data, mut doc, d, 0)? is .Some(lengths) && array_item(data, mut doc, d, 1)? is .Some(phase) {
+            let given: Vec<f64> = []
+            for i in 0..array_len(doc, lengths) { given.push(num_of(data, doc, array_item(data, mut doc, lengths, i)? ?? lengths)) }
+            set_dash(mut r, mut next, given.view_of(), num_of(data, doc, phase))
+        }
+    }
+    if dict_find(data, mut doc, state, "Font")? is .Some(d) {
+        if array_item(data, mut doc, d, 0)? is .Some(dict) && array_item(data, mut doc, d, 1)? is .Some(size) {
+            if font_number(mut r.fonts, data, mut doc, dict) is .Some(i) {
+                next.text.font = i + 1
+                next.text.size = num_of(data, doc, size)
+            }
+        }
+    }
+    next
 }

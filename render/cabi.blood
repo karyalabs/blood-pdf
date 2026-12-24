@@ -10,6 +10,9 @@ priv const UNSUPPORTED: i64 = -4
 priv const LIMIT: i64 = -5
 priv const BUSY: i64 = -6
 priv const BAD_HANDLE: i64 = -7
+/// The page has text in a font the file does not carry. Ask `pdfr_font_wanted`, answer with
+/// `pdfr_add_font`, and call again; repeat until some other result.
+priv const FONT_WANTED: i64 = -8
 
 priv fn code_of(e: pdf.Error) -> i64 {
     match e {
@@ -70,7 +73,8 @@ pub fn c_page_size(handle: u64, data: [u8], index: u64, mut size: [f64]) -> i64 
 }
 
 /// Renders the `w` by `h` pixels at `x`, `y` of page `index`, drawn at `scale` pixels per point, into
-/// `out` as premultiplied RGBA8. Returns the bytes written, or a negative code.
+/// `out` as premultiplied RGBA8. Returns the bytes written, or a negative code; -8 asks
+/// for a font.
 @export("pdfr_render")
 pub fn c_render(handle: u64, data: [u8], index: u64, scale: f64, x: u32, y: u32, w: u32, h: u32, mut out: [u8]) -> i64 {
     if out.len() / 4 < w.to_u64() * h.to_u64() { return OUT_TOO_SMALL }
@@ -79,8 +83,59 @@ pub fn c_render(handle: u64, data: [u8], index: u64, scale: f64, x: u32, y: u32,
         if index >= d.page_count() { NO_SUCH_PAGE } else {
             try {
                 let canvas = d.render(data, index, scale, tile)?
-                std.slice.copy_bytes(mut out, canvas.pixels.view_of()).to_i64()
+                if d.font_wanted().is_some() { FONT_WANTED } else { std.slice.copy_bytes(mut out, canvas.pixels.view_of()).to_i64() }
             } catch { e => code_of(e) }
         }
     }
+}
+
+/// After -8: the slot of the font wanted, or -8 when none is.
+@export("pdfr_font_wanted")
+pub fn c_font_wanted(handle: u64, data: [u8]) -> i64 {
+    with_doc(handle, data) { mut d => if d.font_wanted() is .Some(slot) { slot.to_i64() } else { FONT_WANTED } }
+}
+
+/// Writes the names of files that may hold the font for `slot`, best first and split by `|`, into
+/// `out`. Returns their length in bytes.
+@export("pdfr_font_files")
+pub fn c_font_files(slot: u64, mut out: [u8]) -> i64 {
+    let names = pdfrender.standin_files(slot)
+    if out.len() < names.len() { return OUT_TOO_SMALL }
+    std.slice.copy_bytes(mut out, names).to_i64()
+}
+
+/// Gives the document a copy of the font file `font` for `slot`. An empty one says there is none, and
+/// text that needs it is then left out. Returns 0.
+@export("pdfr_add_font")
+pub fn c_add_font(handle: u64, data: [u8], slot: u64, font: [u8]) -> i64 {
+    with_doc(handle, data) { mut d =>
+        let bytes = Vec.with_capacity<u8>(font.len())
+        bytes.push_bytes(font)
+        d.add_font(slot, move bytes)
+        0
+    }
+}
+
+/// Finds the text of page `index` and keeps it for `pdfr_text_copy`. Writes its length in UTF-8 bytes
+/// and in characters into `size`. Returns 0 or a negative code; -8 asks for a font.
+@export("pdfr_text")
+pub fn c_text(handle: u64, data: [u8], index: u64, mut size: [u64]) -> i64 {
+    if size.len() < 2 { return OUT_TOO_SMALL }
+    with_doc(handle, data) { mut d =>
+        if index >= d.page_count() { NO_SUCH_PAGE } else {
+            try {
+                let (bytes, chars) = d.hold_text(data, index)?
+                size[0] = bytes
+                size[1] = chars
+                if d.font_wanted().is_some() { FONT_WANTED } else { 0 }
+            } catch { e => code_of(e) }
+        }
+    }
+}
+
+/// Copies out the text `pdfr_text` found: the UTF-8 bytes, where each character starts in them, and
+/// each character's left, top, right and bottom in points from the shown page's top left corner.
+@export("pdfr_text_copy")
+pub fn c_text_copy(handle: u64, data: [u8], mut text: [u8], mut offsets: [u32], mut boxes: [f32]) -> i64 {
+    with_doc(handle, data) { mut d => if d.copy_text(mut text, mut offsets, mut boxes) { 0 } else { OUT_TOO_SMALL } }
 }

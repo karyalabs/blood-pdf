@@ -1,0 +1,188 @@
+namespace pdfrender
+
+/// A 100 point page whose resources hold `resources`, followed by `objects` from number 5 on. `page`
+/// goes into the page dictionary.
+priv fn text_page(resources: str, body: str, page: str, objects: [str]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let parts: Vec<str> = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<<$resources>>$page>>",
+        "<</Length ${body.len()}>>\nstream\n$body\nendstream",
+    ]
+    for o in objects { parts.push(o.clone()) }
+    let at: Vec<u64> = []
+    out.push_str("%PDF-1.4\n")
+    for i in 0..parts.len() {
+        at.push(out.len())
+        out.push_str("${i + 1} 0 obj\n${parts[i]}\nendobj\n")
+    }
+    let xref = out.len()
+    out.push_str("xref\n0 ${parts.len() + 1}\n0000000000 65535 f \n")
+    for off in at {
+        let digits = "$off"
+        for _ in digits.len()..10 { out.push_byte('0') }
+        out.push_str("$digits 00000 n \n")
+    }
+    out.push_str("trailer\n<</Size ${parts.len() + 1}/Root 1 0 R>>\nstartxref\n$xref\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn stream(entries: str, body: str) -> str { "<</Length ${body.len()} $entries>>\nstream\n$body\nendstream" }
+
+/// A font whose `A` fills its em square, `B` the lower half of it, and whose space is half an em.
+priv const BLOCKS: str = "/Font<</T<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[.001 0 0 .001 0 0]/FirstChar 32/LastChar 66/Widths[500 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1000 1000]/Encoding<</Differences[32/space 65/A/B]>>/CharProcs<</A 5 0 R/B 6 0 R>>>>>>"
+
+priv fn block_glyphs() -> Vec<str> { [stream("", "1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f"), stream("", "1000 0 d0 0 1 0 rg 0 0 1000 500 re f")] }
+
+priv fn draw_text(resources: str, body: str, objects: [str]) -> svg.Canvas fails { pdf.Error } {
+    let file = text_page(resources, body, "", objects)
+    let d = Document.open(file.view_of())?
+    d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 100 })?
+}
+
+priv fn text_of(file: Vec<u8>) -> PageText fails { pdf.Error } {
+    let d = Document.open(file.view_of())?
+    d.page_text(file.view_of(), 0)?
+}
+
+priv fn says(t: PageText, want: str) -> bool { std.bytes.eq(t.text.view_of(), want) }
+
+test "glyphs land where the text matrix, size and rise put them, in the text's color" {
+    let c = draw_text(BLOCKS, "1 0 0 rg BT /T 10 Tf 2 0 0 1 20 50 Tm 5 Ts (A) Tj ET", block_glyphs().view_of())?
+    // 20 wide and 10 high, 5 above a baseline at 50.
+    assert at(c, 20, 35) == 0xff0000 && at(c, 39, 44) == 0xff0000
+    assert at(c, 19, 40) == 0xffffff && at(c, 40, 40) == 0xffffff && at(c, 30, 34) == 0xffffff && at(c, 30, 45) == 0xffffff
+}
+
+test "a glyph that sets its own color keeps it" {
+    let c = draw_text(BLOCKS, "1 0 0 rg BT /T 10 Tf 0 0 Td (B) Tj ET 0 50 10 10 re f", block_glyphs().view_of())?
+    assert at(c, 5, 97) == 0x00ff00 && at(c, 5, 92) == 0xffffff
+    assert at(c, 5, 45) == 0xff0000
+}
+
+test "spacing, stretch, TJ shifts and line operators move the pen" {
+    // A, 10 of spacing at half stretch, A: the second starts at 10.
+    let c = draw_text(BLOCKS, "BT /T 10 Tf 50 Tz 10 Tc 0 80 Td (AA) Tj ET", block_glyphs().view_of())?
+    assert at(c, 2, 15) == 0 && at(c, 7, 15) == 0xffffff && at(c, 12, 15) == 0 && at(c, 17, 15) == 0xffffff
+    // A shift of -2000 thousandths leaves room for two more letters.
+    let d = draw_text(BLOCKS, "BT /T 10 Tf 0 80 Td [(A) -2000 (A)] TJ 20 TL (A) ' ET", block_glyphs().view_of())?
+    assert at(d, 5, 15) == 0 && at(d, 25, 15) == 0xffffff && at(d, 35, 15) == 0
+    assert at(d, 5, 35) == 0 && at(d, 15, 35) == 0xffffff
+}
+
+test "hidden text is not drawn, but it is text" {
+    let file = text_page(BLOCKS, "BT /T 10 Tf 3 Tr 0 80 Td (A) Tj ET", "", block_glyphs().view_of())
+    let d = Document.open(file.view_of())?
+    let c = d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 100 })?
+    assert at(c, 5, 15) == 0xffffff
+    assert says(d.page_text(file.view_of(), 0)?, "A")
+}
+
+test "a page's text has words, lines and boxes" {
+    let t = text_of(text_page(BLOCKS, "BT /T 10 Tf 10 80 Td (AB A) Tj 40 0 Td (B) Tj -40 -20 Td (BB) Tj ET", "", block_glyphs().view_of()))?
+    assert says(t, "AB A B\nBB")
+    let b = t.chars[1]
+    assert b.offset == 1 && b.len == 1 && b.x0 == 20.0 && b.x1 == 30.0
+    // The baseline is 20 points down; the box reaches above it more than below.
+    assert b.y0 < 13.0 && b.y1 > 20.0 && b.y1 < 25.0
+    // The space between words that the page leaves out has no width.
+    assert t.chars[4].x0 == t.chars[4].x1
+}
+
+test "text drawn twice in one place is read once" {
+    let t = text_of(text_page(BLOCKS, "BT /T 10 Tf 10 80 Td (AB A) Tj ET BT /T 10 Tf 10.3 80 Td (AB A) Tj ET", "", block_glyphs().view_of()))?
+    assert says(t, "AB A")
+}
+
+test "ToUnicode has the last word, ranges and ligatures included" {
+    let map = "1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <00660066> endbfchar 1 beginbfrange <42> <44> <D835DC00> endbfrange"
+    let font = "/Font<</T<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[.001 0 0 .001 0 0]/FirstChar 65/LastChar 67/Widths[1000 1000 1000]/Encoding<</Differences[65/A/B/C]>>/CharProcs<<>>/ToUnicode 5 0 R>>>>"
+    let t = text_of(text_page(font, "BT /T 10 Tf 0 50 Td (AC) Tj ET", "", [stream("", map)]))?
+    assert says(t, "ff𝐁")
+    // The two letters of the ligature split its box.
+    assert t.chars[0].x1 == 5.0 && t.chars[1].x0 == 5.0
+}
+
+test "a form runs with its matrix, box and resources, and leaves the state alone" {
+    let form = stream("/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Matrix[2 0 0 2 0 0]/Resources<<>>", "1 0 0 rg 0 0 50 50 re f")
+    let c = draw_text("/XObject<</F 5 0 R>>", "q 1 0 0 1 10 10 cm /F Do Q 0 0 5 5 re f", [form])?
+    assert at(c, 12, 88) == 0xff0000 && at(c, 28, 72) == 0xff0000
+    assert at(c, 32, 80) == 0xffffff && at(c, 20, 68) == 0xffffff
+    assert at(c, 2, 97) == 0
+}
+
+test "forms that use themselves or each other end" {
+    let a = stream("/Subtype/Form/BBox[0 0 100 100]/Resources<</XObject<</F 5 0 R/G 6 0 R>>>>", "/G Do /F Do 0 0 10 10 re f")
+    let b = stream("/Subtype/Form/BBox[0 0 100 100]/Resources<</XObject<</F 5 0 R>>>>", "/F Do")
+    let c = draw_text("/XObject<</F 5 0 R>>", "/F Do", [a, b])?
+    assert at(c, 5, 95) == 0
+}
+
+test "an annotation's appearance fills its rectangle unless it is hidden" {
+    let look = stream("/Subtype/Form/BBox[0 0 1 1]", "1 0 0 rg 0 0 1 1 re f")
+    for (flags, want) in [(4u64, 0xff0000u32), (2, 0xffffff)] {
+        let file = text_page("", "", "/Annots[<</Subtype/Stamp/F $flags/Rect[20 20 40 60]/AP<</N 5 0 R>>>>]", [look.clone()])
+        let d = Document.open(file.view_of())?
+        let c = d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 100 })?
+        assert at(c, 21, 41) == want && at(c, 39, 79) == want && at(c, 41, 50) == 0xffffff
+    }
+}
+
+test "a missing font is asked for once, and text without one is left out" {
+    let file = text_page("/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Times-BoldItalic>>>>", "BT /F 10 Tf 10 10 Td (Hi) Tj ET 0 0 5 5 re f", "", [])
+    let d = Document.open(file.view_of())?
+    let whole = Tile { x: 0, y: 0, w: 100, h: 100 }
+    let _ = d.render(file.view_of(), 0, 1.0, whole)?
+    assert d.font_wanted() == .Some(7)
+    assert standin_files(7).contains("BoldItalic")
+    d.add_font(7, [])
+    let c = d.render(file.view_of(), 0, 1.0, whole)?
+    assert d.font_wanted().is_none() && at(c, 2, 97) == 0
+    assert says(d.page_text(file.view_of(), 0)?, "Hi")
+}
+
+test "stand-ins follow the font's name, then its flags" {
+    assert standin_slot("ABCDEF+Arial-BoldMT", 0) == 1
+    assert standin_slot("TimesNewRomanPS-ItalicMT", 0) == 6
+    assert standin_slot("Courier", 0) == 8
+    assert standin_slot("Symbol", 4) == SYMBOL_SLOT
+    assert standin_slot("ZapfDingbats", 4) == DINGBATS_SLOT
+    assert standin_slot("Unheard", FLAG_SERIF | FLAG_ITALIC) == 6
+    assert standin_slot("Unheard", 32) == 0
+}
+
+test "CMaps read mixed code lengths, ranges and the writing mode" {
+    let m = cmap_parse("/WMode 1 def 2 begincodespacerange <00> <7F> <8140> <9FFC> endcodespacerange 1 begincidrange <8140> <817E> 633 endcidrange 1 begincidchar <20> 1 endcidchar")
+    assert m.vertical
+    let s = [0x20u8, 0x81, 0x41, 0x90]
+    let a = code_next(m, s, 0)
+    let b = code_next(m, s, a.size)
+    assert a.size == 1 && code_cid(m, a) == .Some(1)
+    assert b.size == 2 && code_cid(m, b) == .Some(634)
+    // A cut-off code still moves on.
+    assert code_next(m, s, 3).size == 1
+    assert !cmap_parse("/WMode 0 def 1 begincodespacerange <0000> <FFFF> endcodespacerange").vertical
+}
+
+test "strings: escapes, octal, nesting and line ends" {
+    let out: Vec<u8> = []
+    let s = "(a\\(b(c)\\101\\\nd\\n)x"
+    assert read_literal(s, 0, mut out) == s.len() - 1
+    assert std.bytes.eq(out.view_of(), "a(b(c)Ad\n")
+}
+
+test "dashes cut lines, start at the phase, and go around corners" {
+    let c = draw(BOX20, "2 w [4 2] 0 d 0 10 m 20 10 l S")?
+    assert at(c, 1, 10) == 0 && at(c, 5, 10) == 0xffffff && at(c, 7, 10) == 0 && at(c, 11, 10) == 0xffffff
+    let e = draw(BOX20, "2 w [4 2] 4 d 0 10 m 20 10 l S")?
+    assert at(e, 1, 10) == 0xffffff && at(e, 3, 10) == 0
+    // An empty array goes back to solid, and zero-length patterns count as solid.
+    let f = draw(BOX20, "2 w [4 2] 0 d [] 0 d 0 10 m 20 10 l S [0 0] 0 d 0 5 m 20 5 l S")?
+    assert at(f, 5, 10) == 0 && at(f, 5, 15) == 0
+}
+
+test "Separation colors count ink" {
+    let c = draw_text("/ColorSpace<</Spot[/Separation/Ink/DeviceGray 5 0 R]>>", "/Spot cs 1 scn 0 0 10 10 re f 0 scn 20 0 10 10 re f", ["<<>>"])?
+    assert at(c, 5, 95) == 0 && at(c, 25, 95) == 0xffffff
+}

@@ -117,6 +117,7 @@ priv fn cmap_parse(s: [u8]) -> CodeMap {
             .Name { from, to } => { last_name = (from, to) },
             .Int(v) => {
                 if std.bytes.eq(s[last_name.0..last_name.1], "WMode") { m.vertical = v == 1 }
+                last_name = (0, 0)
             },
             .Word { from, to } => {
                 let w = s[from..to]
@@ -165,7 +166,7 @@ priv fn in_space(r: CodeSpace, value: u32) -> bool {
 }
 
 /// The code at `at`, which must be inside `s`.
-priv fn CodeMap.next(m: CodeMap, s: [u8], at: u64) -> Code {
+priv fn code_next(m: CodeMap, s: [u8], at: u64) -> Code {
     let left = s.len() - at
     if m.kind is .Utf16 && left >= 4 && s[at] & 0xfc == 0xd8 { return Code { value: code_value(s[at..at + 4]), size: 4 } }
     if !(m.kind is .Ranges) || m.spaces.is_empty() {
@@ -186,7 +187,7 @@ priv fn CodeMap.next(m: CodeMap, s: [u8], at: u64) -> Code {
 }
 
 /// The CID for a code; `.None` when the map does not say.
-priv fn CodeMap.cid(m: CodeMap, c: Code) -> Option<u32> {
+priv fn code_cid(m: CodeMap, c: Code) -> Option<u32> {
     match m.kind {
         .Identity => .Some(c.value),
         .Ranges => {
@@ -231,6 +232,9 @@ priv fn push_utf16(b: [u8], add: u32, mut pool: Vec<u32>) -> (u32, u32) {
     (from.to_u32(), (n - from).to_u32())
 }
 
+/// An empty entry says nothing, so other sources get their say.
+priv fn map_code(mut m: UnicodeMap, code: u32, run: (u32, u32)) { if run.1 > 0 { m.at.insert(code, run) } }
+
 priv fn unicode_parse(s: [u8]) -> UnicodeMap {
     let m = unicode_map_empty()
     let buf: Vec<u8> = []
@@ -242,18 +246,18 @@ priv fn unicode_parse(s: [u8]) -> UnicodeMap {
         if t is .End { break }
         let .Word { from, to } = t else { continue }
         if std.bytes.eq(s[from..to], "beginbfchar") {
-            while m.pool.len() < MAX_MAPPINGS && cmap_token(s, mut p, mut buf) is .Hex { from, to } {
+            while m.pool.len() + m.at.len() < MAX_MAPPINGS && cmap_token(s, mut p, mut buf) is .Hex { from, to } {
                 let code = code_value(buf.view_of()[from..to])
                 let .Hex { from: f2, to: t2 } = cmap_token(s, mut p, mut buf) else { continue }
-                m.at.insert(code, push_utf16(buf.view_of()[f2..t2], 0, mut m.pool))
+                map_code(mut m, code, push_utf16(buf.view_of()[f2..t2], 0, mut m.pool))
             }
         } else if std.bytes.eq(s[from..to], "beginbfrange") {
-            while m.pool.len() < MAX_MAPPINGS && cmap_pair(s, mut p, mut buf) is .Some(r) {
+            while m.pool.len() + m.at.len() < MAX_MAPPINGS && cmap_pair(s, mut p, mut buf) is .Some(r) {
                 match cmap_token(s, mut p, mut buf) {
                     .Hex { from: f2, to: t2 } => {
                         let code = r.lo
-                        while code <= r.hi && m.pool.len() < MAX_MAPPINGS {
-                            m.at.insert(code, push_utf16(buf.view_of()[f2..t2], code - r.lo, mut m.pool))
+                        while t2 > f2 && code <= r.hi && m.pool.len() + m.at.len() < MAX_MAPPINGS {
+                            map_code(mut m, code, push_utf16(buf.view_of()[f2..t2], code - r.lo, mut m.pool))
                             if code == std.u32.MAX { break }
                             code += 1
                         }
@@ -261,7 +265,7 @@ priv fn unicode_parse(s: [u8]) -> UnicodeMap {
                     .Open => {
                         let code = r.lo
                         while cmap_token(s, mut p, mut buf) is .Hex { from: f2, to: t2 } {
-                            m.at.insert(code, push_utf16(buf.view_of()[f2..t2], 0, mut m.pool))
+                            map_code(mut m, code, push_utf16(buf.view_of()[f2..t2], 0, mut m.pool))
                             code = code.wrapping_add(1)
                         }
                     },
@@ -273,7 +277,7 @@ priv fn unicode_parse(s: [u8]) -> UnicodeMap {
     m
 }
 
-priv fn UnicodeMap.push(m: UnicodeMap, code: u32, mut out: Vec<u32>) -> bool {
+priv fn unicode_push(m: UnicodeMap, code: u32, mut out: Vec<u32>) -> bool {
     let .Some((from, len)) = m.at.get_cloned(code) else { return false }
     for i in from..from + len { out.push(m.pool[i.to_u64()]) }
     len > 0

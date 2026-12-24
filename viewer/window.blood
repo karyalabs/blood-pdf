@@ -186,7 +186,7 @@ priv fn make_room(mut a: App, mut sh: ui.Window, turn: u64) -> bool needs { ui.W
 }
 
 /// Draws one missing tile. Returns whether there was one, so the caller knows to come straight back.
-priv fn load_one(mut a: App, mut doc: pdfrender.Document, data: [u8], mut sh: ui.Window, turn: u64) -> bool needs { ui.WindowHost } {
+priv fn load_one(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let .Some(key) = next_tile(mut a, turn) else { return false }
     if !make_room(mut a, mut sh, turn) { return false }
     // Cut at the page's edge, where the box that shows the tile ends too.
@@ -194,6 +194,7 @@ priv fn load_one(mut a: App, mut doc: pdfrender.Document, data: [u8], mut sh: ui
     let tile = pdfrender.Tile { x: key.col * viewer.layout.TILE, y: key.row * viewer.layout.TILE, w: spot.w.to_u64(), h: spot.h.to_u64() }
     try {
         let canvas = doc.render(data, key.page, key.scale, tile)?
+        while fonts.supply(mut doc) { canvas = doc.render(data, key.page, key.scale, tile)? }
         let image = sh.upload_image(canvas.pixels.view_of(), tile.w, tile.h)
         if image.is_none() { a.failed.push((key.page, "the window is out of image memory")) } else {
             a.tiles.push(Loaded { key, image, used: turn })
@@ -203,7 +204,7 @@ priv fn load_one(mut a: App, mut doc: pdfrender.Document, data: [u8], mut sh: ui
 }
 
 /// Shows an open document until its window closes. Returns 2 when no window can open.
-pub fn show(move title: str, data: [u8], mut doc: pdfrender.Document) -> u8 needs { ui.WindowHost } fails { pdf.Error } {
+pub fn show(move title: str, data: [u8], mut doc: pdfrender.Document) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } fails { pdf.Error } {
     let sizes: Vec<(f64, f64)> = []
     for i in 0..doc.page_count() { sizes.push(doc.page_size(data, i)?) }
     let w_pt: f32 = 900.0
@@ -214,6 +215,7 @@ pub fn show(move title: str, data: [u8], mut doc: pdfrender.Document) -> u8 need
     let a = App { layout: viewer.layout.Layout.new(move sizes), title: move title, tiles: [], failed: [] }
     let w = ui.Scene.open<Msg>(256, w_pt, h_pt)
     let ev = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let fonts = hostfonts.HostFonts.new()
     let turn: u64 = 0
     loop {
         turn += 1
@@ -221,7 +223,7 @@ pub fn show(move title: str, data: [u8], mut doc: pdfrender.Document) -> u8 need
         let backing = if sh.window_display() is .Some(d) && d.scale > 0.0 { d.scale.to_f64() } else { 1.0 }
         let vh = std.num.max<f64>((vp.h - BAR_PT).to_f64(), 1.0)
         if a.layout.resize(std.f64.round(vp.w.to_f64() * backing), std.f64.round(vh * backing), backing) { w.invalidate() }
-        let more = load_one(mut a, mut doc, data, mut sh, turn)
+        let more = load_one(mut a, mut doc, data, mut fonts, mut sh, turn)
         if more { w.invalidate() }
         let kind = w.step_host_with(a, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }

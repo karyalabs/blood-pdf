@@ -3,15 +3,16 @@
 A PDF engine written in [Blood](https://github.com/anomalyco/blood): a font engine, a page
 renderer, a standalone viewer, and a Rust crate so GPUI apps (such as Matty) can show PDFs.
 
-Status: early. Pages render their vector content (paths, fills, strokes, colors, clipping).
-Text, images and transparency are next. See [`docs/plan.md`](docs/plan.md).
+Status: early. Pages render their text and vector content, and have a text layer for selection and
+search. Images and transparency are next. See [`docs/plan.md`](docs/plan.md).
 
 | Folder | Package | What it is |
 | --- | --- | --- |
 | `font/` | `font` | Pure-Blood font engine: TrueType, CFF and Type1 outlines |
 | `render/` | `pdfrender` | Pages to pixels and a text layer, with a C ABI (`pdfr_*`) |
 | `viewer/` | `viewer` | The standalone viewer: a `pkg/ui` window that scrolls and zooms |
-| `cli/` | `cli` | Draws one page to a PPM file; needs no display |
+| `cli/` | `cli` | Draws one page to a PPM file or prints its text; needs no display |
+| `hostfonts/` | `hostfonts` | Finds system fonts for text whose font a PDF does not carry |
 | `rust/` | `blood-pdf` crate | Safe Rust API that links `pdfrender` as a static library |
 
 ## Build
@@ -20,7 +21,7 @@ Needs Blood 0.0.22 (`blood --version`), Clang 16+, and Rust for `rust/`.
 
 ```sh
 blood pkg lock && blood check && blood test
-blood build cli.main -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm
+blood build cli.main -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text
 python3 tools/make_test_pdfs.py /tmp/pdfs   # test PDFs are generated, never committed
 python3 tools/check_fonts.py /usr/share/fonts   # every glyph against FreeType
 cd rust && cargo run --release --example render -- /tmp/pdfs/vector.pdf
@@ -47,8 +48,8 @@ wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
 
 ### Corpus score
 
-`python3 tools/corpus.py fetch`, then `score`: page 1 of every pdf.js and PDFBox test file against
-Poppler. The latest numbers are in [`docs/evaluation.md`](docs/evaluation.md).
+`python3 tools/corpus.py fetch`, then `score` for pixels or `text` for words: page 1 of every pdf.js
+and PDFBox test file against Poppler. The latest numbers are in [`docs/evaluation.md`](docs/evaluation.md).
 
 Another Blood project can use one package from this repository:
 `Dep { name: "font", source: .Git { url: "https://github.com/karyalabs/blood-pdf.git", tag: "v0.1.0", path: "font" } }`.

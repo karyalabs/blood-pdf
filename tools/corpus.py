@@ -6,10 +6,13 @@
     python3 tools/corpus.py score --out after.json
     python3 tools/corpus.py score --out after.json --against before.json
 
+    python3 tools/corpus.py text --out text.json      # words, against pdftotext
+
 A page's score is the share of its pixels with any channel more than 32 levels from Poppler's.
-Needs git, pdftoppm (Poppler) and numpy.
+A page's text score is the share of pdftotext's words that ours has.
+Needs git, pdftoppm and pdftotext (Poppler) and numpy.
 """
-import argparse, collections, concurrent.futures, json, os, pathlib, re, subprocess, sys, tempfile
+import argparse, collections, concurrent.futures, json, os, pathlib, re, subprocess, sys, tempfile, unicodedata
 
 import numpy as np
 
@@ -114,20 +117,64 @@ def score(args):
             print(f"  worse: {n}: {before['files'][n]} -> {results[n]}")
 
 
+def words(text):
+    # Ligatures and other compatibility forms count as the letters they stand for.
+    return collections.Counter(unicodedata.normalize("NFKC", text).split())
+
+
+def read_text(cmd, timeout):
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, ""
+    return r.returncode, r.stdout.decode("utf-8", "replace")
+
+
+def text_page(binary, pdf, page, timeout):
+    code, theirs = read_text(["pdftotext", "-raw", "-nopgbrk", "-f", str(page), "-l", str(page), str(pdf), "-"], timeout)
+    ours_code, ours = read_text([binary, str(pdf), str(page), "text"], timeout)
+    if ours_code not in (0, 1):
+        return {"status": "timeout" if ours_code is None else "crash"}
+    if code != 0 or ours_code != 0:
+        return {"status": "refused"}
+    want, got = words(theirs), words(ours)
+    return {"status": "read", "words": want.total(), "ours": got.total(), "both": (want & got).total()}
+
+
+def text(args):
+    files = sorted(args.root.rglob("*.pdf"))
+    if not files:
+        sys.exit(f"no PDFs under {args.root}; run `tools/corpus.py fetch` first")
+    binary = str(pathlib.Path(args.bin).resolve())
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        jobs = {str(f.relative_to(args.root)): pool.submit(text_page, binary, f, args.page, args.timeout) for f in files}
+        results = {name: job.result() for name, job in jobs.items()}
+    if args.out:
+        pathlib.Path(args.out).write_text(json.dumps({"page": args.page, "files": results}, indent=1) + "\n")
+    for status, n in collections.Counter(r["status"] for r in results.values()).most_common():
+        print(f"  {n:5} {status}")
+    share = {n: r["both"] / r["words"] for n, r in results.items() if r.get("words")}
+    print(f"  {len(share):5} with text; {sum(s >= 0.99 for s in share.values())} have 99% of its words, {sum(s >= 0.9 for s in share.values())} have 90%")
+    for n in sorted(share, key=lambda n: results[n]["both"] - results[n]["words"])[:20]:
+        print(f"  missing: {n}: {results[n]['words'] - results[n]['both']} of {results[n]['words']} words")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--root", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent.parent / "corpus")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("fetch")
-    s = sub.add_parser("score")
-    s.add_argument("--bin", default="./blood-pdf")
-    s.add_argument("--out")
-    s.add_argument("--against")
-    s.add_argument("--page", type=int, default=1)
-    s.add_argument("--scale", type=float, default=1.0)
-    s.add_argument("--timeout", type=float, default=20)
+    for name in ("score", "text"):
+        s = sub.add_parser(name)
+        s.add_argument("--bin", default="./blood-pdf")
+        s.add_argument("--out")
+        s.add_argument("--page", type=int, default=1)
+        s.add_argument("--timeout", type=float, default=20)
+        if name == "score":
+            s.add_argument("--against")
+            s.add_argument("--scale", type=float, default=1.0)
     args = p.parse_args()
-    fetch(args.root) if args.cmd == "fetch" else score(args)
+    {"fetch": lambda a: fetch(a.root), "score": score, "text": text}[args.cmd](args)
 
 
 if __name__ == "__main__":
