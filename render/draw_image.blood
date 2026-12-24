@@ -212,5 +212,5 @@ priv fn inline_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: 
 }
 
 priv fn inline_picture(st: Spaces, i: ImageInfo, raw: [u8]) -> Option<Picture> fails { pdf.Error } {
-    make_picture(st, i, before_jpeg(i.stages.view_of(), raw)?, 8)?
+    make_picture(st, i, before_image(i.stages.view_of(), raw)?, 8)?
 }
