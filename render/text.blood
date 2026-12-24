@@ -145,9 +145,14 @@ priv fn show_glyph(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     let .Some(i) = glyph_shape(mut r.fonts, fi, g, c) else { return }
     let tf = svg.tf_mul(gs.ctm, place)
     if !tf.is_finite() { return }
+    // One that is outlined as well must match its outline.
+    if mode % 4 == 0 { tf = letter_place(tf) }
     if mode % 4 == 0 || mode % 4 == 2 {
         if gs.fill.pattern == 0 || ready_tint(mut r, data, mut doc, gs, gs.fill, device_box(r.fonts.fonts[fi].shapes[i], tf), 1.0, f) {
-            paint_fill(mut r.paint, mut canvas, gs.clip, r.fonts.fonts[fi].shapes[i], tf, .NonZero, fill_ink(r, gs))
+            let ink = fill_ink(r, gs)
+            if mode % 4 == 0 { paint_letter(mut r.paint, mut canvas, gs.clip, fi, i, r.fonts.fonts[fi].shapes[i], tf, ink) } else {
+                paint_fill(mut r.paint, mut canvas, gs.clip, r.fonts.fonts[fi].shapes[i], tf, .NonZero, ink)
+            }
         }
         r.stats.glyphs += 1
     }

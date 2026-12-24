@@ -33,6 +33,7 @@ pub struct Painter {
     priv clips: Vec<Clip>,
     priv placed: Placed,
     priv tint: Tint,
+    priv letters: Letters,
 }
 
 pub fn Painter.new() -> Painter {
@@ -46,6 +47,7 @@ pub fn Painter.new() -> Painter {
         clips: [],
         placed: placed_new(),
         tint: tint_new(),
+        letters: letters_new(),
     }
 }
 
@@ -225,7 +227,7 @@ priv fn unclipped(p: Painter, clip: u64, at: Px) -> bool {
 }
 
 /// Fills `path` on `canvas` through clip number `clip` (0 is the whole canvas). Every shape on a
-/// page, glyphs included, is painted here. For a tinted ink `p.tint` must cover the shape.
+/// page is painted here, but for the letters that are kept. For a tinted ink `p.tint` must cover the shape.
 priv fn paint_fill(mut p: Painter, mut canvas: svg.Canvas, clip: u64, path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule, ink: Ink) {
     if ink.color == 0 && !ink.tinted || ink.alpha == 0 { return }
     let .Some(b) = device_box(path, tf) else { return }

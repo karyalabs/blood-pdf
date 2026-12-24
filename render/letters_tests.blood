@@ -1,0 +1,48 @@
+namespace pdfrender
+
+/// A wedge that hangs over the start of its em square.
+priv fn wedge() -> svg.PathBuf {
+    let p = svg.path_buf_new(4)
+    p.move_to(-0.2, -0.1)
+    p.line_to(0.9, 0.1)
+    p.line_to(0.3, 0.8)
+    p.close()
+    p
+}
+
+test "a kept letter lands like its outline: inside, over an edge, and through a clip" {
+    let shape = wedge()
+    let clip_box = svg.path_buf_new(5)
+    clip_box.move_to(8.5, 0.0)
+    clip_box.line_to(40.0, 0.0)
+    clip_box.line_to(40.0, 17.25)
+    clip_box.line_to(8.5, 17.25)
+    clip_box.close()
+    let places: Vec<(f64, f64)> = [(6.3, 20.9), (6.3, 20.9), (0.6, 4.2), (36.8, 28.0), (-30.0, 10.0)]
+    for clipped in [false, true] {
+        let p = Painter.new()
+        p.start(40, 30)
+        let q = Painter.new()
+        q.start(40, 30)
+        let clip = if clipped { clip_to(mut p, 0, 0, clip_box, svg.tf_identity(), .NonZero) } else { 0 }
+        if clipped { let _ = clip_to(mut q, 0, 0, clip_box, svg.tf_identity(), .NonZero) }
+        // Each place twice: drawn, then kept.
+        for (e, f) in places {
+            let a = svg.Canvas { width: 40, height: 30, pixels: Vec.filled<u8>(40 * 30 * 4, 255) }
+            let b = svg.Canvas { width: 40, height: 30, pixels: Vec.filled<u8>(40 * 30 * 4, 255) }
+            let tf = letter_place(svg.Transform { a: 12.0, b: 0.0, c: 2.0, d: -12.0, e, f })
+            let ink = Ink { color: 0xff20_4060, alpha: 200 }
+            paint_letter(mut p, mut a, clip, 0, 3, shape, tf, ink)
+            paint_fill(mut q, mut b, clip, shape, tf, .NonZero, ink)
+            for i in 0..a.pixels.len() { assert std.num.max<u8>(a.pixels[i], b.pixels[i]) - std.num.min<u8>(a.pixels[i], b.pixels[i]) <= 2 }
+        }
+        assert p.letters.all.len() == 4
+    }
+}
+
+test "letters start on a whole row, and a quarter pixel across unless they are large" {
+    let small = letter_place(svg.Transform { a: 10.0, b: 0.0, c: 0.0, d: -10.0, e: 5.6, f: 7.9 })
+    assert small.e == 5.5 && small.f == 7.0
+    let large = letter_place(svg.Transform { a: 60.0, b: 0.0, c: 0.0, d: -60.0, e: 5.6, f: -0.1 })
+    assert large.e == 5.0 && large.f == -1.0
+}
