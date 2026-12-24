@@ -162,6 +162,19 @@ pub fn c_outline(handle: u64, data: [u8]) -> i64 {
     with_doc(handle, data) { mut d => try { d.hold(pdfrender.outline_record(d.outline(data)?)).to_i64() } catch { e => code_of(e) } }
 }
 
+/// Like `pdfr_links`, for the label of every page and `strings_record`. There are none when the document
+/// does not number its pages itself.
+@export("pdfr_page_labels")
+pub fn c_page_labels(handle: u64, data: [u8]) -> i64 {
+    with_doc(handle, data) { mut d => try { d.hold(pdfrender.strings_record(d.page_labels(data)?)).to_i64() } catch { e => code_of(e) } }
+}
+
+/// Like `pdfr_links`, for what the document says about itself and `info_record`.
+@export("pdfr_info")
+pub fn c_info(handle: u64, data: [u8]) -> i64 {
+    with_doc(handle, data) { mut d => try { d.hold(pdfrender.info_record(d.info(data)?)).to_i64() } catch { e => code_of(e) } }
+}
+
 /// Copies out what the last call that keeps something for it found. Returns 0, or -3 when `out` is too
 /// short.
 @export("pdfr_copy")

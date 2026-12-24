@@ -279,7 +279,7 @@ priv fn operand_paint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, space: u64,
 /// Draws a page's content `s` and then `annots`, with `base` mapping PDF user space to pixels. Stops early, with
 /// `r.fonts.wanted` set, when it needs a stand-in font the host has not been asked for. With `r.collect`
 /// set and an empty canvas it collects the page's text and draws nothing.
-priv fn run_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resources: Option<pdf.ObjId>, annots: Vec<Appearance>, base: svg.Transform, mut canvas: svg.Canvas) {
+priv fn run_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resources: Option<pdf.ObjId>, annots: Vec<Appearance>, form: Form, base: svg.Transform, mut canvas: svg.Canvas) {
     let gs = gs_new(base)
     r.stack.clear()
     r.paint.clips.clear()
@@ -298,8 +298,12 @@ priv fn run_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resourc
         if r.fonts.wanted.is_some() { return }
         r.stack.clear()
         r.paint.clips.clear()
+        if !write_appearance(mut r, data, mut doc, form, a) { return }
         let over = gs
         over.ctm = svg.tf_mul(base, a.place)
+        over.fill_alpha = a.alpha
+        over.stroke_alpha = a.alpha
+        over.mode = a.mode
         do_form(mut r, data, mut doc, mut canvas, a.stream, over, Frame { resources: .None, floor: 0, depth: 0, content: 0, base })
     }
 }

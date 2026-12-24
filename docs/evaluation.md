@@ -50,7 +50,7 @@ pages with parts missing.
 | Phase 2 | 1,178 | 60 | 0 | 36 | 238 / 541 / 758 |
 | Phase 3 | 1,178 | 60 | 0 | 36 | 255 / 570 / 792 |
 | Phase 4 | 1,192 | 44 | 2 | 36 | 294 / 644 / 875 |
-| Phases 5 and 6 so far | 1,230 | 4 | 4 | 36 | 632 / 979 / 1,103 |
+| Phases 5 and 6 so far | 1,230 | 4 | 4 | 36 | 641 / 983 / 1,109 |
 
 Of the 44 refused in phase 4, 21 had a broken or missing xref table. Of the 4 still refused, two need a password,
 one has a damaged encryption dictionary and one a damaged Brotli stream. The 4 of the wrong size are files Poppler
@@ -78,6 +78,13 @@ From phase 4 on, most of the gain is scans (JBIG2, CCITT, JPX), damaged files th
 letters placed where Poppler places them. The Poppler we compare with has no East Asian encoding data. It leaves out
 Chinese, Japanese and Korean text whose font is not embedded, on 18 pages where we draw it, and prints wrong
 letters where a PDF gives glyph numbers of a font it does not carry.
+
+Annotations and form fields without a stream of their own (phase 5) moved 19 pages closer to Poppler and 18 away,
+and with them 639 / 982 / 1,108 pages are within 0.1% / 1% / 5%, against 632 / 978 / 1,102 just before. Those that moved away
+mostly have borders, comb lines, check marks or letters that Poppler leaves out and PDFium draws. On 71 files we took the fields' own
+streams away and drew them again: by eye they come out very close to the originals. 696 of 840 pages now give 99% of
+the words of `pdftotext`, against 686. Page labels are the same as PDFium's on all 41 files that have them, and titles, authors and dates
+on all but 3 of 1,240. 29,434 runs over broken copies of files with annotations, fields or labels gave no trap and no hang.
 
 `tools/corpus.py text`: of the 818 pages where `pdftotext -raw` finds words, 663 give at least 99% of
 the same words and 685 at least 90% (phase 4). Since damaged files open, it is 685 of 840. `pdftotext` puts direction marks around

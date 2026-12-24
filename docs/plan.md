@@ -19,7 +19,7 @@ by Poppler as reference, pixel difference and text match per file.
    (`/TR`) of the graphics state, pattern colors, shading types 1 to 7, and encrypted files (RC4 and
    AES) with or without a password. See "Transparency" and "Encryption" below for what is left out.
 5. **Long tail.** JPX (done), JBIG2 (done), CCITT (done), damaged JPEGs (done), CJK encodings (done), right-to-left text order (done), hidden layers (done),
-   form fields without an appearance, repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
+   annotations and form fields without an appearance (done), page labels and document details (done), repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed** (under way). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
    between, and `render/letters.blood` keeps the coverage of each letter. Next: patterns and shadings, JPEGs, multi-threaded tiles. Gate: dense vector
@@ -129,6 +129,23 @@ Rust) give them. Lists cross the C interface as bytes, laid out as `render/recor
 
 Links into files embedded in the PDF (`GoToE`) and scripts are left out. An address comes as the file
 has it, so a host must check its scheme before opening it.
+
+`render/about.blood` gives what the document calls its pages (`iv`, `A-3`) and its title, author, programs and dates:
+`Document.page_labels` and `Document.info`, `page_labels` and `info` in Rust.
+
+## Annotations and form fields
+
+`render/annot.blood` draws the stream an annotation brings. When it brings none, one is written the first time the page is
+drawn, because its text may need a font from the host. `markup.blood` writes highlights, underlines, lines with their ends,
+shapes, ink, link borders, free text, stamps and note icons. `field.blood` writes text fields (one line, several, comb cells,
+passwords), choices, check boxes, radio buttons and push buttons, and `typeset.blood` measures and breaks their text. A form that sets
+`NeedAppearances` has its text fields and choices written again even if they bring streams.
+
+A field's border, comb lines and check mark are drawn as Acrobat and PDFium do, where Poppler leaves some out. The outline of a link sits
+inside its box, and shows only when the file asks for one.
+
+Left out for now: rich text styles, cloudy borders, icons on push buttons, values that a script formats, and filling in or saving
+a form.
 
 ## Encryption
 
