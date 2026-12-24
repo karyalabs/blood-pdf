@@ -20,6 +20,7 @@ priv fn keys(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'q' }, cmd, .Close)
     v.key(.Char { ch: 'f' }, cmd, .Find)
     v.key(.Char { ch: 'b' }, cmd, .ToggleOutline)
+    v.key(.Char { ch: 's' }, cmd, .Save)
     v.key(.Char { ch: '[' }, cmd, .Back)
     v.key(.Escape, plain, .Escape)
     v.key(.PageDown, plain, .Screens { tenths: 9 })
@@ -30,12 +31,27 @@ priv fn keys(a: App, mut v: ui.View<Msg>) {
         v.key(.F { n: 3 }, plain, .NextHit { forward: true })
         v.key(.F { n: 3 }, shift, .NextHit { forward: false })
     }
+    let on_page = a.typing is .Nothing | .Form
+    if on_page && (a.form.is_open() || a.has_fields()) {
+        v.key(.Tab, plain, .NextField { forward: true })
+        v.key(.Tab, shift, .NextField { forward: false })
+    }
+    if on_page && a.form.is_open() {
+        v.key(.Enter, plain, .Enter)
+        if a.form.field.options.len() > 1 {
+            v.key(.Down, plain, .MoveRow { by: 1 })
+            v.key(.Up, plain, .MoveRow { by: -1 })
+        }
+        if !a.form.has_entry() { v.key(.Space, plain, .Enter) }
+        return
+    }
     match a.typing {
         .Query => {
             v.key(.Enter, plain, .NextHit { forward: true })
             v.key(.Enter, shift, .NextHit { forward: false })
         },
         .Page => v.key(.Enter, plain, .GoToTyped),
+        .Form => {},
         // These would take keys from a text field.
         .Nothing => {
             v.key(.Char { ch: 'c' }, cmd, .Copy)
@@ -68,13 +84,15 @@ priv fn in_window(l: viewer.layout.Layout, s: viewer.layout.Spot) -> viewer.layo
     viewer.layout.Spot { x, y, w: std.num.min<f64>(s.x + s.w, l.vw) - x, h: std.num.min<f64>(s.y + s.h, l.vh) - y }
 }
 
+priv fn rect_of(s: viewer.layout.Spot, k: f64) -> ui.Rect { ui.Rect { x: (s.x / k).to_f32(), y: (s.y / k).to_f32(), w: (s.w / k).to_f32(), h: (s.h / k).to_f32() } }
+
 /// Lays a color over a run of characters. The open box covers the window.
 priv fn shade(a: App, mut v: ui.View<Msg>, at: u64, run: viewer.layout.Run, fill: ui.Color) {
     let k = a.layout.backing
     for area in a.words[at].words.areas(run) {
         let s = in_window(a.layout, a.layout.area_spot(a.words[at].page, area))
         if !a.layout.shows(s) { continue }
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: (s.x / k).to_f32(), y: (s.y / k).to_f32(), w: (s.w / k).to_f32(), h: (s.h / k).to_f32() }, fill, radius: 1.0 })
+        let _ = v.paint_rect(ui.PaintRect { at: rect_of(s, k), fill, radius: 1.0 })
     }
 }
 
@@ -82,6 +100,13 @@ priv fn draw_highlights(a: App, mut v: ui.View<Msg>) {
     let (first, end) = a.layout.visible_pages()
     for page in first..end {
         let .Some(at) = a.find_words(page) else { continue }
+        for f in a.words[at].fields {
+            if !viewer.layout.can_fill(f) { continue }
+            let s = in_window(a.layout, a.layout.area_spot(page, layout_area(f.area)))
+            if !a.layout.shows(s) { continue }
+            let strong: f32 = if a.form.field.id == f.id { 0.3 } else { 0.1 }
+            let _ = v.paint_rect(ui.PaintRect { at: rect_of(s, a.layout.backing), fill: ui.Color.from_rgb(0x3b82f6, strong), radius: 1.0 })
+        }
         if a.finding {
             for run in a.finder.on_page(page) {
                 let here = if a.finder.current() is .Some(c) { c == viewer.layout.Hit { page, run } } else { false }
@@ -137,6 +162,7 @@ priv fn draw_pages(a: App, mut v: ui.View<Msg>) {
     v.col("marks", at_spot(pane, k)) { mut v =>
         v.stack("over", ui.Box { w: .Fixed { pt: z.w }, h: .Fixed { pt: z.h } }) { mut v => draw_highlights(a, mut v) }
     }
+    draw_field(a, mut v)
 }
 
 priv fn draw_bar(a: App, mut v: ui.View<Msg>) {
@@ -159,6 +185,7 @@ priv fn draw_bar(a: App, mut v: ui.View<Msg>) {
         v.button("width", "Fit width", .FitWidth)
         v.button("whole", "Fit page", .FitPage)
         v.button("search", "Find", .Find)
+        if a.form.unsaved { v.button("save", "Save", .Save) }
     }
     if !a.finding { return }
     v.row("find", ui.Box { h: .Fixed { pt: BAR_PT }, align: .Center, gap: 8.0, style: bar }) { mut v =>

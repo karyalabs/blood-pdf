@@ -1,0 +1,62 @@
+/// Filling in a form without a window: which field comes next, how its text fits one line, and what a filled-in copy is called.
+namespace viewer.layout
+
+/// Whether the reader can change a field.
+pub fn can_fill(f: pdfrender.Field) -> bool { f.id != 0 && !f.read_only }
+
+/// The field after the one numbered `id`, or before it; from either end when `id` is not among them.
+pub fn next_field(fields: [pdfrender.Field], id: u64, forward: bool) -> Option<u64> {
+    let from: Option<u64> = .None
+    if id != 0 { for i in 0..fields.len() { if fields[i].id == id { from = .Some(i); break } } }
+    if forward {
+        let first = if from is .Some(i) { i + 1 } else { 0 }
+        for i in first..fields.len() { if can_fill(fields[i]) { return .Some(i) } }
+    } else {
+        let end = from ?? fields.len()
+        for k in 0..end { if can_fill(fields[end - 1 - k]) { return .Some(end - 1 - k) } }
+    }
+    .None
+}
+
+/// Text of several lines as one, with a sign where each line ends.
+pub fn one_line(text: str) -> str { text.replace("\n", "↵") }
+
+/// What `one_line` was given.
+pub fn many_lines(text: str) -> str { text.replace("↵", "\n") }
+
+/// At most `limit` characters of a text; 0 is no limit.
+pub fn at_most(text: str, limit: u64) -> str {
+    if limit == 0 { return text.clone() }
+    let out: str = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n == limit { break }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+/// The name for the `n`th filled-in copy of a file, next to it. A copy of a copy does not pile the words up.
+pub fn copy_path(path: str, n: u64) -> str {
+    let stem = path
+    if stem.len > 4 && std.text.eq_fold(stem[stem.len - 4..stem.len], ".pdf") { stem = stem[0..stem.len - 4] }
+    if stem.ends_with(")") {
+        if (try stem.rfind(" (filled")).ok() is .Some(at) {
+            let inside = stem[at + 8..stem.len - 1]
+            let counted = inside == "" || (inside.starts_with(" ") && inside.len > 1)
+            for c in inside.trim().chars() { if c < '0' || c > '9' { counted = false } }
+            if counted { stem = stem[0..at] }
+        }
+    }
+    if n < 2 { "$stem (filled).pdf" } else { "$stem (filled $n).pdf" }
+}
+
+/// Where a box of size `w` by `h` goes for something at `by`: under it, over it when there is no room under it, and inside the
+/// window in any case.
+pub fn Layout.beside(l: Layout, by: Spot, w: f64, h: f64) -> Spot {
+    let x = std.num.max<f64>(std.num.min<f64>(by.x, l.vw - w), 0.0)
+    let under = by.y + by.h
+    let y = if under + h <= l.vh { under } else if by.y >= h { by.y - h } else { std.num.max<f64>(l.vh - h, 0.0) }
+    Spot { x, y, w, h }
+}
