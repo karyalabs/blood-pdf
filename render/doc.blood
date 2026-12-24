@@ -1,0 +1,74 @@
+/// Page lookup over pkg/pdf: page count, page boxes, content bytes.
+namespace pdfrender
+
+@derive(Copy)
+pub struct PageBox {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+priv fn num_of(data: [u8], doc: pdf.Doc, id: pdf.ObjId) -> f64 {
+    match pdf.arena_get(doc.arena, id) {
+        .Int(i) => i.to_f64(),
+        .Real(sp) => {
+            let s = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
+            std.num.parse_f64(s) ?? 0.0
+        },
+        _ => 0.0,
+    }
+}
+
+/// The page's MediaBox, A4 when it has none.
+pub fn page_box(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo) -> PageBox fails { pdf.Error } {
+    let pid = pdf.get_obj(data, mut doc, p.obj_num)?
+    let os = doc.objstm_pool.view_of()
+    let mb = pdf.dict_get(data, doc.arena, os, pid, "MediaBox")
+    let mid = if mb is .Some(m) { m } else if p.inh_mediabox is .Some(m) { m } else {
+        return PageBox { x0: 0.0, y0: 0.0, x1: 595.0, y1: 842.0 }
+    }
+    let r = pdf.resolve_obj(data, mut doc, mid)?
+    let .Array { start, len } = pdf.arena_get(doc.arena, r) else {
+        return PageBox { x0: 0.0, y0: 0.0, x1: 595.0, y1: 842.0 }
+    }
+    if len < 4 { return PageBox { x0: 0.0, y0: 0.0, x1: 595.0, y1: 842.0 } }
+    let v: Vec<f64> = []
+    for i in 0..4u64 {
+        let item = doc.arena.items()[start.to_u64() + i]
+        let ri = pdf.resolve_obj(data, mut doc, item)?
+        v.push(num_of(data, doc, ri))
+    }
+    PageBox { x0: v[0], y0: v[1], x1: v[2], y1: v[3] }
+}
+
+priv fn append_stream(data: [u8], mut doc: pdf.Doc, sid: pdf.ObjId, mut out: Vec<u8>) fails { pdf.Error } {
+    let r = pdf.resolve_obj(data, mut doc, sid)?
+    match pdf.arena_get(doc.arena, r) {
+        .Stream { dict, data_src: .Main, data_start, data_len } => {
+            let raw = data[data_start..(data_start + data_len)]
+            let dec = pdf.decode_stream_with_dict(data, doc.arena, doc.objstm_pool.view_of(), dict, raw, pdf.MAX_STREAM_DECODE)?
+            out.push_bytes(dec.view_of())
+            out.push('\n')
+        },
+        _ => {},
+    }
+}
+
+/// The page's decoded content streams, joined with newlines.
+pub fn page_contents(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo, mut out: Vec<u8>) fails { pdf.Error } {
+    out.clear()
+    let pid = pdf.get_obj(data, mut doc, p.obj_num)?
+    let os = doc.objstm_pool.view_of()
+    let .Some(cid) = pdf.dict_get(data, doc.arena, os, pid, "Contents") else { return }
+    let r = pdf.resolve_obj(data, mut doc, cid)?
+    match pdf.arena_get(doc.arena, r) {
+        .Array { start, len } => {
+            for i in 0..len.to_u64() {
+                let item = doc.arena.items()[start.to_u64() + i]
+                append_stream(data, mut doc, item, mut out)?
+            }
+        },
+        _ => append_stream(data, mut doc, r, mut out)?,
+    }
+}

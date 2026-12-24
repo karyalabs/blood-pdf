@@ -1,0 +1,7 @@
+/// `font`: pure-Blood font engine. Reads TrueType, OpenType (CFF) and Type1 fonts and
+/// returns glyph outlines for any rasterizer. No FFI, no `unsafe`, no capabilities.
+Package {
+    name: "font"
+    version: "0.0.1"
+    caps: []
+}
