@@ -54,12 +54,12 @@ priv fn scalars_str(s: [u32]) -> str {
 }
 
 /// Text string `key` of `dict`; empty when it has none.
-priv fn text_at(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> str fails { pdf.Error } {
+priv fn string_at(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> str fails { pdf.Error } {
     let .Some(id) = dict_find(data, mut doc, dict, key)? else { return "" }
     scalars_str(text_scalars(string_bytes(data, doc, id).view_of()).view_of())
 }
 
-/// Like `text_at` for text that goes on one line: line ends and control characters become spaces, and
+/// Like `string_at` for text that goes on one line: line ends and control characters become spaces, and
 /// none are left at the ends.
 priv fn line_at(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> str fails { pdf.Error } {
     let .Some(id) = dict_find(data, mut doc, dict, key)? else { return "" }

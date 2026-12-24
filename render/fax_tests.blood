@@ -1,0 +1,25 @@
+namespace pdfrender
+
+/// The same four lines of 24 pixels in each coding, black as ones.
+priv const FAX_LINES: str = "0000001e00ff3e00ff200f01"
+
+priv fn fax_reads(k: i64, code: str) -> bool fails { pdf.Error } {
+    let got = fax_decode(hex(code).view_of(), FaxParms { k, columns: 24, rows: 4, black: true }, 1000)?
+    std.bytes.eq(got.view_of(), hex(FAX_LINES).view_of())
+}
+
+test "fax pages in Group 4 and both kinds of Group 3" {
+    assert fax_reads(-1, "986682af2a85fc004004")?
+    assert fax_reads(0, "001500030e82800b9d050017547e80")?
+    assert fax_reads(4, "001a8001186682800dce82800a550bf8")?
+}
+
+test "a fax page cut short is white from there on" {
+    let got = fax_decode(hex("986682").view_of(), FaxParms { k: -1, columns: 24, rows: 4 }, 1000)?
+    assert got.len() == 12 && got[0] == 0xff && got[9] == 0xff && got[11] == 0xff
+}
+
+test "an inline fax image reads its parameters" {
+    let c = draw_with("", "20 0 0 20 0 0 cm BI /W 24 /H 4 /BPC 1 /CS /G /F [/AHx /CCF] /DP [null <</K -1 /Columns 24 /BlackIs1 false>>] ID 986682af2a85fc004004> EI", [])?
+    assert channel(c, 16, 8) == 0 && channel(c, 16, 2) == 255 && channel(c, 10, 8) == 255
+}

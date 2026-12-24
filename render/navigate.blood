@@ -298,8 +298,8 @@ priv fn target_of(data: [u8], mut doc: pdf.Doc, p: Places, pages: Vec<pdf.PageIn
 priv fn file_name(data: [u8], mut doc: pdf.Doc, action: pdf.ObjId) -> str fails { pdf.Error } {
     let .Some(f) = dict_find(data, mut doc, action, "F")? else { return "" }
     if pdf.arena_get(doc.arena, f) is .Str(_) { return plain_str(string_bytes(data, doc, f).view_of()) }
-    let name = text_at(data, mut doc, f, "UF")?
-    if name.is_empty() { text_at(data, mut doc, f, "F")? } else { name }
+    let name = string_at(data, mut doc, f, "UF")?
+    if name.is_empty() { string_at(data, mut doc, f, "F")? } else { name }
 }
 
 /// The patches in `QuadPoints`, as boxes on the page as shown.

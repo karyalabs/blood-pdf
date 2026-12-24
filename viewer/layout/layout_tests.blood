@@ -86,3 +86,35 @@ test "a 2x display lays pages out at twice the pixels for the same zoom" {
     l.zoom_to(1.0, 0.0, 0.0)
     assert(l.page_spot(0).w == 1224.0)
 }
+
+test "fitting a page shows all of it and keeps the reader on it" {
+    let l = letters(5)
+    l.go_to(3)
+    l.fit_page()
+    let s = l.page_spot(3)
+    assert(l.current() == 3 && s.y == 12.0 && s.h <= 576.0 && s.h > 574.0)
+    let _ = l.resize(800.0, 900.0, 1.0)
+    assert(l.page_spot(3).h > 870.0)
+    l.zoom_to(1.0, 0.0, 0.0)
+    assert(l.fit is .Free)
+}
+
+test "a point goes to its page and back" {
+    let l = letters(3)
+    l.zoom_to(2.0, 0.0, 0.0)
+    l.go_to(1)
+    let m = l.mark_at(300.0, 200.0)
+    let s = l.area_spot(m.page, Area { x0: m.x, y0: m.y, x1: m.x + 10.0, y1: m.y + 5.0 })
+    assert(m.page == 1 && std.f64.abs(s.x - 300.0) < 0.01 && std.f64.abs(s.y - 200.0) < 0.01 && s.w == 20.0)
+}
+
+test "revealing a box scrolls only when it is out of sight" {
+    let l = letters(3)
+    let low = Area { x0: 100.0, y0: 700.0, x1: 200.0, y1: 712.0 }
+    l.reveal(1, low)
+    let s = l.area_spot(1, low)
+    assert(s.y > 0.0 && s.y + s.h < 600.0)
+    let y = l.y
+    l.reveal(1, low)
+    assert(l.y == y)
+}

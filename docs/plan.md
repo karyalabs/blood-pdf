@@ -6,8 +6,7 @@ by Poppler as reference, pixel difference and text match per file.
 
 1. **Skeleton** (done). Workspace, `font` stub, `pdfrender`, Rust crate, document handles
    (open once, render many), tiles, ASCII85/LZW/RunLength filters, clipping paths, the corpus
-   script, and a `pkg/ui` window that scrolls and zooms. Left for later: repair of broken xref
-   tables (phase 5).
+   script, and a `pkg/ui` window that scrolls and zooms.
 2. **Text** (done). Fonts, glyphs, and a text layer with a box for every character. Also form
    XObjects, dashed lines, Type 3 fonts drawn with paths, and the appearances of annotations and
    form fields. See "Text" below for what is left out. Still to look at by eye: an arXiv paper of
@@ -19,8 +18,8 @@ by Poppler as reference, pixel difference and text match per file.
 4. **Transparency and shading** (done). Groups, the 16 blend modes, soft masks and transfer functions
    (`/TR`) of the graphics state, pattern colors, shading types 1 to 7, and encrypted files (RC4 and
    AES) with or without a password. See "Transparency" and "Encryption" below for what is left out.
-5. **Long tail.** JPX, JBIG2, CCITT, damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers,
-   form fields without an appearance, repair of broken xref tables, the gamma and matrix of CalRGB.
+5. **Long tail.** JPX, JBIG2, CCITT (done), damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers,
+   form fields without an appearance, repair of broken xref tables (done), the gamma and matrix of CalRGB.
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed.** A sparse-strip or SIMD rasterizer, multi-threaded tiles. Gate: dense vector
    page at 2x at or under hayro's 26 ms.
@@ -40,8 +39,7 @@ page leaves room, and drops text drawn twice in one place. `rust/src/text.rs` ha
 boxes and hit testing on top.
 
 Left out for now: the predefined CJK CMaps (except `Identity` and the UTF-16 ones), per-glyph vertical
-metrics (`W2`), and reordering of right-to-left text that is stored in visual order. The viewer does
-not select or search yet.
+metrics (`W2`), and reordering of right-to-left text that is stored in visual order.
 
 ## Images
 
@@ -59,6 +57,11 @@ output. `pkg/image` returns CMYK JPEGs with the black already mixed in, so those
 to get the four inks apart.
 
 An image that cannot be decoded is left out, and `Stats.skipped_images` counts it.
+
+## Scans
+
+`render/fax.blood` reads CCITT fax pages, Group 3 and Group 4. Damaged lines keep what came before the
+damage, and lines that are missing are white.
 
 ## Transparency
 
@@ -99,8 +102,29 @@ work, with the user's or the owner's password, and streams may name a crypt filt
 
 `Document.open_with`, `Document::open_with_password` in Rust and `BLOOD_PDF_PASSWORD` for the tools take
 the password. A missing or wrong one gives its own error, so a host can ask for it. Left out: files
-locked to certificates, passwords that need Unicode normalization (type them as they normalize), and a
-password prompt in the viewer.
+locked to certificates, passwords that need Unicode normalization (type them as they normalize).
+
+## Viewer
+
+`viewer/window.blood` holds the state and the loop, `draw.blood` what the window shows, `password.blood` the
+prompt for encrypted files. `viewer/layout` has everything that needs no window, with its tests: where pages
+sit, what a click takes, highlight boxes, and the search.
+
+Each turn of the loop does one piece of work: a missing tile first, then the text of the pages in the window,
+then one more page of the search. The search starts at the reader's page, stops at 10,000 matches, and
+keeps each page's text so that the next one is quicker.
+
+Left out for now: clickable links and the outline, which wait for the engine calls.
+
+## Damaged files
+
+`pkg/pdf` takes only files that follow the format to the letter. When it refuses one, `render/mend.blood` writes a
+clean copy: it finds every `N G obj` in the file, unpacks the object streams, writes each object out again in clean
+form with a new table, and gives the pages a new flat tree. The last object with a number counts. The old table is not
+read at all. An encrypted file is mended, unlocked and mended again. The copy takes about the size of the file in memory.
+
+Some damage only shows on the page. So the objects a page uses are looked over before it is first drawn, and if one cannot be
+read the document goes over to a clean copy, once.
 
 ## Font engine
 
