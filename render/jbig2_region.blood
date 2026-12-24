@@ -1,0 +1,242 @@
+/// JBIG2's three ways to code a bitmap: pixel by pixel from its neighbors, as changes to another bitmap, and
+/// as a grid of patterns.
+namespace pdfrender
+
+/// What a coded stretch of a segment is read with. Contexts outlive one bitmap.
+priv struct JbReader {
+    priv huff: bool = false,
+    /// The next bit, when reading Huffman codes.
+    priv bit: u64 = 0,
+    priv mq: Mq = Mq {},
+    /// 512 contexts for each kind of number, then those for symbol numbers.
+    priv ints: Vec<u8> = [],
+    priv ids: Vec<u8> = [],
+    priv pixels: Vec<u8> = [],
+    priv changes: Vec<u8> = [],
+}
+
+/// The neighbors a pixel is guessed from: how many to its left on its line, and for the two lines above how many
+/// and how far right the last one is.
+priv const JB_SHAPES: [(u32, u32, u64, u32, u64); 4] = [(4, 7, 3, 5, 2), (3, 6, 3, 4, 2), (2, 5, 2, 3, 1), (4, 6, 2, 0, 0)]
+/// The bits of the free pixels in the context, and where they usually are.
+priv const JB_FREE: [[(u64, i64, i64); 4]; 4] = [
+    [(4, 3, -1), (10, -3, -1), (11, 2, -2), (15, -2, -2)],
+    [(3, 3, -1), (0, 0, 0), (0, 0, 0), (0, 0, 0)],
+    [(2, 2, -1), (0, 0, 0), (0, 0, 0), (0, 0, 0)],
+    [(4, 2, -1), (0, 0, 0), (0, 0, 0), (0, 0, 0)],
+]
+/// The context that says whether a line repeats the one above.
+priv const JB_REPEATS: [u64; 4] = [0x9b25, 0x0795, 0x00e5, 0x0195]
+
+priv fn free_count(template: u64) -> u64 { if template == 0 { 4 } else { 1 } }
+
+/// The usual places of the free pixels.
+priv fn usual_free(template: u64) -> [i64; 8] {
+    let out: [i64; 8] = [0; 8]
+    for i in 0..free_count(template) { out[i * 2] = JB_FREE[template][i].1; out[i * 2 + 1] = JB_FREE[template][i].2 }
+    out
+}
+
+/// Decodes a bitmap pixel by pixel. Pixels set in `skip`, unless it is empty, are left white.
+priv fn jb_generic(s: [u8], mut r: JbReader, w: i64, h: i64, template: u64, repeats: bool, free: [i64; 8], skip: Bits) -> Bits fails { pdf.Error } {
+    let out = bits_new(w, h)?
+    if r.pixels.is_empty() { r.pixels = Vec.filled<u8>(65536, 0) }
+    let (n0, n1, far1, n2, far2) = JB_SHAPES[template]
+    let m0 = (1u64 << n0.to_u64()) - 1
+    let m1 = (1u64 << n1.to_u64()) - 1
+    let m2 = (1u64 << n2.to_u64()) - 1
+    let s1 = n0.to_u64()
+    let s2 = s1 + n1.to_u64()
+    let moved: Vec<(u64, i64, i64)> = []
+    for i in 0..free_count(template) {
+        let (bit, x, y) = JB_FREE[template][i]
+        if free[i * 2] != x || free[i * 2 + 1] != y { moved.push((bit, free[i * 2], free[i * 2 + 1])) }
+    }
+    let wide = out.w
+    // The lines two above, one above and this one, a byte for each pixel.
+    let a = Vec.filled<u8>(wide + 8, 0)
+    let b = Vec.filled<u8>(wide + 8, 0)
+    let c = Vec.filled<u8>(wide + 8, 0)
+    let same = false
+    let q = r.mq
+    for y in 0..out.h {
+        if repeats {
+            if mq_bit(mut q, s, mut r.pixels, JB_REPEATS[template]) == 1 { same = !same }
+            if same {
+                if y > 0 { for i in 0..out.row { let v = out.px[(y - 1) * out.row + i]; out.px[y * out.row + i] = v } }
+                std.mem.swap(mut a, mut b)
+                for x in 0..wide { b[x] = a[x] }
+                continue
+            }
+        }
+        let line = c.slice_mut(0, wide + 8)
+        let above = b.view_of()[0..(wide + 8)]
+        let top = a.view_of()[0..(wide + 8)]
+        let v0: u64 = 0
+        let v1: u64 = 0
+        let v2: u64 = 0
+        for i in 0..far1 { v1 = v1 * 2 + above[i].to_u64() }
+        for i in 0..far2 { v2 = v2 * 2 + top[i].to_u64() }
+        if moved.is_empty() && skip.w == 0 {
+            for x in 0..wide {
+                v1 = ((v1 << 1) | above[x + far1].to_u64()) & m1
+                v2 = ((v2 << 1) | top[x + far2].to_u64()) & m2
+                let bit = mq_bit(mut q, s, mut r.pixels, v0 | (v1 << s1) | (v2 << s2))
+                line[x] = bit.to_u8()
+                v0 = ((v0 << 1) | bit.to_u64()) & m0
+            }
+        } else {
+            for x in 0..wide {
+                v1 = ((v1 << 1) | above[x + far1].to_u64()) & m1
+                v2 = ((v2 << 1) | top[x + far2].to_u64()) & m2
+                let bit: u32 = 0
+                if skip.w == 0 || bit_at(skip, x.to_i64(), y.to_i64()) == 0 {
+                    let at = v0 | (v1 << s1) | (v2 << s2)
+                    for m in moved {
+                        let px = x.to_i64() + m.1
+                        let v = if m.2 == 0 { if px >= 0 && px < x.to_i64() { line[px.to_u64()].to_u64() } else { 0 } } else { bit_at(out, px, y.to_i64() + m.2) }
+                        at = (at & ~(1u64 << m.0)) | (v << m.0)
+                    }
+                    bit = mq_bit(mut q, s, mut r.pixels, at)
+                }
+                line[x] = bit.to_u8()
+                v0 = ((v0 << 1) | bit.to_u64()) & m0
+            }
+        }
+        pack_line(c.view_of(), wide, mut out.px.slice_mut(y * out.row, (y + 1) * out.row))
+        // The oldest line makes room for the next.
+        std.mem.swap(mut a, mut b)
+        std.mem.swap(mut b, mut c)
+    }
+    r.mq = q
+    out
+}
+
+/// Decodes a bitmap of Group 4 fax lines from `bit`, which moves to the byte after them.
+priv fn jb_fax(s: [u8], mut bit: u64, w: i64, h: i64) -> Bits fails { pdf.Error } {
+    let out = bits_new(w, h)?
+    if out.w == 0 { return out }
+    if out.w > FAX_MAX_COLUMNS { fail bad_bits() }
+    let d = fax_new()
+    d.bit = bit
+    fax_first(mut d, out.w.to_u32())
+    for y in 0..out.h {
+        let good = fax_line_2d(mut d, s, out.w.to_u32())
+        fax_paint(d, mut out.px.slice_mut(y * out.row, (y + 1) * out.row))
+        fax_next(mut d)
+        if !good { break }
+    }
+    if bits_from(s, d.bit) >> 8 == 0x001001 { d.bit += 24 }
+    bit = (d.bit + 7) & ~7u64
+    out
+}
+
+/// Decodes a bitmap as changes to `from`, whose corner is at `dx`, `dy` of the new one.
+priv fn jb_refine(s: [u8], mut r: JbReader, w: i64, h: i64, template: u64, from: Bits, dx: i64, dy: i64, repeats: bool, free: [i64; 8]) -> Bits fails { pdf.Error } {
+    let out = bits_new(w, h)?
+    if r.changes.is_empty() { r.changes = Vec.filled<u8>(8192, 0) }
+    let q = r.mq
+    let same = false
+    for y in 0..h {
+        if repeats && mq_bit(mut q, s, mut r.changes, if template == 0 { 0x100 } else { 0x80 }) == 1 { same = !same }
+        // The three pixels of each line of `from` around this one, the right one lowest.
+        let t = bit_at(from, 0 - dx, y - dy - 1) | bit_at(from, -1 - dx, y - dy - 1) << 1
+        let m = bit_at(from, 0 - dx, y - dy) | bit_at(from, -1 - dx, y - dy) << 1
+        let u = bit_at(from, 0 - dx, y - dy + 1) | bit_at(from, -1 - dx, y - dy + 1) << 1
+        let left: u64 = 0
+        let above = bit_at(out, 0, y - 1)
+        for x in 0..w {
+            t = ((t << 1) | bit_at(from, x - dx + 1, y - dy - 1)) & 7
+            m = ((m << 1) | bit_at(from, x - dx + 1, y - dy)) & 7
+            u = ((u << 1) | bit_at(from, x - dx + 1, y - dy + 1)) & 7
+            above = ((above << 1) | bit_at(out, x + 1, y - 1)) & 7
+            if same && (t == 0 && m == 0 && u == 0 || t == 7 && m == 7 && u == 7) { left = m & 1 }
+            else {
+                let at = if template == 0 {
+                    left | (above & 3) << 1 | bit_at(out, x + free[0], y + free[1]) << 3 | u << 4 | m << 7 | (t & 3) << 10 | bit_at(from, x - dx + free[2], y - dy + free[3]) << 12
+                } else { left | above << 1 | (u & 3) << 4 | m << 6 | ((t >> 1) & 1) << 9 }
+                left = mq_bit(mut q, s, mut r.changes, at).to_u64()
+            }
+            if left == 1 {
+                let i = y.to_u64() * out.row + (x.to_u64() >> 3)
+                out.px[i] = out.px[i] | (0x80u8 >> (x.to_u64() & 7).to_u8())
+            }
+        }
+    }
+    r.mq = q
+    out
+}
+
+/// Bits needed to number `n` things.
+priv fn bits_for(n: u64) -> u32 {
+    let out: u32 = 0
+    while (1u64 << out.to_u64()) < n { out += 1 }
+    out
+}
+
+/// The patterns of a dictionary segment.
+priv fn jb_patterns(s: [u8]) -> Vec<Bits> fails { pdf.Error } {
+    if s.len() < 7 { fail bad_bits() }
+    let template = ((s[0] >> 1) & 3).to_u64()
+    let w = s[1].to_i64()
+    let h = s[2].to_i64()
+    let count = std.bytes.load_u32_be(s, 3).to_i64() + 1
+    if w == 0 || h == 0 || count > 65536 { fail bad_bits() }
+    let all = if s[0] & 1 == 1 { let bit: u64 = 56; jb_fax(s, mut bit, w * count, h)? } else {
+        let r = JbReader { mq: mq_start(s, 7, s.len()) }
+        let free = usual_free(template)
+        free[0] = 0 - w
+        free[1] = 0
+        jb_generic(s, mut r, w * count, h, template, false, free, Bits {})?
+    }
+    let out: Vec<Bits> = []
+    for i in 0..count { out.push(cut_bits(all, i * w, 0, w, h)?) }
+    out
+}
+
+/// A region of patterns laid on a grid, picked by a gray value for each place. `s` starts after the region's place.
+priv fn jb_halftone(s: [u8], w: i64, h: i64, patterns: [Bits]) -> Bits fails { pdf.Error } {
+    if s.len() < 21 || patterns.is_empty() { fail bad_bits() }
+    let flags = s[0].to_u64()
+    let template = (flags >> 1) & 3
+    let gw = std.bytes.load_u32_be(s, 1).to_i64()
+    let gh = std.bytes.load_u32_be(s, 5).to_i64()
+    let gx = signed32(std.bytes.load_u32_be(s, 9))
+    let gy = signed32(std.bytes.load_u32_be(s, 13))
+    let rx = std.bytes.load_u16_be(s, 17).to_i64()
+    let ry = std.bytes.load_u16_be(s, 19).to_i64()
+    let out = bits_new(w, h)?
+    if flags & 128 != 0 { for b in mut out.px { b = 0xff } }
+    if gw > 65535 || gh > 65535 || gw * gh > 64 * 1024 * 1024 { fail too_large() }
+    let skip = Bits {}
+    if flags & 8 != 0 {
+        skip = bits_new(gw, gh)?
+        for y in 0..gh { for x in 0..gw {
+            let px = (gx + y * ry + x * rx) >> 8
+            let py = (gy + y * rx - x * ry) >> 8
+            if px + patterns[0].w.to_i64() <= 0 || px >= w || py + patterns[0].h.to_i64() <= 0 || py >= h {
+                let i = y.to_u64() * skip.row + (x.to_u64() >> 3)
+                skip.px[i] = skip.px[i] | (0x80u8 >> (x.to_u64() & 7).to_u8())
+            }
+        } }
+    }
+    let gray = Vec.filled<u32>((gw * gh).to_u64(), 0)
+    let r = JbReader { bit: 168 }
+    if flags & 1 == 0 { r.mq = mq_start(s, 21, s.len()) }
+    let last = Bits {}
+    for _ in 0..bits_for(patterns.len()) {
+        let plane = if flags & 1 == 1 { jb_fax(s, mut r.bit, gw, gh)? } else { jb_generic(s, mut r, gw, gh, template, false, usual_free(template), skip)? }
+        // Each plane says where it differs from the one before.
+        if last.w > 0 { for i in 0..plane.px.len() { plane.px[i] = plane.px[i] ^ last.px[i] } }
+        for y in 0..gh { for x in 0..gw {
+            let i = (y * gw + x).to_u64()
+            gray[i] = gray[i] * 2 + bit_at(plane, x, y).to_u32()
+        } }
+        last = move plane
+    }
+    for y in 0..gh { for x in 0..gw {
+        let n = std.num.min<u64>(gray[(y * gw + x).to_u64()].to_u64(), patterns.len() - 1)
+        lay_bits(mut out, patterns[n], (gx + y * ry + x * rx) >> 8, (gy + y * rx - x * ry) >> 8, (flags >> 4) & 7)
+    } }
+    out
+}
