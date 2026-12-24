@@ -1,0 +1,13 @@
+/// `viewer`: the standalone PDF viewer. Today a command-line page renderer (PPM output);
+/// the windowed app on `pkg/ui` comes next.
+Package {
+    name: "viewer"
+    version: "0.0.1"
+    entry: "viewer.main"
+    caps: [.Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "pdf", source: .Blood }
+        Dep { name: "svg", source: .Blood }
+        Dep { name: "pdfrender" }
+    ]
+}

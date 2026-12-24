@@ -1,0 +1,34 @@
+namespace viewer
+
+priv fn write_ppm(canvas: svg.Canvas, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.with_capacity(canvas.width * canvas.height * 3 + 32)
+    out.push_str("P6\n${canvas.width} ${canvas.height}\n255\n")
+    let n = canvas.width * canvas.height
+    for i in 0..n {
+        out.push_byte(canvas.pixels[i * 4])
+        out.push_byte(canvas.pixels[i * 4 + 1])
+        out.push_byte(canvas.pixels[i * 4 + 2])
+    }
+    std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move out))?
+}
+
+/// blood-pdf FILE PAGE SCALE OUT.ppm  (PAGE is 1-based; 0 renders every page and writes the last)
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let a = std.os.args()
+    if a.len() < 4 { std.sys.Stdio.eprintln("usage: blood-pdf FILE PAGE SCALE OUT.ppm"); return 2 }
+    let data = std.sys.Fs.read(a[0]) catch { _ => { std.sys.Stdio.eprintln("read failed"); return 1 } }
+    let page = std.num.parse_u64(a[1]) ?? 1
+    let scale = std.num.parse_f64(a[2]) ?? 1.0
+    let doc = pdf.parse_doc(data.view_of()) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
+    let pages = pdf.collect_pages(data.view_of(), mut doc) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
+    let r = pdfrender.Renderer.new(2000, 2000)
+    let first = if page == 0 { 0 } else { page - 1 }
+    let last = if page == 0 { pages.len() } else { page }
+    let canvas = svg.Canvas { width: 0, height: 0, pixels: [] }
+    for i in first..last {
+        canvas = pdfrender.render_page(data.view_of(), mut doc, pages.view_of(), i, scale, mut r) catch { e => { std.sys.Stdio.eprintln("render failed: ${pdf.format_pdf_error(e)}"); return 1 } }
+    }
+    std.sys.Stdio.eprintln("pages=${pages.len()} ops=${r.stats.ops} fills=${r.stats.fills} strokes=${r.stats.strokes} text_blocks=${r.stats.skipped_text} images=${r.stats.skipped_images}")
+    write_ppm(canvas, a[3]) catch { _ => { std.sys.Stdio.eprintln("write failed"); return 1 } }
+    0
+}

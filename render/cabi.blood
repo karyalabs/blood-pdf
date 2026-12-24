@@ -1,0 +1,57 @@
+/// C ABI over the spike. Stateless: each call takes the whole PDF and parses it again.
+namespace pdfrender.cabi
+
+/// Negative result codes: -1 unreadable, -4 unsupported feature, -5 a safety limit hit.
+priv fn code_of(e: pdf.Error) -> i64 {
+    match e {
+        .Unsupported { .. } => -4,
+        .LimitExceeded { .. } => -5,
+        _ => -1,
+    }
+}
+
+/// Number of pages, or -1 when the file does not parse.
+@export("pdfr_page_count")
+pub fn c_page_count(data: [u8]) -> i64 {
+    let r = try {
+        let doc = pdf.parse_doc(data)?
+        pdf.collect_pages(data, mut doc)?.len().to_i64()
+    } catch { e => code_of(e) }
+    r
+}
+
+/// Pixel size of page `index` at `scale`, packed as (w << 32) | h; -1 on error.
+@export("pdfr_page_pixels")
+pub fn c_page_pixels(data: [u8], index: u64, scale: f64) -> i64 {
+    let r = try {
+        let doc = pdf.parse_doc(data)?
+        let pages = pdf.collect_pages(data, mut doc)?
+        if index >= pages.len() { -1 } else {
+            let bx = pdfrender.page_box(data, mut doc, pages[index])?
+            let w = ((bx.x1 - bx.x0) * scale + 0.5).to_u64()
+            let h = ((bx.y1 - bx.y0) * scale + 0.5).to_u64()
+            ((w << 32) | h).to_i64()
+        }
+    } catch { e => code_of(e) }
+    r
+}
+
+/// Renders page `index` as premultiplied RGBA8 into `out`; returns bytes written, or
+/// -1 (unreadable), -2 (bad index), -3 (out too small), -4 (unsupported), -5 (limit).
+@export("pdfr_render")
+pub fn c_render(data: [u8], index: u64, scale: f64, mut out: [u8]) -> i64 {
+    let r = try {
+        let doc = pdf.parse_doc(data)?
+        let pages = pdf.collect_pages(data, mut doc)?
+        if index >= pages.len() { -2 } else {
+            let rr = pdfrender.Renderer.new(1024, 1024)
+            let canvas = pdfrender.render_page(data, mut doc, pages.view_of(), index, scale, mut rr)?
+            let n = canvas.pixels.len()
+            if n > out.len() { -3 } else {
+                for i in 0..n { out[i] = canvas.pixels[i] }
+                n.to_i64()
+            }
+        }
+    } catch { e => code_of(e) }
+    r
+}

@@ -1,0 +1,268 @@
+/// A vector-only content-stream interpreter: paths, fills, strokes, colors, CTM.
+/// Text, images, clipping, shadings and transparency are skipped.
+namespace pdfrender
+
+@derive(Copy)
+priv struct Gs {
+    priv ctm: svg.Transform,
+    priv fill: u32,
+    priv stroke: u32,
+    priv lw: f64,
+    priv cap: svg.LineCap,
+    priv join: svg.LineJoin,
+    priv miter: f64,
+}
+
+@derive(Copy)
+pub struct RenderStats {
+    pub ops: u64,
+    pub fills: u64,
+    pub strokes: u64,
+    pub skipped_text: u64,
+    pub skipped_images: u64,
+}
+
+pub struct Renderer {
+    priv path: svg.PathBuf,
+    priv stroked: svg.PathBuf,
+    priv rsc: svg.RasterScratch,
+    priv ssc: svg.StrokeScratch,
+    priv stack: Vec<Gs>,
+    priv nums: Vec<f64>,
+    priv content: Vec<u8>,
+    pub stats: RenderStats,
+}
+
+pub fn Renderer.new(w: u64, h: u64) -> Renderer {
+    Renderer {
+        path: svg.path_buf_new(256),
+        stroked: svg.path_buf_new(256),
+        rsc: svg.raster_scratch_new(w, h),
+        ssc: svg.stroke_scratch_new(),
+        stack: [],
+        nums: Vec.with_capacity<f64>(16),
+        content: [],
+        stats: RenderStats { ops: 0, fills: 0, strokes: 0, skipped_text: 0, skipped_images: 0 },
+    }
+}
+
+priv fn clamp01(x: f64) -> f64 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+
+priv fn pack_rgb(r: f64, g: f64, b: f64) -> u32 {
+    let ri = (clamp01(r) * 255.0 + 0.5).to_u32()
+    let gi = (clamp01(g) * 255.0 + 0.5).to_u32()
+    let bi = (clamp01(b) * 255.0 + 0.5).to_u32()
+    0xff00_0000u32 | (bi << 16) | (gi << 8) | ri
+}
+
+priv fn color_from(nums: [f64]) -> Option<u32> {
+    let n = nums.len()
+    if n == 1 { return .Some(pack_rgb(nums[0], nums[0], nums[0])) }
+    if n == 3 { return .Some(pack_rgb(nums[0], nums[1], nums[2])) }
+    if n == 4 {
+        let k = nums[3]
+        return .Some(pack_rgb((1.0 - nums[0]) * (1.0 - k), (1.0 - nums[1]) * (1.0 - k), (1.0 - nums[2]) * (1.0 - k)))
+    }
+    .None
+}
+
+@inline(always)
+priv fn is_ws(c: u8) -> bool { c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == 12 || c == 0 }
+
+@inline(always)
+priv fn is_delim(c: u8) -> bool {
+    c == '(' || c == ')' || c == '<' || c == '>' || c == '[' || c == ']' || c == '{' || c == '}' || c == '/' || c == '%'
+}
+
+/// Parses a PDF number at `p`; returns (value, end).
+priv fn read_num(s: [u8], p0: u64) -> (f64, u64) {
+    let p = p0
+    let n = s.len()
+    let neg = false
+    if p < n && (s[p] == '-' || s[p] == '+') { neg = s[p] == '-'; p += 1 }
+    let v: f64 = 0.0
+    while p < n && s[p] >= '0' && s[p] <= '9' { v = v * 10.0 + (s[p] - '0').to_f64(); p += 1 }
+    if p < n && s[p] == '.' {
+        p += 1
+        let scale: f64 = 0.1
+        while p < n && s[p] >= '0' && s[p] <= '9' { v += (s[p] - '0').to_f64() * scale; scale *= 0.1; p += 1 }
+    }
+    (if neg { 0.0 - v } else { v }, p)
+}
+
+priv fn skip_string(s: [u8], p0: u64) -> u64 {
+    let p = p0 + 1
+    let depth: u64 = 1
+    let n = s.len()
+    while p < n && depth > 0 {
+        let c = s[p]
+        if c == '\\' { p += 2; continue }
+        if c == '(' { depth += 1 } else if c == ')' { depth -= 1 }
+        p += 1
+    }
+    p
+}
+
+priv fn skip_until(s: [u8], p0: u64, c: u8) -> u64 {
+    let p = p0
+    while p < s.len() && s[p] != c { p += 1 }
+    p + 1
+}
+
+/// Skips inline image data after `ID` up to a whitespace-delimited `EI`.
+priv fn skip_inline_image(s: [u8], p0: u64) -> u64 {
+    let p = p0
+    let n = s.len()
+    while p + 2 < n {
+        if s[p] == 'E' && s[p + 1] == 'I' && is_ws(s[p - 1]) && (p + 2 >= n || is_ws(s[p + 2])) { return p + 2 }
+        p += 1
+    }
+    n
+}
+
+priv fn op_is(s: [u8], a: u64, b: u64, lit: str) -> bool {
+    if b - a != lit.len() { return false }
+    for i in 0..lit.len() { if s[a + i] != lit.byte(i) { return false } }
+    true
+}
+
+priv fn fill_path(mut r: Renderer, mut canvas: svg.Canvas, gs: Gs, rule: svg.FillRule) {
+    svg.raster_fill_solid(mut canvas, r.path, gs.ctm, rule, gs.fill, mut r.rsc)
+    r.stats.fills += 1
+}
+
+priv fn stroke_path(mut r: Renderer, mut canvas: svg.Canvas, gs: Gs) {
+    let scale = gs.ctm.max_scale()
+    let lw = if gs.lw * scale < 1.0 { if scale > 0.0 { 1.0 / scale } else { gs.lw } } else { gs.lw }
+    let st = svg.StrokeStyle { width: lw, cap: gs.cap, join: gs.join, miter_limit: gs.miter }
+    let tol = if scale > 0.0 { 0.25 / scale } else { 0.25 }
+    r.stroked.clear()
+    svg.expand_stroke(r.path, st, tol, mut r.ssc, mut r.stroked)
+    svg.raster_fill_solid(mut canvas, r.stroked, gs.ctm, .NonZero, gs.stroke, mut r.rsc)
+    r.stats.strokes += 1
+}
+
+/// Interprets `s` into `canvas` with `base` mapping PDF user space to pixels.
+pub fn run_content(mut r: Renderer, s: [u8], base: svg.Transform, mut canvas: svg.Canvas) {
+    let gs = Gs { ctm: base, fill: 0xff00_0000u32, stroke: 0xff00_0000u32, lw: 1.0, cap: .Butt, join: .Miter, miter: 10.0 }
+    r.stack.clear()
+    r.path.clear()
+    r.nums.clear()
+    let cx: f64 = 0.0
+    let cy: f64 = 0.0
+    let in_text = false
+    let p: u64 = 0
+    let n = s.len()
+    while p < n {
+        let c = s[p]
+        if is_ws(c) { p += 1; continue }
+        if c == '%' { p = skip_until(s, p, '\n'); continue }
+        if (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' {
+            let (v, e) = read_num(s, p)
+            r.nums.push(v)
+            p = if e == p { p + 1 } else { e }
+            continue
+        }
+        if c == '(' { p = skip_string(s, p); continue }
+        if c == '<' {
+            if p + 1 < n && s[p + 1] == '<' { p += 2 } else { p = skip_until(s, p, '>') }
+            continue
+        }
+        if c == '>' { p += 1; continue }
+        if c == '[' || c == ']' { p += 1; continue }
+        if c == '/' {
+            p += 1
+            while p < n && !is_ws(s[p]) && !is_delim(s[p]) { p += 1 }
+            continue
+        }
+        if is_delim(c) { p += 1; continue }
+        // operator
+        let a = p
+        while p < n && !is_ws(s[p]) && !is_delim(s[p]) { p += 1 }
+        let b = p
+        r.stats.ops += 1
+        let k = r.nums.len()
+        let o0 = s[a]
+        let len = b - a
+        if in_text {
+            if op_is(s, a, b, "ET") { in_text = false }
+            r.nums.clear()
+            continue
+        }
+        if len == 1 {
+            if o0 == 'm' && k >= 2 { cx = r.nums[k - 2]; cy = r.nums[k - 1]; r.path.move_to(cx, cy) }
+            else if o0 == 'l' && k >= 2 { cx = r.nums[k - 2]; cy = r.nums[k - 1]; r.path.line_to(cx, cy) }
+            else if o0 == 'c' && k >= 6 {
+                cx = r.nums[k - 2]; cy = r.nums[k - 1]
+                r.path.cubic_to(r.nums[k - 6], r.nums[k - 5], r.nums[k - 4], r.nums[k - 3], cx, cy)
+            }
+            else if o0 == 'v' && k >= 4 {
+                let x0 = cx; let y0 = cy
+                cx = r.nums[k - 2]; cy = r.nums[k - 1]
+                r.path.cubic_to(x0, y0, r.nums[k - 4], r.nums[k - 3], cx, cy)
+            }
+            else if o0 == 'y' && k >= 4 {
+                cx = r.nums[k - 2]; cy = r.nums[k - 1]
+                r.path.cubic_to(r.nums[k - 4], r.nums[k - 3], cx, cy, cx, cy)
+            }
+            else if o0 == 'h' { r.path.close() }
+            else if o0 == 'f' || o0 == 'F' { fill_path(mut r, mut canvas, gs, .NonZero); r.path.clear() }
+            else if o0 == 'S' { stroke_path(mut r, mut canvas, gs); r.path.clear() }
+            else if o0 == 's' { r.path.close(); stroke_path(mut r, mut canvas, gs); r.path.clear() }
+            else if o0 == 'B' { fill_path(mut r, mut canvas, gs, .NonZero); stroke_path(mut r, mut canvas, gs); r.path.clear() }
+            else if o0 == 'b' { r.path.close(); fill_path(mut r, mut canvas, gs, .NonZero); stroke_path(mut r, mut canvas, gs); r.path.clear() }
+            else if o0 == 'n' { r.path.clear() }
+            else if o0 == 'q' { r.stack.push(gs) }
+            else if o0 == 'Q' { if r.stack.len() > 0 { gs = r.stack.pop() ?? gs } }
+            else if o0 == 'w' && k >= 1 { gs.lw = r.nums[k - 1] }
+            else if o0 == 'J' && k >= 1 { let v = r.nums[k - 1]; gs.cap = if v == 1.0 { .Round } else if v == 2.0 { .Square } else { .Butt } }
+            else if o0 == 'j' && k >= 1 { let v = r.nums[k - 1]; gs.join = if v == 1.0 { .Round } else if v == 2.0 { .Bevel } else { .Miter } }
+            else if o0 == 'M' && k >= 1 { gs.miter = r.nums[k - 1] }
+            else if o0 == 'g' && k >= 1 { gs.fill = pack_rgb(r.nums[k - 1], r.nums[k - 1], r.nums[k - 1]) }
+            else if o0 == 'G' && k >= 1 { gs.stroke = pack_rgb(r.nums[k - 1], r.nums[k - 1], r.nums[k - 1]) }
+            else if o0 == 'k' && k >= 4 { gs.fill = color_from(r.nums[(k - 4)..k]) ?? gs.fill }
+            else if o0 == 'K' && k >= 4 { gs.stroke = color_from(r.nums[(k - 4)..k]) ?? gs.stroke }
+        } else if len == 2 {
+            let o1 = s[a + 1]
+            if o0 == 'r' && o1 == 'e' && k >= 4 {
+                let x = r.nums[k - 4]; let y = r.nums[k - 3]; let w = r.nums[k - 2]; let h = r.nums[k - 1]
+                r.path.move_to(x, y); r.path.line_to(x + w, y); r.path.line_to(x + w, y + h); r.path.line_to(x, y + h); r.path.close()
+                cx = x; cy = y
+            }
+            else if o0 == 'c' && o1 == 'm' && k >= 6 {
+                let m = svg.Transform { a: r.nums[k - 6], b: r.nums[k - 5], c: r.nums[k - 4], d: r.nums[k - 3], e: r.nums[k - 2], f: r.nums[k - 1] }
+                gs.ctm = svg.tf_mul(gs.ctm, m)
+            }
+            else if o0 == 'r' && o1 == 'g' && k >= 3 { gs.fill = pack_rgb(r.nums[k - 3], r.nums[k - 2], r.nums[k - 1]) }
+            else if o0 == 'R' && o1 == 'G' && k >= 3 { gs.stroke = pack_rgb(r.nums[k - 3], r.nums[k - 2], r.nums[k - 1]) }
+            else if o0 == 'f' && o1 == '*' { fill_path(mut r, mut canvas, gs, .EvenOdd); r.path.clear() }
+            else if o0 == 'B' && o1 == '*' { fill_path(mut r, mut canvas, gs, .EvenOdd); stroke_path(mut r, mut canvas, gs); r.path.clear() }
+            else if o0 == 'b' && o1 == '*' { r.path.close(); fill_path(mut r, mut canvas, gs, .EvenOdd); stroke_path(mut r, mut canvas, gs); r.path.clear() }
+            else if o0 == 's' && o1 == 'c' { gs.fill = color_from(r.nums.view_of()) ?? gs.fill }
+            else if o0 == 'S' && o1 == 'C' { gs.stroke = color_from(r.nums.view_of()) ?? gs.stroke }
+            else if o0 == 'B' && o1 == 'T' { in_text = true; r.stats.skipped_text += 1 }
+            else if o0 == 'D' && o1 == 'o' { r.stats.skipped_images += 1 }
+            else if o0 == 'I' && o1 == 'D' { p = skip_inline_image(s, p + 1); r.stats.skipped_images += 1 }
+        } else if len == 3 {
+            if op_is(s, a, b, "scn") { gs.fill = color_from(r.nums.view_of()) ?? gs.fill }
+            else if op_is(s, a, b, "SCN") { gs.stroke = color_from(r.nums.view_of()) ?? gs.stroke }
+        }
+        r.nums.clear()
+    }
+}
+
+/// Renders page `index` at `scale` pixels per point into a new white canvas.
+pub fn render_page(data: [u8], mut doc: pdf.Doc, pages: [pdf.PageInfo], index: u64, scale: f64, mut r: Renderer) -> svg.Canvas fails { pdf.Error } {
+    let p = pages[index]
+    let bx = page_box(data, mut doc, p)?
+    let w = ((bx.x1 - bx.x0) * scale + 0.5).to_u64()
+    let h = ((bx.y1 - bx.y0) * scale + 0.5).to_u64()
+    let canvas = svg.canvas_try_new(w, h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
+    svg.canvas_clear(mut canvas, 0xffff_ffffu32)
+    page_contents(data, mut doc, p, mut r.content)?
+    let base = svg.Transform { a: scale, b: 0.0, c: 0.0, d: 0.0 - scale, e: 0.0 - bx.x0 * scale, f: bx.y1 * scale }
+    let content = std.mem.take(mut r.content)
+    run_content(mut r, content.view_of(), base, mut canvas)
+    r.content = move content
+    canvas
+}

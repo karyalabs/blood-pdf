@@ -1,0 +1,31 @@
+/// Font engine entry points. Work starts with the sfnt table directory and `cmap`.
+namespace font
+
+/// Kinds of font program this engine reads.
+@derive(Copy, Eq, Show)
+pub enum Format {
+    TrueType
+    Cff
+    Type1
+    Unknown
+}
+
+/// Guesses the font program's format from its first bytes.
+pub fn sniff(data: [u8]) -> Format {
+    if data.len() < 4 { return .Unknown }
+    let tag = std.bytes.load_u32_be(data, 0)
+    if tag == 0x0001_0000u32 || tag == 0x7472_7565u32 { return .TrueType }
+    if tag == 0x4f54_544fu32 { return .Cff }
+    if data[0] == 1 && data[1] == 0 { return .Cff }
+    if data[0] == '%' && data[1] == '!' { return .Type1 }
+    if data[0] == 0x80 && data[1] == 1 { return .Type1 }
+    .Unknown
+}
+
+test "sniff recognises font programs" {
+    assert sniff([0u8, 1, 0, 0]) == .TrueType
+    assert sniff([79u8, 84, 84, 79]) == .Cff
+    assert sniff([1u8, 0, 4, 2]) == .Cff
+    assert sniff([37u8, 33, 80, 83]) == .Type1
+    assert sniff([9u8, 9, 9, 9]) == .Unknown
+}
