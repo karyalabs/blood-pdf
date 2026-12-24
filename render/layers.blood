@@ -1,0 +1,140 @@
+/// Layers, which the format calls optional content: parts of a page that the document, or the person reading it, can switch
+/// off. A layer's object, or a membership dictionary that combines several, says whether something shows.
+namespace pdfrender
+
+/// Layers that a document may list for `Document.layers`.
+priv const MAX_LAYERS: u64 = 4096
+priv const MAX_RULE_DEPTH: u64 = 16
+
+priv struct Layer {
+    priv id: pdf.ObjId,
+    priv name: Vec<u8>,
+    priv shown: bool,
+}
+
+priv struct Layers {
+    priv all: Vec<Layer>,
+    priv by_id: Map<pdf.ObjId, u64>,
+}
+
+/// A layer as a host lists it. The name is as the file has it: PDFDocEncoding, or UTF-16 with a mark in front.
+pub struct LayerInfo {
+    pub name: Vec<u8>,
+    pub shown: bool,
+}
+
+priv fn layers_none() -> Layers { Layers { all: [], by_id: Map.new() } }
+
+/// The document's layers, each as its default configuration sets it for the screen.
+priv fn load_layers(data: [u8], mut doc: pdf.Doc) -> Layers fails { pdf.Error } {
+    let out = layers_none()
+    let .Some((root, _)) = doc.root_ref else { return out }
+    let catalog = pdf.get_obj(data, mut doc, root)?
+    let .Some(all) = dict_find(data, mut doc, catalog, "OCProperties")? else { return out }
+    let .Some(groups) = dict_find(data, mut doc, all, "OCGs")? else { return out }
+    let config = dict_find(data, mut doc, all, "D")?
+    let shown = if config is .Some(d) { name_at(data, mut doc, d, "BaseState")? != "OFF" } else { true }
+    for i in 0..std.num.min<u64>(array_len(doc, groups), MAX_LAYERS) {
+        let .Some(id) = array_item(data, mut doc, groups, i)? else { break }
+        if out.by_id.contains(id) { continue }
+        out.by_id.insert(id, out.all.len())
+        out.all.push(Layer { id, name: bytes_at(data, mut doc, id, "Name")?, shown })
+    }
+    let .Some(d) = config else { return out }
+    for (key, on) in [("ON", true), ("OFF", false)] {
+        let .Some(list) = dict_find(data, mut doc, d, key)? else { continue }
+        for i in 0..array_len(doc, list) { if array_item(data, mut doc, list, i)? is .Some(id) && out.by_id.get_cloned(id) is .Some(n) { out.all[n].shown = on } }
+    }
+    // Layers may ask to follow what they are used for: here, for looking at.
+    let .Some(events) = dict_find(data, mut doc, d, "AS")? else { return out }
+    for i in 0..array_len(doc, events) {
+        let .Some(e) = array_item(data, mut doc, events, i)? else { break }
+        if name_at(data, mut doc, e, "Event")? != "View" { continue }
+        let .Some(list) = dict_find(data, mut doc, e, "OCGs")? else { continue }
+        for k in 0..array_len(doc, list) {
+            let .Some(id) = array_item(data, mut doc, list, k)? else { break }
+            let .Some(n) = out.by_id.get_cloned(id) else { continue }
+            let .Some(usage) = dict_find(data, mut doc, id, "Usage")? else { continue }
+            let .Some(view) = dict_find(data, mut doc, usage, "View")? else { continue }
+            let state = name_at(data, mut doc, view, "ViewState")?
+            if state == "OFF" { out.all[n].shown = false } else if state == "ON" { out.all[n].shown = true }
+        }
+    }
+    out
+}
+
+/// Whether content that belongs to `id`, a layer or a membership dictionary, shows.
+priv fn layer_shows(l: Layers, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> bool fails { pdf.Error } {
+    if l.by_id.get_cloned(id) is .Some(n) { return l.all[n].shown }
+    if name_at(data, mut doc, id, "Type")? != "OCMD" { return true }
+    if dict_find(data, mut doc, id, "VE")? is .Some(rule) && pdf.arena_get(doc.arena, rule) is .Array { .. } { return rule_shows(l, data, mut doc, rule, 0)? }
+    let .Some(groups) = dict_find(data, mut doc, id, "OCGs")? else { return true }
+    let members: Vec<pdf.ObjId> = []
+    if pdf.arena_get(doc.arena, groups) is .Array { .. } {
+        for i in 0..array_len(doc, groups) { if array_item(data, mut doc, groups, i)? is .Some(one) { members.push(one) } }
+    } else { members.push(groups) }
+    let on: u64 = 0
+    let off: u64 = 0
+    for m in members { if l.by_id.get_cloned(m) is .Some(n) { if l.all[n].shown { on += 1 } else { off += 1 } } }
+    if on + off == 0 { return true }
+    match name_at(data, mut doc, id, "P")? {
+        "AllOn" => off == 0,
+        "AnyOff" => off > 0,
+        "AllOff" => on == 0,
+        _ => on > 0,
+    }
+}
+
+/// A visibility expression: a layer, or an array of `And`, `Or` or `Not` and what it applies to.
+priv fn rule_shows(l: Layers, data: [u8], mut doc: pdf.Doc, rule: pdf.ObjId, depth: u64) -> bool fails { pdf.Error } {
+    if depth > MAX_RULE_DEPTH { return true }
+    if !(pdf.arena_get(doc.arena, rule) is .Array { .. }) { return if l.by_id.get_cloned(rule) is .Some(n) { l.all[n].shown } else { true } }
+    let .Some(first) = array_item(data, mut doc, rule, 0)? else { return true }
+    let op = name_text(data, doc, first)
+    for i in 1..std.num.max<u64>(array_len(doc, rule), 1) {
+        let .Some(part) = array_item(data, mut doc, rule, i)? else { break }
+        let on = rule_shows(l, data, mut doc, part, depth + 1)?
+        if op == "Not" { return !on }
+        if on == (op == "Or") { return on }
+    }
+    op != "Or"
+}
+
+/// Whether the object `id`, a form, an image or an annotation, is in a layer that is off.
+priv fn switched_off(l: Layers, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> bool {
+    if l.all.is_empty() { return false }
+    let .Some(layer) = (try dict_find(data, mut doc, id, "OC")).ok() ?? .None else { return false }
+    !((try layer_shows(l, data, mut doc, layer)).ok() ?? true)
+}
+
+/// Follows `BMC`, `BDC` and `EMC`. `depth` counts the marks open in this content, and `off` is the depth of the one
+/// that hides what is drawn now, or 0.
+priv fn mark_op(mut r: Renderer, data: [u8], mut doc: pdf.Doc, op: u8, mut depth: u64, mut off: u64, f: Frame) {
+    if op == 'E' {
+        if depth == 0 { return }
+        if off == depth { off = 0; r.hidden = false }
+        depth -= 1
+        return
+    }
+    depth += 1
+    if op != 'D' || off > 0 || r.layers.all.is_empty() || !std.bytes.eq(r.tag.view_of(), "OC") { return }
+    let .Some(id) = resource(data, mut doc, f.resources, "Properties", r.name.view_of()) else { return }
+    if (try layer_shows(r.layers, data, mut doc, id)).ok() ?? true { return }
+    off = depth
+    r.hidden = true
+}
+
+/// The layers a reader can switch, in the order of the file.
+pub fn Document.layers(d: Document) -> Vec<LayerInfo> {
+    let out: Vec<LayerInfo> = []
+    for l in d.r.layers.all { out.push(LayerInfo { name: l.name.clone(), shown: l.shown }) }
+    out
+}
+
+/// Shows or hides layer `i` of `layers` in every drawing from now on.
+pub fn Document.show_layer(mut d: Document, i: u64, shown: bool) {
+    if i >= d.r.layers.all.len() { return }
+    d.r.layers.all[i].shown = shown
+    // Masks and pattern tiles are drawn anew for each page, but the annotations were chosen when it was loaded.
+    d.loaded = .None
+}

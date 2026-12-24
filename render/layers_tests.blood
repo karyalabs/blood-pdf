@@ -1,0 +1,51 @@
+namespace pdfrender
+
+/// Draws `body` over a red page in a file with two layers, 7 and 8, set up by `config`. True when the red still shows.
+priv fn still_red(config: str, more: str, body: str) -> bool fails { pdf.Error } {
+    // No table: the file opens by way of `mend`.
+    let content = "1 0 0 rg 0 0 20 20 re f 0 0 1 rg $body"
+    let file = std.bytes.of_str("%PDF-1.5\n1 0 obj<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[7 0 R 8 0 R]/D<<$config>>>>>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 20 20]/Contents 4 0 R/Resources<</Properties<</A 7 0 R/B 8 0 R/M 9 0 R>>/XObject<</F 5 0 R>>>>>>endobj\n4 0 obj<<>>stream\n$content\nendstream endobj\n5 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 20 20]/OC 7 0 R>>stream\n0 0 20 20 re f\nendstream endobj\n7 0 obj<</Type/OCG/Name(First)>>endobj\n8 0 obj<</Type/OCG/Name(Second)/Usage<</View<</ViewState/OFF>>>>>>endobj\n9 0 obj<</Type/OCMD $more>>endobj\n")
+    let d = Document.open(file.view_of())?
+    let c = d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?
+    at(c, 10, 10) == 0xff0000
+}
+
+priv const COVER: str = "0 0 20 20 re f"
+
+test "marked content of a layer that is off is left out" {
+    assert still_red("/OFF[7 0 R]", "", "/OC /A BDC q $COVER Q EMC")?
+    assert !still_red("/OFF[8 0 R]", "", "/OC /A BDC $COVER EMC")?
+    // Marks nest, and what follows them shows again.
+    assert still_red("/OFF[7 0 R]", "", "/OC /A BDC /P BMC EMC /OC /B BDC $COVER EMC $COVER EMC")?
+    assert !still_red("/OFF[7 0 R]", "", "/OC /A BDC EMC $COVER")?
+}
+
+test "forms of a layer that is off are left out" {
+    assert still_red("/BaseState/OFF", "", "/F Do")?
+    assert !still_red("/BaseState/OFF/ON[7 0 R]", "", "/F Do")?
+}
+
+test "layers follow their use for viewing when asked to" {
+    assert still_red("/AS[<</Event/View/Category[/View]/OCGs[8 0 R]>>]", "", "/OC /B BDC $COVER EMC")?
+    assert !still_red("/AS[<</Event/Print/Category[/View]/OCGs[8 0 R]>>]", "", "/OC /B BDC $COVER EMC")?
+}
+
+test "membership dictionaries combine layers" {
+    let body = "/OC /M BDC $COVER EMC"
+    for (rule, shown) in [
+        ("/OCGs[7 0 R 8 0 R]", true), ("/OCGs[7 0 R 8 0 R]/P/AllOn", false), ("/OCGs[7 0 R 8 0 R]/P/AnyOff", true),
+        ("/OCGs 7 0 R/P/AllOff", true), ("/OCGs 7 0 R", false), ("", true),
+        ("/VE[/And 7 0 R 8 0 R]", false), ("/VE[/Or 7 0 R 8 0 R]", true), ("/VE[/And 8 0 R[/Not 7 0 R]]", true),
+    ] { assert still_red("/OFF[7 0 R]", rule, body)? != shown }
+}
+
+test "a reader can switch layers" {
+    let file = std.bytes.of_str("1 0 obj<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[7 0 R]/D<</OFF[7 0 R]>>>>>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 20 20]/Contents 4 0 R/Resources<</Properties<</A 7 0 R>>>>>>endobj\n4 0 obj<<>>stream\n/OC /A BDC 1 0 0 rg 0 0 20 20 re f EMC\nendstream endobj\n7 0 obj<</Type/OCG/Name(First)>>endobj\n")
+    let d = Document.open(file.view_of())?
+    let page = Tile { x: 0, y: 0, w: 20, h: 20 }
+    assert at(d.render(file.view_of(), 0, 1.0, page)?, 10, 10) == 0xffffff
+    let all = d.layers()
+    assert all.len() == 1 && !all[0].shown && std.bytes.eq(all[0].name.view_of(), "First")
+    d.show_layer(0, true)
+    assert at(d.render(file.view_of(), 0, 1.0, page)?, 10, 10) == 0xff0000
+}
