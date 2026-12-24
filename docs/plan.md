@@ -22,13 +22,15 @@ by Poppler as reference, pixel difference and text match per file.
    form fields without an appearance, repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed** (under way). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
-   between. Next: letters kept once drawn, patterns and shadings, JPEGs, multi-threaded tiles. Gate: dense vector
+   between, and `render/letters.blood` keeps the coverage of each letter. Next: patterns and shadings, JPEGs, multi-threaded tiles. Gate: dense vector
    page at 2x at or under hayro on the same machine. See "Speed" in `docs/evaluation.md`.
 
 ## Text
 
 `render/pdffont.blood` finds the glyph, width and text of each character code. Glyphs are paths,
-built once for each font and filled by the same rasterizer as everything else.
+built once for each font and filled by the same rasterizer as everything else. The result is kept for
+each size, so a letter starts at a whole pixel down and a quarter of one across, as in Poppler: it can be
+up to a pixel from its exact place, and in return a line of text looks the same all along.
 
 A PDF may name a font without carrying it. `pdfrender` has no file access, so it stops and asks the
 host for a stand-in by slot: sans, serif and fixed-width in four styles, Symbol, Dingbats, and one font each
