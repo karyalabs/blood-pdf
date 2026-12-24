@@ -26,6 +26,17 @@ pub fn Layout.follow(mut l: Layout, d: pdfrender.Destination) {
     settle(mut l)
 }
 
+/// The page a reader means by what they typed: the page with that label, or else that number, held to the
+/// pages there are. `labels` is empty when the document does not label its pages.
+pub fn page_named(typed: str, labels: [str], pages: u64) -> Option<u64> {
+    let want = typed.trim()
+    if want == "" || pages == 0 { return .None }
+    for i in 0..labels.len { if labels[i] == want { return .Some(i) } }
+    for i in 0..labels.len { if std.text.eq_fold(labels[i], want) { return .Some(i) } }
+    let n = std.num.parse_u64(want) ?? 0
+    if n == 0 { .None } else { .Some(std.num.min<u64>(n, pages) - 1) }
+}
+
 /// Whether an address found in a file may be handed to the system: the web and mail, nothing else.
 pub fn may_open(address: str) -> bool {
     if address.len() > 8192 { return false }

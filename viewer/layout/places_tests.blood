@@ -36,3 +36,11 @@ test "a closed entry hides everything inside it" {
     assert(all.len() == 6 && o.current(all.view_of(), 3) == .Some(3))
     assert(o.has_children(0) && o.has_children(1) && !o.has_children(3) && !o.has_children(5))
 }
+
+test "a typed page is a label first and a number second" {
+    let labels: Vec<str> = ["i", "ii", "1", "2", "A-1"]
+    let go: Vec<(str, u64)> = [("ii", 1), ("II", 1), (" 2 ", 3), ("a-1", 4), ("5", 4), ("99", 4)]
+    for g in go { assert(page_named(g.0, labels.view_of(), 5) == .Some(g.1)) }
+    for bad in ["", "0", "x"] { assert(page_named(bad, labels.view_of(), 5) is .None) }
+    assert(page_named("3", [], 5) == .Some(2) && page_named("3", [], 0) is .None)
+}
