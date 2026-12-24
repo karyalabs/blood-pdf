@@ -1,42 +1,63 @@
-/// Annotations: the appearance streams that comments, stamps and form fields bring along. One without
-/// an appearance is not drawn.
+/// Annotations: comments, stamps, link borders and form fields, drawn over a page. Most bring a stream
+/// that draws them. For the rest one is written here, by `markup.blood` and `field.blood`.
 namespace pdfrender
 
 priv const HIDDEN: i64 = 2
 priv const NO_VIEW: i64 = 32
 
-/// An appearance stream, and where its form space lands on the page.
+/// What to draw for an annotation, and where its space lands on the page.
 @derive(Copy)
 priv struct Appearance {
+    /// The stream the annotation brings; the annotation itself when it brings none.
     priv stream: pdf.ObjId,
     priv place: svg.Transform,
+    /// Its content is still to be written, the first time it is drawn.
+    priv unwritten: bool = false,
+    priv alpha: u8 = 255,
+    priv mode: Blend = .Normal,
 }
 
 /// The appearances page `p` shows, in drawing order. Damaged annotations are left out.
-priv fn page_appearances(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo, layers: Layers) -> Vec<Appearance> {
+priv fn page_appearances(data: [u8], mut doc: pdf.Doc, form: Form, p: pdf.PageInfo, layers: Layers) -> Vec<Appearance> {
     let out: Vec<Appearance> = []
     let .Some(page) = (try pdf.get_obj(data, mut doc, p.obj_num)).ok() else { return out }
     let .Some(list) = (try dict_find(data, mut doc, page, "Annots")).ok() ?? .None else { return out }
     for i in 0..array_len(doc, list) {
         let .Some(a) = (try array_item(data, mut doc, list, i)).ok() ?? .None else { continue }
         if switched_off(layers, data, mut doc, a) { continue }
-        let shown = (try appearance_of(data, mut doc, a)).ok() ?? .None
+        let shown = (try appearance_of(data, mut doc, form, a)).ok() ?? .None
         if shown is .Some(found) { out.push(found) }
     }
     out
 }
 
-priv fn appearance_of(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Option<Appearance> fails { pdf.Error } {
+priv fn appearance_of(data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId) -> Option<Appearance> fails { pdf.Error } {
     let flags = (number_at(data, mut doc, a, "F")? ?? 0.0).to_i64()
-    if flags & (HIDDEN | NO_VIEW) != 0 || name_at(data, mut doc, a, "Subtype")? == "Popup" { return .None }
-    let .Some(all) = dict_find(data, mut doc, a, "AP")? else { return .None }
-    let .Some(stream) = dict_find(data, mut doc, all, "N")? else { return .None }
-    if pdf.arena_get(doc.arena, stream) is .Dict { .. } {
-        // One stream for each state, as check boxes have.
-        let state = name_at(data, mut doc, a, "AS")?
-        let .Some(s) = dict_find(data, mut doc, stream, state)? else { return .None }
-        stream = s
+    let kind = name_at(data, mut doc, a, "Subtype")?
+    if flags & (HIDDEN | NO_VIEW) != 0 || kind == "Popup" { return .None }
+    let is_field = kind == "Widget"
+    let rewrite = is_field && form.rewrite && holds_text(data, mut doc, a)?
+    if !rewrite {
+        if own_stream(data, mut doc, a)? is .Some(found) { return placed_stream(data, mut doc, a, found)? }
+        // One that brings streams, but none for the state it is in, shows nothing.
+        if dict_find(data, mut doc, a, "AP")? is .Some(all) { if dict_find(data, mut doc, all, "N")?.is_some() { return .None } }
     }
+    if !is_field { return markup_place(data, mut doc, a, kind)? }
+    let .Some((place, _, _)) = field_place(data, mut doc, a)? else { return .None }
+    .Some(Appearance { stream: a, place, unwritten: true })
+}
+
+/// The stream annotation `a` brings for the state it is in.
+priv fn own_stream(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Option<pdf.ObjId> fails { pdf.Error } {
+    let .Some(all) = dict_find(data, mut doc, a, "AP")? else { return .None }
+    let .Some(found) = dict_find(data, mut doc, all, "N")? else { return .None }
+    if !(pdf.arena_get(doc.arena, found) is .Dict { .. }) { return .Some(found) }
+    // One stream for each state, as check boxes have.
+    let state = name_at(data, mut doc, a, "AS")?
+    dict_find(data, mut doc, found, state)?
+}
+
+priv fn placed_stream(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, stream: pdf.ObjId) -> Option<Appearance> fails { pdf.Error } {
     let rect_id = dict_find(data, mut doc, a, "Rect")?
     let .Some(rect) = read_box(data, mut doc, rect_id)? else { return .None }
     let bbox_id = dict_find(data, mut doc, stream, "BBox")?
@@ -49,4 +70,131 @@ priv fn appearance_of(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Option<Appe
     let sx = (rect.x1 - rect.x0) / w
     let sy = (rect.y1 - rect.y0) / h
     .Some(Appearance { stream, place: svg.Transform { a: sx, b: 0.0, c: 0.0, d: sy, e: rect.x0 - b.min_x * sx, f: rect.y0 - b.min_y * sy } })
+}
+
+/// Writes the content of `a`, if that is still to be done. False when it first needs a font from the
+/// host.
+priv fn write_appearance(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, a: Appearance) -> bool {
+    if !a.unwritten || r.content_ids.contains(a.stream) { return true }
+    let made = (try written(mut r, data, mut doc, form, a.stream)).ok() ?? .None
+    if r.fonts.wanted.is_some() { return false }
+    if move made is .Some(c) {
+        r.contents.push(move c)
+        r.content_ids.insert(a.stream, r.contents.len() - 1)
+    } else { r.content_ids.insert(a.stream, std.u64.MAX) }
+    true
+}
+
+priv fn written(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId) -> Option<Content> fails { pdf.Error } {
+    let kind = name_at(data, mut doc, a, "Subtype")?
+    if kind == "Widget" { field_content(mut r, data, mut doc, form, a)? } else { markup_content(mut r, data, mut doc, form, a, kind)? }
+}
+
+/// Content written here, in the space of `Appearance.place`.
+priv fn content_new(move body: Ops, bbox: Option<PageBox>, resources: Option<pdf.ObjId>) -> Content {
+    Content { body: std.bytes.Bytes.into_vec(move body.out), matrix: svg.tf_identity(), bbox, resources, group: .None, blends: false }
+}
+
+/// A content stream being written.
+priv struct Ops {
+    priv out: std.bytes.Bytes,
+}
+
+priv fn ops_new() -> Ops { Ops { out: std.bytes.Bytes.new() } }
+
+/// Writes numbers, then an operator.
+priv fn put_op(mut o: Ops, operands: [f64], name: str) {
+    for v in operands {
+        // Four decimals: content has no exponents.
+        let n = (std.num.clamp<f64>(if v.is_finite() { v } else { 0.0 }, -1.0e9, 1.0e9) * 10000.0).round().to_i64()
+        if n < 0 { o.out.push_byte('-'); n = 0 - n }
+        o.out.push_u64((n / 10000).to_u64())
+        o.out.push_byte('.')
+        let rest = (n % 10000).to_u64()
+        for unit in [1000u64, 100, 10, 1] { o.out.push_byte('0' + (rest / unit % 10).to_u8()) }
+        o.out.push_byte(' ')
+    }
+    o.out.push_str(name)
+    o.out.push_byte('\n')
+}
+
+priv fn put_circle(mut o: Ops, x0: f64, y0: f64, x1: f64, y1: f64) {
+    let cx = (x0 + x1) / 2.0
+    let cy = (y0 + y1) / 2.0
+    let kx = (x1 - x0) / 2.0 * CIRCLE
+    let ky = (y1 - y0) / 2.0 * CIRCLE
+    put_op(mut o, [x1, cy], "m")
+    put_op(mut o, [x1, cy + ky, cx + kx, y1, cx, y1], "c")
+    put_op(mut o, [cx - kx, y1, x0, cy + ky, x0, cy], "c")
+    put_op(mut o, [x0, cy - ky, cx - kx, y0, cx, y0], "c")
+    put_op(mut o, [cx + kx, y0, x1, cy - ky, x1, cy], "c")
+    put_op(mut o, [], "h")
+}
+
+/// How far a quarter circle's control points are from its ends, for a radius of 1.
+priv const CIRCLE: f64 = 0.5523
+
+/// The numbers in array `key` of `dict`, at most `most`.
+priv fn list_at(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str, most: u64) -> Option<Vec<f64>> fails { pdf.Error } {
+    let .Some(list) = dict_find(data, mut doc, dict, key)? else { return .None }
+    if !(pdf.arena_get(doc.arena, list) is .Array { .. }) { return .None }
+    .Some(list_numbers(data, mut doc, list, most)?)
+}
+
+priv fn list_numbers(data: [u8], mut doc: pdf.Doc, list: pdf.ObjId, most: u64) -> Vec<f64> fails { pdf.Error } {
+    let out: Vec<f64> = []
+    for i in 0..std.num.min<u64>(array_len(doc, list), most) {
+        let .Some(v) = array_item(data, mut doc, list, i)? else { break }
+        out.push(num_of(data, doc, v))
+    }
+    out
+}
+
+/// Sets the color in array `key` of `dict`: gray, RGB or CMYK by its length. False when there is none, or
+/// it is empty, which stands for clear.
+priv fn color_op(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str, fill: bool, mut o: Ops) -> bool fails { pdf.Error } {
+    let .Some(v) = list_at(data, mut doc, dict, key, 4)? else { return false }
+    let name = match v.len() {
+        1 => if fill { "g" } else { "G" },
+        3 => if fill { "rg" } else { "RG" },
+        4 => if fill { "k" } else { "K" },
+        _ => return false,
+    }
+    put_op(mut o, v.view_of(), name)
+    true
+}
+
+/// How an annotation's outline is drawn.
+priv struct Border {
+    priv width: f64,
+    /// `S` solid, `D` dashed, `B` beveled, `I` inset, `U` underline.
+    priv style: str,
+    priv dash: Vec<f64>,
+}
+
+priv fn border_of(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Border fails { pdf.Error } {
+    let b = Border { width: 1.0, style: "S", dash: [] }
+    if dict_find(data, mut doc, a, "BS")? is .Some(s) {
+        b.width = number_at(data, mut doc, s, "W")? ?? 1.0
+        let style = name_at(data, mut doc, s, "S")?
+        if !style.is_empty() { b.style = move style }
+        if b.style == "D" { b.dash = list_at(data, mut doc, s, "D", 8)? ?? [3.0] }
+    } else if dict_find(data, mut doc, a, "Border")? is .Some(old) {
+        if array_len(doc, old) >= 3 { b.width = num_of(data, doc, array_item(data, mut doc, old, 2)? ?? old) }
+        if array_item(data, mut doc, old, 3)? is .Some(dash) {
+            b.dash = list_numbers(data, mut doc, dash, 8)?
+            if !b.dash.is_empty() { b.style = "D" }
+        }
+    }
+    if !(b.width >= 0.0) { b.width = 0.0 }
+    b
+}
+
+/// Sets the border's line width and dashes.
+priv fn put_pen(mut o: Ops, b: Border) {
+    put_op(mut o, [b.width], "w")
+    if !b.dash.is_empty() {
+        o.out.push_byte('[')
+        put_op(mut o, b.dash.view_of(), "] 0 d")
+    }
 }

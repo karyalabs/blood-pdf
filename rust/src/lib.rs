@@ -4,7 +4,7 @@ mod fonts;
 mod navigate;
 mod text;
 
-pub use navigate::{Destination, Fit, Link, OutlineItem, Target};
+pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
 pub use text::{PageText, Rect};
 
 use std::sync::{Arc, Mutex};
@@ -30,6 +30,8 @@ mod ffi {
         ) -> i64;
         pub fn pdfr_links(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
         pub fn pdfr_outline(handle: u64, p: *const u8, n: usize) -> i64;
+        pub fn pdfr_page_labels(handle: u64, p: *const u8, n: usize) -> i64;
+        pub fn pdfr_info(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_copy(handle: u64, p: *const u8, n: usize, out: *mut u8, out_len: usize) -> i64;
         pub fn blood_thread_enter() -> i32;
         pub fn blood_last_trap_code() -> i32;
@@ -276,6 +278,21 @@ impl Document {
         navigate::Reader(&record).outline().ok_or(Error::Internal)
     }
 
+    /// What the document calls each of its pages, such as `iv` or `A-3`. Empty when it does not say; pages
+    /// then go by their number.
+    pub fn page_labels(&self) -> Result<Vec<String>, Error> {
+        // SAFETY: as in `links`.
+        let record = self.record(|h, p, n| unsafe { ffi::pdfr_page_labels(h, p, n) })?;
+        navigate::Reader(&record).list(|r| r.string()).ok_or(Error::Internal)
+    }
+
+    /// The document's title, author and the like.
+    pub fn info(&self) -> Result<Info, Error> {
+        // SAFETY: as in `links`.
+        let record = self.record(|h, p, n| unsafe { ffi::pdfr_info(h, p, n) })?;
+        navigate::Reader(&record).info().ok_or(Error::Internal)
+    }
+
     /// Runs `find`, which answers a length, and copies out what it found.
     fn record(&self, find: impl Fn(u64, *const u8, usize) -> i64) -> Result<Vec<u8>, Error> {
         let (p, n) = (self.0.bytes.as_ptr(), self.0.bytes.len());
@@ -373,7 +390,7 @@ mod tests {
     #[test]
     fn links_and_the_outline_lead_to_places() {
         let doc = Document::open(file_of(&[
-            r"<</Type/Catalog/Pages 2 0 R/Outlines<</First<</Title(Caf\351)/C[0 0 1]/F 2/Dest[3 0 R/FitR 10 20 30 40]>>>>>>".to_string(),
+            r"<</Type/Catalog/Pages 2 0 R/PageLabels<</Nums[0<</S/r/St 4>>]>>/Outlines<</First<</Title(Caf\351)/C[0 0 1]/F 2/Dest[3 0 R/FitR 10 20 30 40]>>>>>>".to_string(),
             "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string(),
             "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Annots[<</Subtype/Link/Rect[10 20 30 40]/A<</S/URI/URI(https://a.b)>>>>\
                 <</Subtype/Link/Rect[0 0 9 9]/Dest[3 0 R/XYZ null 80 0]>>]>>".to_string(),
@@ -386,6 +403,8 @@ mod tests {
         let item = OutlineItem { title: "Café".into(), depth: 0, open: false, bold: true, italic: false, color: 255, target: Target::Page(to) };
         assert_eq!(doc.outline(), Ok(vec![item]));
         assert_eq!(doc.links(1), Err(Error::NoSuchPage));
+        assert_eq!(doc.page_labels(), Ok(vec!["iv".to_string()]));
+        assert_eq!(doc.info(), Ok(Info::default()));
         assert_eq!(Document::open(sample()).unwrap().outline(), Ok(vec![]));
     }
 
