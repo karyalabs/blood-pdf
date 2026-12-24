@@ -101,7 +101,7 @@ priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>) -> Document fails { 
     let bytes = if fixed is .Some(f) { f.view_of() } else { data }
     let doc = pdf.parse_doc(bytes)?
     let pages = pdf.collect_pages(bytes, mut doc)?
-    Document { fixed: move fixed, length: data.len(), doc: move doc, pages: move pages, r: Renderer.new(1024, 1024), loaded: .None, held_text: page_text_new(0.0, 0.0) }
+    Document { fixed: move fixed, length: data.len(), doc: move doc, pages: move pages, r: Renderer.new(), loaded: .None, held_text: page_text_new(0.0, 0.0) }
 }
 
 pub fn Document.page_count(d: Document) -> u64 { d.pages.len() }

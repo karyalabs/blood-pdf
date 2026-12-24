@@ -93,11 +93,11 @@ pub struct Renderer {
     pub stats: RenderStats,
 }
 
-pub fn Renderer.new(w: u64, h: u64) -> Renderer {
+pub fn Renderer.new() -> Renderer {
     Renderer {
         path: svg.path_buf_new(256),
         stroked: svg.path_buf_new(256),
-        paint: Painter.new(w, h),
+        paint: Painter.new(),
         ssc: svg.stroke_scratch_new(),
         stack: [],
         nums: Vec.with_capacity<f64>(16),

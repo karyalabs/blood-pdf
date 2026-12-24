@@ -1,0 +1,754 @@
+/// Filling shapes: exact signed area on 16-bit fixed point, one row at a time. The edges, and the arithmetic that turns them
+/// into area, are `pkg/svg`'s (see NOTICE.md), so a shape comes out the same to the pixel. What differs is the sweep: a row
+/// notes which blocks of 8 pixels an edge crosses, visits only those, 8 pixels at once, and fills what lies between them
+/// in one go. A row can also be asked for as coverage, for clips and for paints that need more than laying a color down.
+namespace pdfrender
+
+priv const FP_SHIFT: u32 = 16
+priv const FP_ONE: i32 = 65536
+priv const FP_ONE_F: f32 = 65536.0f32
+priv const FP_TWO_MASK: i32 = 131071
+priv const EDGE_NONE: u32 = 0xFFFF_FFFF
+priv const MAX_CANVAS_DIM: u64 = 32768
+priv const MAX_RASTER_EDGES: u64 = 1_048_576
+// Building stops this far below `MAX_RASTER_EDGES`, so the chords that close a cut contour still fit.
+priv const RASTER_EDGE_RESERVE: u64 = 8
+// Curve subdivision steps one fill may take; later curves in that fill become straight chords.
+priv const MAX_FILL_CURVE_STEPS: u64 = 4_194_304
+
+/// Blocks gathered before they are laid down. A shape's outline crosses the page's memory far and wide, so most blocks are not
+/// in the cache; laying many in one short loop lets the processor fetch several at a time.
+priv const WAITING: u64 = 512
+
+/// The edges of the shape being filled and the row at hand, reused from shape to shape.
+pub struct Raster {
+    priv edges: Vec<Edge>,
+    priv heads: Vec<u32>,
+    priv active: Vec<u32>,
+    /// Change of covered area from each pixel to the next, all zero between rows.
+    priv delta: Vec<i32>,
+    /// A bit for each block of 8 pixels with anything in `delta`, all zero between rows.
+    priv marks: Vec<u64>,
+    /// Blocks waiting to be laid on the page: where each starts, in bytes, and the running totals of its pixels.
+    priv places: Vec<u64>,
+    priv totals: Vec<i32>,
+    priv min_y: u64,
+    priv max_y: u64,
+    priv curve_stack: Vec<f64>,
+    priv curve_steps: u64,
+}
+
+priv fn raster_new() -> Raster { Raster { edges: [], heads: [], active: [], delta: [], marks: [], places: [], totals: [], min_y: 0, max_y: 0, curve_stack: [], curve_steps: 0 } }
+
+/// Makes room for an area of `w` by `h` pixels.
+priv fn Raster.fit(mut s: Raster, w: u64, h: u64) {
+    grow<u32>(mut s.heads, h + 1, EDGE_NONE)
+    // One pixel past the end takes what an edge in the last one leaves over.
+    grow<i32>(mut s.delta, w + 16, 0)
+    grow<u64>(mut s.marks, w / 512 + 2, 0)
+    grow<u64>(mut s.places, WAITING, 0)
+    grow<i32>(mut s.totals, WAITING * 8, 0)
+}
+
+/// Lengthens `v` to `n` with copies of `x`.
+priv fn grow<T: Copy>(mut v: Vec<T>, n: u64, x: T) {
+    if v.len() < n { v.append_copy(Vec.filled<T>(n - v.len(), x)) }
+}
+
+@derive(Copy)
+priv struct Edge {
+    priv x: f32,
+    priv dx_dy: f32,
+    priv y0: f32,
+    priv y1: f32,
+    priv dir: f32,
+    priv next: u32,
+}
+
+@inline(always)
+priv fn fmin_fin(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+
+@inline(always)
+priv fn fmax_fin(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+@derive(Copy)
+priv struct EdgePush {
+    priv x0: f32,
+    priv dx_dy: f32,
+    priv y0: f32,
+    priv y1: f32,
+    priv dir: f32,
+    priv h: u64,
+    priv hff: f32,
+}
+
+@derive(Copy)
+priv struct EdgeClip {
+    priv x0: f64,
+    priv y0: f64,
+    priv x1: f64,
+    priv y1: f64,
+    priv dir: f32,
+    priv h: u64,
+    priv hf: f64,
+    priv hff: f32,
+    priv wf_cull: f64,
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn push_edge_f32(mut edges: Vec<Edge>, mut heads: [u32], mut min_y: u64, mut max_y: u64, e: EdgePush) {
+    if !(std.f32.abs(e.x0) <= 1.0e30f32) || !(std.f32.abs(e.dx_dy) <= 1.0e30f32) ||
+        !(e.y0 >= 0.0f32) || !(e.y1 <= e.hff) || !(e.y1 > e.y0) {
+        return
+    }
+    let sy = e.y0.to_i32().to_u64()
+    if sy >= e.h { return }
+    let ey_i = e.y1.to_i32()
+    let ey = (if ey_i.to_f32() < e.y1 { ey_i + 1i32 } else { ey_i }).to_u64()
+    if ey > e.h { ey = e.h }
+    if ey <= sy { return }
+    let idx = edges.len().to_u32()
+    let prev = heads[sy]
+    heads[sy] = idx
+    edges.push(Edge { x: e.x0, dx_dy: e.dx_dy, y0: e.y0, y1: e.y1, dir: e.dir, next: prev })
+    if sy < min_y { min_y = sy }
+    if ey > max_y { max_y = ey }
+}
+
+@cold
+priv fn add_edge_clip_x(mut edges: Vec<Edge>, mut heads: [u32], mut min_y: u64, mut max_y: u64, e: EdgeClip) {
+    if !std.f64.is_finite(e.x0) || !std.f64.is_finite(e.x1) || !std.f64.is_finite(e.y0) || !std.f64.is_finite(e.y1) { return }
+    let hy0 = 0.5 * e.y0
+    let hy1 = 0.5 * e.y1
+    let hdy = hy1 - hy0
+    if !(hdy > 0.0) || !std.f64.is_finite(hdy) { return }
+    let xr = fmin_fin(e.wf_cull, MAX_CANVAS_DIM.to_f64() + 2.0)
+    let hx0 = 0.5 * e.x0
+    let hx1 = 0.5 * e.x1
+    let hdx = hx1 - hx0
+    if hdx == 0.0 || !std.f64.is_finite(hdx) {
+        if e.x0 < xr {
+            let cx = if e.x0 <= 0.0 { 0.0f32 } else { e.x0.to_f32() }
+            let cy0 = fmax_fin(0.0, e.y0).to_f32()
+            let cy1 = fmin_fin(e.hf, e.y1).to_f32()
+            push_edge_f32(mut edges, mut heads, mut min_y, mut max_y, EdgePush { x0: cx, dx_dy: 0.0f32, y0: cy0, y1: cy1, dir: e.dir, h: e.h, hff: e.hff })
+        }
+        return
+    }
+    let ty0 = if e.y0 < 0.0 { -hy0 / hdy } else { 0.0 }
+    let ty1 = if e.y1 > e.hf { (0.5 * e.hf - hy0) / hdy } else { 1.0 }
+    if !(ty1 > ty0) {
+        let cy0 = fmax_fin(0.0, e.y0)
+        let cy1 = fmin_fin(e.hf, e.y1)
+        let slope = hdx / hdy
+        if cy1 > cy0 && std.f64.is_finite(slope) {
+            let xmin = fmin_fin(e.x0, e.x1)
+            let xmax = fmax_fin(e.x0, e.x1)
+            let near1 = (0.5 * cy0 - hy0) > (hy1 - 0.5 * cy0)
+            let (raw_xm, raw_xe): (f64, f64) = if near1 {
+                let xe = e.x1 - (e.y1 - cy1) * slope
+                (xe - (cy1 - cy0) * slope, xe)
+            } else {
+                let xm0 = e.x0 + (cy0 - e.y0) * slope
+                (xm0, xm0 + (cy1 - cy0) * slope)
+            }
+            if !std.f64.is_nan(raw_xm) && !std.f64.is_nan(raw_xe) {
+                let xm = if raw_xm < xmin { xmin } else if raw_xm > xmax { xmax } else { raw_xm }
+                let x_end = if raw_xe < xmin { xmin } else if raw_xe > xmax { xmax } else { raw_xe }
+                if xm <= 0.0 && x_end <= 0.0 {
+                    push_edge_f32(mut edges, mut heads, mut min_y, mut max_y, EdgePush { x0: 0.0f32, dx_dy: 0.0f32, y0: cy0.to_f32(), y1: cy1.to_f32(), dir: e.dir, h: e.h, hff: e.hff })
+                } else if !(xm >= xr && x_end >= xr) {
+                    let xmf = xm.to_f32()
+                    let sf = slope.to_f32()
+                    if std.f32.abs(xmf) <= 1.0e30f32 && std.f32.abs(sf) <= 1.0e30f32 {
+                        push_edge_f32(mut edges, mut heads, mut min_y, mut max_y, EdgePush { x0: xmf, dx_dy: sf, y0: cy0.to_f32(), y1: cy1.to_f32(), dir: e.dir, h: e.h, hff: e.hff })
+                    } else if slope != 0.0 {
+                        let yc = fmin_fin(cy1, fmax_fin(cy0, cy0 - xm / slope))
+                        if xm < 0.0 && yc > cy0 {
+                            push_edge_f32(mut edges, mut heads, mut min_y, mut max_y, EdgePush { x0: 0.0f32, dx_dy: 0.0f32, y0: cy0.to_f32(), y1: yc.to_f32(), dir: e.dir, h: e.h, hff: e.hff })
+                        } else if x_end < 0.0 && yc < cy1 {
+                            push_edge_f32(mut edges, mut heads, mut min_y, mut max_y, EdgePush { x0: 0.0f32, dx_dy: 0.0f32, y0: yc.to_f32(), y1: cy1.to_f32(), dir: e.dir, h: e.h, hff: e.hff })
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    let t0 = -hx0 / hdx
+    let tr = (0.5 * xr - hx0) / hdx
+    let (l0, l1, m0, m1): (f64, f64, f64, f64) = if hdx > 0.0 {
+        (ty0, fmin_fin(ty1, t0), fmax_fin(ty0, t0), fmin_fin(ty1, tr))
+    } else {
+        (fmax_fin(ty0, t0), ty1, fmax_fin(ty0, tr), fmin_fin(ty1, t0))
+    }
+    if l1 > l0 {
+        let yl0 = fmax_fin(0.0, 2.0 * (hy0 + l0 * hdy))
+        let yl1 = fmin_fin(e.hf, 2.0 * (hy0 + l1 * hdy))
+        if yl1 > yl0 {
+            push_edge_f32(mut edges, mut heads, mut min_y, mut max_y, EdgePush { x0: 0.0f32, dx_dy: 0.0f32, y0: yl0.to_f32(), y1: yl1.to_f32(), dir: e.dir, h: e.h, hff: e.hff })
+        }
+    }
+    if m1 > m0 {
+        let ym0 = fmax_fin(0.0, 2.0 * (hy0 + m0 * hdy))
+        let ym1 = fmin_fin(e.hf, 2.0 * (hy0 + m1 * hdy))
+        if ym1 > ym0 {
+            let xm0 = fmin_fin(xr, fmax_fin(0.0, 2.0 * (hx0 + m0 * hdx)))
+            let xm1 = fmin_fin(xr, fmax_fin(0.0, 2.0 * (hx0 + m1 * hdx)))
+            let mdx = (xm1 - xm0) / (ym1 - ym0)
+            push_edge_f32(mut edges, mut heads, mut min_y, mut max_y, EdgePush { x0: xm0.to_f32(), dx_dy: mdx.to_f32(), y0: ym0.to_f32(), y1: ym1.to_f32(), dir: e.dir, h: e.h, hff: e.hff })
+        }
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn add_edge_fast(
+    mut edges: Vec<Edge>, mut heads: [u32], mut min_y: u64, mut max_y: u64,
+    x0_in: f64, y0_in: f64, x1_in: f64, y1_in: f64,
+    h: u64, hf: f64, hff: f32, wf_cull: f64,
+) {
+    let dy = y1_in - y0_in
+    if !(std.f64.abs(dy) >= 1e-6) { return }
+    let x0 = x0_in; let y0 = y0_in; let x1 = x1_in; let y1 = y1_in
+    let dir: f32 = 1.0f32
+    if y1 < y0 { x0 = x1_in; y0 = y1_in; x1 = x0_in; y1 = y0_in; dir = -1.0f32 }
+    if y1 <= 0.0 || y0 >= hf || (x0 > wf_cull && x1 > wf_cull) { return }
+    if !std.f64.is_finite(x0) || !std.f64.is_finite(x1) || !std.f64.is_finite(y0) || !std.f64.is_finite(y1) { return }
+    if x0 <= 0.0 && x1 <= 0.0 {
+        let cy0 = if y0 < 0.0 { 0.0 } else { y0 }
+        let cy1 = if y1 > hf { hf } else { y1 }
+        push_edge_f32(mut edges, mut heads, mut min_y, mut max_y, EdgePush { x0: 0.0f32, dx_dy: 0.0f32, y0: cy0.to_f32(), y1: cy1.to_f32(), dir, h, hff })
+        return
+    }
+    let ox0 = x0; let oy0 = y0; let ox1 = x1; let oy1 = y1
+    let span_y = y1 - y0
+    let dx_dy = (x1 - x0) / span_y
+    // Check finiteness and 1e30 bounds before clipping/collapsing so ±Inf slopes or endpoints
+    // on extreme single-side y-clipped edges route to scaled f64 clipping instead of collapsing/dropping.
+    if !std.f64.is_finite(span_y) || !std.f64.is_finite(dx_dy) || std.f64.abs(dx_dy) > 1.0e30 {
+        add_edge_clip_x(mut edges, mut heads, mut min_y, mut max_y, EdgeClip { x0: ox0, y0: oy0, x1: ox1, y1: oy1, dir, h, hf, hff, wf_cull })
+        return
+    }
+    if y0 < 0.0 { x0 += -y0 * dx_dy; y0 = 0.0 }
+    if y1 > hf { y1 = hf; x1 = x0 + (y1 - y0) * dx_dy }
+    if !(y1 > y0) { return }
+    let x0f = x0.to_f32(); let dx_dy_f = dx_dy.to_f32()
+    if !std.f64.is_finite(x0) || !std.f64.is_finite(x1) ||
+        !(std.f32.abs(x0f) <= 1.0e30f32) || !(std.f32.abs(dx_dy_f) <= 1.0e30f32) {
+        add_edge_clip_x(mut edges, mut heads, mut min_y, mut max_y, EdgeClip { x0: ox0, y0: oy0, x1: ox1, y1: oy1, dir, h, hf, hff, wf_cull })
+        return
+    }
+    if x0 <= 0.0 && x1 <= 0.0 {
+        push_edge_f32(mut edges, mut heads, mut min_y, mut max_y, EdgePush { x0: 0.0f32, dx_dy: 0.0f32, y0: y0.to_f32(), y1: y1.to_f32(), dir, h, hff })
+        return
+    }
+    if x0 >= wf_cull && x1 >= wf_cull { return }
+    push_edge_f32(mut edges, mut heads, mut min_y, mut max_y, EdgePush { x0: x0f, dx_dy: dx_dy_f, y0: y0.to_f32(), y1: y1.to_f32(), dir, h, hff })
+}
+
+@inline(always)
+priv fn cubic_is_flat(p0x: f64, p0y: f64, p1x: f64, p1y: f64, p2x: f64, p2y: f64, p3x: f64, p3y: f64, limit: f64) -> bool {
+    let ux = (p1x * 0.25 - p0x * 0.25) + (p1x * 0.125 - p3x * 0.125)
+    let uy = (p1y * 0.25 - p0y * 0.25) + (p1y * 0.125 - p3y * 0.125)
+    let vx = (p2x * 0.25 - p3x * 0.25) + (p2x * 0.125 - p0x * 0.125)
+    let vy = (p2y * 0.25 - p3y * 0.25) + (p2y * 0.125 - p0y * 0.125)
+    let d1 = ux * ux + uy * uy; let d2 = vx * vx + vy * vy
+    let scaled = limit * 0.015625
+    !(d1 > scaled) && !(d2 > scaled)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn cubic_push_pair(mut stack: [f64], sp: u64, p0x: f64, p0y: f64, p1x: f64, p1y: f64, p2x: f64, p2y: f64, p3x: f64, p3y: f64) -> u64 {
+    let m01x = p0x * 0.5 + p1x * 0.5; let m01y = p0y * 0.5 + p1y * 0.5
+    let m12x = p1x * 0.5 + p2x * 0.5; let m12y = p1y * 0.5 + p2y * 0.5
+    let m23x = p2x * 0.5 + p3x * 0.5; let m23y = p2y * 0.5 + p3y * 0.5
+    let m012x = m01x * 0.5 + m12x * 0.5; let m012y = m01y * 0.5 + m12y * 0.5
+    let m123x = m12x * 0.5 + m23x * 0.5; let m123y = m12y * 0.5 + m23y * 0.5
+    let mx = m012x * 0.5 + m123x * 0.5; let my = m012y * 0.5 + m123y * 0.5
+    stack[sp] = mx; stack[sp + 1] = my
+    stack[sp + 2] = m123x; stack[sp + 3] = m123y
+    stack[sp + 4] = m23x; stack[sp + 5] = m23y
+    stack[sp + 6] = p3x; stack[sp + 7] = p3y
+    stack[sp + 8] = p0x; stack[sp + 9] = p0y
+    stack[sp + 10] = m01x; stack[sp + 11] = m01y
+    stack[sp + 12] = m012x; stack[sp + 13] = m012y
+    stack[sp + 14] = mx; stack[sp + 15] = my
+    sp + 16
+}
+
+/// Pops one cubic segment at `sp - 8..sp` from `stack`. If its Wang flatness bound does not
+/// exceed `limit` or `stack` has no room to split, stores its chord endpoints in `cx0..cy3` and
+/// returns `true`; otherwise pushes the right and left de Casteljau halves and returns `false`.
+@inline
+@overflow(wrap)
+priv fn cubic_pop_or_split(
+    mut stack: [f64], mut sp: u64, limit: f64,
+    mut cx0: f64, mut cy0: f64, mut cx3: f64, mut cy3: f64,
+) -> bool {
+    sp -= 8
+    let p0x = stack[sp]; let p0y = stack[sp + 1]
+    let p1x = stack[sp + 2]; let p1y = stack[sp + 3]
+    let p2x = stack[sp + 4]; let p2y = stack[sp + 5]
+    let p3x = stack[sp + 6]; let p3y = stack[sp + 7]
+    if sp + 16 > 512 || cubic_is_flat(p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, limit) {
+        cx0 = p0x; cy0 = p0y; cx3 = p3x; cy3 = p3y
+        return true
+    }
+    sp = cubic_push_pair(mut stack, sp, p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y)
+    false
+}
+
+/// Appends the flattened cubic to `edges`. Once `steps` reaches `step_limit` or `edges` is within
+/// `RASTER_EDGE_RESERVE` of `MAX_RASTER_EDGES`, one chord to the curve's end replaces the rest, so
+/// the contour stays connected.
+@overflow(wrap)
+priv fn flatten_cubic_edges_fast(
+    mut edges: Vec<Edge>, mut heads: [u32], mut curve_stack: Vec<f64>, mut steps: u64, step_limit: u64,
+    mut min_y_out: u64, mut max_y_out: u64,
+    x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64,
+    h: u64, hf: f64, hff: f32, wf_cull: f64,
+) {
+    let min_y = fmin_fin(fmin_fin(y0, y1), fmin_fin(y2, y3))
+    let max_y = fmax_fin(fmax_fin(y0, y1), fmax_fin(y2, y3))
+    if max_y <= 0.0 || min_y >= hf { return }
+    if fmin_fin(fmin_fin(x0, x1), fmin_fin(x2, x3)) > wf_cull { return }
+    // Tolerance ~0.18 px -> 16 * tol^2 ~= 0.52.
+    let limit = 0.52
+    if steps >= step_limit || cubic_is_flat(x0, y0, x1, y1, x2, y2, x3, y3, limit) {
+        add_edge_fast(mut edges, mut heads, mut min_y_out, mut max_y_out, x0, y0, x3, y3, h, hf, hff, wf_cull)
+        return
+    }
+    if curve_stack.len() < 512 { curve_stack = Vec.filled<f64>(512, 0.0) }
+    let stack = curve_stack.slice_mut(0, 512)
+    let sp = cubic_push_pair(mut stack, 0, x0, y0, x1, y1, x2, y2, x3, y3)
+    let iters: u64 = 1
+    let cx0: f64 = 0.0; let cy0: f64 = 0.0; let cx3: f64 = 0.0; let cy3: f64 = 0.0
+    let edge_limit = MAX_RASTER_EDGES - RASTER_EDGE_RESERVE
+    while sp >= 8 && iters < 4096 && edges.len() < edge_limit {
+        iters += 1
+        if cubic_pop_or_split(mut stack, mut sp, limit, mut cx0, mut cy0, mut cx3, mut cy3) {
+            add_edge_fast(mut edges, mut heads, mut min_y_out, mut max_y_out, cx0, cy0, cx3, cy3, h, hf, hff, wf_cull)
+        }
+    }
+    steps += iters
+    while sp >= 8 && edges.len() < edge_limit {
+        sp -= 8
+        add_edge_fast(mut edges, mut heads, mut min_y_out, mut max_y_out, stack[sp], stack[sp + 1], stack[sp + 6], stack[sp + 7], h, hf, hff, wf_cull)
+    }
+    if sp >= 8 {
+        add_edge_fast(mut edges, mut heads, mut min_y_out, mut max_y_out, stack[sp - 8], stack[sp - 7], x3, y3, h, hf, hff, wf_cull)
+    }
+}
+
+/// `v`, no further from zero than 2^22, rounded. Added to 1.5 * 2^23 it leaves its whole part in the low bits.
+@inline(always)
+@overflow(wrap)
+priv fn fp_round(v: f32) -> i32 { std.f32.to_bits(v + 12_582_912.0f32).to_i32() - 0x4b40_0000 }
+
+priv fn clear_edges(mut sc: Raster, h: u64) {
+    sc.edges.clear()
+    sc.active.clear()
+    sc.min_y = h
+    sc.max_y = 0
+}
+
+/// Resets scanline head links written so far before dropping edges on a mid-path non-finite abort,
+/// keeping `sc.heads` filled with `EDGE_NONE` for the next reused fill without adding hot-path cost.
+@cold
+priv fn abort_edges(mut sc: Raster, h: u64) {
+    let hi = if sc.max_y < sc.heads.len() { sc.max_y } else { sc.heads.len() }
+    let y = sc.min_y
+    while y < hi {
+        sc.heads[y] = EDGE_NONE
+        y += 1
+    }
+    clear_edges(mut sc, h)
+}
+
+/// Fills `sc.edges` from `path`. A path that reaches `MAX_RASTER_EDGES` is cut there and its current
+/// contour closed, like a stroke that reaches `MAX_STROKE_POINTS`.
+priv fn build_edges(path: svg.PathBuf, tf: svg.Transform, w: u64, h: u64, mut sc: Raster) {
+    clear_edges(mut sc, h)
+    if !tf.is_finite() { return }
+    sc.fit(w, h)
+    let hf = h.to_i32().to_f64()
+    let hff = hf.to_f32()
+    let wf_cull = w.to_i32().to_f64() + 1.0
+    let heads = sc.heads.slice_mut(0, h)
+    let min_y = h; let max_y: u64 = 0
+    let has_sub = false; let has_closed = false
+    let cx: f64 = 0.0; let cy: f64 = 0.0; let sx: f64 = 0.0; let sy: f64 = 0.0
+    let step_limit = sc.curve_steps.saturating_add(MAX_FILL_CURVE_STEPS)
+
+    for cmd in path.cmds {
+        if sc.edges.len() >= MAX_RASTER_EDGES - RASTER_EDGE_RESERVE { break }
+        match cmd {
+            .Move { x, y } => {
+                let p = tf.apply(x, y)
+                if !p.x.is_finite() || !p.y.is_finite() { sc.min_y = min_y; sc.max_y = max_y; abort_edges(mut sc, h); return }
+                if has_sub { add_edge_fast(mut sc.edges, mut heads, mut min_y, mut max_y, cx, cy, sx, sy, h, hf, hff, wf_cull) }
+                cx = p.x; cy = p.y; sx = p.x; sy = p.y
+                has_sub = true; has_closed = false
+            }
+            .Line { x, y } => {
+                let p = tf.apply(x, y)
+                if !p.x.is_finite() || !p.y.is_finite() { sc.min_y = min_y; sc.max_y = max_y; abort_edges(mut sc, h); return }
+                if !has_sub && has_closed { has_sub = true; has_closed = false; cx = sx; cy = sy }
+                if has_sub { add_edge_fast(mut sc.edges, mut heads, mut min_y, mut max_y, cx, cy, p.x, p.y, h, hf, hff, wf_cull); cx = p.x; cy = p.y }
+            }
+            .Quad { cx: qx, cy: qy, x, y } => {
+                let qp = tf.apply(qx, qy); let ep = tf.apply(x, y)
+                if !qp.x.is_finite() || !qp.y.is_finite() || !ep.x.is_finite() || !ep.y.is_finite() {
+                    sc.min_y = min_y; sc.max_y = max_y; abort_edges(mut sc, h); return
+                }
+                if !has_sub && has_closed { has_sub = true; has_closed = false; cx = sx; cy = sy }
+                if has_sub {
+                    flatten_cubic_edges_fast(mut sc.edges, mut heads, mut sc.curve_stack, mut sc.curve_steps, step_limit, mut min_y, mut max_y, cx, cy, cx + (2.0 / 3.0) * (qp.x - cx), cy + (2.0 / 3.0) * (qp.y - cy), ep.x + (2.0 / 3.0) * (qp.x - ep.x), ep.y + (2.0 / 3.0) * (qp.y - ep.y), ep.x, ep.y, h, hf, hff, wf_cull)
+                    cx = ep.x; cy = ep.y
+                }
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let p1 = tf.apply(c1x, c1y); let p2 = tf.apply(c2x, c2y); let p3 = tf.apply(x, y)
+                if !p1.x.is_finite() || !p1.y.is_finite() || !p2.x.is_finite() || !p2.y.is_finite() || !p3.x.is_finite() || !p3.y.is_finite() {
+                    sc.min_y = min_y; sc.max_y = max_y; abort_edges(mut sc, h); return
+                }
+                if !has_sub && has_closed { has_sub = true; has_closed = false; cx = sx; cy = sy }
+                if has_sub {
+                    flatten_cubic_edges_fast(mut sc.edges, mut heads, mut sc.curve_stack, mut sc.curve_steps, step_limit, mut min_y, mut max_y, cx, cy, p1.x, p1.y, p2.x, p2.y, p3.x, p3.y, h, hf, hff, wf_cull)
+                    cx = p3.x; cy = p3.y
+                }
+            }
+            .Close => {
+                if has_sub {
+                    add_edge_fast(mut sc.edges, mut heads, mut min_y, mut max_y, cx, cy, sx, sy, h, hf, hff, wf_cull)
+                    cx = sx; cy = sy; has_sub = false; has_closed = true
+                }
+            }
+        }
+    }
+    if has_sub { add_edge_fast(mut sc.edges, mut heads, mut min_y, mut max_y, cx, cy, sx, sy, h, hf, hff, wf_cull) }
+    sc.min_y = min_y; sc.max_y = max_y
+}
+
+/// Notes that pixels `a` to `b`, less than 9 apart, have something in `delta`.
+@inline(always)
+@overflow(wrap)
+priv fn mark(mut marks: [u64], a: u64, b: u64) {
+    let k = a >> 9
+    let bits = 1u64 << ((a >> 3) & 63)
+    if b >> 9 == k { marks[k] |= bits | (1u64 << ((b >> 3) & 63)); return }
+    marks[k] |= bits
+    marks[b >> 9] |= 1
+}
+
+/// Adds an edge's share `tot` of pixel `ix`, `a` of it in the pixel itself and the rest from the next one on.
+@inline(always)
+@overflow(wrap)
+priv fn add_cell(mut delta: [i32], mut marks: [u64], ix: u64, a: i32, tot: i32) {
+    delta[ix] += a
+    delta[ix + 1] += tot - a
+    mark(mut marks, ix, ix + 1)
+}
+
+@overflow(wrap)
+priv fn add_wide(mut delta: [i32], mut marks: [u64], x0: f32, x1: f32, dy_fp: i32, w: u64, wf: f32, mut left_wind: i32) {
+    if delta.len <= w { return }
+    let dx = x1 - x0
+    if dx < 1e-4f32 {
+        let cx = if x0 < 0.0f32 { 0.0f32 } else { x0 }
+        let ix_i = cx.to_i32()
+        let ix = ix_i.to_u64()
+        if ix >= w { return }
+        add_cell(mut delta, mut marks, ix, fp_round(dy_fp.to_f32() * (1.0f32 - (cx - ix_i.to_f32()))), dy_fp)
+        return
+    }
+    let inv_dx = 1.0f32 / dx
+    let rem_fp = dy_fp
+    let cur_x = x0
+    if cur_x < 0.0f32 {
+        let lw = fp_round(dy_fp.to_f32() * (-cur_x * inv_dx))
+        left_wind += lw; rem_fp -= lw; cur_x = 0.0f32
+    }
+    let clipped_right = x1 > wf
+    let end_x = if clipped_right { wf } else { x1 }
+    let ix_i = cur_x.to_i32()
+    let ix = ix_i.to_u64()
+    if ix >= w { return }
+    let cell_f = ix_i.to_f32()
+    if !clipped_right && end_x < cell_f + 1.0f32 {
+        add_cell(mut delta, mut marks, ix, fp_round(rem_fp.to_f32() * (1.0f32 - ((cur_x + end_x) * 0.5f32 - cell_f))), rem_fp)
+        return
+    }
+    let first = ix
+    let dy_inv_dx = dy_fp.to_f32() * inv_dx
+    let carry: i32 = 0
+    while ix < w && cur_x < end_x {
+        let cell_right = cell_f + 1.0f32
+        let next_x = if end_x < cell_right { end_x } else { cell_right }
+        let seg_fp = if next_x >= end_x && !clipped_right { rem_fp } else { fp_round(dy_inv_dx * (next_x - cur_x)) }
+        rem_fp -= seg_fp
+        let a = fp_round(seg_fp.to_f32() * (1.0f32 - ((cur_x + next_x) * 0.5f32 - cell_f)))
+        delta[ix] += carry + a
+        carry = seg_fp - a
+        cur_x = next_x; cell_f = cell_right; ix += 1
+    }
+    delta[ix] += carry
+    for b in (first >> 3)..((ix >> 3) + 1) { marks[b >> 6] |= 1u64 << (b & 63) }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn add_3(mut d: [i32], a: i32, b: i32, c: i32) { d[0] += a; d[1] += b; d[2] += c }
+
+/// Adds the part of an edge that runs from `x0_in` to `x1_in` within one row.
+@inline(always)
+@overflow(wrap)
+priv fn add_part(mut delta: [i32], mut marks: [u64], x0_in: f32, x1_in: f32, dy_fp: i32, w: u64, wf: f32, mut left_wind: i32) {
+    if dy_fp == 0 { return }
+    let x0 = if x1_in < x0_in { x1_in } else { x0_in }
+    let x1 = if x1_in < x0_in { x0_in } else { x1_in }
+    if x1 <= 0.0f32 { left_wind += dy_fp; return }
+    if x0 >= wf { return }
+    if x0 >= 0.0f32 && x1 <= wf {
+        let ix_i = x0.to_i32()
+        let ix = ix_i.to_u64()
+        if ix >= w { return }
+        let cell = ix_i.to_f32()
+        let right = cell + 1.0f32
+        if x1 <= right + 1.0f32 {
+            // One pixel or two, without asking which: that is as good as random, and a wrong guess costs more than the sums.
+            let whole = x1 <= right
+            let mid = if whole { x1 } else { right }
+            let near = if whole { dy_fp } else { fp_round(dy_fp.to_f32() * (1.0f32 / (x1 - x0)) * (mid - x0)) }
+            let far = dy_fp - near
+            let a = fp_round(near.to_f32() * (1.0f32 - ((x0 + mid) * 0.5f32 - cell)))
+            let b = fp_round(far.to_f32() * (1.0f32 - ((right + x1) * 0.5f32 - right)))
+            add_3(mut delta[ix..(ix + 3)], a, near - a + b, far - b)
+            mark(mut marks, ix, if whole { ix + 1 } else { ix + 2 })
+            return
+        }
+    }
+    add_wide(mut delta, mut marks, x0, x1, dy_fp, w, wf, mut left_wind)
+}
+
+/// Adds every edge's part of row `y`. Answers the area that comes in from the left.
+@overflow(wrap)
+priv fn step_row(mut heads: [u32], mut edges: [Edge], mut active: Vec<u32>, mut delta: [i32], mut marks: [u64], y: u64, w: u64, wf: f32) -> i32 {
+    if delta.len <= w || y >= heads.len { return 0 }
+    let yf = y.to_i32().to_f32()
+    let y1_row = yf + 1.0f32
+    let left_wind: i32 = 0
+    let orig_alen = active.len()
+    if orig_alen > 0 {
+        let act = active.slice_mut(0, orig_alen)
+        let alen = orig_alen
+        let i: u64 = 0
+        while i < alen {
+            let eidx = act[i].to_u64()
+            let e = edges[eidx]
+            if e.y1 > y1_row {
+                let x1 = e.x + e.dx_dy
+                add_part(mut delta, mut marks, e.x, x1, if e.dir > 0.0f32 { FP_ONE } else { 0 - FP_ONE }, w, wf, mut left_wind)
+                edges[eidx].x = x1
+                i += 1
+            } else {
+                let dy = e.y1 - yf
+                if dy > 0.0f32 { add_part(mut delta, mut marks, e.x, e.x + dy * e.dx_dy, fp_round((dy * e.dir) * FP_ONE_F), w, wf, mut left_wind) }
+                alen -= 1
+                act[i] = act[alen]
+            }
+        }
+        if alen != orig_alen { active.truncate(alen) }
+    }
+    let head = heads[y]
+    heads[y] = EDGE_NONE
+    while head != EDGE_NONE {
+        let eidx = head.to_u64()
+        let e = edges[eidx]
+        let dy = (if e.y1 < y1_row { e.y1 } else { y1_row }) - e.y0
+        let x1 = e.x + dy * e.dx_dy
+        if dy > 0.0f32 { add_part(mut delta, mut marks, e.x, x1, fp_round((dy * e.dir) * FP_ONE_F), w, wf, mut left_wind) }
+        if e.y1 > y1_row { edges[eidx].x = x1; active.push(head) }
+        head = e.next
+    }
+    left_wind
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn coverage(acc: i32, even_odd: bool) -> u32 {
+    if even_odd {
+        let v = acc & FP_TWO_MASK
+        return ((if v > FP_ONE { FP_ONE * 2 - v } else { v }).to_u32() * 255 + 32768) >> FP_SHIFT
+    }
+    let v: u32 = if acc < 0 { 0u32 - acc.to_u32() } else { acc.to_u32() }
+    if v >= FP_ONE.to_u32() { 255 } else { (v * 255 + 32768) >> FP_SHIFT }
+}
+
+/// Takes the 8 changes at `at` out of `delta`, and puts the running totals in `o`.
+@inline(always)
+@overflow(wrap)
+priv fn take_totals(mut delta: [i32], at: u64, mut acc: i32, mut o: [i32]) {
+    let d = delta[at..(at + 8)]
+    if o.len < 8 { return }
+    let a0 = acc + d[0]; let a1 = a0 + d[1]; let a2 = a1 + d[2]; let a3 = a2 + d[3]
+    let a4 = a3 + d[4]; let a5 = a4 + d[5]; let a6 = a5 + d[6]; let a7 = a6 + d[7]
+    o[0] = a0; o[1] = a1; o[2] = a2; o[3] = a3; o[4] = a4; o[5] = a5; o[6] = a6; o[7] = a7
+    acc = a7
+    std.simd.i32x8.store_slice(std.simd.i32x8.splat(0), mut delta, at)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn coverage_8(acc: simd<i32, 8>, even_odd: bool) -> simd<i32, 8> {
+    let one = std.simd.i32x8.splat(FP_ONE)
+    let v = if even_odd {
+        let r = acc & std.simd.i32x8.splat(FP_TWO_MASK)
+        std.simd.i32x8.min(r, one + one - r)
+    } else { std.simd.i32x8.min(std.simd.i32x8.max(acc, std.simd.i32x8.splat(0) - acc), one) }
+    (v * std.simd.i32x8.splat(255) + std.simd.i32x8.splat(32768)) >> 16i32
+}
+
+@inline(always)
+priv fn lanes_u32(v: simd<i32, 8>) -> simd<u32, 8> {
+    let a = v.to_array()
+    std.simd.u32x8.from_array([a[0].to_u32(), a[1].to_u32(), a[2].to_u32(), a[3].to_u32(), a[4].to_u32(), a[5].to_u32(), a[6].to_u32(), a[7].to_u32()])
+}
+
+/// Fills the shape in `sc`, built for an area of `w` pixels across, with the premultiplied `color`. The area's first pixel is
+/// at byte `origin` of `pixels`, and each row starts `stride` bytes after the one before.
+@overflow(wrap)
+pub fn Raster.paint(mut sc: Raster, mut pixels: [u8], origin: u64, stride: u64, w: u64, even_odd: bool, color: u32) {
+    if sc.min_y >= sc.max_y || w == 0 { return }
+    let heads = sc.heads.slice_mut(0, sc.max_y)
+    let edges = sc.edges.slice_mut(0, sc.edges.len())
+    let delta = sc.delta.slice_mut(0, sc.delta.len())
+    let marks = sc.marks.slice_mut(0, w / 512 + 2)
+    let wf = w.to_i32().to_f32()
+    let places = sc.places.slice_mut(0, WAITING)
+    let totals = sc.totals.slice_mut(0, WAITING * 8)
+    let count: u64 = 0
+    for y in sc.min_y..sc.max_y {
+        let acc = step_row(mut heads, mut edges, mut sc.active, mut delta, mut marks, y, w, wf)
+        let row = origin + y * stride
+        let x: u64 = 0
+        for k in 0..marks.len {
+            let left = marks[k]
+            if left == 0 { continue }
+            marks[k] = 0
+            while left != 0 {
+                let at = (k * 64 + left.trailing_zeros()) * 8
+                left &= left - 1
+                if at > x {
+                    let c = coverage(acc, even_odd)
+                    if c > 0 { lay_span(mut pixels, row / 4 + x, row / 4 + std.num.min<u64>(at, w), scale_px(color, c)) }
+                }
+                x = at + 8
+                if x <= w {
+                    if count == WAITING { lay_blocks(mut pixels, places, totals, even_odd, color); count = 0 }
+                    places[count] = row + at * 4
+                    take_totals(mut delta, at, mut acc, mut totals[(count * 8)..(count * 8 + 8)])
+                    count += 1
+                    continue
+                }
+                // The block reaches past the row.
+                for i in at..x {
+                    acc += delta[i]
+                    delta[i] = 0
+                    if i < w { std.bytes.store_u32_le_slice(mut pixels, row + i * 4, over_px(scale_px(color, coverage(acc, even_odd)), std.bytes.load_u32_le(pixels, row + i * 4))) }
+                }
+            }
+        }
+        if x < w {
+            let c = coverage(acc, even_odd)
+            if c > 0 { lay_span(mut pixels, row / 4 + x, row / 4 + w, scale_px(color, c)) }
+        }
+    }
+    lay_blocks(mut pixels, places[0..count], totals, even_odd, color)
+}
+
+/// Lays `color` on 8 pixels from each of `places` on, by the running `totals` of each.
+@overflow(wrap)
+priv fn lay_blocks(mut pixels: [u8], places: [u64], totals: [i32], even_odd: bool, color: u32) {
+    let all = std.simd.u32x8.splat(color)
+    let full = std.simd.u32x8.splat(255)
+    if totals.len < places.len * 8 || pixels.len < 32 { return }
+    let last = pixels.len - 32
+    for i in 0..places.len {
+        let at = places[i]
+        if at > last { return }
+        let src = scale_px_8(all, lanes_u32(coverage_8(std.simd.i32x8.load_slice(totals, i * 8), even_odd)))
+        std.simd.u32x8.store(src + scale_px_8(std.simd.u32x8.load(pixels, at), full - (src >> 24u32)), mut pixels, at)
+    }
+}
+
+/// Lays `src` over pixels `x0..x1` of `row`.
+@overflow(wrap)
+priv fn lay_span(mut row: [u8], x0: u64, x1: u64, src: u32) {
+    let inv = 255 - (src >> 24)
+    let all = std.simd.u32x8.splat(src)
+    let i = x0 * 4
+    let end = x1 * 4
+    if end > row.len || x0 > x1 { return }
+    if inv == 0 {
+        while end - i >= 32 { std.simd.u32x8.store(all, mut row, i); i += 32 }
+        while i < end { std.bytes.store_u32_le_slice(mut row, i, src); i += 4 }
+        return
+    }
+    let keep = std.simd.u32x8.splat(inv)
+    while end - i >= 32 { std.simd.u32x8.store(all + scale_px_8(std.simd.u32x8.load(row, i), keep), mut row, i); i += 32 }
+    while i < end { std.bytes.store_u32_le_slice(mut row, i, src + scale_px(std.bytes.load_u32_le(row, i), inv)); i += 4 }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn put_8(mut to: [u8], totals: [i32], even_odd: bool) {
+    if to.len < 8 || totals.len < 8 { return }
+    for i in 0..8u64 { to[i] = coverage(totals[i], even_odd).to_u8() }
+}
+
+/// Writes the coverage of row `y`, one byte for each of `out`'s pixels, and answers the columns it reaches from and to. Nothing is
+/// written outside them. Rows must be asked for in order, from `min_y` up to `max_y`.
+@overflow(wrap)
+pub fn Raster.cover(mut sc: Raster, y: u64, even_odd: bool, mut out: [u8]) -> (u64, u64) {
+    let w = out.len
+    if w == 0 { return (0, 0) }
+    let heads = sc.heads.slice_mut(0, sc.max_y)
+    let edges = sc.edges.slice_mut(0, sc.edges.len())
+    let delta = sc.delta.slice_mut(0, sc.delta.len())
+    let marks = sc.marks.slice_mut(0, w / 512 + 2)
+    let acc = step_row(mut heads, mut edges, mut sc.active, mut delta, mut marks, y, w, w.to_i32().to_f32())
+    let totals = sc.totals.slice_mut(0, 8)
+    let first = if acc != 0 { 0 } else { w }
+    let x: u64 = 0
+    for k in 0..marks.len {
+        let left = marks[k]
+        if left == 0 { continue }
+        marks[k] = 0
+        while left != 0 {
+            let at = (k * 64 + left.trailing_zeros()) * 8
+            left &= left - 1
+            if first == w { first = std.num.min<u64>(at, w); x = first }
+            if at > x { std.slice.fill<u8>(mut out[x..std.num.min<u64>(at, w)], coverage(acc, even_odd).to_u8()) }
+            x = at + 8
+            if x <= w {
+                take_totals(mut delta, at, mut acc, mut totals[0..8])
+                put_8(mut out[at..x], totals, even_odd)
+                continue
+            }
+            for i in at..x {
+                acc += delta[i]
+                delta[i] = 0
+                if i < w { out[i] = coverage(acc, even_odd).to_u8() }
+            }
+        }
+    }
+    if x >= w { return (first, w) }
+    let c = coverage(acc, even_odd)
+    if c == 0 || first == w { return (first, std.num.max<u64>(x, first)) }
+    std.slice.fill<u8>(mut out[x..w], c.to_u8())
+    (first, w)
+}

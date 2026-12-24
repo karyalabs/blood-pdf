@@ -167,12 +167,11 @@ priv fn add_line(mut sums: [u32], line: [u32], k: u32) {
 priv struct Placed {
     priv colors: Vec<u8>,
     priv cover: Vec<u8>,
-    priv line: Vec<u8>,
     priv spare: Vec<u8>,
     priv scaler: Scaler,
 }
 
-priv fn placed_new() -> Placed { Placed { colors: [], cover: [], line: [], spare: [], scaler: scaler_new() } }
+priv fn placed_new() -> Placed { Placed { colors: [], cover: [], spare: [], scaler: scaler_new() } }
 
 /// Turns `out`, whose lines run down the page and are `h` long, into page lines.
 priv fn turn(mut out: Vec<u8>, mut spare: Vec<u8>, w: u64, h: u64, ch: u64) {
@@ -284,22 +283,21 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
         // The square's own edges.
         let square = svg.path_buf_new(5)
         square.move_to(0.0, 0.0); square.line_to(1.0, 0.0); square.line_to(1.0, 1.0); square.line_to(0.0, 1.0); square.close()
-        draw_layer(mut p, square, m, .NonZero, 0xffff_ffff, at)
+        p.shape = shape_of(mut p, square, m, .NonZero, at)
     }
     if tinted && !at.within(p.tint.px) { return }
     let w = at.x1 - at.x0
     let covered = pic.stencil || pic.alpha.is_some()
     if pic.stencil {
-        p.placed.line.clear()
-        for _ in 0..w { p.placed.line.push_bytes([(color & 255).to_u8(), ((color >> 8) & 255).to_u8(), ((color >> 16) & 255).to_u8(), 255]) }
+        flat_row(mut p.flat, color, w)
     }
     for y in at.y0..at.y1 {
         clip_cover(mut p, clip, y, at.x0, at.x1)
         let from = (y - at.y0) * w
-        if slanted { for x in 0..w { p.mix.cov[x] = mul255(p.mix.cov[x], p.layer.pixels[(from + x) * 4 + 3]) } }
+        if slanted { mul_row(mut p.mix.cov.slice_mut(0, w), p.shape.view_of()[from..(from + w)]) }
         if pic.stencil {
-            for x in 0..w { p.mix.cov[x] = mul255(p.mix.cov[x], p.placed.cover[from + x]) }
-            lay_row(mut p.mix, mut canvas, y, at.x0, at.x1, if tinted { p.tint.row(y, at.x0, at.x1) } else { p.placed.line.view_of() }, ink)
+            mul_row(mut p.mix.cov.slice_mut(0, w), p.placed.cover.view_of()[from..(from + w)])
+            lay_row(mut p.mix, mut canvas, y, at.x0, at.x1, if tinted { p.tint.row(y, at.x0, at.x1) } else { p.flat.view_of()[0..(w * 4)] }, ink)
             continue
         }
         let line = p.placed.colors.slice_mut(from * 4, (from + w) * 4)
@@ -317,7 +315,7 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
             }
         } else {
             for x in 0..w { line[x * 4 + 3] = 255 }
-            if covered { for x in 0..w { p.mix.cov[x] = mul255(p.mix.cov[x], p.placed.cover[from + x]) } }
+            if covered { mul_row(mut p.mix.cov.slice_mut(0, w), p.placed.cover.view_of()[from..(from + w)]) }
         }
         lay_row(mut p.mix, mut canvas, y, at.x0, at.x1, line, ink)
     }
