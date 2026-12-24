@@ -85,6 +85,32 @@ pub fn strings_record(list: Vec<str>) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move out)
 }
 
+/// A count of fields; for each its number `u32`, a byte for the kind in the order of `FieldKind`, a byte of flags (1 on,
+/// 2 read-only, 4 required, 8 several lines, 16 password, 32 several rows, 64 editable), four `f32` for the area, the
+/// limit `u32`, its name, label and value, the options as in `strings_record`, and a count of picked rows, each `u32`.
+pub fn fields_record(fields: Vec<Field>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(fields.len().to_u32())
+    for f in fields {
+        out.push_u32_le(f.id.to_u32())
+        out.push_byte(match f.kind { .Text => 0, .Check => 1, .Radio => 2, .Button => 3, .List => 4, .Combo => 5, .Signature => 6 })
+        let bits: u8 = 0
+        let flags = [f.on, f.read_only, f.required, f.multiline, f.password, f.several, f.editable]
+        for i in 0..7u64 { if flags[i] { bits |= 1u8 << i.to_u8() } }
+        out.push_byte(bits)
+        for v in [f.area.x0, f.area.y0, f.area.x1, f.area.y1] { put_f32(mut out, v) }
+        out.push_u32_le(std.num.min<u64>(f.limit, 0xffff_ffff).to_u32())
+        put_str(mut out, f.name)
+        put_str(mut out, f.label)
+        put_str(mut out, f.value)
+        out.push_u32_le(f.options.len().to_u32())
+        for s in f.options { put_str(mut out, s) }
+        out.push_u32_le(f.picked.len().to_u32())
+        for i in f.picked { out.push_u32_le(i.to_u32()) }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
 /// Title, author, subject, keywords, creator, producer, created and modified, each a string.
 pub fn info_record(move d: DocumentInfo) -> Vec<u8> {
     let out = std.bytes.Bytes.new()

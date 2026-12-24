@@ -1,0 +1,315 @@
+/// The fields of a form: finding them, and filling them in. What is filled in stays apart from the file's own objects, in
+/// `Form.answers`, and `save.blood` writes it out.
+namespace pdfrender
+
+priv const READ_ONLY: i64 = 1
+priv const REQUIRED: i64 = 1 << 1
+priv const EDITABLE: i64 = 1 << 18
+priv const SEVERAL: i64 = 1 << 21
+priv const UNISON: i64 = 1 << 25
+
+@derive(Copy, Eq, Show)
+pub enum FieldKind { Text, Check, Radio, Button, List, Combo, Signature }
+
+/// One place on a page where a field shows. A field may have more than one, such as a group of radio buttons.
+@derive(Eq, Show)
+pub struct Field {
+    /// What `set_field` calls it; 0 for one that cannot be changed.
+    pub id: u64,
+    /// The names of the field and of those it is part of, with dots between them.
+    pub name: str,
+    /// What to call it in front of a reader; often empty.
+    pub label: str,
+    pub kind: FieldKind,
+    pub area: Area,
+    /// The text; for a choice what it shows; for a button the name of its state.
+    pub value: str,
+    /// Whether a check box or radio button is on.
+    pub on: bool,
+    /// What a choice offers, and the rows picked. For a check box or radio button, the name of the state it is on in.
+    pub options: Vec<str>,
+    pub picked: Vec<u64>,
+    pub read_only: bool,
+    pub required: bool,
+    pub multiline: bool,
+    pub password: bool,
+    /// A list that takes more than one row.
+    pub several: bool,
+    /// A drop-down list that also takes other text.
+    pub editable: bool,
+    /// The most characters a text field takes, or 0.
+    pub limit: u64,
+}
+
+/// What to put in a field.
+@derive(Eq, Show)
+pub enum FieldValue {
+    Text(str),
+    /// Checks a box or picks a radio button, or takes that back.
+    On(bool),
+    /// Rows of a list, counted from 0.
+    Picked(Vec<u64>),
+}
+
+/// A field on a page.
+priv struct Widget {
+    priv id: pdf.ObjId,
+    /// Its object number, 0 when it is not an object of its own.
+    priv num: u32,
+    priv gen: u16,
+    priv page: u64,
+    /// The object that holds the value: the widget, or the field above it.
+    priv owner: u32,
+    priv owner_gen: u16,
+    priv name: str,
+}
+
+/// What was put in a field.
+priv struct Answer {
+    /// As `set_field` was given them.
+    priv id: u64,
+    priv value: FieldValue,
+    priv holds: Holding,
+    /// The field's places, as numbers in `Form.widgets`.
+    priv places: Vec<u64>,
+}
+
+priv enum Holding {
+    Text(Vec<u32>),
+    Rows(Vec<u64>),
+    /// The state's name, and the widgets that are in it.
+    State { name: Vec<u8>, on: Vec<pdf.ObjId> },
+}
+
+priv fn need_form(mut form: Form, data: [u8], mut doc: pdf.Doc) { if !form.ready { form = form_new(data, mut doc) } }
+
+priv fn name_bytes(data: [u8], doc: pdf.Doc, id: pdf.ObjId) -> Vec<u8> {
+    let .Name(s) = pdf.arena_get(doc.arena, id) else { return [] }
+    key_bytes(data, doc, s)
+}
+
+priv fn key_bytes(data: [u8], doc: pdf.Doc, s: pdf.ByteSpan) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    pdf.push_span(mut out, data, doc.arena.pool(), doc.objstm_pool.view_of(), s)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn is_off(state: [u8]) -> bool { state.is_empty() || std.bytes.eq(state, b"Off") }
+
+/// The state that annotation `a` is in; empty when it has none.
+priv fn state_of(data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId) -> Vec<u8> fails { pdf.Error } {
+    if form.answered.get_cloned(a) is .Some(n) {
+        if form.answers[n].holds is .State { name, on } { return if on.contains(a) { name.clone() } else { b"Off".to_vec() } }
+    }
+    let .Some(id) = dict_find(data, mut doc, a, "AS")? else { return [] }
+    name_bytes(data, doc, id)
+}
+
+/// What button `a` calls being on.
+priv fn on_name(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Vec<u8> fails { pdf.Error } {
+    if dict_find(data, mut doc, a, "AP")? is .Some(all) {
+        for key in ["N", "D"] {
+            let .Some(states) = dict_find(data, mut doc, all, key)? else { continue }
+            let .Dict { start, len } = pdf.arena_get(doc.arena, states) else { continue }
+            for i in 0..len.to_u64() {
+                let name = key_bytes(data, doc, doc.arena.entries()[start.to_u64() + i].key)
+                if !is_off(name.view_of()) { return name }
+            }
+        }
+    }
+    if dict_find(data, mut doc, a, "AS")? is .Some(id) {
+        let now = name_bytes(data, doc, id)
+        if !is_off(now.view_of()) { return now }
+    }
+    b"Yes".to_vec()
+}
+
+/// The object that entry `key` of `dict` refers to, or that item.
+priv fn reference_of(doc: pdf.Doc, id: pdf.ObjId) -> (u32, u16) { if pdf.arena_get(doc.arena, id) is .Ref { num, gen } { (num, gen) } else { (0, 0) } }
+
+priv fn raw_entry(data: [u8], doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<pdf.ObjId> { pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key) }
+
+/// Finds the fields on all pages.
+priv fn find_widgets(mut form: Form, data: [u8], mut doc: pdf.Doc, pages: Vec<pdf.PageInfo>) {
+    if form.widgets.is_some() { return }
+    let out: Vec<Widget> = []
+    let seen: Set<pdf.ObjId> = Set.new()
+    for page in 0..pages.len() {
+        let .Some(p) = (try pdf.get_obj(data, mut doc, pages[page].obj_num)).ok() else { continue }
+        let .Some(list) = (try dict_find(data, mut doc, p, "Annots")).ok() ?? .None else { continue }
+        for i in 0..array_len(doc, list) {
+            let .Some(a) = (try array_item(data, mut doc, list, i)).ok() ?? .None else { continue }
+            if (try name_at(data, mut doc, a, "Subtype")).ok() != .Some("Widget") || !seen.insert(a) { continue }
+            let (num, gen) = if raw_item(doc, list, i) is .Some(raw) { reference_of(doc, raw) } else { (0u32, 0u16) }
+            if move (try widget_new(data, mut doc, a, num, gen, page)).ok() is .Some(w) { out.push(move w) }
+        }
+    }
+    form.widgets = .Some(move out)
+}
+
+priv fn widget_new(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, num: u32, gen: u16, page: u64) -> Widget fails { pdf.Error } {
+    let w = Widget { id: a, num, gen, page, owner: num, owner_gen: gen, name: "" }
+    let at = a
+    let named = false
+    for _ in 0..32u64 {
+        let part = string_at(data, mut doc, at, "T")?
+        if !part.is_empty() { w.name = if named { "$part.${w.name}" } else { part }; named = true }
+        let .Some(raw) = raw_entry(data, doc, at, "Parent") else { break }
+        // The value belongs to the lowest one with a name.
+        if !named { let (up, up_gen) = reference_of(doc, raw); w.owner = up; w.owner_gen = up_gen }
+        at = pdf.resolve_obj(data, mut doc, raw)?
+    }
+    w
+}
+
+priv fn kind_of(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, flags: i64) -> Option<FieldKind> fails { pdf.Error } {
+    match field_type(data, mut doc, a)? {
+        "Tx" => .Some(.Text),
+        "Ch" => .Some(if flags & COMBO != 0 { .Combo } else { .List }),
+        "Btn" => .Some(if flags & PUSH != 0 { .Button } else if flags & RADIO != 0 { .Radio } else { .Check }),
+        "Sig" => .Some(.Signature),
+        _ => .None,
+    }
+}
+
+priv fn flags_of(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> i64 fails { pdf.Error } { (inherited_number(data, mut doc, a, "Ff")? ?? 0.0).to_i64() }
+
+priv fn field_new(data: [u8], mut doc: pdf.Doc, form: Form, w: Widget, view: PageView) -> Option<Field> fails { pdf.Error } {
+    let a = w.id
+    if (number_at(data, mut doc, a, "F")? ?? 0.0).to_i64() & (HIDDEN | NO_VIEW) != 0 { return .None }
+    let flags = flags_of(data, mut doc, a)?
+    let .Some(kind) = kind_of(data, mut doc, a, flags)? else { return .None }
+    let rect_id = dict_find(data, mut doc, a, "Rect")?
+    let .Some(r) = read_box(data, mut doc, rect_id)? else { return .None }
+    let fixed = w.num == 0 || w.owner == 0 || kind is .Button || kind is .Signature
+    let f = Field {
+        id: if fixed { 0 } else { w.num.to_u64() }, name: w.name.clone(), label: "", kind, area: area_on_page(view, r.x0, r.y0, r.x1, r.y1), value: "", on: false,
+        options: [], picked: [], read_only: flags & READ_ONLY != 0, required: flags & REQUIRED != 0,
+        multiline: kind is .Text && flags & MULTILINE != 0, password: kind is .Text && flags & PASSWORD != 0,
+        several: kind is .List && flags & SEVERAL != 0, editable: kind is .Combo && flags & EDITABLE != 0, limit: 0,
+    }
+    if inherited(data, mut doc, a, "TU")? is .Some(id) { f.label = scalars_str(text_scalars(string_bytes(data, doc, id).view_of()).view_of()) }
+    match kind {
+        .Text => {
+            f.limit = std.num.max<f64>(inherited_number(data, mut doc, a, "MaxLen")? ?? 0.0, 0.0).to_u64()
+            let s = value_text(data, mut doc, form, a)?
+            f.value = scalars_str(even_lines(s.view_of()).view_of())
+        },
+        .Check | .Radio => {
+            let state = state_of(data, mut doc, form, a)?
+            f.on = !is_off(state.view_of())
+            f.value = plain_str(state.view_of())
+            f.options.push(plain_str(on_name(data, mut doc, a)?.view_of()))
+        },
+        .List | .Combo => {
+            let options = options_of(data, mut doc, a)?
+            let values = chosen_values(data, mut doc, form, a)?
+            f.picked = picked_rows(data, mut doc, form, a, options, values)?
+            for o in options { f.options.push(scalars_str(o.1.view_of())) }
+            f.value = scalars_str(chosen_text(data, mut doc, form, a)?.view_of())
+        },
+        _ => {},
+    }
+    .Some(f)
+}
+
+/// Text with one character for each line end.
+priv fn even_lines(s: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..s.len() {
+        if s[i] == '\n' && i > 0 && s[i - 1] == '\r' { continue }
+        out.push(if s[i] == '\r' || s[i] == 0x2028 || s[i] == 0x2029 { '\n' } else { s[i] })
+    }
+    out
+}
+
+/// The form fields on page `index`, which must be below `page_count`, in drawing order.
+pub fn Document.fields(mut d: Document, data: [u8], index: u64) -> Vec<Field> fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let out: Vec<Field> = []
+    need_form(mut d.form, bytes, mut d.doc)
+    let view = page_view(bytes, mut d.doc, d.pages[index])?
+    find_widgets(mut d.form, bytes, mut d.doc, d.pages)
+    if d.form.widgets is .Some(all) {
+        for w in all {
+            if w.page != index { continue }
+            if move ((try field_new(bytes, mut d.doc, d.form, w, view)).ok() ?? .None) is .Some(f) { out.push(move f) }
+        }
+    }
+    out
+}
+
+/// Fills in the field that `fields` gave the number `id`, everywhere it shows. Fails when the field takes no such value or is
+/// read-only. Text is cut to the field's limit. The file's own scripts do not run, so sums and formats stay as they were.
+pub fn Document.set_field(mut d: Document, data: [u8], id: u64, value: FieldValue) fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    need_form(mut d.form, bytes, mut d.doc)
+    find_widgets(mut d.form, bytes, mut d.doc, d.pages)
+    let answer = answer_new(bytes, mut d.doc, d.form, id, value)?
+    let n = d.form.answers.len()
+    if d.form.widgets is .Some(all) {
+        for i in answer.places { if d.form.answered.get_cloned(all[i].id) is .Some(had) { n = had } }
+        for i in answer.places { d.form.answered.insert(all[i].id, n) }
+    }
+    if n < d.form.answers.len() { d.form.answers[n] = move answer } else { d.form.answers.push(move answer) }
+    d.loaded = .None
+}
+
+/// Whether anything was filled in since the file was opened.
+pub fn Document.is_changed(d: Document) -> bool { !d.form.answers.is_empty() }
+
+priv fn refused() -> pdf.Error { .Unsupported { what: "this value for this field" } }
+
+priv fn answer_new(data: [u8], mut doc: pdf.Doc, form: Form, id: u64, value: FieldValue) -> Answer fails { pdf.Error } {
+    let .Some(all) = form.widgets else { fail refused() }
+    let found: Option<u64> = .None
+    for i in 0..all.len() { if id != 0 && all[i].num.to_u64() == id { found = .Some(i); break } }
+    let .Some(n) = found else { fail refused() }
+    let a = all[n].id
+    let flags = flags_of(data, mut doc, a)?
+    let .Some(kind) = kind_of(data, mut doc, a, flags)? else { fail refused() }
+    if flags & READ_ONLY != 0 || all[n].owner == 0 { fail refused() }
+    let places: Vec<u64> = []
+    for i in 0..all.len() {
+        // Fields of one name are one field, even where the file has them apart.
+        if all[i].owner != 0 && (all[i].owner == all[n].owner || (!all[n].name.is_empty() && all[i].name == all[n].name)) { places.push(i) }
+    }
+    let holds = match value {
+        .Text(s) => {
+            let text: Vec<u32> = []
+            for c: u32 in s.chars() { text.push(c) }
+            text = even_lines(text.view_of())
+            if kind is .Combo {
+                let options = options_of(data, mut doc, a)?
+                let row = for i in 0..options.len() { if options[i].1 == text { break Option<u64>.Some(i) } } else { .None }
+                if row is .Some(i) { Holding.Rows([i]) } else if flags & EDITABLE != 0 || text.is_empty() { Holding.Text(move text) } else { fail refused() }
+            } else if kind is .Text {
+                if flags & MULTILINE == 0 { for c in mut text { if c == '\n' { c = ' ' } } }
+                let limit = inherited_number(data, mut doc, a, "MaxLen")? ?? 0.0
+                if limit >= 1.0 { text.truncate(std.num.min<f64>(limit, 1.0e9).to_u64()) }
+                Holding.Text(move text)
+            } else { fail refused() }
+        },
+        .Picked(rows) => {
+            if !(kind is .List || kind is .Combo) || (rows.len() > 1 && (flags & SEVERAL == 0 || kind is .Combo)) { fail refused() }
+            let count = options_of(data, mut doc, a)?.len()
+            let sorted = rows.clone()
+            sorted.sort_by { x, y => x.cmp(y) }
+            for i in 0..sorted.len() { if sorted[i] >= count || (i > 0 && sorted[i] == sorted[i - 1]) { fail refused() } }
+            Holding.Rows(move sorted)
+        },
+        .On(on) => {
+            if !(kind is .Check || kind is .Radio) { fail refused() }
+            if on {
+                let name = on_name(data, mut doc, a)?
+                let lit: Vec<pdf.ObjId> = [a]
+                // Radio buttons that share a state go on one at a time, unless the field says otherwise.
+                if kind is .Check || flags & UNISON != 0 {
+                    for i in places { if all[i].id != a && on_name(data, mut doc, all[i].id)? == name { lit.push(all[i].id) } }
+                }
+                Holding.State { name: move name, on: move lit }
+            } else { Holding.State { name: b"Off".to_vec(), on: [] } }
+        },
+    }
+    Answer { id, value: value.clone(), holds: move holds, places: move places }
+}

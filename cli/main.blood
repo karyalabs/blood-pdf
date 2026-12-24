@@ -73,6 +73,49 @@ priv fn print_outline(mut doc: pdfrender.Document, data: [u8]) needs { std.sys.S
     for it in doc.outline(data)? { print_line("${it.depth} ${it.title} -> ${target_line(it.target)}") }
 }
 
+priv fn kind_name(k: pdfrender.FieldKind) -> str {
+    match k { .Text => "text", .Check => "check", .Radio => "radio", .Button => "button", .List => "list", .Combo => "combo", .Signature => "signature" }
+}
+
+/// Prints one line for each form field of page `page`, or of every page when it is 0.
+priv fn print_fields(mut doc: pdfrender.Document, data: [u8], page: u64) needs { std.sys.Stdio } fails { pdf.Error } {
+    for i in 0..doc.page_count() {
+        if page != 0 && i + 1 != page { continue }
+        for f in doc.fields(data, i)? {
+            let more = if f.options.is_empty() { "" } else { " of ${std.text.join(f.options, " | ")}" }
+            print_line("${i + 1}: ${f.id} ${kind_name(f.kind)}${if f.read_only { " read-only" } else { "" }} ${f.name} = ${f.value.replace("\n", "\\n")}$more")
+        }
+    }
+}
+
+/// Fills in each `NAME=VALUE` of `given` and writes the file to `out`. A check box takes `on` or `off`, a radio button the state
+/// that `fields` lists for it, a list one of its rows.
+priv fn fill(mut doc: pdfrender.Document, data: [u8], out: str, given: [str]) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { pdf.Error } {
+    let all: Vec<pdfrender.Field> = []
+    for i in 0..doc.page_count() { for f in doc.fields(data, i)? { all.push(f.clone()) } }
+    for one in given {
+        let cut = one.find("=") ?? one.len()
+        let value = if cut < one.len() { one[(cut + 1)..one.len()] } else { "" }
+        let found = false
+        for f in all {
+            if f.name != one[0..cut] || f.id == 0 || (f.kind is .Radio && value != "off" && f.options[0] != value) { continue }
+            found = true
+            doc.set_field(data, f.id, match f.kind {
+                .Check | .Radio => .On(value != "off"),
+                .List => { let rows: Vec<u64> = []; for i in 0..f.options.len() { if f.options[i] == value { rows.push(i); break } }; .Picked(move rows) },
+                _ => .Text(value.clone()),
+            })?
+            break
+        }
+        if !found { std.sys.Stdio.eprintln("no field to fill in: ${one[0..cut]}"); return false }
+    }
+    let fonts = hostfonts.HostFonts.new()
+    let bytes = doc.save(data)?
+    while fonts.supply(mut doc) { bytes = doc.save(data)? }
+    std.sys.Fs.write(out, bytes) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("write failed"); return false } }
+    true
+}
+
 /// Prints what the document says about itself, then the labels of its pages.
 priv fn print_info(mut doc: pdfrender.Document, data: [u8]) needs { std.sys.Stdio } fails { pdf.Error } {
     let i = doc.info(data)?
@@ -90,6 +133,8 @@ priv fn print_line(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s
 /// blood-pdf FILE PAGE text           (0 prints every page)
 /// blood-pdf FILE PAGE links          (0 prints every page)
 /// blood-pdf FILE 0 outline|info
+/// blood-pdf FILE PAGE fields         (0 prints every page)
+/// blood-pdf FILE 0 fill OUT.pdf NAME=VALUE ...
 /// The password of an encrypted file comes from BLOOD_PDF_PASSWORD.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let a = std.os.args()
@@ -97,7 +142,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let links = a.len() == 3 && a[2] == "links"
     let outline = a.len() == 3 && a[2] == "outline"
     let info = a.len() == 3 && a[2] == "info"
-    if a.len() < 4 && !text && !links && !outline && !info { std.sys.Stdio.eprintln("usage: blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE SCALE time RUNS | FILE PAGE text|links|outline|info"); return 2 }
+    let fields = a.len() == 3 && a[2] == "fields"
+    if a.len() < 4 && !text && !links && !outline && !info && !fields { std.sys.Stdio.eprintln("usage: blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE SCALE time RUNS | FILE PAGE text|links|fields|outline|info | FILE 0 fill OUT.pdf NAME=VALUE ..."); return 2 }
     let data = std.sys.Fs.read(a[0]) catch { _ => { std.sys.Stdio.eprintln("read failed"); return 1 } }
     let page = std.num.parse_u64(a[1]) ?? 1
     let scale = std.num.parse_f64(a[2]) ?? 1.0
@@ -115,8 +161,12 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
         print_text(mut doc, bytes, page) catch { e => { std.sys.Stdio.eprintln("text failed: ${pdf.format_pdf_error(e)}"); return 1 } }
         return 0
     }
-    if links || outline || info {
-        try { if links { print_links(mut doc, bytes, page)? } else if info { print_info(mut doc, bytes)? } else { print_outline(mut doc, bytes)? } } catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
+    if a.len() >= 4 && a[2] == "fill" {
+        let good = fill(mut doc, bytes, a[3], a.view_of()[4..a.len()]) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
+        return if good { 0 } else { 1 }
+    }
+    if links || outline || info || fields {
+        try { if fields { print_fields(mut doc, bytes, page)? } else if links { print_links(mut doc, bytes, page)? } else if info { print_info(mut doc, bytes)? } else { print_outline(mut doc, bytes)? } } catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
         return 0
     }
     let fonts = hostfonts.HostFonts.new()

@@ -33,7 +33,7 @@ priv struct Line {
 
 /// Fonts for text whose own cannot be found or lacks a character: the names forms use for the standard
 /// ones, and `Any`, whose codes are UTF-16.
-priv const FORM_FONTS: str = "<</Font<</Helv<</Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>/HeBo<</Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>/TiRo<</Subtype/Type1/BaseFont/Times-Roman/Encoding/WinAnsiEncoding>>/Cour<</Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>/ZaDb<</Subtype/Type1/BaseFont/ZapfDingbats>>/Any<</Subtype/Type0/Encoding/UniGB-UTF16-H/BaseFont/Helvetica/DescendantFonts[<</Subtype/CIDFontType2/BaseFont/Helvetica>>]>>>>>>"
+priv const FORM_FONTS: str = "<</Font<</Helv<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>/HeBo<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>/TiRo<</Type/Font/Subtype/Type1/BaseFont/Times-Roman/Encoding/WinAnsiEncoding>>/Cour<</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>/ZaDb<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats>>/Any<</Type/Font/Subtype/Type0/Encoding/UniGB-UTF16-H/BaseFont/Helvetica/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Helvetica/CIDSystemInfo<</Registry(Adobe)/Ordering(GB1)/Supplement 4>>>>]>>>>>>"
 
 /// Makes the dictionary in `text` an object of the document.
 priv fn made_object(data: [u8], mut doc: pdf.Doc, text: str) -> pdf.ObjId fails { pdf.Error } {

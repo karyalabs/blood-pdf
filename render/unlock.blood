@@ -21,7 +21,12 @@ priv struct Lock {
     priv streams: Cipher,
     /// The encryption dictionary.
     priv dict: pdf.ObjId,
+    /// Encrypts instead, for what is added to the file.
+    priv sealing: bool = false,
 }
+
+/// For files that are not encrypted.
+priv fn no_lock(any: pdf.ObjId) -> Lock { Lock { key: [], strings: .Plain, streams: .Plain, dict: any } }
 
 /// The entries of the encryption dictionary that keys are made from.
 priv struct LockInfo {
@@ -68,8 +73,8 @@ priv fn narrow(password: [u8]) -> Vec<u8> {
     out
 }
 
-/// A copy of `data` without encryption. `password` is UTF-8 and may be the user's or the owner's; many files need none.
-priv fn unlock(data: [u8], password: [u8]) -> Vec<u8> fails { pdf.Error } {
+/// A copy of `data` without encryption, and what encrypts it. `password` is UTF-8 and may be the user's or the owner's; many files need none.
+priv fn unlock(data: [u8], password: [u8]) -> (Vec<u8>, Lock) fails { pdf.Error } {
     let out = data.to_vec()
     // Under another name of the same length the entry goes unnoticed, and every offset stays right.
     let trailers: Vec<u64> = []
@@ -97,7 +102,7 @@ priv fn unlock(data: [u8], password: [u8]) -> Vec<u8> fails { pdf.Error } {
     }
     let .Some(lock) = found else { fail failure }
     add_decrypted(mut out, mut doc, lock)?
-    out
+    (move out, move lock)
 }
 
 /// The dictionary that holds the name at `at`: a trailer's, or an xref stream's.
@@ -273,15 +278,16 @@ priv fn new_hash(revision: u64, password: [u8], salt: [u8], user: [u8]) -> Vec<u
     k
 }
 
-priv fn Lock.open(l: Lock, cipher: Cipher, num: u64, gen: u64, data: [u8]) -> Vec<u8> {
+/// Decrypts, or encrypts when `sealing`, data of object `num`.
+priv fn crypt(l: Lock, cipher: Cipher, num: u64, gen: u64, data: [u8]) -> Vec<u8> {
     if cipher == .Plain || l.key.is_empty() { return data.to_vec() }
-    if cipher == .Aes256 { return aes_unseal(l.key.view_of(), data) }
+    if cipher == .Aes256 { return if l.sealing { aes_seal(l.key.view_of(), num, data) } else { aes_unseal(l.key.view_of(), data) } }
     let m = l.key.clone()
     m.push_bytes([(num & 255).to_u8(), ((num >> 8) & 255).to_u8(), ((num >> 16) & 255).to_u8(), (gen & 255).to_u8(), ((gen >> 8) & 255).to_u8()])
     if cipher == .Aes128 { m.push_bytes([0x73, 0x41, 0x6c, 0x54]) }
     let key = std.crypto.md5(m.view_of())
     let used = key[0..std.num.min<u64>(l.key.len() + 5, 16)]
-    if cipher == .Rc4 { rc4(used, data) } else { aes_unseal(used, data) }
+    if cipher == .Rc4 { rc4(used, data) } else if l.sealing { aes_seal(used, num, data) } else { aes_unseal(used, data) }
 }
 
 /// Adds every object that holds encrypted data to the end of `out`, decrypted, and a table that points to them.
@@ -384,7 +390,7 @@ priv fn write_open(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, lock:
         .Real(s) => pdf.push_span(mut out, data, doc.arena.pool(), doc.objstm_pool.view_of(), s),
         .Str(_) => {
             out.push_byte('<')
-            for b in lock.open(lock.strings, num, gen, string_bytes(data, doc, id).view_of()) { push_hex(mut out, b) }
+            for b in crypt(lock, lock.strings, num, gen, string_bytes(data, doc, id).view_of()) { push_hex(mut out, b) }
             out.push_byte('>')
         },
         .Name(s) => write_name(mut out, data, doc, s),
@@ -402,7 +408,7 @@ priv fn write_open(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, lock:
         .Stream { dict, data_start, data_len, .. } => {
             let raw = data[data_start..(data_start + data_len)]
             let cipher = (try stream_cipher(data, mut doc, lock, dict)).ok() ?? lock.streams
-            let body = lock.open(cipher, num, gen, raw)
+            let body = crypt(lock, cipher, num, gen, raw)
             write_dict(mut out, data, mut doc, lock, dict, num, gen, .Some(body.len()))
             out.push_str("\nstream\n")
             out.push_bytes(body.view_of())
@@ -427,24 +433,35 @@ priv fn stream_cipher(data: [u8], mut doc: pdf.Doc, lock: Lock, dict: pdf.ObjId)
 
 /// `length` takes the place of a stream's own.
 priv fn write_dict(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, lock: Lock, id: pdf.ObjId, num: u64, gen: u64, length: Option<u64>) {
+    if length is .Some(n) { write_dict_with(mut out, data, mut doc, lock, id, num, gen, ["Length"], std.bytes.of_str("/Length $n").view_of()) }
+    else { write_dict_with(mut out, data, mut doc, lock, id, num, gen, [], []) }
+}
+
+/// Writes dictionary `id` without the entries `drop`, and with `add` at its end.
+priv fn write_dict_with(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, lock: Lock, id: pdf.ObjId, num: u64, gen: u64, drop: [str], add: [u8]) {
     let .Dict { start, len } = pdf.arena_get(doc.arena, id) else { return }
     out.push_str("<<")
     for i in 0..len.to_u64() {
         let e = doc.arena.entries()[start.to_u64() + i]
-        if length.is_some() && pdf.span_eq(data, doc.arena.pool(), doc.objstm_pool.view_of(), e.key, "Length") { continue }
+        let dropped = for d in drop { if pdf.span_eq(data, doc.arena.pool(), doc.objstm_pool.view_of(), e.key, d) { break true } } else { false }
+        if dropped { continue }
         write_name(mut out, data, doc, e.key)
         out.push_byte(' ')
         write_open(mut out, data, mut doc, lock, e.val, num, gen)
     }
-    if length is .Some(n) { out.push_str("/Length $n") }
+    out.push_bytes(add)
     out.push_str(">>")
 }
 
 priv fn write_name(mut out: std.bytes.Bytes, data: [u8], doc: pdf.Doc, s: pdf.ByteSpan) {
     let text = std.bytes.Bytes.new()
     pdf.push_span(mut text, data, doc.arena.pool(), doc.objstm_pool.view_of(), s)
+    put_name(mut out, text.view_of())
+}
+
+priv fn put_name(mut out: std.bytes.Bytes, name: [u8]) {
     out.push_byte('/')
-    for b in text.view_of() {
+    for b in name {
         if b <= 32 || b > 126 || b == '#' || is_delim(b) { out.push_byte('#'); push_hex(mut out, b) } else { out.push_byte(b) }
     }
 }

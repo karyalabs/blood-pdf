@@ -1,9 +1,11 @@
 //! Safe Rust API over the Blood PDF renderer. All `unsafe` lives in this file.
 
 mod fonts;
+mod form;
 mod navigate;
 mod text;
 
+pub use form::{Field, FieldId, FieldKind, FieldValue};
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
 pub use text::{PageText, Rect};
 
@@ -32,6 +34,11 @@ mod ffi {
         pub fn pdfr_outline(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_page_labels(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_info(handle: u64, p: *const u8, n: usize) -> i64;
+        pub fn pdfr_fields(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
+        pub fn pdfr_set_text(handle: u64, p: *const u8, n: usize, id: u64, text: *const u8, text_len: usize) -> i64;
+        pub fn pdfr_set_on(handle: u64, p: *const u8, n: usize, id: u64, on: u32) -> i64;
+        pub fn pdfr_set_picked(handle: u64, p: *const u8, n: usize, id: u64, rows: *const u32, rows_len: usize) -> i64;
+        pub fn pdfr_save(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_copy(handle: u64, p: *const u8, n: usize, out: *mut u8, out_len: usize) -> i64;
         pub fn blood_thread_enter() -> i32;
         pub fn blood_last_trap_code() -> i32;
@@ -45,7 +52,7 @@ pub enum Error {
     Unreadable,
     /// The page index is past the last page.
     NoSuchPage,
-    /// The page needs a PDF feature the renderer does not have yet.
+    /// The page needs a PDF feature the renderer does not have yet, or a field does not take the value.
     Unsupported,
     /// The file is encrypted, and the password given, or none, does not open it.
     Locked,
@@ -108,9 +115,11 @@ struct Inner {
     /// What opens the file; empty when it needs nothing.
     password: Box<[u8]>,
     pages: usize,
-    /// Open handles no thread is using. A thread that finds none opens another, so there are
-    /// as many as threads that ever rendered at once.
-    idle: Mutex<Vec<u64>>,
+    /// Open handles no thread is using, with how many of `edits` each has seen. A thread that finds none
+    /// opens another, so there are as many as threads that ever rendered at once.
+    idle: Mutex<Vec<(u64, usize)>>,
+    /// Everything filled in so far.
+    edits: Mutex<Arc<Vec<(FieldId, FieldValue)>>>,
 }
 
 fn enter_thread() {
@@ -150,13 +159,35 @@ impl Inner {
     }
 
     /// Runs `call` with a handle of this thread's own, again for each system font it turns out to need.
-    fn with_handle(&self, mut call: impl FnMut(u64) -> i64) -> Result<i64, Error> {
+    fn with_handle(&self, call: impl FnMut(u64) -> i64) -> Result<i64, Error> {
+        let edits = self.edits.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.with_handle_at(&edits, call)
+    }
+
+    fn put(&self, handle: u64, (id, value): &(FieldId, FieldValue)) -> i64 {
+        let (p, n, id) = (self.bytes.as_ptr(), self.bytes.len(), u64::from(id.0));
+        // SAFETY: the document's bytes and the value are valid for each call and read-only.
+        unsafe {
+            match value {
+                FieldValue::Text(s) => ffi::pdfr_set_text(handle, p, n, id, s.as_ptr(), s.len()),
+                FieldValue::On(on) => ffi::pdfr_set_on(handle, p, n, id, u32::from(*on)),
+                FieldValue::Picked(rows) => {
+                    let rows: Vec<u32> = rows.iter().map(|&r| u32::try_from(r).unwrap_or(u32::MAX)).collect();
+                    ffi::pdfr_set_picked(handle, p, n, id, rows.as_ptr(), rows.len())
+                }
+            }
+        }
+    }
+
+    /// Like `with_handle`, with a handle that has seen exactly `edits`.
+    fn with_handle_at(&self, edits: &[(FieldId, FieldValue)], mut call: impl FnMut(u64) -> i64) -> Result<i64, Error> {
         enter_thread();
         let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
-        let handle = match idle {
+        let (handle, seen) = match idle {
             Some(h) => h,
-            None => open_handle(&self.bytes, &self.password)?.0,
+            None => (open_handle(&self.bytes, &self.password)?.0, 0),
         };
+        for edit in edits.get(seen..).unwrap_or(&[]) { self.put(handle, edit); }
         let mut code = call(handle);
         while code == FONT_WANTED {
             code = self.supply_font(handle);
@@ -167,7 +198,7 @@ impl Inner {
             // The trapped call never gave the document back, so the handle is spent.
             return Err(Error::Internal);
         }
-        self.idle.lock().unwrap_or_else(|e| e.into_inner()).push(handle);
+        self.idle.lock().unwrap_or_else(|e| e.into_inner()).push((handle, edits.len().max(seen)));
         check(code)
     }
 }
@@ -175,7 +206,7 @@ impl Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         enter_thread();
-        for h in self.idle.get_mut().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        for (h, _) in self.idle.get_mut().unwrap_or_else(|e| e.into_inner()).drain(..) {
             // SAFETY: the handle came from `pdfr_open` and nothing uses it any more.
             unsafe { ffi::pdfr_close(h) };
         }
@@ -191,7 +222,7 @@ impl Document {
         let bytes = bytes.into();
         let password: Box<[u8]> = password.as_bytes().into();
         let (handle, pages) = open_handle(&bytes, &password)?;
-        Ok(Self(Arc::new(Inner { bytes, password, pages, idle: Mutex::new(vec![handle]) })))
+        Ok(Self(Arc::new(Inner { bytes, password, pages, idle: Mutex::new(vec![(handle, 0)]), edits: Mutex::default() })))
     }
 
     pub fn page_count(&self) -> usize { self.0.pages }
@@ -291,6 +322,30 @@ impl Document {
         // SAFETY: as in `links`.
         let record = self.record(|h, p, n| unsafe { ffi::pdfr_info(h, p, n) })?;
         navigate::Reader(&record).info().ok_or(Error::Internal)
+    }
+
+    /// The form fields of `page`, in drawing order.
+    pub fn fields(&self, page: usize) -> Result<Vec<Field>, Error> {
+        // SAFETY: as in `links`.
+        let record = self.record(|h, p, n| unsafe { ffi::pdfr_fields(h, p, n, page as u64) })?;
+        navigate::Reader(&record).fields().ok_or(Error::Internal)
+    }
+
+    /// Fills in a field, everywhere it shows and in every clone of this document. Pages then draw with the new value, and
+    /// [`Document::save`] writes it. [`Error::Unsupported`] says that the field is read-only or takes no such value. Text is cut
+    /// to the field's limit. The file's own scripts do not run, so sums and formats stay as they were.
+    pub fn set_field(&self, id: FieldId, value: FieldValue) -> Result<(), Error> {
+        let mut edits = self.0.edits.lock().unwrap_or_else(|e| e.into_inner());
+        let edit = (id, value);
+        self.0.with_handle_at(&edits, |h| self.0.put(h, &edit))?;
+        Arc::make_mut(&mut edits).push(edit);
+        Ok(())
+    }
+
+    /// The file with what was filled in: the original, then the objects that changed. It stays encrypted if the original is.
+    pub fn save(&self) -> Result<Vec<u8>, Error> {
+        // SAFETY: as in `links`.
+        self.record(|h, p, n| unsafe { ffi::pdfr_save(h, p, n) })
     }
 
     /// Runs `find`, which answers a length, and copies out what it found.
@@ -406,6 +461,33 @@ mod tests {
         assert_eq!(doc.page_labels(), Ok(vec!["iv".to_string()]));
         assert_eq!(doc.info(), Ok(Info::default()));
         assert_eq!(Document::open(sample()).unwrap().outline(), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_form_is_filled_in_and_saved() {
+        let doc = Document::open(file_of(&[
+            "<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R 5 0 R]>>>>".to_string(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Annots[4 0 R 5 0 R]>>".to_string(),
+            "<</Subtype/Widget/FT/Tx/T(name)/Rect[10 60 90 80]/DA(/Helv 12 Tf 0 g)/MaxLen 9>>".to_string(),
+            "<</Subtype/Widget/FT/Ch/T(pick)/Rect[10 20 90 50]/DA(/Helv 12 Tf 0 g)/Opt[(One)(Two)]>>".to_string(),
+        ])).unwrap();
+        let blank = doc.render(0, 1.0).unwrap().rgba;
+        let fields = doc.fields(0).unwrap();
+        assert_eq!((fields[0].kind, fields[0].limit, fields[1].kind), (FieldKind::Text, Some(9), FieldKind::List));
+        assert_eq!(fields[0].area, Rect { x0: 10.0, y0: 20.0, x1: 90.0, y1: 40.0 });
+        let id = fields[0].id.unwrap();
+        assert_eq!(doc.set_field(id, FieldValue::On(true)), Err(Error::Unsupported));
+        doc.set_field(id, FieldValue::Text("Zoë and more".into())).unwrap();
+        doc.set_field(fields[1].id.unwrap(), FieldValue::Picked(vec![1])).unwrap();
+        // Every thread has a document of its own behind the scenes.
+        std::thread::scope(|s| {
+            for _ in 0..4 { s.spawn(|| assert_ne!(doc.render(0, 1.0).unwrap().rgba, blank)); }
+        });
+        let again = Document::open(doc.save().unwrap()).unwrap();
+        let fields = again.fields(0).unwrap();
+        assert_eq!((fields[0].value.as_str(), fields[1].value.as_str(), &fields[1].picked), ("Zoë and m", "Two", &vec![1]));
+        assert_eq!(again.render(0, 1.0).unwrap().rgba, doc.render(0, 1.0).unwrap().rgba);
     }
 
     #[test]

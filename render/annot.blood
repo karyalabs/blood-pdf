@@ -36,9 +36,9 @@ priv fn appearance_of(data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId) ->
     let kind = name_at(data, mut doc, a, "Subtype")?
     if flags & (HIDDEN | NO_VIEW) != 0 || kind == "Popup" { return .None }
     let is_field = kind == "Widget"
-    let rewrite = is_field && form.rewrite && holds_text(data, mut doc, a)?
+    let rewrite = is_field && (form.rewrite || form.answered.contains(a)) && holds_text(data, mut doc, a)?
     if !rewrite {
-        if own_stream(data, mut doc, a)? is .Some(found) { return placed_stream(data, mut doc, a, found)? }
+        if own_stream(data, mut doc, form, a)? is .Some(found) { return placed_stream(data, mut doc, a, found)? }
         // One that brings streams, but none for the state it is in, shows nothing.
         if dict_find(data, mut doc, a, "AP")? is .Some(all) { if dict_find(data, mut doc, all, "N")?.is_some() { return .None } }
     }
@@ -48,13 +48,15 @@ priv fn appearance_of(data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId) ->
 }
 
 /// The stream annotation `a` brings for the state it is in.
-priv fn own_stream(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Option<pdf.ObjId> fails { pdf.Error } {
+priv fn own_stream(data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId) -> Option<pdf.ObjId> fails { pdf.Error } {
     let .Some(all) = dict_find(data, mut doc, a, "AP")? else { return .None }
     let .Some(found) = dict_find(data, mut doc, all, "N")? else { return .None }
     if !(pdf.arena_get(doc.arena, found) is .Dict { .. }) { return .Some(found) }
     // One stream for each state, as check boxes have.
-    let state = name_at(data, mut doc, a, "AS")?
-    dict_find(data, mut doc, found, state)?
+    let state = state_of(data, mut doc, form, a)?
+    let .Some(stream) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), found, state.view_of()) else { return .None }
+    let to = pdf.resolve_obj(data, mut doc, stream)?
+    if pdf.arena_get(doc.arena, to) is .Null { .None } else { .Some(to) }
 }
 
 priv fn placed_stream(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, stream: pdf.ObjId) -> Option<Appearance> fails { pdf.Error } {
