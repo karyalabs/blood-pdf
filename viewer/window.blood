@@ -98,6 +98,8 @@ priv struct Selection {
 pub struct App {
     pub layout: viewer.layout.Layout,
     priv title: str,
+    /// What the document calls its pages; empty when it only counts them.
+    priv labels: Vec<str>,
     priv tiles: Vec<Loaded>,
     /// Pages that could not be drawn, and why.
     priv failed: Vec<(u64, str)>,
@@ -130,13 +132,13 @@ pub struct App {
 
 priv fn page_of(t: pdfrender.Target) -> Option<u64> { if t is .Page(d) { .Some(d.page) } else { .None } }
 
-priv fn App.new(move title: str, move sizes: Vec<(f64, f64)>, move items: Vec<pdfrender.OutlineItem>) -> App {
+priv fn App.new(move title: str, move sizes: Vec<(f64, f64)>, move items: Vec<pdfrender.OutlineItem>, move labels: Vec<str>) -> App {
     let entries: Vec<viewer.layout.Entry> = []
     for it in items { entries.push(viewer.layout.Entry { depth: it.depth, open: it.open, page: page_of(it.target) }) }
     let plain: Vec<Option<str>> = []
     for _ in 0..sizes.len() { plain.push(.None) }
     App {
-        layout: viewer.layout.Layout.new(move sizes), title: move title, tiles: [], failed: [], words: [], plain: move plain,
+        layout: viewer.layout.Layout.new(move sizes), title: move title, labels: move labels, tiles: [], failed: [], words: [], plain: move plain,
         typing: .Nothing, page_field: ui.TextField {}, finding: false, query: ui.TextField {}, finder: viewer.layout.Finder.new(),
         reveal: false, selection: .None, drag: .None, over: .Nothing, pressed: .None, address: .None, copying: false,
         outline: viewer.layout.Outline { entries: move entries }, items: move items, outline_open: false, outline_y: 0.0, back: [],
@@ -171,6 +173,11 @@ pub fn App.under(a: App, x: f32, y: f32) -> Over {
     if a.words[at].words.nearest(m.x, m.y) is .Some(near) && near.1 < 3.0 { .Text } else { .Nothing }
 }
 
+/// What to call page `i`: its label, or its number when it has none.
+pub fn App.page_name(a: App, i: u64) -> str {
+    if i < a.labels.len() && a.labels[i] != "" { a.labels[i].clone() } else { "${i + 1}" }
+}
+
 /// Where the link under the pointer leads, in words.
 pub fn App.hint(a: App) -> str {
     let .Link { page, i } = a.over else { return "" }
@@ -178,7 +185,7 @@ pub fn App.hint(a: App) -> str {
     if i >= a.words[at].links.len() { return "" }
     match a.words[at].links[i].target {
         .Nothing => "",
-        .Page(d) => "Page ${d.page + 1}",
+        .Page(d) => "Page ${a.page_name(d.page)}",
         .Uri(u) => if viewer.layout.may_open(u) { u.clone() } else { "Not opened from here: $u" },
         .File { path, .. } => "In another file: $path",
     }
@@ -247,8 +254,7 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Last => a.layout.go_to(a.layout.page_count().saturating_sub(1)),
         .EditPage { change } => { let _ = a.page_field.apply_change(change) },
         .GoToTyped => {
-            let n = std.num.parse_u64(a.page_field.value.trim()) ?? 0
-            if n > 0 { a.layout.go_to(std.num.min<u64>(n, a.layout.page_count()).saturating_sub(1)) }
+            if viewer.layout.page_named(a.page_field.value, a.labels.view_of(), a.layout.page_count()) is .Some(i) { a.layout.go_to(i) }
             cmds.focus(ui.Id.none())
         },
         .Press { x, y, clicks, extend } => {
@@ -505,7 +511,12 @@ pub fn show(title: str, data: [u8], password: str) -> u8 needs { ui.WindowHost, 
 priv fn read(title: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } fails { pdf.Error } {
     let sizes: Vec<(f64, f64)> = []
     for i in 0..doc.page_count() { sizes.push(doc.page_size(data, i)?) }
-    let a = App.new(title.clone(), move sizes, (try doc.outline(data)).ok() ?? [])
+    // The document's own title, when it has one, says more than the file's name. Some programs write this one
+    // when nobody gave them a title.
+    let own = if (try doc.info(data)).ok() is .Some(info) { info.title.trim() } else { "" }
+    let shown = if own == "" || std.text.eq_fold(own, "untitled") { title.clone() } else { move own }
+    let _ = sh.set_title(shown)
+    let a = App.new(move shown, move sizes, (try doc.outline(data)).ok() ?? [], (try doc.page_labels(data)).ok() ?? [])
     let w = ui.Scene.open<Msg>(256, WINDOW_W, WINDOW_H)
     let ev = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let fonts = hostfonts.HostFonts.new()
@@ -524,7 +535,7 @@ priv fn read(title: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Win
             w.invalidate()
         }
         if !(typing is .Page) {
-            let here = "${a.layout.current() + 1}"
+            let here = a.page_name(a.layout.current())
             if a.page_field.value != here { a.page_field.set(here); w.invalidate() }
         }
         let scrolled = a.drag_scroll()
