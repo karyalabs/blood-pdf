@@ -20,26 +20,67 @@ priv fn num_of(data: [u8], doc: pdf.Doc, id: pdf.ObjId) -> f64 {
     }
 }
 
-/// The page's MediaBox, A4 when it has none.
-pub fn page_box(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo) -> PageBox fails { pdf.Error } {
-    let pid = pdf.get_obj(data, mut doc, p.obj_num)?
-    let os = doc.objstm_pool.view_of()
-    let mb = pdf.dict_get(data, doc.arena, os, pid, "MediaBox")
-    let mid = if mb is .Some(m) { m } else if p.inh_mediabox is .Some(m) { m } else {
-        return PageBox { x0: 0.0, y0: 0.0, x1: 595.0, y1: 842.0 }
-    }
-    let r = pdf.resolve_obj(data, mut doc, mid)?
-    let .Array { start, len } = pdf.arena_get(doc.arena, r) else {
-        return PageBox { x0: 0.0, y0: 0.0, x1: 595.0, y1: 842.0 }
-    }
-    if len < 4 { return PageBox { x0: 0.0, y0: 0.0, x1: 595.0, y1: 842.0 } }
+/// Reads a rectangle, corners in either order; `None` when it is malformed or empty.
+priv fn read_box(data: [u8], mut doc: pdf.Doc, id: Option<pdf.ObjId>) -> Option<PageBox> fails { pdf.Error } {
+    let .Some(given) = id else { return .None }
+    let r = pdf.resolve_obj(data, mut doc, given)?
     let v: Vec<f64> = []
     for i in 0..4u64 {
-        let item = doc.arena.items()[start.to_u64() + i]
-        let ri = pdf.resolve_obj(data, mut doc, item)?
-        v.push(num_of(data, doc, ri))
+        let .Some(item) = array_item(data, mut doc, r, i)? else { return .None }
+        v.push(num_of(data, doc, item))
     }
-    PageBox { x0: v[0], y0: v[1], x1: v[2], y1: v[3] }
+    let b = PageBox {
+        x0: std.num.min<f64>(v[0], v[2]),
+        y0: std.num.min<f64>(v[1], v[3]),
+        x1: std.num.max<f64>(v[0], v[2]),
+        y1: std.num.max<f64>(v[1], v[3]),
+    }
+    if b.x1 - b.x0 > 0.0 && b.y1 - b.y0 > 0.0 { .Some(b) } else { .None }
+}
+
+/// The part of a page a viewer shows, and how far it is turned.
+@derive(Copy)
+pub struct PageView {
+    pub area: PageBox,
+    /// Clockwise quarter turns, 0 to 3.
+    pub turns: u64,
+}
+
+/// The page's CropBox within its MediaBox (US Letter when it has neither) and its `/Rotate`.
+pub fn page_view(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo) -> PageView fails { pdf.Error } {
+    let media = read_box(data, mut doc, p.inh_mediabox)? ?? PageBox { x0: 0.0, y0: 0.0, x1: 612.0, y1: 792.0 }
+    let area = media
+    if read_box(data, mut doc, p.inh_cropbox)? is .Some(c) {
+        let b = PageBox {
+            x0: std.num.max<f64>(c.x0, media.x0),
+            y0: std.num.max<f64>(c.y0, media.y0),
+            x1: std.num.min<f64>(c.x1, media.x1),
+            y1: std.num.min<f64>(c.y1, media.y1),
+        }
+        if b.x1 > b.x0 && b.y1 > b.y0 { area = b }
+    }
+    let deg = p.inh_rotate ?? 0
+    PageView { area, turns: (((deg % 360 + 360) % 360) / 90).to_u64() }
+}
+
+/// Page width and height in points as shown, after rotation.
+pub fn PageView.size(v: PageView) -> (f64, f64) {
+    let w = v.area.x1 - v.area.x0
+    let h = v.area.y1 - v.area.y0
+    if v.turns % 2 == 0 { (w, h) } else { (h, w) }
+}
+
+/// Maps PDF user space to pixels at `scale` pixels per point, origin at the top left.
+pub fn PageView.transform(v: PageView, scale: f64) -> svg.Transform {
+    let b = v.area
+    let s = scale
+    let m = 0.0 - scale
+    match v.turns {
+        1 => svg.Transform { a: 0.0, b: s, c: s, d: 0.0, e: m * b.y0, f: m * b.x0 },
+        2 => svg.Transform { a: m, b: 0.0, c: 0.0, d: s, e: s * b.x1, f: m * b.y0 },
+        3 => svg.Transform { a: 0.0, b: m, c: m, d: 0.0, e: s * b.y1, f: s * b.x1 },
+        _ => svg.Transform { a: s, b: 0.0, c: 0.0, d: m, e: m * b.x0, f: s * b.y1 },
+    }
 }
 
 priv fn append_stream(data: [u8], mut doc: pdf.Doc, sid: pdf.ObjId, mut out: Vec<u8>) fails { pdf.Error } {
@@ -47,7 +88,7 @@ priv fn append_stream(data: [u8], mut doc: pdf.Doc, sid: pdf.ObjId, mut out: Vec
     match pdf.arena_get(doc.arena, r) {
         .Stream { dict, data_src: .Main, data_start, data_len } => {
             let raw = data[data_start..(data_start + data_len)]
-            let dec = pdf.decode_stream_with_dict(data, doc.arena, doc.objstm_pool.view_of(), dict, raw, pdf.MAX_STREAM_DECODE)?
+            let dec = decode_stream(data, mut doc, dict, raw)?
             out.push_bytes(dec.view_of())
             out.push('\n')
         },

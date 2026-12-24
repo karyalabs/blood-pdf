@@ -1,57 +1,86 @@
-/// C ABI over the spike. Stateless: each call takes the whole PDF and parses it again.
+/// C ABI. `pdfr_open` parses a file once and returns a handle. The caller keeps the file's bytes
+/// and passes them to every call, so a document is never copied. One thread at a time may use a
+/// handle; open several to render in parallel.
 namespace pdfrender.cabi
 
-/// Negative result codes: -1 unreadable, -4 unsupported feature, -5 a safety limit hit.
+priv const UNREADABLE: i64 = -1
+priv const NO_SUCH_PAGE: i64 = -2
+priv const OUT_TOO_SMALL: i64 = -3
+priv const UNSUPPORTED: i64 = -4
+priv const LIMIT: i64 = -5
+priv const BUSY: i64 = -6
+priv const BAD_HANDLE: i64 = -7
+
 priv fn code_of(e: pdf.Error) -> i64 {
     match e {
-        .Unsupported { .. } => -4,
-        .LimitExceeded { .. } => -5,
-        _ => -1,
+        .Unsupported { .. } => UNSUPPORTED,
+        .LimitExceeded { .. } => LIMIT,
+        _ => UNREADABLE,
     }
 }
 
-/// Number of pages, or -1 when the file does not parse.
-@export("pdfr_page_count")
-pub fn c_page_count(data: [u8]) -> i64 {
-    let r = try {
-        let doc = pdf.parse_doc(data)?
-        pdf.collect_pages(data, mut doc)?.len().to_i64()
-    } catch { e => code_of(e) }
-    r
+/// Runs `f` on the document behind `handle`, answering its result or a negative code.
+priv fn with_doc(handle: u64, data: [u8], f: (mut pdfrender.Document) -> i64) -> i64 {
+    match std.hot.try_box_claim<pdfrender.Document>(handle) {
+        .Claimed(d) => {
+            let r = if d.matches(data) { f(mut d) } else { BAD_HANDLE }
+            std.hot.box_put(handle, move d)
+            r
+        },
+        .Busy => BUSY,
+        .Invalid => BAD_HANDLE,
+    }
 }
 
-/// Pixel size of page `index` at `scale`, packed as (w << 32) | h; -1 on error.
-@export("pdfr_page_pixels")
-pub fn c_page_pixels(data: [u8], index: u64, scale: f64) -> i64 {
-    let r = try {
-        let doc = pdf.parse_doc(data)?
-        let pages = pdf.collect_pages(data, mut doc)?
-        if index >= pages.len() { -1 } else {
-            let bx = pdfrender.page_box(data, mut doc, pages[index])?
-            let w = ((bx.x1 - bx.x0) * scale + 0.5).to_u64()
-            let h = ((bx.y1 - bx.y0) * scale + 0.5).to_u64()
-            ((w << 32) | h).to_i64()
+/// Parses `data`, stores a handle in `handle` and returns the page count, or a negative code.
+@export("pdfr_open")
+pub fn c_open(data: [u8], mut handle: u64) -> i64 {
+    handle = 0
+    try {
+        let d = pdfrender.Document.open(data)?
+        let n = d.page_count().to_i64()
+        match std.hot.try_box_new_shared(move d) {
+            .Ok(h) => { handle = h; n },
+            .Err(_) => LIMIT,
         }
     } catch { e => code_of(e) }
-    r
 }
 
-/// Renders page `index` as premultiplied RGBA8 into `out`; returns bytes written, or
-/// -1 (unreadable), -2 (bad index), -3 (out too small), -4 (unsupported), -5 (limit).
+/// Frees a handle. Returns 0, or -7 when it is unknown or in use.
+@export("pdfr_close")
+pub fn c_close(handle: u64) -> i64 {
+    if std.hot.try_box_drop<pdfrender.Document>(handle) { 0 } else { BAD_HANDLE }
+}
+
+/// Writes page `index`'s width and height in points, after rotation, into `size`. Returns 0 or a
+/// negative code.
+@export("pdfr_page_size")
+pub fn c_page_size(handle: u64, data: [u8], index: u64, mut size: [f64]) -> i64 {
+    if size.len() < 2 { return OUT_TOO_SMALL }
+    with_doc(handle, data) { mut d =>
+        if index >= d.page_count() { NO_SUCH_PAGE } else {
+            try {
+                let (w, h) = d.page_size(data, index)?
+                size[0] = w
+                size[1] = h
+                0
+            } catch { e => code_of(e) }
+        }
+    }
+}
+
+/// Renders the `w` by `h` pixels at `x`, `y` of page `index`, drawn at `scale` pixels per point, into
+/// `out` as premultiplied RGBA8. Returns the bytes written, or a negative code.
 @export("pdfr_render")
-pub fn c_render(data: [u8], index: u64, scale: f64, mut out: [u8]) -> i64 {
-    let r = try {
-        let doc = pdf.parse_doc(data)?
-        let pages = pdf.collect_pages(data, mut doc)?
-        if index >= pages.len() { -2 } else {
-            let rr = pdfrender.Renderer.new(1024, 1024)
-            let canvas = pdfrender.render_page(data, mut doc, pages.view_of(), index, scale, mut rr)?
-            let n = canvas.pixels.len()
-            if n > out.len() { -3 } else {
-                for i in 0..n { out[i] = canvas.pixels[i] }
-                n.to_i64()
-            }
+pub fn c_render(handle: u64, data: [u8], index: u64, scale: f64, x: u32, y: u32, w: u32, h: u32, mut out: [u8]) -> i64 {
+    if out.len() / 4 < w.to_u64() * h.to_u64() { return OUT_TOO_SMALL }
+    let tile = pdfrender.Tile { x: x.to_u64(), y: y.to_u64(), w: w.to_u64(), h: h.to_u64() }
+    with_doc(handle, data) { mut d =>
+        if index >= d.page_count() { NO_SUCH_PAGE } else {
+            try {
+                let canvas = d.render(data, index, scale, tile)?
+                std.slice.copy_bytes(mut out, canvas.pixels.view_of()).to_i64()
+            } catch { e => code_of(e) }
         }
-    } catch { e => code_of(e) }
-    r
+    }
 }

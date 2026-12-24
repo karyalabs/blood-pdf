@@ -1,0 +1,323 @@
+/// Stream filters. `pkg/pdf` decodes Flate and ASCIIHex but keeps its predictors private and
+/// refuses the rest, so page streams go through this chain, which adds ASCII85, LZW and RunLength.
+namespace pdfrender
+
+priv const MAX_FILTERS: u64 = 8
+priv const LZW_CLEAR: u32 = 256
+priv const LZW_EOD: u32 = 257
+priv const LZW_MAX: u64 = 4096
+
+@derive(Copy, Eq)
+priv enum Filter {
+    Flate
+    Lzw
+    Ascii85
+    AsciiHex
+    RunLength
+}
+
+/// One stage of a chain with its `/DecodeParms`, at the values the format defaults to.
+@derive(Copy)
+priv struct Stage {
+    priv filter: Filter,
+    priv predictor: u64 = 1,
+    priv colors: u64 = 1,
+    priv bits: u64 = 8,
+    priv columns: u64 = 1,
+    priv early: u64 = 1,
+}
+
+priv fn filter_named(name: str) -> Filter fails { pdf.Error } {
+    if name == "FlateDecode" || name == "Fl" { return .Flate }
+    if name == "LZWDecode" || name == "LZW" { return .Lzw }
+    if name == "ASCII85Decode" || name == "A85" { return .Ascii85 }
+    if name == "ASCIIHexDecode" || name == "AHx" { return .AsciiHex }
+    if name == "RunLengthDecode" || name == "RL" { return .RunLength }
+    fail .Unsupported { what: "stream filter /$name" }
+}
+
+/// Looks up `key` in `dict` and follows references; `None` when absent or null.
+priv fn dict_find(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<pdf.ObjId> fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key) else { return .None }
+    let r = pdf.resolve_obj(data, mut doc, id)?
+    if pdf.arena_get(doc.arena, r) is .Null { return .None }
+    .Some(r)
+}
+
+priv fn parm(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str, absent: u64) -> u64 fails { pdf.Error } {
+    let .Some(id) = dict_find(data, mut doc, dict, key)? else { return absent }
+    match pdf.arena_get(doc.arena, id) {
+        .Int(v) => if v >= 0 { v.to_u64() } else { absent },
+        _ => absent,
+    }
+}
+
+priv fn stage_of(data: [u8], mut doc: pdf.Doc, name_id: pdf.ObjId, parms: Option<pdf.ObjId>) -> Stage fails { pdf.Error } {
+    let .Name(sp) = pdf.arena_get(doc.arena, name_id) else { fail .Unsupported { what: "invalid /Filter entry" } }
+    let name = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
+    let st = Stage { filter: filter_named(name)? }
+    if parms is .Some(d) {
+        st.predictor = parm(data, mut doc, d, "Predictor", 1)?
+        st.colors = parm(data, mut doc, d, "Colors", 1)?
+        st.bits = parm(data, mut doc, d, "BitsPerComponent", 8)?
+        st.columns = parm(data, mut doc, d, "Columns", 1)?
+        st.early = parm(data, mut doc, d, "EarlyChange", 1)?
+    }
+    st
+}
+
+priv fn array_item(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, i: u64) -> Option<pdf.ObjId> fails { pdf.Error } {
+    let .Array { start, len } = pdf.arena_get(doc.arena, id) else { return .None }
+    if i >= len.to_u64() { return .None }
+    let item = doc.arena.items()[start.to_u64() + i]
+    .Some(pdf.resolve_obj(data, mut doc, item)?)
+}
+
+priv fn stages_of(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Vec<Stage> fails { pdf.Error } {
+    let out: Vec<Stage> = []
+    let .Some(fid) = dict_find(data, mut doc, dict, "Filter")? else { return out }
+    let parms = dict_find(data, mut doc, dict, "DecodeParms")?
+    let .Array { len, .. } = pdf.arena_get(doc.arena, fid) else {
+        // A lone filter may still carry its parameters in a one-element array.
+        if parms is .Some(p) && pdf.arena_get(doc.arena, p) is .Array { .. } { parms = array_item(data, mut doc, p, 0)? }
+        out.push(stage_of(data, mut doc, fid, parms)?)
+        return out
+    }
+    let n = len.to_u64()
+    if n > MAX_FILTERS { fail .LimitExceeded { what: "filter chain length" } }
+    for i in 0..n {
+        let .Some(name) = array_item(data, mut doc, fid, i)? else { break }
+        let p: Option<pdf.ObjId> = .None
+        if parms is .Some(ps) {
+            if pdf.arena_get(doc.arena, ps) is .Dict { .. } { if n == 1 { p = .Some(ps) } } else { p = array_item(data, mut doc, ps, i)? }
+        }
+        out.push(stage_of(data, mut doc, name, p)?)
+    }
+    out
+}
+
+/// Decodes `raw` through the filters its stream dictionary names. Truncated Flate and LZW
+/// data yields what could be decoded, as other viewers do.
+pub fn decode_stream(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Vec<u8> fails { pdf.Error } {
+    let stages = stages_of(data, mut doc, dict)?
+    if stages.len() == 0 {
+        let plain = Vec.with_capacity<u8>(raw.len())
+        plain.push_bytes(raw)
+        return plain
+    }
+    let cur = apply_stage(stages[0], raw, pdf.MAX_STREAM_DECODE)?
+    for i in 1..stages.len() { cur = apply_stage(stages[i], cur.view_of(), pdf.MAX_STREAM_DECODE)? }
+    cur
+}
+
+priv fn apply_stage(st: Stage, raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
+    match st.filter {
+        .Flate => unpredict(st, flate_decode(raw, limit)?)?,
+        .Lzw => unpredict(st, lzw_decode(raw, st.early != 0, limit)?)?,
+        .Ascii85 => ascii85_decode(raw, limit)?,
+        .AsciiHex => asciihex_decode(raw, limit)?,
+        .RunLength => runlength_decode(raw, limit)?,
+    }
+}
+
+priv fn too_large() -> pdf.Error { .LimitExceeded { what: "decoded stream size" } }
+
+priv fn flate_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
+    let opts = std.compress.deflate.Options { max_out: limit, max_blocks: pdf.MAX_DEFLATE_BLOCKS }
+    let out: Vec<u8> = []
+    let status = try { std.compress.deflate.inflate_zlib_prefix_into(raw, opts, mut out)? } catch {
+        // A bad header or checksum: take the deflate data behind the two header bytes on its own.
+        _ => {
+            if raw.len() < 2 { fail .BadDecompress { msg: "short flate stream" } }
+            std.compress.deflate.inflate_prefix_into(raw[2..raw.len()], opts, 32768, mut out) catch {
+                _ => fail .BadDecompress { msg: "invalid flate stream" }
+            }
+        }
+    }
+    if status is .PrefixReached { .. } { fail too_large() }
+    out
+}
+
+/// LZW with MSB-first codes. Every table entry is a run already in the output (the previous
+/// code's text plus one byte), so the table holds positions rather than strings.
+priv fn lzw_decode(raw: [u8], early: bool, limit: u64) -> Vec<u8> fails { pdf.Error } {
+    let out: Vec<u8> = []
+    let starts = Vec.filled<u64>(LZW_MAX, 0)
+    let lens = Vec.filled<u64>(LZW_MAX, 0)
+    let ahead: u64 = if early { 1 } else { 0 }
+    let next: u64 = 258
+    let width: u32 = 9
+    let have_prev = false
+    let prev_start: u64 = 0
+    let prev_len: u64 = 0
+    let acc: u32 = 0
+    let bits: u32 = 0
+    for b in raw {
+        acc = ((acc & 0xffff) << 8) | b.to_u32()
+        bits += 8
+        if bits < width { continue }
+        bits -= width
+        let code = (acc >> bits) & ((1u32 << width) - 1)
+        if code == LZW_EOD { break }
+        if code == LZW_CLEAR { next = 258; width = 9; have_prev = false; continue }
+        let at = out.len()
+        let c = code.to_u64()
+        if c < 256 {
+            out.push(c.to_u8())
+        } else if have_prev && (c < next || (c == next && next < LZW_MAX)) {
+            let (s, n) = if c == next { (prev_start, prev_len + 1) } else { (starts[c], lens[c]) }
+            if n > limit - at { fail too_large() }
+            for i in 0..n { let v = out[s + i]; out.push(v) }
+        } else {
+            break
+        }
+        if out.len() > limit { fail too_large() }
+        if have_prev && next < LZW_MAX {
+            starts[next] = prev_start
+            lens[next] = prev_len + 1
+            next += 1
+            if width < 12 && next + ahead >= (1u64 << width.to_u64()) { width += 1 }
+        }
+        have_prev = true
+        prev_start = at
+        prev_len = out.len() - at
+    }
+    out
+}
+
+priv fn ascii85_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
+    let out: Vec<u8> = []
+    let acc: u64 = 0
+    let n: u64 = 0
+    let i: u64 = if raw.len() >= 2 && raw[0] == '<' && raw[1] == '~' { 2 } else { 0 }
+    while i < raw.len() {
+        let c = raw[i]
+        i += 1
+        if is_ws(c) { continue }
+        if c == '~' { break }
+        if out.len() > limit { fail too_large() }
+        if c == 'z' && n == 0 { for _ in 0..4 { out.push(0) }; continue }
+        if c < '!' || c > 'u' { fail .BadDecompress { msg: "invalid ASCII85 data" } }
+        acc = acc * 85 + (c - '!').to_u64()
+        n += 1
+        if n == 5 {
+            for k in 0..4 { out.push(((acc >> (24 - 8 * k)) & 0xff).to_u8()) }
+            acc = 0
+            n = 0
+        }
+    }
+    // A final group of n characters stands for n - 1 bytes, padded with 'u'.
+    if n >= 2 {
+        for _ in n..5 { acc = acc * 85 + 84 }
+        for k in 0..(n - 1) { out.push(((acc >> (24 - 8 * k)) & 0xff).to_u8()) }
+    }
+    out
+}
+
+priv fn asciihex_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
+    let out: Vec<u8> = []
+    let hi: u8 = 0
+    let half = false
+    for c in raw {
+        if is_ws(c) { continue }
+        if c == '>' { break }
+        let v = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else {
+            fail .BadDecompress { msg: "invalid ASCIIHex data" }
+        }
+        if half { out.push(hi * 16 + v) } else { hi = v }
+        half = !half
+        if out.len() > limit { fail too_large() }
+    }
+    if half { out.push(hi * 16) }
+    out
+}
+
+priv fn runlength_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw[i].to_u64()
+        i += 1
+        if c == 128 { break }
+        if c < 128 {
+            let end = std.num.min<u64>(i + c + 1, raw.len())
+            out.push_bytes(raw[i..end])
+            i = end
+        } else if i < raw.len() {
+            for _ in 0..(257 - c) { out.push(raw[i]) }
+            i += 1
+        }
+        if out.len() > limit { fail too_large() }
+    }
+    out
+}
+
+priv fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let ia = a.to_i32()
+    let ib = b.to_i32()
+    let ic = c.to_i32()
+    let pa = std.num.max<i32>(ib - ic, ic - ib)
+    let pb = std.num.max<i32>(ia - ic, ic - ia)
+    let s = ia + ib - 2 * ic
+    let pc = if s < 0 { 0 - s } else { s }
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+/// Undoes the PNG (10 and up) or TIFF (2) predictor.
+priv fn unpredict(st: Stage, move src: Vec<u8>) -> Vec<u8> fails { pdf.Error } {
+    if st.predictor < 2 { return src }
+    if st.colors == 0 || st.colors > 32 || st.columns == 0 || st.columns > 0x0fff_ffff ||
+        !(st.bits == 1 || st.bits == 2 || st.bits == 4 || st.bits == 8 || st.bits == 16) {
+        fail .BadDecompress { msg: "invalid predictor parameters" }
+    }
+    let row = (st.colors * st.bits * st.columns + 7) / 8
+    let bpp = std.num.max<u64>(st.colors * st.bits / 8, 1)
+    if st.predictor == 2 { return tiff_unpredict(st, move src, row, bpp)? }
+    let out = Vec.with_capacity<u8>(src.len())
+    let prior = Vec.filled<u8>(row, 0)
+    let cur = Vec.filled<u8>(row, 0)
+    let p: u64 = 0
+    while p + 1 < src.len() {
+        let kind = src[p]
+        p += 1
+        let n = std.num.min<u64>(row, src.len() - p)
+        for i in 0..n {
+            let x = src[p + i]
+            let a: u8 = if i >= bpp { cur[i - bpp] } else { 0 }
+            let b = prior[i]
+            let c: u8 = if i >= bpp { prior[i - bpp] } else { 0 }
+            cur[i] = match kind {
+                1 => x.wrapping_add(a),
+                2 => x.wrapping_add(b),
+                3 => x.wrapping_add(((a.to_u32() + b.to_u32()) / 2).to_u8()),
+                4 => x.wrapping_add(paeth(a, b, c)),
+                _ => x,
+            }
+        }
+        out.push_bytes(cur.view_of()[0..n])
+        std.mem.swap(mut prior, mut cur)
+        p += n
+    }
+    out
+}
+
+priv fn tiff_unpredict(st: Stage, move src: Vec<u8>, row: u64, bpp: u64) -> Vec<u8> fails { pdf.Error } {
+    if st.bits < 8 { fail .Unsupported { what: "TIFF predictor below 8 bits" } }
+    let start: u64 = 0
+    while start < src.len() {
+        let end = std.num.min<u64>(start + row, src.len())
+        if st.bits == 8 {
+            for i in (start + bpp)..end { src[i] = src[i].wrapping_add(src[i - bpp]) }
+        } else {
+            let i = start + bpp
+            while i + 1 < end {
+                let sum = std.bytes.load_u16_be(src.view_of(), i).wrapping_add(std.bytes.load_u16_be(src.view_of(), i - bpp))
+                src[i] = (sum >> 8).to_u8()
+                src[i + 1] = (sum & 0xff).to_u8()
+                i += 2
+            }
+        }
+        start = end
+    }
+    src
+}
