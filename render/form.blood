@@ -16,12 +16,13 @@ priv struct Content {
 }
 
 /// Where content runs: its resources, the saved graphics states that belong to whoever ran it, and how
-/// deep it is.
+/// deep it is. `content` numbers the stream: 0 is the page itself.
 @derive(Copy)
 priv struct Frame {
     priv resources: Option<pdf.ObjId>,
     priv floor: u64,
     priv depth: u64,
+    priv content: u64,
 }
 
 /// Entry `name` of the resource category `kind`.
@@ -64,7 +65,7 @@ priv fn run_nested(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     let body = std.mem.take(mut r.contents[n].body)
     r.stack.push(outer)
     let floor = r.stack.len()
-    run(mut r, data, mut doc, mut canvas, body.view_of(), inner, Frame { resources: f.resources, floor, depth: f.depth })
+    run(mut r, data, mut doc, mut canvas, body.view_of(), inner, Frame { resources: f.resources, floor, depth: f.depth, content: n + 1 })
     r.stack.truncate(floor - 1)
     r.paint.clips.truncate(outer.clip)
     r.path.clear()
@@ -72,11 +73,11 @@ priv fn run_nested(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     r.contents[n].body = move body
 }
 
-/// Draws the XObject the last name operand names, if it is a form.
+/// Draws the XObject the last name operand names, a form or an image.
 priv fn do_xobject(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame) {
     let .Some(id) = resource(data, mut doc, f.resources, "XObject", r.name.view_of()) else { return }
     let kind = (try dict_find(data, mut doc, id, "Subtype")).ok() ?? .None
-    if kind is .Some(k) && pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), k, "Image") { r.stats.skipped_images += 1; return }
+    if kind is .Some(k) && pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), k, "Image") { do_image(mut r, data, mut doc, mut canvas, id, gs, f); return }
     do_form(mut r, data, mut doc, mut canvas, id, gs, f)
 }
 
@@ -94,7 +95,7 @@ priv fn do_form(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.C
     let resources = if r.contents[n].resources.is_some() { r.contents[n].resources } else { f.resources }
     let pen = r.pen
     let line_start = r.line_start
-    run_nested(mut r, data, mut doc, mut canvas, n, gs, inner, Frame { resources, floor: 0, depth: f.depth + 1 })
+    run_nested(mut r, data, mut doc, mut canvas, n, gs, inner, Frame { resources, floor: 0, depth: f.depth + 1, content: 0 })
     r.pen = pen
     r.line_start = line_start
 }

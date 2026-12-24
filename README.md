@@ -3,8 +3,8 @@
 A PDF engine written in [Blood](https://github.com/anomalyco/blood): a font engine, a page
 renderer, a standalone viewer, and a Rust crate so GPUI apps (such as Matty) can show PDFs.
 
-Status: early. Pages render their text and vector content, and have a text layer for selection and
-search. Images and transparency are next. See [`docs/plan.md`](docs/plan.md).
+Status: early. Pages render their text, images and vector content, and have a text layer for selection and
+search. Transparency is next. See [`docs/plan.md`](docs/plan.md).
 
 | Folder | Package | What it is |
 | --- | --- | --- |

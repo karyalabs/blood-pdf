@@ -48,6 +48,7 @@ pages with parts missing.
 | Scaffold | 990 | 181 | 67 | 36 | 152 / 380 / 562 |
 | Phase 1 | 1,178 | 60 | 0 | 36 | 170 / 419 / 630 |
 | Phase 2 | 1,178 | 60 | 0 | 36 | 238 / 541 / 758 |
+| Phase 3 | 1,178 | 60 | 0 | 36 | 255 / 570 / 792 |
 
 Of the 60 refused, 17 are encrypted and 21 have a broken or missing xref table.
 
@@ -56,6 +57,12 @@ most need a later phase (a transparent or hidden shape that is now drawn solid) 
 Poppler leaves out or draws with the wrong glyphs. Small text never matches to the pixel, because the
 two smooth edges differently: averaged over 6-pixel blocks, 740 pages are within 1%.
 
+From phase 2 to 3, 107 pages came closer and 13 moved away. The three that moved furthest have an image that
+should not show as it is: a hidden layer, a soft mask and a transfer function of the graphics state. The
+others are one-bit glyphs whose edges the two smooth differently, and a page that needs transparency.
+134 pages still leave an image out: 102 need JBIG2, 14 JPX and 8 CCITT. The rest are damaged files,
+and one uses Brotli.
+
 `tools/corpus.py text`: of the 806 pages where `pdftotext -raw` finds words, 654 give at least 99% of
 the same words and 675 at least 90%. Much of the rest is text that `pdftotext` breaks into
 single letters, or codes it cannot map, which it prints as they are.
@@ -63,4 +70,18 @@ single letters, or codes it cannot map, which it prints as they are.
 Speed, whole documents at 2x on a 4-core Linux VM: the 14 pages of `tracemonkey.pdf` (69,096 glyphs)
 take 0.25 s, against 0.80 s for `pdftoppm`. Reading a page's text takes a few milliseconds.
 
-Damage: 17,184 broken copies of the test files, each drawn and read, gave no trap and no hang.
+Images, whole process, best of 3, against `pdftoppm`:
+
+| Page | Scale | Ours | Poppler |
+| --- | --- | --- | --- |
+| 12-megapixel JPEG | 1x / 2x / 8x | 31 / 67 / 363 ms | 75 / 86 / 394 ms |
+| 12-megapixel JPEG, slanted | 8x | 1,011 ms | 712 ms |
+| 12-megapixel CMYK JPEG | 1x / 2x / 8x | 95 / 197 / 1,591 ms | 414 / 338 / 718 ms |
+| 12-megapixel uncompressed RGB | 1x / 2x | 315 / 351 ms | 587 / 596 ms |
+| One-bit scan | 2x | 95 ms | 59 ms |
+| Older TeX paper (`issue918.pdf`) | 2x | 23 ms | 39 ms |
+
+Images add 0.33 MB to the command line tool (0.89 to 1.22 MB).
+
+Damage: 17,184 broken copies of the test files, each drawn and read, gave no trap and no hang. Another
+51,200 broken copies of files with images and functions gave none either.

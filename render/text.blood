@@ -171,7 +171,7 @@ priv fn show_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     let resources = if r.fonts.fonts[fi].resources.is_some() { r.fonts.fonts[fi].resources } else { f.resources }
     let pen = r.pen
     let line_start = r.line_start
-    run_nested(mut r, data, mut doc, mut canvas, n, gs, inner, Frame { resources, floor: 0, depth: f.depth + 1 })
+    run_nested(mut r, data, mut doc, mut canvas, n, gs, inner, Frame { resources, floor: 0, depth: f.depth + 1, content: 0 })
     r.pen = pen
     r.line_start = line_start
 }

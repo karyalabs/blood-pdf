@@ -1,0 +1,249 @@
+namespace pdfrender
+
+/// A 20 by 20 point page with `resources` and content `body`, plus `objects` numbered from 5, each a dictionary's
+/// entries and its stream.
+priv fn page_with(resources: str, body: str, objects: Vec<(str, Vec<u8>)>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let at: Vec<u64> = []
+    out.push_str("%PDF-1.4\n")
+    at.push(out.len())
+    out.push_str("1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n")
+    at.push(out.len())
+    out.push_str("2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n")
+    at.push(out.len())
+    out.push_str("3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 20 20]/Contents 4 0 R/Resources<<$resources>>>>\nendobj\n")
+    at.push(out.len())
+    out.push_str("4 0 obj\n<</Length ${body.len()}>>\nstream\n$body\nendstream\nendobj\n")
+    for (entries, bytes) in objects {
+        at.push(out.len())
+        out.push_str("${at.len()} 0 obj\n<<$entries/Length ${bytes.len()}>>\nstream\n")
+        out.push_bytes(bytes.view_of())
+        out.push_str("\nendstream\nendobj\n")
+    }
+    let xref = out.len()
+    out.push_str("xref\n0 ${at.len() + 1}\n0000000000 65535 f \n")
+    for off in at {
+        let digits = "$off"
+        for _ in digits.len()..10 { out.push_byte('0') }
+        out.push_str("$digits 00000 n \n")
+    }
+    out.push_str("trailer\n<</Size ${at.len() + 1}/Root 1 0 R>>\nstartxref\n$xref\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn draw_with(resources: str, body: str, objects: Vec<(str, Vec<u8>)>) -> svg.Canvas fails { pdf.Error } {
+    let file = page_with(resources, body, objects)
+    let d = Document.open(file.view_of())?
+    d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?
+}
+
+/// Draws an image that fills the page, as object 5, over `under`.
+priv fn draw_image_object(under: str, entries: str, bytes: [u8], more: Vec<(str, Vec<u8>)>) -> svg.Canvas fails { pdf.Error } {
+    let objects: Vec<(str, Vec<u8>)> = [("/Subtype/Image$entries", bytes.to_vec())]
+    for (e, b) in more { objects.push((e.clone(), b.clone())) }
+    draw_with("/XObject<</I 5 0 R>>", "$under q 20 0 0 20 0 0 cm /I Do Q", objects)?
+}
+
+priv fn dot(c: svg.Canvas, x: u64, y: u64) -> u32 {
+    let i = (y * c.width + x) * 4
+    (c.pixels[i].to_u32() << 16) | (c.pixels[i + 1].to_u32() << 8) | c.pixels[i + 2].to_u32()
+}
+
+priv fn channel(c: svg.Canvas, x: u64, y: u64) -> i32 { c.pixels[(y * c.width + x) * 4].to_i32() }
+
+test "an inline image fills the unit square, first line on top" {
+    let c = draw_with("", "20 0 0 20 0 0 cm BI /W 2 /H 2 /BPC 8 /CS /RGB /F /AHx ID ff000000ff000000ff000000> EI", [])?
+    assert dot(c, 2, 2) == 0xff0000
+    assert dot(c, 17, 2) == 0x00ff00
+    assert dot(c, 2, 17) == 0x0000ff
+    assert dot(c, 17, 17) == 0x000000
+}
+
+test "content goes on after an inline image, even one with EI in its samples" {
+    let c = draw_with("", "q 20 0 0 10 0 0 cm BI /W 4 /H 1 /BPC 8 /CS /G ID  EI  EI Q 0 0 1 rg 10 10 10 10 re f", [])?
+    assert dot(c, 15, 5) == 0x0000ff
+    assert dot(c, 1, 15) == 0x202020
+    assert dot(c, 7, 15) == 0x454545
+}
+
+test "zeros of a stencil paint the fill color, and Decode turns that around" {
+    let c = draw_with("", "1 0 0 rg q 20 0 0 20 0 0 cm BI /W 2 /H 1 /IM true /F /AHx ID 40> EI Q", [])?
+    assert dot(c, 3, 10) == 0xff0000 && dot(c, 16, 10) == 0xffffff
+    let d = draw_with("", "1 0 0 rg q 20 0 0 20 0 0 cm BI /W 2 /H 1 /IM true /D [1 0] /F /AHx ID 40> EI Q", [])?
+    assert dot(d, 3, 10) == 0xffffff && dot(d, 16, 10) == 0xff0000
+}
+
+test "a Type 3 font may draw its glyphs with stencils" {
+    let font = "/Font<</F <</Type/Font/Subtype/Type3/FontMatrix[1 0 0 1 0 0]/FontBBox[0 0 1 1]/FirstChar 97/LastChar 97/Widths[1]/Encoding<</Differences[97/a]>>/CharProcs<</a 5 0 R>>>>>>"
+    let glyph = std.bytes.of_str("1 0 0 0 1 1 d1 BI /W 2 /H 1 /IM true /F /AHx ID 40> EI")
+    let c = draw_with(font, "0 0 1 rg BT /F 10 Tf 0 5 Td (aa) Tj ET", [("", move glyph)])?
+    assert dot(c, 2, 10) == 0x0000ff && dot(c, 7, 10) == 0xffffff
+    assert dot(c, 12, 10) == 0x0000ff && dot(c, 17, 10) == 0xffffff
+}
+
+test "palettes, and where both names of an entry are given the short one counts" {
+    let c = draw_with("", "20 0 0 20 0 0 cm BI /Width 9 /W 2 /H 1 /Height 7 /BPC 4 /CS [/I /RGB 2 <000000 00ff00 0000ff>] /F /AHx ID 12> EI", [])?
+    assert dot(c, 3, 10) == 0x00ff00 && dot(c, 16, 10) == 0x0000ff
+}
+
+test "shrinking averages, and enlarging far keeps square pixels" {
+    // Lines of alternate black and white pixels, two for each page pixel.
+    let bits = Vec.filled<u8>(5 * 40, 0x55)
+    let c = draw_image_object("", "/Width 40/Height 40/BitsPerComponent 1/ColorSpace/DeviceGray", bits.view_of(), [])?
+    for i in 0..400u64 { assert channel(c, i % 20, i / 20) >= 127 && channel(c, i % 20, i / 20) <= 128 }
+    let d = draw_image_object("", "/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray", [0u8, 200], [])?
+    assert channel(d, 9, 5) == 0 && channel(d, 10, 5) == 200
+}
+
+test "a stencil covers its edge pixels in part, and an image reaches out to whole ones" {
+    let stencil = draw_with("", "10 0 0 10 5.5 5 cm BI /W 1 /H 1 /IM true /F /AHx ID 00> EI", [])?
+    assert channel(stencil, 5, 10) >= 126 && channel(stencil, 5, 10) <= 129
+    assert dot(stencil, 6, 10) == 0 && dot(stencil, 4, 10) == 0xffffff
+    let picture = draw_with("", "10 0 0 10 5.5 5 cm BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID 00> EI", [])?
+    assert dot(picture, 5, 10) == 0 && dot(picture, 15, 10) == 0 && dot(picture, 16, 10) == 0xffffff
+}
+
+test "images turn and mirror" {
+    let image = "BI /W 2 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff00000000ff> EI"
+    // A quarter turn to the left puts the left end at the bottom.
+    let left = draw_with("", "0 20 -20 0 20 0 cm $image", [])?
+    assert dot(left, 10, 17) == 0xff0000 && dot(left, 10, 2) == 0x0000ff
+    let mirrored = draw_with("", "-20 0 0 20 20 0 cm $image", [])?
+    assert dot(mirrored, 17, 10) == 0xff0000 && dot(mirrored, 2, 10) == 0x0000ff
+    let slanted = draw_with("", "10 10 -10 10 10 0 cm $image", [])?
+    assert dot(slanted, 10, 16) == 0xff0000 && dot(slanted, 10, 3) == 0x0000ff && dot(slanted, 1, 1) == 0xffffff
+}
+
+test "tiles of a scaled and a slanted image match the whole page" {
+    let pixels: Vec<u8> = []
+    for i in 0..(31 * 17u64) { pixels.push((i * 37 % 251).to_u8()) }
+    for place in ["17.3 0 0 13.9 1.2 3.4", "12 5 -4 11 5 1"] {
+        let file = page_with("/XObject<</I 5 0 R>>", "$place cm /I Do", [("/Subtype/Image/Width 31/Height 17/BitsPerComponent 8/ColorSpace/DeviceGray", pixels.clone())])
+        let d = Document.open(file.view_of())?
+        let whole = d.render(file.view_of(), 0, 3.0, Tile { x: 0, y: 0, w: 60, h: 60 })?
+        for t in 0..9u64 {
+            let part = d.render(file.view_of(), 0, 3.0, Tile { x: t % 3 * 20, y: t / 3 * 20, w: 20, h: 20 })?
+            for i in 0..400u64 {
+                let off = channel(part, i % 20, i / 20) - channel(whole, t % 3 * 20 + i % 20, t / 3 * 20 + i / 20)
+                assert off <= 2 && off >= -2
+            }
+        }
+    }
+}
+
+test "a soft mask lets the page through, whatever its own size" {
+    let c = draw_image_object("0 0 1 rg 0 0 20 20 re f", "/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/SMask 6 0 R", [255u8, 0, 0],
+        [("/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray", [255u8, 0])])?
+    assert dot(c, 3, 10) == 0xff0000 && dot(c, 16, 10) == 0x0000ff
+}
+
+test "a matte is taken out of the colors" {
+    // Red at half strength over a black matte.
+    let c = draw_image_object("", "/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/SMask 6 0 R", [128u8, 0, 0],
+        [("/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Matte[0 0 0]", [128u8])])?
+    assert dot(c, 10, 10) == 0xff7f7f
+}
+
+test "stencil masks and color keys clear pixels" {
+    let mask = draw_image_object("", "/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Mask 6 0 R", [0u8],
+        [("/Subtype/Image/ImageMask true/Width 2/Height 1/BitsPerComponent 1", [0x40u8])])?
+    assert dot(mask, 3, 10) == 0 && dot(mask, 16, 10) == 0xffffff
+    let key = draw_image_object("", "/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Mask[250 255 0 5 0 5]", [255u8, 0, 0, 0, 0, 255], [])?
+    assert dot(key, 3, 10) == 0xffffff && dot(key, 16, 10) == 0x0000ff
+}
+
+test "an image whose mask cannot be read is left out" {
+    let c = draw_image_object("", "/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/SMask 6 0 R", [0u8],
+        [("/Subtype/Image/Width 1/Height 1/BitsPerComponent 1/ColorSpace/DeviceGray/Filter/JBIG2Decode", [0u8])])?
+    assert dot(c, 10, 10) == 0xffffff
+}
+
+priv fn photo(w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = []
+    for i in 0..(w.to_u64() * h.to_u64()) { pixels.push_bytes(if i % w.to_u64() < w.to_u64() / 2 { [200, 40, 40, 255] } else { [40, 40, 200, 255] }) }
+    image.jpeg_encode(image.Image { w, h, pixels: move pixels }, 95)?
+}
+
+priv fn near_color(got: u32, want: u32) -> bool {
+    for shift in [0u32, 8, 16] {
+        let off = ((got >> shift) & 255).to_i32() - ((want >> shift) & 255).to_i32()
+        if off > 4 || off < -4 { return false }
+    }
+    true
+}
+
+test "JPEG at full size, and at the smaller sizes it is decoded at when shown small" {
+    for side in [16u32, 64, 200, 400] {
+        let file = photo(side, side)?
+        let c = draw_image_object("", "/Width $side/Height $side/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode", file.view_of(), [])?
+        assert near_color(dot(c, 3, 10), 0xc82828) && near_color(dot(c, 16, 10), 0x2828c8)
+    }
+}
+
+test "JPEG with junk before it and no end marker" {
+    let file = photo(16, 16)?
+    let odd: Vec<u8> = ['\n', 0]
+    odd.push_bytes(file.view_of()[0..(file.len() - 2)])
+    let c = draw_image_object("", "/Width 16/Height 16/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode", odd.view_of(), [])?
+    assert near_color(dot(c, 3, 10), 0xc82828)
+}
+
+test "ink spaces go through their tint function" {
+    let c = draw_with("/ColorSpace<</S [/Separation /Spot /DeviceRGB <</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]>>", "/S cs 1 scn 0 0 10 20 re f 0 scn 10 0 10 20 re f", [])?
+    assert dot(c, 3, 10) == 0xff0000 && dot(c, 16, 10) == 0xffffff
+    let program = std.bytes.of_str("{ exch dup 0.5 gt { pop 1 } { pop 0 } ifelse exch 0 }")
+    let n = draw_with("/ColorSpace<</S [/DeviceN [/A /B] /DeviceRGB 5 0 R]>>", "/S cs 0.8 0.2 scn 0 0 20 20 re f", [("/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]", move program)])?
+    assert dot(n, 10, 10) == 0xff3300
+    let table = draw_with("/ColorSpace<</S [/Separation /Spot /DeviceGray 5 0 R]>>", "/S cs 0.5 scn 0 0 20 20 re f", [("/FunctionType 0/Domain[0 1]/Range[0 1]/Size[2]/BitsPerSample 8", [255u8, 51])])?
+    assert dot(table, 10, 10) == 0x999999
+}
+
+test "the ink None leaves no mark" {
+    let c = draw_with("/ColorSpace<</S [/Separation /None /DeviceGray <</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]>>", "/S cs 1 scn 0 0 20 20 re f", [])?
+    assert dot(c, 10, 10) == 0xffffff
+}
+
+test "CMYK and Lab" {
+    assert cmyk_rgb(0.0, 0.0, 0.0, 0.0) == 0xffff_ffff
+    assert cmyk_rgb(1.0, 1.0, 1.0, 1.0) == 0xff00_0000
+    // Packed colors have red in the lowest byte.
+    assert cmyk_rgb(1.0, 0.0, 0.0, 0.0) == 0xffef_ad00
+    assert lab_rgb(100.0, 0.0, 0.0) == 0xffff_ffff
+    assert lab_rgb(0.0, 0.0, 0.0) == 0xff00_0000
+    // sRGB red.
+    let red = lab_rgb(54.29, 80.81, 69.89)
+    assert red & 255 >= 253 && (red >> 8) & 255 <= 4 && (red >> 16) & 255 <= 4
+}
+
+priv fn calculate(program: str, input: [f64]) -> Vec<f64> fails { pdf.Error } {
+    let stack = input.to_vec()
+    let ops = compile(std.bytes.of_str(program).view_of())?
+    run_ops(ops.view_of(), mut stack)
+    stack
+}
+
+priv fn same(got: Vec<f64>, want: [f64]) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() { if std.f64.abs(got[i] - want[i]) > 1.0e-9 { return false } }
+    true
+}
+
+test "the calculator's stack, branches and arithmetic" {
+    assert same(calculate("{ 3 1 roll }", [1.0, 2.0, 3.0])?, [3.0, 1.0, 2.0])
+    assert same(calculate("{ 3 -1 roll }", [1.0, 2.0, 3.0])?, [2.0, 3.0, 1.0])
+    assert same(calculate("{ 2 copy add 1 index }", [1.0, 2.0])?, [1.0, 2.0, 3.0, 2.0])
+    assert same(calculate("{ dup 0 lt { neg } if }", [-4.0])?, [4.0])
+    assert same(calculate("{ 0 eq { 1 { 5 } if 6 } { 7 } ifelse }", [0.0])?, [5.0, 6.0])
+    assert same(calculate("{ 0 eq { 5 } { 7 } ifelse 8 }", [2.0])?, [7.0, 8.0])
+    assert same(calculate("{ 7 2 idiv 7 2 mod 90 sin 1 0 atan -3.7 cvi 2.5 round }", [])?, [3.0, 1.0, 1.0, 90.0, -3.0, 3.0])
+    // Going below the bottom of the stack stops the program.
+    assert same(calculate("{ add 1 }", [1.0])?, [1.0])
+    assert same(calculate("{ 0 idiv 1 }", [1.0])?, [1.0, 0.0])
+}
+
+test "stitched functions pick the part their input falls in" {
+    let file = page_with("/ColorSpace<</S [/Separation /Spot /DeviceGray <</FunctionType 3/Domain[0 1]/Bounds[0.5]/Encode[0 1 1 0]/Functions[<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>> <</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 2>>]>>]>>", "/S cs 0.25 scn 0 0 10 20 re f 0.75 scn 10 0 10 20 re f", [])
+    let d = Document.open(file.view_of())?
+    let c = d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?
+    assert dot(c, 3, 10) == 0x808080 && dot(c, 16, 10) == 0x404040
+}

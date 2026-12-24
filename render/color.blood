@@ -1,0 +1,232 @@
+/// Color spaces. Each is read once a document and known by a number after that.
+namespace pdfrender
+
+priv const GRAY: u64 = 0
+priv const RGB: u64 = 1
+priv const CMYK: u64 = 2
+/// Pattern colors are not drawn yet; `set` leaves them clear.
+priv const PATTERN: u64 = 3
+priv const MAX_COLORANTS: u64 = 32
+
+priv enum Space {
+    Gray,
+    Rgb,
+    Cmyk,
+    Pattern,
+    Lab { range: [f64; 4] },
+    Indexed { colors: Vec<u32> },
+    /// Separation and DeviceN: `tint` turns amounts of ink into a color of the space `other`.
+    /// When the file has no usable function `tint` is empty, and the strongest ink counts as black.
+    Tint { inks: u64, other: u64, tint: Vec<Function> },
+    /// The ink called None, which leaves no mark.
+    Clear { inks: u64 },
+}
+
+priv struct Spaces {
+    priv all: Vec<Space>,
+    priv by_id: Map<pdf.ObjId, u64>,
+}
+
+priv fn spaces_new() -> Spaces { Spaces { all: [.Gray, .Rgb, .Cmyk, .Pattern], by_id: Map.new() } }
+
+priv fn device_space(name: [u8]) -> Option<u64> {
+    if std.bytes.eq(name, "DeviceGray") || std.bytes.eq(name, "G") || std.bytes.eq(name, "CalGray") { return .Some(GRAY) }
+    if std.bytes.eq(name, "DeviceRGB") || std.bytes.eq(name, "RGB") || std.bytes.eq(name, "CalRGB") { return .Some(RGB) }
+    if std.bytes.eq(name, "DeviceCMYK") || std.bytes.eq(name, "CMYK") { return .Some(CMYK) }
+    if std.bytes.eq(name, "Pattern") { return .Some(PATTERN) }
+    .None
+}
+
+priv fn space_by_count(n: u64) -> Option<u64> { match n { 1 => .Some(GRAY), 3 => .Some(RGB), 4 => .Some(CMYK), _ => .None } }
+
+/// The space a content stream or an image calls `name`.
+priv fn named_space(mut st: Spaces, data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>, name: [u8]) -> Option<u64> {
+    if device_space(name) is .Some(n) { return .Some(n) }
+    let id = resource(data, mut doc, resources, "ColorSpace", name)?
+    space_number(mut st, data, mut doc, id, 0)
+}
+
+/// The number of the space object `id` describes; `None` when it is damaged.
+priv fn space_number(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, depth: u64) -> Option<u64> {
+    if st.by_id.get_cloned(id) is .Some(n) { return if n < st.all.len() { .Some(n) } else { .None } }
+    let found = if depth > 8 { .None } else { (try load_space(mut st, data, mut doc, id, depth)).ok() ?? .None }
+    st.by_id.insert(id, found ?? std.u64.MAX)
+    found
+}
+
+priv fn load_space(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, depth: u64) -> Option<u64> fails { pdf.Error } {
+    if pdf.arena_get(doc.arena, id) is .Name(_) { return device_space(std.bytes.of_str(name_text(data, doc, id)).view_of()) }
+    let .Some(kind) = array_item(data, mut doc, id, 0)? else { return .None }
+    let name = name_text(data, doc, kind)
+    if device_space(std.bytes.of_str(name).view_of()) is .Some(n) { return .Some(n) }
+    let .Some(about) = array_item(data, mut doc, id, 1)? else { return .None }
+    if name == "ICCBased" {
+        // The profile itself is not read: its channel count picks the device space it stands for.
+        if space_by_count(count_at(data, mut doc, about, "N")?) is .Some(n) { return .Some(n) }
+        let .Some(other) = dict_find(data, mut doc, about, "Alternate")? else { return .None }
+        return space_number(mut st, data, mut doc, other, depth + 1)
+    }
+    if name == "Lab" {
+        let given = numbers_at(data, mut doc, about, "Range")?
+        let range = if given.len() == 4 { [given[0], given[1], given[2], given[3]] } else { [-100.0f64, 100.0, -100.0, 100.0] }
+        return .Some(st.add(.Lab { range }))
+    }
+    if name == "Indexed" || name == "I" {
+        let .Some(base) = space_number(mut st, data, mut doc, about, depth + 1) else { return .None }
+        let .Some(high) = array_item(data, mut doc, id, 2)? else { return .None }
+        let .Some(table) = array_item(data, mut doc, id, 3)? else { return .None }
+        let bytes: Vec<u8> = match pdf.arena_get(doc.arena, table) {
+            .Stream { .. } => stream_bytes(data, mut doc, table)? ?? [],
+            _ => string_bytes(data, doc, table),
+        }
+        return add_indexed(mut st, base, whole(num_of(data, doc, high)), bytes.view_of())
+    }
+    if name == "Separation" || name == "DeviceN" {
+        let inks = if name == "DeviceN" { array_len(doc, about) } else { 1 }
+        if inks == 0 || inks > MAX_COLORANTS { return .None }
+        let clear = name == "Separation" && name_text(data, doc, about) == "None"
+        if clear { return .Some(st.add(.Clear { inks })) }
+        let other = GRAY
+        let tint: Vec<Function> = []
+        if array_item(data, mut doc, id, 2)? is .Some(to) && array_item(data, mut doc, id, 3)? is .Some(f) {
+            if space_number(mut st, data, mut doc, to, depth + 1) is .Some(n) {
+                other = n
+                tint = (try load_functions(data, mut doc, f)).ok() ?? []
+            }
+        }
+        return .Some(st.add(.Tint { inks, other, tint: move tint }))
+    }
+    .None
+}
+
+priv fn string_bytes(data: [u8], doc: pdf.Doc, id: pdf.ObjId) -> Vec<u8> {
+    let .Str(sp) = pdf.arena_get(doc.arena, id) else { return [] }
+    let out = std.bytes.Bytes.new()
+    pdf.push_span(mut out, data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn Spaces.add(mut st: Spaces, move s: Space) -> u64 { st.all.push(move s); st.all.len() - 1 }
+
+priv fn add_indexed(mut st: Spaces, base: u64, high: i64, table: [u8]) -> Option<u64> {
+    let n = space_count(st, base)
+    if n == 0 || st.all[base] is .Indexed { .. } || high < 0 { return .None }
+    let colors: Vec<u32> = []
+    let v: Vec<f64> = []
+    for i in 0..(std.num.min<u64>(high.to_u64(), 255) + 1) {
+        v.clear()
+        for k in 0..n {
+            let b = if i * n + k < table.len() { table[i * n + k] } else { 0 }
+            let (lo, hi) = space_span(st, base, k, 8)
+            v.push(lo + b.to_f64() / 255.0 * (hi - lo))
+        }
+        colors.push(space_color(st, base, v.view_of()))
+    }
+    .Some(st.add(.Indexed { colors: move colors }))
+}
+
+/// How many numbers make a color.
+priv fn space_count(st: Spaces, s: u64) -> u64 {
+    match st.all[s] {
+        .Gray | .Indexed { .. } => 1,
+        .Rgb | .Lab { .. } => 3,
+        .Cmyk => 4,
+        .Pattern => 0,
+        .Tint { inks, .. } | .Clear { inks } => inks,
+    }
+}
+
+/// What the lowest and highest sample of component `k` stand for in an image of `bits` bits.
+priv fn space_span(st: Spaces, s: u64, k: u64, bits: u64) -> (f64, f64) {
+    match st.all[s] {
+        .Lab { range } => if k == 0 { (0.0, 100.0) } else { (range[k * 2 - 2], range[k * 2 - 1]) },
+        .Indexed { .. } => (0.0, ((1u64 << bits) - 1).to_f64()),
+        _ => (0.0, 1.0),
+    }
+}
+
+/// The color a space starts with.
+priv fn space_initial(st: Spaces, s: u64) -> u32 {
+    match st.all[s] {
+        .Pattern => 0,
+        .Cmyk => space_color(st, s, [0.0, 0.0, 0.0, 1.0]),
+        .Tint { inks, .. } => { let full = Vec.filled<f64>(inks, 1.0); space_color(st, s, full.view_of()) },
+        _ => space_color(st, s, [0.0, 0.0, 0.0]),
+    }
+}
+
+/// The color of the operands `v` in space `s`. When their number does not fit it goes by the number alone.
+priv fn space_pick(st: Spaces, s: u64, v: [f64]) -> Option<u32> {
+    if s != PATTERN && v.len() == space_count(st, s) { return .Some(space_color(st, s, v)) }
+    .Some(space_color(st, space_by_count(v.len())?, v))
+}
+
+/// `v`, which has at least `count` numbers, as packed opaque color. 0 is no color at all.
+priv fn space_color(st: Spaces, s: u64, v: [f64]) -> u32 {
+    match st.all[s] {
+        .Gray => pack_rgb(v[0], v[0], v[0]),
+        .Rgb => pack_rgb(v[0], v[1], v[2]),
+        .Cmyk => cmyk_rgb(v[0], v[1], v[2], v[3]),
+        .Lab { range } => lab_rgb(v[0], hold(v[1], range[0], range[1]), hold(v[2], range[2], range[3])),
+        .Indexed { colors } => {
+            let i = whole(v[0])
+            colors[if i < 0 { 0 } else { std.num.min<u64>(i.to_u64(), colors.len() - 1) }]
+        },
+        .Tint { inks, other, tint } => {
+            if tint.is_empty() {
+                let most = 0.0f64
+                for k in 0..inks { most = std.num.max<f64>(most, v[k]) }
+                return pack_rgb(1.0 - most, 1.0 - most, 1.0 - most)
+            }
+            let out = Vec.with_capacity<f64>(4)
+            for f in tint { eval_function(f, v, mut out) }
+            while out.len() < space_count(st, other) { out.push(0.0) }
+            space_color(st, other, out.view_of())
+        },
+        .Pattern | .Clear { .. } => 0,
+    }
+}
+
+/// What each full mix of cyan, magenta, yellow and black (8, 4, 2 and 1) looks like on coated paper. Read
+/// off Poppler's output; mixes in between are blended.
+priv const INK_MIXES: [[f64; 3]; 16] = [
+    [255.0, 255.0, 255.0], [35.0, 31.0, 32.0], [255.0, 242.0, 0.0], [28.0, 26.0, 0.0],
+    [236.0, 0.0, 140.0], [36.0, 0.0, 0.0], [237.0, 28.0, 36.0], [34.0, 0.0, 0.0],
+    [0.0, 173.0, 239.0], [0.0, 15.0, 36.0], [0.0, 166.0, 80.0], [0.0, 19.0, 0.0],
+    [46.0, 49.0, 146.0], [0.0, 0.0, 2.0], [54.0, 54.0, 57.0], [0.0, 0.0, 0.0],
+]
+
+priv fn cmyk_rgb(c0: f64, m0: f64, y0: f64, k0: f64) -> u32 {
+    let c = clamp01(c0)
+    let m = clamp01(m0)
+    let y = clamp01(y0)
+    let k = clamp01(k0)
+    let rgb: [f64; 3] = [0.0; 3]
+    let cm = [(1.0 - c) * (1.0 - m), (1.0 - c) * m, c * (1.0 - m), c * m]
+    let yk = [(1.0 - y) * (1.0 - k), (1.0 - y) * k, y * (1.0 - k), y * k]
+    for i in 0..4u64 {
+        for j in 0..4u64 {
+            let w = cm[i] * yk[j]
+            for ch in 0..3u64 { rgb[ch] += w * INK_MIXES[i * 4 + j][ch] }
+        }
+    }
+    pack_rgb(rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0)
+}
+
+priv fn lab_part(t: f64) -> f64 { if t > 0.206_896_551_724_137_93 { t * t * t } else { (t - 0.137_931_034_482_758_62) * 0.128_418_549_346_016_65 } }
+
+priv fn srgb_curve(v: f64) -> f64 { if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * std.f64.pow(v, 1.0 / 2.4) - 0.055 } }
+
+/// L*a*b* to sRGB. The space's own white becomes the screen's.
+priv fn lab_rgb(l: f64, a: f64, b: f64) -> u32 {
+    let fy = (hold(l, 0.0, 100.0) + 16.0) / 116.0
+    // Relative to D50, which the matrix expects.
+    let x = lab_part(fy + a / 500.0) * 0.964_22
+    let y = lab_part(fy)
+    let z = lab_part(fy - b / 200.0) * 0.825_21
+    pack_rgb(
+        srgb_curve(3.133_856_1 * x - 1.616_866_7 * y - 0.490_614_6 * z),
+        srgb_curve(1.916_141_5 * y - 0.978_768_4 * x + 0.033_454 * z),
+        srgb_curve(0.071_945_3 * x - 0.228_991_4 * y + 1.405_242_7 * z),
+    )
+}

@@ -1,0 +1,395 @@
+/// PDF functions, which turn tints into colors: sampled (0), exponential (2), stitched (3) and
+/// PostScript calculator (4).
+namespace pdfrender
+
+priv const MAX_FUNCTION_DEPTH: u64 = 8
+priv const MAX_INPUTS: u64 = 8
+priv const MAX_OPS: u64 = 65_536
+priv const MAX_STACK: u64 = 100
+
+/// Jumps say how many operators to skip.
+@derive(Copy, Eq)
+priv enum Op {
+    Num(f64),
+    JumpUnless(u64),
+    Jump(u64),
+    Abs, Add, And, Atan, Bitshift, Ceiling, Copy, Cos, Cvi, Div, Dup, Eq, Exch, Exp, Floor, Ge, Gt, Idiv,
+    Index, Le, Ln, Log, Lt, Mod, Mul, Ne, Neg, Not, Or, Pop, Roll, Round, Sin, Sqrt, Sub, Xor,
+    /// `cvr`, which changes nothing here: every number is a real.
+    Keep,
+}
+
+priv enum Rule {
+    /// `values` holds the outputs of every grid point, already decoded; the first input varies fastest.
+    Sampled { sizes: Vec<u64>, encode: Vec<f64>, values: Vec<f32>, outputs: u64 },
+    Power { c0: Vec<f64>, c1: Vec<f64>, n: f64 },
+    Stitched { parts: Vec<Function>, bounds: Vec<f64>, encode: Vec<f64> },
+    Program(Vec<Op>),
+}
+
+priv struct Function {
+    priv domain: Vec<f64>,
+    priv range: Vec<f64>,
+    priv rule: Rule,
+}
+
+/// `v` as a whole number, held within what later sums can take.
+priv fn whole(v: f64) -> i64 {
+    if !(v > -1.0e15) { return if v < 0.0 { -1_000_000_000_000_000 } else { 0 } }
+    if v > 1.0e15 { 1_000_000_000_000_000 } else { v.to_i64() }
+}
+
+priv fn count_at(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> u64 fails { pdf.Error } {
+    let v = whole(number_at(data, mut doc, dict, key)? ?? 0.0)
+    if v > 0 { v.to_u64() } else { 0 }
+}
+
+/// The numbers of an array entry; empty when it is absent.
+priv fn numbers_at(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Vec<f64> fails { pdf.Error } {
+    let out: Vec<f64> = []
+    let .Some(list) = dict_find(data, mut doc, dict, key)? else { return out }
+    for i in 0..array_len(doc, list) {
+        let .Some(item) = array_item(data, mut doc, list, i)? else { break }
+        out.push(num_of(data, doc, item))
+    }
+    out
+}
+
+priv fn bad_function() -> pdf.Error { .Unsupported { what: "function" } }
+
+/// A color's function entry: one function, or an array with one for each output.
+priv fn load_functions(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Vec<Function> fails { pdf.Error } {
+    let out: Vec<Function> = []
+    if !(pdf.arena_get(doc.arena, id) is .Array { .. }) { out.push(load_function(data, mut doc, id, 0)?); return out }
+    for i in 0..std.num.min<u64>(array_len(doc, id), 32) {
+        if array_item(data, mut doc, id, i)? is .Some(part) { out.push(load_function(data, mut doc, part, 0)?) }
+    }
+    out
+}
+
+priv fn load_function(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, depth: u64) -> Function fails { pdf.Error } {
+    if depth > MAX_FUNCTION_DEPTH { fail bad_function() }
+    let domain = numbers_at(data, mut doc, id, "Domain")?
+    let range = numbers_at(data, mut doc, id, "Range")?
+    let inputs = domain.len() / 2
+    if inputs == 0 || inputs > MAX_INPUTS { fail bad_function() }
+    let kind = whole(number_at(data, mut doc, id, "FunctionType")? ?? -1.0)
+    let rule: Rule = match kind {
+        0 => load_sampled(data, mut doc, id, inputs, range.view_of())?,
+        2 => {
+            let c0 = numbers_at(data, mut doc, id, "C0")?
+            let c1 = numbers_at(data, mut doc, id, "C1")?
+            if c0.is_empty() { c0.push(0.0) }
+            if c1.is_empty() { c1.push(1.0) }
+            if c0.len() != c1.len() { fail bad_function() }
+            .Power { c0: move c0, c1: move c1, n: number_at(data, mut doc, id, "N")? ?? 1.0 }
+        },
+        3 => {
+            let .Some(list) = dict_find(data, mut doc, id, "Functions")? else { fail bad_function() }
+            let parts: Vec<Function> = []
+            let n = array_len(doc, list)
+            let bounds = numbers_at(data, mut doc, id, "Bounds")?
+            let encode = numbers_at(data, mut doc, id, "Encode")?
+            if n == 0 || n > 256 || bounds.len() + 1 != n || encode.len() < 2 * n { fail bad_function() }
+            for i in 0..n {
+                let .Some(part) = array_item(data, mut doc, list, i)? else { fail bad_function() }
+                parts.push(load_function(data, mut doc, part, depth + 1)?)
+            }
+            .Stitched { parts: move parts, bounds: move bounds, encode: move encode }
+        },
+        4 => {
+            let .Some(text) = stream_bytes(data, mut doc, id)? else { fail bad_function() }
+            .Program(compile(text.view_of())?)
+        },
+        _ => fail bad_function(),
+    }
+    Function { domain: move domain, range: move range, rule: move rule }
+}
+
+/// `count` numbers of `bits` bits each, from the highest bit down.
+priv struct BitReader {
+    priv at: u64 = 0,
+    priv acc: u64 = 0,
+    priv have: u64 = 0,
+}
+
+priv fn BitReader.take(mut b: BitReader, s: [u8], bits: u64) -> u64 {
+    while b.have < bits {
+        b.acc = ((b.acc & 0xffff_ffff) << 8) | (if b.at < s.len() { s[b.at].to_u64() } else { 0 })
+        b.at += 1
+        b.have += 8
+    }
+    b.have -= bits
+    (b.acc >> b.have) & ((1u64 << bits) - 1)
+}
+
+priv fn load_sampled(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, inputs: u64, range: [f64]) -> Rule fails { pdf.Error } {
+    let outputs = range.len() / 2
+    let given = numbers_at(data, mut doc, id, "Size")?
+    let bits = count_at(data, mut doc, id, "BitsPerSample")?
+    if outputs == 0 || given.len() < inputs || bits == 0 || bits > 32 { fail bad_function() }
+    let sizes: Vec<u64> = []
+    let total = outputs
+    for i in 0..inputs {
+        let n = whole(given[i])
+        if n < 1 || n > 65_536 { fail bad_function() }
+        sizes.push(n.to_u64())
+        total *= n.to_u64()
+        if total > 16_777_216 { fail too_large() }
+    }
+    let encode = numbers_at(data, mut doc, id, "Encode")?
+    if encode.len() < 2 * inputs {
+        encode.clear()
+        for n in sizes { encode.push(0.0); encode.push((n - 1).to_f64()) }
+    }
+    let decode = numbers_at(data, mut doc, id, "Decode")?
+    if decode.len() < 2 * outputs { decode = range.to_vec() }
+    let .Some(raw) = stream_bytes(data, mut doc, id)? else { fail bad_function() }
+    let values = Vec.with_capacity<f32>(total)
+    let top = ((1u64 << bits) - 1).to_f64()
+    let reader = BitReader {}
+    for i in 0..total {
+        let k = i % outputs * 2
+        let v = reader.take(raw.view_of(), bits).to_f64()
+        values.push((decode[k] + v / top * (decode[k + 1] - decode[k])).to_f32())
+    }
+    .Sampled { sizes: move sizes, encode: move encode, values: move values, outputs }
+}
+
+priv fn op_named(name: [u8]) -> Option<Op> {
+    let names: [str; 38] = [
+        "abs", "add", "and", "atan", "bitshift", "ceiling", "copy", "cos", "cvi", "cvr", "div", "dup", "eq", "exch", "exp",
+        "floor", "ge", "gt", "idiv", "index", "le", "ln", "log", "lt", "mod", "mul", "ne", "neg", "not", "or", "pop",
+        "roll", "round", "sin", "sqrt", "sub", "truncate", "xor",
+    ]
+    let ops: [Op; 38] = [
+        .Abs, .Add, .And, .Atan, .Bitshift, .Ceiling, .Copy, .Cos, .Cvi, .Keep, .Div, .Dup, .Eq, .Exch, .Exp,
+        .Floor, .Ge, .Gt, .Idiv, .Index, .Le, .Ln, .Log, .Lt, .Mod, .Mul, .Ne, .Neg, .Not, .Or, .Pop,
+        .Roll, .Round, .Sin, .Sqrt, .Sub, .Cvi, .Xor,
+    ]
+    for i in 0..names.len() { if std.bytes.eq(name, names[i]) { return .Some(ops[i]) } }
+    if std.bytes.eq(name, "true") { return .Some(.Num(1.0)) }
+    if std.bytes.eq(name, "false") { return .Some(.Num(0.0)) }
+    .None
+}
+
+priv fn compile(s: [u8]) -> Vec<Op> fails { pdf.Error } {
+    let out: Vec<Op> = []
+    let p = skip_until(s, 0, '{')
+    compile_block(s, mut p, mut out, 0)?
+    out
+}
+
+/// Compiles up to the closing brace. A block stands before its `if` or `ifelse`, so its jump is written
+/// first and aimed once the operator is known.
+priv fn compile_block(s: [u8], mut p: u64, mut out: Vec<Op>, depth: u64) fails { pdf.Error } {
+    if depth > 32 { fail bad_function() }
+    // Where the blocks still waiting for their operator start.
+    let first: Option<u64> = .None
+    let second: Option<u64> = .None
+    while p < s.len() {
+        let c = s[p]
+        if is_ws(c) { p += 1; continue }
+        if c == '%' { p = skip_until(s, p, '\n'); continue }
+        if out.len() > MAX_OPS { fail bad_function() }
+        if c == '}' { p += 1; return }
+        if c == '{' {
+            p += 1
+            if first is .None { first = .Some(out.len()) } else if second is .None { second = .Some(out.len()) } else { fail bad_function() }
+            out.push(.Jump(0))
+            compile_block(s, mut p, mut out, depth + 1)?
+            continue
+        }
+        if (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' {
+            let (v, e) = read_num(s, p)
+            out.push(.Num(v))
+            p = std.num.max<u64>(e, p + 1)
+            continue
+        }
+        let a = p
+        while p < s.len() && !is_ws(s[p]) && !is_delim(s[p]) { p += 1 }
+        if p == a { fail bad_function() }
+        if op_is(s, a, p, "if") {
+            let .Some(f) = first else { fail bad_function() }
+            if second.is_some() { fail bad_function() }
+            out[f] = .JumpUnless(out.len() - f - 1)
+            first = .None
+        } else if op_is(s, a, p, "ifelse") {
+            let .Some(f) = first else { fail bad_function() }
+            let .Some(g) = second else { fail bad_function() }
+            // The first block skips the second when it is done.
+            out[f] = .JumpUnless(g - f)
+            out[g] = .Jump(out.len() - g - 1)
+            first = .None
+            second = .None
+        } else {
+            let .Some(op) = op_named(s[a..p]) else { fail bad_function() }
+            out.push(op)
+        }
+    }
+}
+
+priv fn hold(v: f64, lo: f64, hi: f64) -> f64 { if v > lo { if v < hi { v } else { hi } } else { lo } }
+
+priv fn between(v: f64, a0: f64, a1: f64, b0: f64, b1: f64) -> f64 { if a1 == a0 { b0 } else { b0 + (v - a0) / (a1 - a0) * (b1 - b0) } }
+
+/// Appends the outputs of `f` for `input` to `out`. A program that goes wrong adds what it had.
+priv fn eval_function(f: Function, input: [f64], mut out: Vec<f64>) {
+    let from = out.len()
+    let inputs = f.domain.len() / 2
+    let x: [f64; 8] = [0.0; 8]
+    for i in 0..inputs { x[i] = hold(if i < input.len() { input[i] } else { 0.0 }, f.domain[i * 2], f.domain[i * 2 + 1]) }
+    match f.rule {
+        .Sampled { sizes, encode, values, outputs } => {
+            let low: [u64; 8] = [0; 8]
+            let part: [f64; 8] = [0.0; 8]
+            for i in 0..inputs {
+                let top = (sizes[i] - 1).to_f64()
+                let e = hold(between(x[i], f.domain[i * 2], f.domain[i * 2 + 1], encode[i * 2], encode[i * 2 + 1]), 0.0, top)
+                low[i] = e.to_u64()
+                part[i] = e - low[i].to_f64()
+            }
+            for k in 0..outputs {
+                let sum: f64 = 0.0
+                for corner in 0..(1u64 << inputs) {
+                    let weight: f64 = 1.0
+                    let at: u64 = 0
+                    let step: u64 = 1
+                    for i in 0..inputs {
+                        let up = (corner >> i) & 1
+                        weight *= if up == 1 { part[i] } else { 1.0 - part[i] }
+                        at += std.num.min<u64>(low[i] + up, sizes[i] - 1) * step
+                        step *= sizes[i]
+                    }
+                    if weight > 0.0 { sum += weight * values[at * outputs + k].to_f64() }
+                }
+                out.push(sum)
+            }
+        },
+        .Power { c0, c1, n } => {
+            let t = if n == 1.0 { x[0] } else { std.f64.pow(x[0], n) }
+            for i in 0..c0.len() { out.push(c0[i] + t * (c1[i] - c0[i])) }
+        },
+        .Stitched { parts, bounds, encode } => {
+            let i: u64 = 0
+            while i < bounds.len() && x[0] >= bounds[i] { i += 1 }
+            let lo = if i == 0 { f.domain[0] } else { bounds[i - 1] }
+            let hi = if i == bounds.len() { f.domain[1] } else { bounds[i] }
+            let inner = [between(x[0], lo, hi, encode[i * 2], encode[i * 2 + 1])]
+            eval_function(parts[i], inner, mut out)
+        },
+        .Program(ops) => {
+            let stack: Vec<f64> = Vec.with_capacity(32)
+            for i in 0..inputs { stack.push(x[i]) }
+            run_ops(ops.view_of(), mut stack)
+            // The outputs are on top.
+            let want = f.range.len() / 2
+            let skip = if stack.len() > want { stack.len() - want } else { 0 }
+            for i in skip..stack.len() { out.push(stack[i]) }
+        },
+    }
+    for i in from..out.len() {
+        let k = (i - from) * 2
+        if k + 1 < f.range.len() { out[i] = hold(out[i], f.range[k], f.range[k + 1]) }
+    }
+}
+
+/// True is 1 and false is 0, so `not` of either is logical and of any other number bitwise.
+priv fn unary(op: Op, a: f64) -> Option<f64> {
+    .Some(match op {
+        .Abs => std.f64.abs(a),
+        .Ceiling => std.f64.ceil(a),
+        .Cos => std.f64.cos(hold(a, -1.0e9, 1.0e9) * 0.017_453_292_519_943_295),
+        .Cvi => whole(a).to_f64(),
+        .Floor => std.f64.floor(a),
+        .Ln => std.f64.ln(a),
+        .Log => std.f64.log10(a),
+        .Neg => 0.0 - a,
+        .Not => if a == 0.0 { 1.0 } else if a == 1.0 { 0.0 } else { -1.0 - whole(a).to_f64() },
+        .Round => std.f64.floor(a + 0.5),
+        .Sin => std.f64.sin(hold(a, -1.0e9, 1.0e9) * 0.017_453_292_519_943_295),
+        .Sqrt => std.f64.sqrt(a),
+        .Keep => a,
+        _ => return .None,
+    })
+}
+
+priv fn truth(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
+
+priv fn binary(op: Op, a: f64, b: f64) -> Option<f64> {
+    .Some(match op {
+        .Add => a + b,
+        .Sub => a - b,
+        .Mul => a * b,
+        .Div => a / b,
+        .Idiv => { if whole(b) == 0 { return .None }; (whole(a) / whole(b)).to_f64() },
+        .Mod => { if whole(b) == 0 { return .None }; (whole(a) % whole(b)).to_f64() },
+        .Exp => std.f64.pow(a, b),
+        .Atan => { let d = std.f64.atan2(a, b) * 57.295_779_513_082_32; if d < 0.0 { d + 360.0 } else { d } },
+        .And => (whole(a) & whole(b)).to_f64(),
+        .Or => (whole(a) | whole(b)).to_f64(),
+        .Xor => (whole(a) ^ whole(b)).to_f64(),
+        .Bitshift => {
+            let by = whole(b)
+            if by < -31 || by > 31 { 0.0 } else if by < 0 { (whole(a) >> (0 - by)).to_f64() } else { ((whole(a) & 0xffff_ffff) << by).to_f64() }
+        },
+        .Eq => truth(a == b),
+        .Ne => truth(a != b),
+        .Lt => truth(a < b),
+        .Le => truth(a <= b),
+        .Gt => truth(a > b),
+        .Ge => truth(a >= b),
+        _ => return .None,
+    })
+}
+
+/// Jumps only go forward, so this ends.
+priv fn run_ops(ops: [Op], mut stack: Vec<f64>) {
+    let i: u64 = 0
+    while i < ops.len() {
+        let op = ops[i]
+        i += 1
+        let n = stack.len()
+        if n > MAX_STACK { return }
+        if op is .Num(v) { stack.push(v); continue }
+        if op is .Jump(by) { i += by; continue }
+        if n == 0 { return }
+        let top = stack[n - 1]
+        if unary(op, top) is .Some(v) { stack[n - 1] = v; continue }
+        match op {
+            .JumpUnless(by) => { stack.truncate(n - 1); if top == 0.0 { i += by } },
+            .Dup => stack.push(top),
+            .Pop => stack.truncate(n - 1),
+            .Copy => {
+                let k = whole(top)
+                stack.truncate(n - 1)
+                if k < 0 || k.to_u64() > n - 1 { return }
+                for j in (n - 1 - k.to_u64())..(n - 1) { let v = stack[j]; stack.push(v) }
+            },
+            .Index => {
+                let k = whole(top)
+                if k < 0 || k.to_u64() + 2 > n { return }
+                stack[n - 1] = stack[n - 2 - k.to_u64()]
+            },
+            .Roll => {
+                if n < 2 { return }
+                let k = whole(stack[n - 2])
+                stack.truncate(n - 2)
+                if k < 0 || k.to_u64() > n - 2 { return }
+                if k == 0 { continue }
+                let by = ((whole(top) % k + k) % k).to_u64()
+                let size = k.to_u64()
+                let from = n - 2 - size
+                let old = stack.view_of()[from..(n - 2)].to_vec()
+                for j in 0..size { stack[from + (j + by) % size] = old[j] }
+            },
+            .Exch => { if n < 2 { return }; stack[n - 1] = stack[n - 2]; stack[n - 2] = top },
+            _ => {
+                if n < 2 { return }
+                let .Some(v) = binary(op, stack[n - 2], top) else { return }
+                stack.truncate(n - 1)
+                stack[n - 2] = v
+            },
+        }
+    }
+}
