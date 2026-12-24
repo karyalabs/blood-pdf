@@ -18,7 +18,7 @@ by Poppler as reference, pixel difference and text match per file.
 4. **Transparency and shading** (done). Groups, the 16 blend modes, soft masks and transfer functions
    (`/TR`) of the graphics state, pattern colors, shading types 1 to 7, and encrypted files (RC4 and
    AES) with or without a password. See "Transparency" and "Encryption" below for what is left out.
-5. **Long tail.** JPX, JBIG2, CCITT (done), damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers (done),
+5. **Long tail.** JPX, JBIG2 (done), CCITT (done), damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers (done),
    form fields without an appearance, repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed.** A sparse-strip or SIMD rasterizer, multi-threaded tiles. Gate: dense vector
@@ -64,6 +64,11 @@ An image that cannot be decoded is left out, and `Stats.skipped_images` counts i
 
 `render/fax.blood` reads CCITT fax pages, Group 3 and Group 4. Damaged lines keep what came before the
 damage, and lines that are missing are white.
+
+`render/jbig2.blood` walks the segments of a JBIG2 image, `jbig2_region.blood` decodes bitmaps, changes to bitmaps and
+halftones, and `jbig2_symbol.blood` has the dictionaries and text. All 96 `bitmap-*` files of the pdf.js set,
+which hold one picture coded in as many ways, come out the same to the pixel. Left out: the extended template with 12
+free pixels, and colored text.
 
 ## Transparency
 
@@ -116,7 +121,10 @@ Each turn of the loop does one piece of work: a missing tile first, then the tex
 then one more page of the search. The search starts at the reader's page, stops at 10,000 matches, and
 keeps each page's text so that the next one is quicker.
 
-Left out for now: clickable links and the outline, which wait for the engine calls.
+A link in a file can name any program's address, so only `http`, `https` and `mailto` ones open. The address goes
+to the system's opener as one argument, never through a shell.
+
+Left out for now: links to other files, and reaching links without a pointer.
 
 ## Damaged files
 

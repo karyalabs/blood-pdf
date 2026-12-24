@@ -1,0 +1,97 @@
+/// Black and white pictures, eight pixels to a byte with the first in the highest bit, and laying one on another.
+namespace pdfrender
+
+/// Pixels of one bitmap.
+priv const MAX_BITS: u64 = 2048 * 1024 * 1024
+
+priv struct Bits {
+    priv w: u64 = 0,
+    priv h: u64 = 0,
+    priv row: u64 = 0,
+    priv px: Vec<u8> = [],
+}
+
+/// How a bitmap combines with what is under it, by its number in JBIG2.
+priv const LAY_OR: u64 = 0
+priv const LAY_AND: u64 = 1
+priv const LAY_XOR: u64 = 2
+priv const LAY_XNOR: u64 = 3
+
+priv fn bad_bits() -> pdf.Error { .BadDecompress { msg: "invalid JBIG2 data" } }
+
+priv fn bits_new(w: i64, h: i64) -> Bits fails { pdf.Error } {
+    if w < 0 || h < 0 { fail bad_bits() }
+    let wide = w.to_u64()
+    let high = h.to_u64()
+    if wide > 0xffff_ffff || high > 0xffff_ffff || high > 0 && wide > MAX_BITS / high { fail too_large() }
+    let row = (wide + 7) / 8
+    if high > 0 && row > pdf.MAX_STREAM_DECODE / high { fail too_large() }
+    Bits { w: wide, h: high, row, px: Vec.filled<u8>(row * high, 0) }
+}
+
+/// The pixel at `x`, `y`; 0 outside.
+@inline
+priv fn bit_at(b: Bits, x: i64, y: i64) -> u64 {
+    if x < 0 || y < 0 { return 0 }
+    let ux = x.to_u64()
+    let uy = y.to_u64()
+    if ux >= b.w || uy >= b.h { return 0 }
+    ((b.px[uy * b.row + (ux >> 3)] >> (7 - (ux & 7)).to_u8()) & 1).to_u64()
+}
+
+/// Packs a line of one byte per pixel.
+priv fn pack_line(line: [u8], w: u64, mut out: [u8]) {
+    for i in 0..(w >> 3) {
+        // One bit from each of the eight bytes, gathered into the top one.
+        let v = std.bytes.load_u64_be(line, i * 8)
+        out[i] = (v.wrapping_mul(0x0102_0408_1020_4080) >> 56).to_u8()
+    }
+    let done = w & ~7u64
+    if done < w {
+        let v: u8 = 0
+        for x in done..w { v = v | (line[x] << (7 - (x & 7)).to_u8()) }
+        out[done >> 3] = v
+    }
+}
+
+/// Lays `top` on `under` with its corner at `x`, `y`.
+priv fn lay_bits(mut under: Bits, top: Bits, x: i64, y: i64, how: u64) {
+    let limit = 0x2_0000_0000i64
+    if x > limit || y > limit || x < 0 - limit || y < 0 - limit { return }
+    let x0 = std.num.max<i64>(x, 0)
+    let x1 = std.num.min<i64>(x + top.w.to_i64(), under.w.to_i64())
+    let y0 = std.num.max<i64>(y, 0)
+    let y1 = std.num.min<i64>(y + top.h.to_i64(), under.h.to_i64())
+    if x0 >= x1 || y0 >= y1 { return }
+    let first = x0.to_u64() >> 3
+    let last = (x1.to_u64() - 1) >> 3
+    let head = 0xffu32 >> (x0.to_u64() & 7).to_u32()
+    let tail = (0xffu32 << (7 - ((x1.to_u64() - 1) & 7)).to_u32()) & 0xff
+    // Byte `d` of the line below takes the bits of `top` from `d * 8 - x` on: `skew` bits into byte `d + shift`.
+    let skew = ((8 - (x & 7)) & 7).to_u32()
+    let shift = (0 - x) >> 3
+    for line in y0.to_u64()..y1.to_u64() {
+        let from = (line.to_i64() - y).to_u64() * top.row
+        let src = top.px.view_of()[from..(from + top.row)]
+        let to = under.px.slice_mut(line * under.row, (line + 1) * under.row)
+        for d in first..(last + 1) {
+            let at = d.to_i64() + shift
+            let a: u32 = if at >= 0 && at.to_u64() < src.len() { src[at.to_u64()].to_u32() } else { 0 }
+            let b: u32 = if skew > 0 && at + 1 >= 0 && (at + 1).to_u64() < src.len() { src[(at + 1).to_u64()].to_u32() } else { 0 }
+            let v = (((a << 8) | b) >> (8 - skew)) & 0xff
+            let mask: u32 = 0xff
+            if d == first { mask = mask & head }
+            if d == last { mask = mask & tail }
+            let old = to[d].to_u32()
+            let new = if how == LAY_OR { old | v } else if how == LAY_AND { old & v } else if how == LAY_XOR { old ^ v } else if how == LAY_XNOR { (old ^ v) ^ 0xff } else { v }
+            to[d] = ((old & ~mask) | (new & mask)).to_u8()
+        }
+    }
+}
+
+/// The part of `b` that is `w` by `h` pixels from `x`, `y`, white where `b` has nothing.
+priv fn cut_bits(b: Bits, x: i64, y: i64, w: i64, h: i64) -> Bits fails { pdf.Error } {
+    let out = bits_new(w, h)?
+    lay_bits(mut out, b, 0 - x, 0 - y, LAY_OR)
+    out
+}

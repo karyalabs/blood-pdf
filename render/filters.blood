@@ -1,6 +1,6 @@
 /// Stream filters. `pkg/pdf` decodes Flate and ASCIIHex but keeps its predictors private and
 /// refuses the rest, so streams go through this chain, which adds ASCII85, LZW, RunLength and fax. A chain
-/// that ends in JPEG stops there, and `picture.blood` takes over.
+/// that ends in JPEG or JBIG2 stops there, and `picture.blood` takes over.
 namespace pdfrender
 
 priv const MAX_FILTERS: u64 = 8
@@ -18,6 +18,7 @@ priv enum Filter {
     Brotli
     Jpeg
     Fax
+    Jbig2
 }
 
 /// One stage of a chain with its `/DecodeParms`, at the values the format defaults to.
@@ -32,6 +33,8 @@ priv struct Stage {
     /// JPEG's ColorTransform; `None` leaves it to the file.
     priv transform: Option<u64> = .None,
     priv fax: FaxParms = FaxParms {},
+    /// The stream of segments that a JBIG2 image shares with others.
+    priv shared: Option<pdf.ObjId> = .None,
 }
 
 priv fn filter_named(name: str) -> Filter fails { pdf.Error } {
@@ -43,6 +46,7 @@ priv fn filter_named(name: str) -> Filter fails { pdf.Error } {
     if name == "BrotliDecode" || name == "Br" { return .Brotli }
     if name == "DCTDecode" || name == "DCT" { return .Jpeg }
     if name == "CCITTFaxDecode" || name == "CCF" { return .Fax }
+    if name == "JBIG2Decode" { return .Jbig2 }
     fail .Unsupported { what: "stream filter /$name" }
 }
 
@@ -84,6 +88,7 @@ priv fn stage_of(data: [u8], mut doc: pdf.Doc, name_id: pdf.ObjId, parms: Option
         st.columns = parm(data, mut doc, d, "Columns", 1)?
         st.early = parm(data, mut doc, d, "EarlyChange", 1)?
         if st.filter == .Jpeg && dict_find(data, mut doc, d, "ColorTransform")?.is_some() { st.transform = .Some(parm(data, mut doc, d, "ColorTransform", 1)?) }
+        if st.filter == .Jbig2 { st.shared = dict_find(data, mut doc, d, "JBIG2Globals")? }
         if st.filter == .Fax { st.fax = fax_parms(data, mut doc, d)? }
     }
     st
@@ -144,7 +149,7 @@ priv fn apply_stage(st: Stage, raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Err
         .RunLength => runlength_decode(raw, limit)?,
         .Brotli => unpredict(st, brotli.decompress(raw, limit) catch { _ => fail .BadDecompress { msg: "invalid Brotli stream" } })?,
         .Fax => fax_decode(raw, st.fax, limit)?,
-        .Jpeg => fail .Unsupported { what: "JPEG outside an image" },
+        .Jpeg | .Jbig2 => fail .Unsupported { what: "image data outside an image" },
     }
 }
 

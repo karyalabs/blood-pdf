@@ -1,0 +1,66 @@
+namespace pdfrender
+
+test "the arithmetic decoder on the test sequence of T.88" {
+    let s = hex("84c73bfce1a1430402200000410dbb86f4317fff88ff37471adb6adfffac")
+    let want = hex("00020051000000c00352872aaaaaaaaa82c02000fcd79ef6bf7fed904f46a3bf")
+    let q = mq_start(s.view_of(), 0, s.len())
+    let contexts: [u8; 1] = [0]
+    for b in want {
+        let v: u32 = 0
+        for _ in 0..8 { v = v * 2 + mq_bit(mut q, s.view_of(), mut contexts, 0) }
+        assert v == b.to_u32()
+    }
+}
+
+test "a JBIG2 page of fax lines" {
+    let s = hex("000000003000010000001300000018000000040000000000000000000000000000012600010000001c000000180000000400000000000000000001986682af2a85fc004004")
+    let got = jbig2_decode(s.view_of(), [], 24, 4)?
+    let want = hex(FAX_LINES)
+    for i in 0..12u64 { assert got[i] == ~want[i] }
+}
+
+/// A dictionary with one 8 by 8 shape, a box with a longer third line, and text that places it twice.
+priv const JB_TEXT: str = "0000000030000100000013000000180000000a0000000000000000000000000000010000010000001800010000000100000001e9d7f000ff8181c1818181ff004000000002062001010000002e00000014000000080000000200000001000011000000000002010000000000000000000000000000000000000240"
+
+test "JBIG2 symbols and text with Huffman codes" {
+    let s = hex(JB_TEXT)
+    // The page, the dictionary and the text may be split between the shared stream and the image's own.
+    let whole = jbig2_decode(s.view_of(), [], 24, 10)?
+    let split = jbig2_decode(s.view_of()[30..s.len()], s.view_of()[0..30], 24, 10)?
+    assert std.bytes.eq(whole.view_of(), split.view_of())
+    let rows: [u32; 10] = [0x0, 0x3fffc0, 0x206040, 0x206040, 0x307040, 0x206040, 0x206040, 0x206040, 0x3fffc0, 0x0]
+    for y in 0..10u64 {
+        let got = (whole[y * 3].to_u32() << 16 | whole[y * 3 + 1].to_u32() << 8 | whole[y * 3 + 2].to_u32()) ^ 0xff_ffff
+        assert got == rows[y]
+    }
+}
+
+test "damaged JBIG2 fails or gives a page, and never stops the program" {
+    let s = hex(JB_TEXT)
+    for i in 0..s.len() {
+        for v in [0u8, 1, 127, 255] {
+            let bad = s.clone()
+            bad[i] = v
+            let r = try jbig2_decode(bad.view_of(), [], 24, 10)
+            assert r is .Err(_) || r is .Ok(px) && px.len() == 30
+        }
+    }
+}
+
+test "laying bitmaps at any offset" {
+    let top = Bits { w: 11, h: 1, row: 2, px: [0xb5, 0x60] }
+    for x in -12..26i64 {
+        for how in 0..5u64 {
+            let under = Bits { w: 21, h: 1, row: 3, px: [0x33, 0xf0, 0x58] }
+            let before = under.px.clone()
+            lay_bits(mut under, top, x, 0, how)
+            for k in 0..21i64 {
+                let old = ((before[(k / 8).to_u64()] >> (7 - (k % 8)).to_u8()) & 1).to_u64()
+                let v = bit_at(top, k - x, 0)
+                let inside = k >= x && k < x + 11
+                let want = if !inside { old } else if how == 0 { old | v } else if how == 1 { old & v } else if how == 2 { old ^ v } else if how == 3 { 1 - (old ^ v) } else { v }
+                assert bit_at(under, k, 0) == want
+            }
+        }
+    }
+}
