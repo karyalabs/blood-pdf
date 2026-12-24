@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, path::Path, path::PathBuf, sync::OnceLock};
 
-const SLOTS: usize = 14;
+const SLOTS: usize = 18;
 
 /// The first of `names` (split by `|`) that this system has; empty when it has none. Read once for each
 /// slot and kept, because many documents ask for the same few.
