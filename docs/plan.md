@@ -83,6 +83,16 @@ outside its group, and transfer functions.
 Left out for now: overprint, transfer functions on shadings, and text that knocks itself out (`/TK`).
 Blending happens in RGB whatever color space the group names.
 
+## Links and the outline
+
+`render/navigate.blood` finds a page's links and the document's outline, and works out where they lead:
+a page with the spot and size to show it at, an address, or another file. Places are in points on the
+page as shown, like the text layer. `Document.links` and `Document.outline` (`links` and `outline` in
+Rust) give them. Lists cross the C interface as bytes, laid out as `render/records.blood` says.
+
+Links into files embedded in the PDF (`GoToE`) and scripts are left out. An address comes as the file
+has it, so a host must check its scheme before opening it.
+
 ## Encryption
 
 `pkg/pdf` refuses encrypted files. `render/unlock.blood` makes a decrypted copy that it accepts: the

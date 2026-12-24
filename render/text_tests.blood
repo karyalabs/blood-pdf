@@ -3,7 +3,6 @@ namespace pdfrender
 /// A 100 point page whose resources hold `resources`, followed by `objects` from number 5 on. `page`
 /// goes into the page dictionary.
 priv fn text_page(resources: str, body: str, page: str, objects: [str]) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
     let parts: Vec<str> = [
         "<</Type/Catalog/Pages 2 0 R>>",
         "<</Type/Pages/Kids[3 0 R]/Count 1>>",
@@ -11,6 +10,12 @@ priv fn text_page(resources: str, body: str, page: str, objects: [str]) -> Vec<u
         "<</Length ${body.len()}>>\nstream\n$body\nendstream",
     ]
     for o in objects { parts.push(o.clone()) }
+    pdf_of(parts.view_of())
+}
+
+/// A file of the objects `parts`, numbered from 1; the first is the catalog.
+priv fn pdf_of(parts: [str]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
     let at: Vec<u64> = []
     out.push_str("%PDF-1.4\n")
     for i in 0..parts.len() {
