@@ -179,40 +179,74 @@ priv fn draw_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
         }
     }
     let find = svg.tf_mul(to_cell, back)
-    let straight = upright(p.place).is_some()
-    let fw = w.to_f64()
-    let fh = h.to_f64()
+    copy_cells(mut canvas, at, one, find, upright(p.place).is_none())
+}
+
+/// Fills `canvas`, which stands for the page pixels `at`, with copies of `one` side by side. `find` leads from the page to
+/// them. Pixels are blended when `smooth` is set.
+@overflow(wrap)
+priv fn copy_cells(mut canvas: svg.Canvas, at: Px, one: svg.Canvas, find: svg.Transform, smooth: bool) {
+    let w = one.width
+    let h = one.height
+    let cells = one.pixels.view_of()
+    // Places in the cell are in 2^32nds of a pixel.
+    let wide = w << 32
+    let high = h << 32
+    let step_x = cell_place(find.a, w)
+    let step_y = cell_place(find.b, h)
+    let half = if smooth { 0.5 } else { 0.0 }
     for y in at.y0..at.y1 {
         let row = canvas.pixels.slice_mut((y - at.y0) * canvas.width * 4, (y - at.y0 + 1) * canvas.width * 4)
-        for x in at.x0..at.x1 {
-            let q = find.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
-            let px = if straight { std.bytes.load_u32_le(one.pixels.view_of(), (wrapped(q.y, fh) * w + wrapped(q.x, fw)) * 4) } else { smooth_cell(one, q.x - 0.5, q.y - 0.5) }
-            std.bytes.store_u32_le_slice(mut row, (x - at.x0) * 4, px)
+        let q = find.apply(at.x0.to_f64() + 0.5, y.to_f64() + 0.5)
+        let u = cell_place(q.x - half, w)
+        let v = cell_place(q.y - half, h)
+        for x in 0..(at.x1 - at.x0) {
+            let ix = u >> 32
+            let line = (v >> 32) * w
+            let px = if smooth {
+                let right = if ix + 1 == w { 0 } else { ix + 1 }
+                let below = if line + w == w * h { 0 } else { line + w }
+                mix_4(std.bytes.load_u32_le(cells, (line + ix) * 4), std.bytes.load_u32_le(cells, (line + right) * 4), std.bytes.load_u32_le(cells, (below + ix) * 4), std.bytes.load_u32_le(cells, (below + right) * 4), (u >> 24) & 255, (v >> 24) & 255, 0)
+            } else { std.bytes.load_u32_le(cells, (line + ix) * 4) }
+            std.bytes.store_u32_le_slice(mut row, x * 4, px)
+            u += step_x
+            if u >= wide { u -= wide }
+            v += step_y
+            if v >= high { v -= high }
         }
     }
 }
 
-priv fn period_pixels(v: f64) -> u64 { hold(std.f64.floor(v + 0.5), 1.0, 4096.0).to_u64() }
-
-/// `v` brought into `0..n` in whole periods.
-@inline
-priv fn wrapped(v: f64, n: f64) -> u64 { hold(v - std.f64.floor(v / n) * n, 0.0, n - 0.001).to_u64() }
-
-/// The pixels around a point of a repeating canvas, blended.
-priv fn smooth_cell(c: svg.Canvas, x: f64, y: f64) -> u32 {
-    let fw = c.width.to_f64()
-    let fh = c.height.to_f64()
-    let x0 = wrapped(x, fw)
-    let y0 = wrapped(y, fh)
-    let x1 = if x0 + 1 == c.width { 0 } else { x0 + 1 }
-    let y1 = if y0 + 1 == c.height { 0 } else { y0 + 1 }
-    let fx = ((x - std.f64.floor(x)) * 256.0).to_u32()
-    let fy = ((y - std.f64.floor(y)) * 256.0).to_u32()
-    let out: u32 = 0
-    for k in 0..4u64 {
-        let top = c.pixels[(y0 * c.width + x0) * 4 + k].to_u32() * (256 - fx) + c.pixels[(y0 * c.width + x1) * 4 + k].to_u32() * fx
-        let low = c.pixels[(y1 * c.width + x0) * 4 + k].to_u32() * (256 - fx) + c.pixels[(y1 * c.width + x1) * 4 + k].to_u32() * fx
-        out |= ((top * (256 - fy) + low * fy) >> 16) << (k.to_u32() * 8)
-    }
-    out
+/// `v` brought into `0..n` in whole periods, in 2^32nds.
+priv fn cell_place(v: f64, n: u64) -> u64 {
+    let size = n.to_f64()
+    std.num.min<u64>((hold(v - std.f64.floor(v / size) * size, 0.0, size) * 4294967296.0).to_u64(), (n << 32) - 1)
 }
+
+/// Four neighboring pixels blended: `fx` 256ths from `a` to `b` and from `c` to `d`, and `fy` from the first two to the last.
+/// `bias` is what is added before the result is cut to whole levels, in 65536ths.
+@inline(always)
+@overflow(wrap)
+priv fn mix_4(a: u32, b: u32, c: u32, d: u32, fx: u64, fy: u64, bias: u64) -> u32 {
+    let top = spread_px(a) * (256 - fx) + spread_px(b) * fx
+    let low = spread_px(c) * (256 - fx) + spread_px(d) * fx
+    let half = 0x0000_ffff_0000_ffffu64
+    let more = bias | (bias << 32)
+    let even = (((top & half) * (256 - fy) + (low & half) * fy + more) >> 16) & half
+    let odd = (((top >> 16) & half) * (256 - fy) + ((low >> 16) & half) * fy + more) & 0xffff_0000_ffff_0000u64
+    let all = even | odd
+    // Bytes 0, 2, 4 and 6.
+    let pairs = (all | (all >> 8)) & half
+    (pairs | (pairs >> 16)).to_u32()
+}
+
+/// The bytes of `px`, each in 16 bits of its own.
+@inline(always)
+@overflow(wrap)
+priv fn spread_px(px: u32) -> u64 {
+    let v = px.to_u64()
+    let halves = (v | (v << 16)) & 0x0000_ffff_0000_ffffu64
+    (halves | (halves << 8)) & 0x00ff_00ff_00ff_00ffu64
+}
+
+priv fn period_pixels(v: f64) -> u64 { hold(std.f64.floor(v + 0.5), 1.0, 4096.0).to_u64() }

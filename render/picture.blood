@@ -253,7 +253,11 @@ priv fn shrunk_tones(s: Samples, table: [u8; 256], by: u64) -> Plane {
         let end = std.num.min<u64>((row + 1) * by, s.h)
         for y in (row * by)..end {
             let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
-            for x in 0..s.w { sums[x / by] += table[sample(line, x * s.step, s.bits)].to_u32() }
+            for k in 0..w {
+                let sum: u32 = 0
+                for x in (k * by)..std.num.min<u64>((k + 1) * by, s.w) { sum += table[sample(line, x * s.step, s.bits)].to_u32() }
+                sums[k] += sum
+            }
         }
         for k in 0..w {
             let area = (std.num.min<u64>((k + 1) * by, s.w) - k * by) * (end - row * by)

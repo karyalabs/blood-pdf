@@ -8,6 +8,8 @@ priv struct Share {
     priv first: u32,
     priv count: u32,
     priv at: u32,
+    /// The mean weight of all but the first and the last.
+    priv inner: f32,
 }
 
 /// One direction of a scaling. Weights are in 16384ths; less than that in all means a partly covered pixel.
@@ -66,7 +68,7 @@ priv fn axis_for(from: f64, to: f64, n: u64, lo: u64, hi: u64, blend: bool) -> A
             let far = ((c - first.to_f64()) * 16384.0 + 0.5).to_u32()
             out.weights.push(16384 - far)
             if far > 0 && first + 1 < n { out.weights.push(far) } else { out.weights[at.to_u64()] = 16384 }
-            out.shares.push(Share { first: first.to_u32(), count: out.weights.len().to_u32() - at, at })
+            out.shares.push(Share { first: first.to_u32(), count: out.weights.len().to_u32() - at, at, inner: 0.0 })
             continue
         }
         let a = (p.to_f64() - from) * per
@@ -78,12 +80,17 @@ priv fn axis_for(from: f64, to: f64, n: u64, lo: u64, hi: u64, blend: bool) -> A
         let unit = 16384.0 / std.f64.abs(per)
         // Rounding the running total, not each weight, makes a full pixel come to exactly 16384.
         let sum: u32 = 0
+        let start = 0u32
+        let before_last = 0u32
         for i in first..last {
+            before_last = sum
             let upto = hold((std.num.min<f64>(i.to_f64() + 1.0, e) - s) * unit + 0.5, 0.0, 16384.0).to_u32()
             out.weights.push(if upto > sum { upto - sum } else { 0 })
             sum = std.num.max<u32>(sum, upto)
+            if i == first { start = sum }
         }
-        out.shares.push(Share { first: first.to_u32(), count: (last - first).to_u32(), at })
+        let inner = if last - first > 2 { (before_last - start).to_f32() / (last - first - 2).to_f32() } else { 0.0 }
+        out.shares.push(Share { first: first.to_u32(), count: (last - first).to_u32(), at, inner })
     }
     out
 }
@@ -97,38 +104,80 @@ priv struct Scaler {
 
 priv fn scaler_new() -> Scaler { Scaler { lines: [[], []], held: [0, 0], sums: [] } }
 
+/// Shares of at least this many pixels are added up 16 bytes at a time.
+priv const LONG_SHARE: u64 = 6
+
 /// One line of the picture scaled across, in 256ths.
 @overflow(wrap)
-priv fn scale_line(src: [u8], ch: u64, x: Axis, mut out: Vec<u32>) {
+priv fn scale_line(src: [u8], ch: u64, x: Axis, mut line: Vec<u32>) {
     let n = x.shares.len()
-    out.clear()
-    out.reserve(n * ch)
+    if line.len() != n * ch { line.clear(); for _ in 0..(n * ch) { line.push(0) } }
+    let out = line.slice_mut(0, n * ch)
     let w = x.weights.view_of()
     if ch == 1 {
-        for s in x.shares {
+        for j in 0..n {
+            let s = x.shares[j]
+            let share = src[s.first.to_u64()..(s.first.to_u64() + s.count.to_u64())]
+            let k = w[s.at.to_u64()..(s.at.to_u64() + s.count.to_u64())]
+            if share.len >= LONG_SHARE {
+                let inner: u32 = 0
+                for v in share[1..(share.len - 1)] { inner += v.to_u32() }
+                let sum = (share[0].to_u32() * k[0] + share[share.len - 1].to_u32() * k[k.len - 1]).to_f32() + inner.to_f32() * s.inner
+                out[j] = (sum / 64.0 + 0.5).to_u32()
+                continue
+            }
             let sum: u32 = 0
-            for i in 0..s.count.to_u64() { sum += src[s.first.to_u64() + i].to_u32() * w[s.at.to_u64() + i] }
-            out.push((sum + 32) >> 6)
+            for i in 0..share.len { sum += share[i].to_u32() * k[i] }
+            out[j] = (sum + 32) >> 6
         }
         return
     }
-    for s in x.shares {
-        // Red and blue share a word, and so do green and the unused byte, 14 bits of weight each at a time.
-        let r: u32 = 0
-        let g: u32 = 0
-        let b: u32 = 0
-        for i in 0..s.count.to_u64() {
-            let px = std.bytes.load_u32_le(src, (s.first.to_u64() + i) * 4)
-            let k = w[s.at.to_u64() + i]
-            r += (px & 255) * k
-            g += ((px >> 8) & 255) * k
-            b += ((px >> 16) & 255) * k
+    let low = 0x0000_00ff_0000_00ffu64
+    for j in 0..n {
+        let s = x.shares[j]
+        let count = s.count.to_u64()
+        let share = src[(s.first.to_u64() * 4)..((s.first.to_u64() + count) * 4)]
+        let k = w[s.at.to_u64()..(s.at.to_u64() + count)]
+        if count >= LONG_SHARE {
+            let all = add_bytes(share[4..(share.len - 4)])
+            for c in 0..3u64 {
+                let ends = share[c].to_u32() * k[0] + share[share.len - 4 + c].to_u32() * k[count - 1]
+                out[j * 4 + c] = ((ends.to_f32() + all[c].to_f32() * s.inner) / 64.0 + 0.5).to_u32()
+            }
+            continue
         }
-        out.push((r + 32) >> 6)
-        out.push((g + 32) >> 6)
-        out.push((b + 32) >> 6)
-        out.push(0)
+        // Red and green share a word, and so do blue and the unused byte.
+        let rg: u64 = 0
+        let ba: u64 = 0
+        for i in 0..count {
+            let px = std.bytes.load_u32_le(share, i * 4).to_u64()
+            let by = k[i].to_u64()
+            rg += ((px | (px << 24)) & low) * by
+            ba += (((px >> 16) | (px << 8)) & low) * by
+        }
+        rg = ((rg + 0x0000_0020_0000_0020u64) >> 6) & 0x03ff_ffff_03ff_ffffu64
+        ba = ((ba + 0x0000_0020_0000_0020u64) >> 6) & 0x03ff_ffff_03ff_ffffu64
+        out[j * 4] = rg.to_u32()
+        out[j * 4 + 1] = (rg >> 32).to_u32()
+        out[j * 4 + 2] = ba.to_u32()
     }
+}
+
+/// The sums of bytes 0, 4, 8 and on, of bytes 1, 5, 9 and on, and so forth.
+@overflow(wrap)
+priv fn add_bytes(s: [u8]) -> [u32; 4] {
+    let out: [u32; 4] = [0; 4]
+    let i: u64 = 0
+    while s.len - i >= 16 {
+        // A lane holds 128 bytes without spilling over.
+        let end = i + std.num.min<u64>((s.len - i) / 16, 128) * 16
+        let sums = std.simd.i16x16.splat(0)
+        while i < end { sums = sums + std.simd.i16x16.widen_u8(std.simd.u8x16.load(s, i)); i += 16 }
+        let a = sums.to_array()
+        for c in 0..4u64 { out[c] += (a[c].to_i32() + a[c + 4].to_i32() + a[c + 8].to_i32() + a[c + 12].to_i32()).to_u32() }
+    }
+    while i < s.len { out[i & 3] += s[i].to_u32(); i += 1 }
+    out
 }
 
 /// Scales `src`, lines of `w` pixels with `ch` bytes each, into `out`: `x.shares` across, `y.shares` down.
@@ -136,7 +185,8 @@ priv fn scale_line(src: [u8], ch: u64, x: Axis, mut out: Vec<u32>) {
 priv fn scale_to(mut t: Scaler, src: [u8], w: u64, ch: u64, x: Axis, y: Axis, mut out: Vec<u8>) {
     let n = x.shares.len() * ch
     out.clear()
-    out.reserve(n * y.shares.len())
+    out.resize_u8(n * y.shares.len(), 0)
+    let done: u64 = 0
     t.held = [std.u64.MAX, std.u64.MAX]
     for s in y.shares {
         t.sums.clear()
@@ -153,8 +203,14 @@ priv fn scale_to(mut t: Scaler, src: [u8], w: u64, ch: u64, x: Axis, y: Axis, mu
             }
             add_line(mut t.sums.slice_mut(0, n), t.lines[slot].view_of(), k)
         }
-        for v in t.sums { out.push((v >> 22).to_u8()) }
+        cut_sums(mut out.slice_mut(done, done + n), t.sums.view_of())
+        done += n
     }
+}
+
+priv fn cut_sums(mut out: [u8], sums: [u32]) {
+    if out.len != sums.len() { return }
+    for j in 0..out.len { out[j] = (sums[j] >> 22).to_u8() }
 }
 
 @overflow(wrap)
@@ -203,27 +259,47 @@ priv fn place_slanted(mut t: Scaler, src: [u8], w0: u64, h0: u64, ch: u64, m: sv
     if shrunk { scale_to(mut t, src, w0, ch, axis_for(0.0, w.to_f64(), w0, 0, w, false), axis_for(0.0, h.to_f64(), h0, 0, h, false), mut spare) }
     let from = if shrunk { spare.view_of() } else { src }
     let blend = shrunk || blends(std.num.min<f64>(across / w.to_f64(), down / h.to_f64()), smooth) || across <= w.to_f64() || down <= h.to_f64()
+    let n = (at.x1 - at.x0) * ch
     out.clear()
-    out.reserve((at.x1 - at.x0) * (at.y1 - at.y0) * ch)
+    out.resize_u8(n * (at.y1 - at.y0), 0)
+    // Places in the picture are in 2^32nds of a pixel.
+    let step_x = far_place(back.a * w.to_f64())
+    let step_y = far_place(0.0 - back.b * h.to_f64())
+    let shift = if blend { 0.5 } else { 0.0 }
     for y in at.y0..at.y1 {
-        for x in at.x0..at.x1 {
-            let q = back.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
-            let shift = if blend { 0.5 } else { 0.0 }
-            let sx = hold(q.x * w.to_f64() - shift, 0.0, w.to_f64() - 1.0)
-            let sy = hold((1.0 - q.y) * h.to_f64() - shift, 0.0, h.to_f64() - 1.0)
-            let ix = sx.to_u64()
-            let iy = sy.to_u64()
-            let a = iy * w + ix
-            if !blend { for c in 0..ch { out.push(from[a * ch + c]) }; continue }
-            let fx = ((sx - ix.to_f64()) * 256.0).to_u32()
-            let fy = ((sy - iy.to_f64()) * 256.0).to_u32()
-            let b = if ix + 1 < w { a + 1 } else { a }
-            let below = if iy + 1 < h { w } else { 0 }
-            for c in 0..ch {
-                let top = from[a * ch + c].to_u32() * (256 - fx) + from[b * ch + c].to_u32() * fx
-                let low = from[(a + below) * ch + c].to_u32() * (256 - fx) + from[(b + below) * ch + c].to_u32() * fx
-                out.push(((top * (256 - fy) + low * fy + 32768) >> 16).to_u8())
-            }
+        let q = back.apply(at.x0.to_f64() + 0.5, y.to_f64() + 0.5)
+        let row = (y - at.y0) * n
+        slant_row(mut out.slice_mut(row, row + n), from, w, h, ch, far_place(q.x * w.to_f64() - shift), far_place((1.0 - q.y) * h.to_f64() - shift), step_x, step_y, blend)
+    }
+}
+
+/// `v` in 2^32nds.
+priv fn far_place(v: f64) -> i64 { (hold(v, -1.0e9, 1.0e9) * 4294967296.0).to_i64() }
+
+/// Fills `row` with the pixels of `from`, `w` by `h`, found on a line from (`u`, `v`) that moves by (`du`, `dv`).
+@overflow(wrap)
+priv fn slant_row(mut row: [u8], from: [u8], w: u64, h: u64, ch: u64, u: i64, v: i64, du: i64, dv: i64, blend: bool) {
+    let last_x = (w.to_i64() - 1) << 32
+    let last_y = (h.to_i64() - 1) << 32
+    for i in 0..(row.len / ch) {
+        let sx = std.num.max<i64>(std.num.min<i64>(u + i.to_i64() * du, last_x), 0).to_u64()
+        let sy = std.num.max<i64>(std.num.min<i64>(v + i.to_i64() * dv, last_y), 0).to_u64()
+        let a = (sy >> 32) * w + (sx >> 32)
+        if !blend {
+            if ch == 4 { std.bytes.store_u32_le_slice(mut row, i * 4, std.bytes.load_u32_le(from, a * 4)) } else { row[i] = from[a] }
+            continue
+        }
+        let fx = (sx >> 24) & 255
+        let fy = (sy >> 24) & 255
+        // Where the next pixel does not exist its share is 0.
+        let b = if fx > 0 { a + 1 } else { a }
+        let below = if fy > 0 { w } else { 0 }
+        if ch == 4 {
+            std.bytes.store_u32_le_slice(mut row, i * 4, mix_4(std.bytes.load_u32_le(from, a * 4), std.bytes.load_u32_le(from, b * 4), std.bytes.load_u32_le(from, (a + below) * 4), std.bytes.load_u32_le(from, (b + below) * 4), fx, fy, 32768))
+        } else {
+            let top = from[a].to_u64() * (256 - fx) + from[b].to_u64() * fx
+            let low = from[a + below].to_u64() * (256 - fx) + from[b + below].to_u64() * fx
+            row[i] = ((top * (256 - fy) + low * fy + 32768) >> 16).to_u8()
         }
     }
 }
