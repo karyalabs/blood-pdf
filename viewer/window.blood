@@ -1,0 +1,234 @@
+/// The viewer window: a toolbar over a column of pages that scrolls and zooms. Pages are drawn one
+/// tile per turn of the event loop, so the window keeps answering while a slow page fills in.
+namespace viewer
+
+priv const BAR_PT: f32 = 44.0
+/// Uploaded tiles kept, at 1 MiB each. The host holds at most 256 images.
+priv const MAX_TILES: u64 = 128
+/// `ui` boxes cannot sit at negative offsets, so the sheet that holds the pages starts this far
+/// above and left of the window and everything on it is placed that much further in.
+priv const SHEET: f32 = 4096.0
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Scroll { dx: f32, dy: f32 }
+    ZoomAt { up: bool, x: f32, y: f32 }
+    Zoom { up: bool }
+    ActualSize
+    FitWidth
+    /// Moves by this many tenths of the window's height.
+    Screens { tenths: i64 }
+    NextPage
+    PreviousPage
+    First
+    Last
+    Close
+}
+
+@derive(Copy)
+priv struct Loaded {
+    priv key: viewer.layout.TileKey,
+    priv image: ui.ImageId,
+    /// The turn that last showed it.
+    priv used: u64,
+}
+
+pub struct App {
+    pub layout: viewer.layout.Layout,
+    priv title: str,
+    priv tiles: Vec<Loaded>,
+    /// Pages that could not be drawn, and why.
+    priv failed: Vec<(u64, str)>,
+}
+
+priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let k = a.layout.backing
+    let page = a.layout.current()
+    match msg {
+        .Scroll { dx, dy } => a.layout.scroll(dx.to_f64() * k, dy.to_f64() * k),
+        .ZoomAt { up, x, y } => a.layout.zoom_to(a.layout.zoom * (if up { 1.1 } else { 1.0 / 1.1 }), x.to_f64() * k, y.to_f64() * k),
+        .Zoom { up } => a.layout.zoom_to(a.layout.step(up), a.layout.vw / 2.0, a.layout.vh / 2.0),
+        .ActualSize => a.layout.zoom_to(1.0, a.layout.vw / 2.0, a.layout.vh / 2.0),
+        .FitWidth => a.layout.fit_width(),
+        .Screens { tenths } => a.layout.scroll(0.0, a.layout.vh * tenths.to_f64() / 10.0),
+        .NextPage => a.layout.go_to(page + 1),
+        .PreviousPage => a.layout.go_to(page.saturating_sub(1)),
+        .First => a.layout.go_to(0),
+        .Last => a.layout.go_to(a.layout.page_count().saturating_sub(1)),
+        .Close => cmds.quit(),
+    }
+    move cmds
+}
+
+priv fn keys(mut v: ui.View<Msg>) {
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Char { ch: '=' }, cmd, .Zoom { up: true })
+    v.key(.Char { ch: '+' }, cmd, .Zoom { up: true })
+    v.key(.Char { ch: '+' }, ui.Mods { cmd: true, shift: true }, .Zoom { up: true })
+    v.key(.Char { ch: '-' }, cmd, .Zoom { up: false })
+    v.key(.Char { ch: '0' }, cmd, .ActualSize)
+    v.key(.Char { ch: '9' }, cmd, .FitWidth)
+    v.key(.Char { ch: 'w' }, cmd, .Close)
+    v.key(.Char { ch: 'q' }, cmd, .Close)
+    v.key(.PageDown, ui.Mods {}, .Screens { tenths: 9 })
+    v.key(.Space, ui.Mods {}, .Screens { tenths: 9 })
+    v.key(.PageUp, ui.Mods {}, .Screens { tenths: -9 })
+    v.key(.Space, ui.Mods { shift: true }, .Screens { tenths: -9 })
+    v.key(.Down, ui.Mods {}, .Screens { tenths: 1 })
+    v.key(.Up, ui.Mods {}, .Screens { tenths: -1 })
+    v.key(.Right, ui.Mods {}, .NextPage)
+    v.key(.Left, ui.Mods {}, .PreviousPage)
+    v.key(.Home, ui.Mods {}, .First)
+    v.key(.End, ui.Mods {}, .Last)
+}
+
+/// Opens a box at `s` on the sheet, `n`th in order; later boxes draw over earlier ones.
+priv fn at_spot(s: viewer.layout.Spot, k: f64) -> ui.Box {
+    let left = SHEET + (s.x / k).to_f32()
+    let top = SHEET + (s.y / k).to_f32()
+    ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }
+}
+
+priv fn size_of(s: viewer.layout.Spot, k: f64) -> ui.Size { ui.Size { w: (s.w / k).to_f32(), h: (s.h / k).to_f32() } }
+
+priv fn draw_pages(a: App, mut v: ui.View<Msg>) {
+    let l = a.layout
+    let k = l.backing
+    let paper = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)) })
+    let note = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x52525b, 1.0)), pad: ui.Insets.all(24.0) })
+    let n: u64 = 0
+    let (first, end) = l.visible_pages()
+    for i in first..end {
+        // Only the part in the window, however tall the page is.
+        let s = l.page_spot(i)
+        let x0 = std.num.max<f64>(s.x, 0.0)
+        let y0 = std.num.max<f64>(s.y, 0.0)
+        let part = viewer.layout.Spot { x: x0, y: y0, w: std.num.min<f64>(s.x + s.w, l.vw) - x0, h: std.num.min<f64>(s.y + s.h, l.vh) - y0 }
+        if !l.shows(part) { continue }
+        let z = size_of(part, k)
+        v.col_ix(n, at_spot(part, k)) { mut v => v.rect("paper", ui.Box { w: .Fixed { pt: z.w }, h: .Fixed { pt: z.h }, style: paper }) }
+        n += 1
+        for f in a.failed {
+            if f.0 == i {
+                v.col_ix(n, at_spot(part, k)) { mut v => v.text("why", "This page can't be shown: ${f.1}", note) }
+                n += 1
+            }
+        }
+    }
+    // Tiles from the zoom before stand in, stretched, until the sharp ones that cover them arrive.
+    for sharp in [false, true] {
+        for t in a.tiles {
+            if (t.key.scale == l.scale()) != sharp { continue }
+            let s = l.tile_spot(t.key)
+            if !l.shows(s) || s.x < -4000.0 * k || s.y < -4000.0 * k { continue }
+            v.col_ix(n, at_spot(s, k)) { mut v => v.image("tile", size_of(s, k), t.image) }
+            n += 1
+        }
+    }
+}
+
+priv fn draw(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let l = a.layout
+    keys(mut v)
+    let vw = (l.vw / l.backing).to_f32()
+    let vh = (l.vh / l.backing).to_f32()
+    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(t.bg) }) }) { mut v =>
+        let bar = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(12.0, 0.0) })
+        v.row("bar", ui.Box { h: .Fixed { pt: BAR_PT }, align: .Center, gap: 8.0, style: bar }) { mut v =>
+            v.text("title", a.title, v.style(ui.Style { color: .Some(t.text) }))
+            v.spacer("push", .Fill, .Hug)
+            let muted = v.style(ui.Style { color: .Some(t.muted) })
+            v.text("page", "${l.current() + 1} of ${l.page_count()}", muted)
+            v.button("out", "−", .Zoom { up: false })
+            v.text("zoom", "${(l.zoom * 100.0 + 0.5).to_u64()}%", muted)
+            v.button("in", "+", .Zoom { up: true })
+            v.button("fit", "Fit width", .FitWidth)
+        }
+        v.stack("pane", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.col("across", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, align: .End }) { mut v =>
+                v.row("down", ui.Box { w: .Fixed { pt: vw + SHEET }, h: .Fixed { pt: vh }, align: .End }) { mut v =>
+                    v.stack("sheet", ui.Box { w: .Fixed { pt: vw + SHEET }, h: .Fixed { pt: vh + SHEET } }) { mut v => draw_pages(a, mut v) }
+                }
+            }
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Wheel { dx, dy, .. } => if e.mods.cmd { .Send(.ZoomAt { up: dy < 0.0, x: e.x, y: e.y }) } else { .Send(.Scroll { dx, dy }) },
+                _ => .Pass,
+            }
+        }
+    }
+}
+
+/// The first tile the window needs and does not have. Marks the ones it has as used.
+priv fn next_tile(mut a: App, turn: u64) -> Option<viewer.layout.TileKey> {
+    let missing: Option<viewer.layout.TileKey> = .None
+    for want in a.layout.tiles() {
+        let have = for i in 0..a.tiles.len() {
+            if a.tiles[i].key == want { a.tiles[i].used = turn; break true }
+        } else { false }
+        for f in a.failed { if f.0 == want.page { have = true } }
+        if !have && missing is .None { missing = .Some(want) }
+    }
+    missing
+}
+
+/// Frees the tile unused for longest once the cache is full. Returns false when every tile is on screen.
+priv fn make_room(mut a: App, mut sh: ui.Window, turn: u64) -> bool needs { ui.WindowHost } {
+    if a.tiles.len() < MAX_TILES { return true }
+    let oldest: u64 = 0
+    for i in 0..a.tiles.len() { if a.tiles[i].used < a.tiles[oldest].used { oldest = i } }
+    if a.tiles[oldest].used == turn { return false }
+    sh.release_image(a.tiles[oldest].image)
+    a.tiles.remove(oldest) catch { std.NotFound { .. } => return false }
+    true
+}
+
+/// Draws one missing tile. Returns whether there was one, so the caller knows to come straight back.
+priv fn load_one(mut a: App, mut doc: pdfrender.Document, data: [u8], mut sh: ui.Window, turn: u64) -> bool needs { ui.WindowHost } {
+    let .Some(key) = next_tile(mut a, turn) else { return false }
+    if !make_room(mut a, mut sh, turn) { return false }
+    // Cut at the page's edge, where the box that shows the tile ends too.
+    let spot = a.layout.tile_spot(key)
+    let tile = pdfrender.Tile { x: key.col * viewer.layout.TILE, y: key.row * viewer.layout.TILE, w: spot.w.to_u64(), h: spot.h.to_u64() }
+    try {
+        let canvas = doc.render(data, key.page, key.scale, tile)?
+        let image = sh.upload_image(canvas.pixels.view_of(), tile.w, tile.h)
+        if image.is_none() { a.failed.push((key.page, "the window is out of image memory")) } else {
+            a.tiles.push(Loaded { key, image, used: turn })
+        }
+    } catch { e => a.failed.push((key.page, pdf.format_pdf_error(e))) }
+    true
+}
+
+/// Shows an open document until its window closes. Returns 2 when no window can open.
+pub fn show(move title: str, data: [u8], mut doc: pdfrender.Document) -> u8 needs { ui.WindowHost } fails { pdf.Error } {
+    let sizes: Vec<(f64, f64)> = []
+    for i in 0..doc.page_count() { sizes.push(doc.page_size(data, i)?) }
+    let w_pt: f32 = 900.0
+    let h_pt: f32 = 1000.0
+    let sh = ui.Window.open(w_pt, h_pt, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let a = App { layout: viewer.layout.Layout.new(move sizes), title: move title, tiles: [], failed: [] }
+    let w = ui.Scene.open<Msg>(256, w_pt, h_pt)
+    let ev = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let turn: u64 = 0
+    loop {
+        turn += 1
+        let vp = w.vp()
+        let backing = if sh.window_display() is .Some(d) && d.scale > 0.0 { d.scale.to_f64() } else { 1.0 }
+        let vh = std.num.max<f64>((vp.h - BAR_PT).to_f64(), 1.0)
+        if a.layout.resize(std.f64.round(vp.w.to_f64() * backing), std.f64.round(vh * backing), backing) { w.invalidate() }
+        let more = load_one(mut a, mut doc, data, mut sh, turn)
+        if more { w.invalidate() }
+        let kind = w.step_host_with(a, mut sh, draw)
+        if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
+        let into = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
+        // Nothing changes without input, so only a missing tile or an animation cuts the wait short.
+        let wait: u64 = if more { 0 } else if w.wants_frame() { 16 } else { 1000 }
+        if !sh.poll_inputs_with(wait, mut into, mut w, mut a, ui.OutlineText {}, draw, update) { break }
+    }
+    0
+}

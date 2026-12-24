@@ -1,0 +1,213 @@
+/// Where pages sit in the scrolling column, in device pixels so that tiles land on the pixel grid.
+namespace viewer.layout
+
+priv const GAP_PT: f64 = 12.0
+priv const MIN_ZOOM: f64 = 0.1
+priv const MAX_ZOOM: f64 = 16.0
+priv const ZOOM_STEPS: [f64; 17] = [
+    0.1, 0.25, 0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0,
+]
+pub const TILE: u64 = 512
+
+@derive(Copy)
+priv struct PageAt {
+    priv y: f64,
+    priv w: f64,
+    priv h: f64,
+}
+
+/// One tile of a page at one scale.
+@derive(Copy, Eq)
+pub struct TileKey {
+    pub page: u64,
+    pub col: u64,
+    pub row: u64,
+    pub scale: f64,
+}
+
+@derive(Copy)
+pub struct Spot {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+pub struct Layout {
+    /// Page sizes in points.
+    priv sizes: Vec<(f64, f64)>,
+    priv pages: Vec<PageAt>,
+    pub zoom: f64,
+    /// Keeps the widest page as wide as the window until the zoom is set by hand.
+    pub fit: bool,
+    /// Device pixels per screen point.
+    pub backing: f64,
+    /// Scroll position, and the window's and the column's size.
+    pub x: f64,
+    pub y: f64,
+    pub vw: f64,
+    pub vh: f64,
+    priv w: f64,
+    priv h: f64,
+}
+
+pub fn Layout.new(move sizes: Vec<(f64, f64)>) -> Layout {
+    Layout { sizes: move sizes, pages: [], zoom: 1.0, fit: true, backing: 1.0, x: 0.0, y: 0.0, vw: 0.0, vh: 0.0, w: 0.0, h: 0.0 }
+}
+
+pub fn Layout.scale(l: Layout) -> f64 { l.zoom * l.backing }
+
+priv fn px(points: f64, scale: f64) -> f64 { (pdfrender.pixels_for(points, scale) ?? 1).to_f64() }
+
+priv fn between(v: f64, lo: f64, hi: f64) -> f64 { if !(v > lo) { lo } else if v > hi { hi } else { v } }
+
+priv fn gap(l: Layout) -> f64 { std.f64.round(GAP_PT * l.backing) }
+
+priv fn place(mut l: Layout) {
+    if l.fit {
+        let widest: f64 = 1.0
+        for s in l.sizes { widest = std.num.max<f64>(widest, s.0) }
+        l.zoom = between((l.vw - 2.0 * gap(l)) / l.backing / widest, MIN_ZOOM, MAX_ZOOM)
+    }
+    let scale = l.scale()
+    let g = gap(l)
+    let y = g
+    let widest: f64 = 0.0
+    l.pages.clear()
+    for s in l.sizes {
+        let at = PageAt { y, w: px(s.0, scale), h: px(s.1, scale) }
+        l.pages.push(at)
+        y += at.h + g
+        widest = std.num.max<f64>(widest, at.w)
+    }
+    l.w = widest + 2.0 * g
+    l.h = y
+}
+
+priv fn settle(mut l: Layout) {
+    l.x = std.f64.round(between(l.x, 0.0, std.num.max<f64>(l.w - l.vw, 0.0)))
+    l.y = std.f64.round(between(l.y, 0.0, std.num.max<f64>(l.h - l.vh, 0.0)))
+}
+
+/// The page at height `y` of the column: the first whose bottom edge is below it.
+priv fn page_at(l: Layout, y: f64) -> u64 {
+    let lo: u64 = 0
+    let hi = l.pages.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if l.pages[mid].y + l.pages[mid].h > y { hi = mid } else { lo = mid + 1 }
+    }
+    if lo < l.pages.len() { lo } else { l.pages.len().saturating_sub(1) }
+}
+
+/// Where page `i` appears in the window.
+pub fn Layout.page_spot(l: Layout, i: u64) -> Spot {
+    let p = l.pages[i]
+    let room = std.num.max<f64>(l.w, l.vw)
+    Spot { x: std.f64.floor((room - p.w) / 2.0) - l.x, y: p.y - l.y, w: p.w, h: p.h }
+}
+
+/// Lays the column out again around the same spot of the same page, held at `ax`, `ay` in the window.
+priv fn replace_about(mut l: Layout, ax: f64, ay: f64) {
+    if l.pages.len() == 0 { place(mut l); settle(mut l); return }
+    let i = page_at(l, l.y + ay)
+    let s = l.page_spot(i)
+    let fx = (ax - s.x) / s.w
+    let fy = between((ay - s.y) / s.h, 0.0, 1.0)
+    place(mut l)
+    let p = l.pages[i]
+    l.y = p.y + fy * p.h - ay
+    l.x = (std.num.max<f64>(l.w, l.vw) - p.w) / 2.0 + fx * p.w - ax
+    settle(mut l)
+}
+
+/// Takes the window's size in pixels and its pixels per point. Returns whether they changed.
+pub fn Layout.resize(mut l: Layout, vw: f64, vh: f64, backing: f64) -> bool {
+    if l.vw == vw && l.vh == vh && l.backing == backing { return false }
+    let top = l.vw == 0.0
+    l.vw = vw
+    l.vh = vh
+    l.backing = backing
+    replace_about(mut l, vw / 2.0, 0.0)
+    if top { l.y = 0.0 }
+    true
+}
+
+pub fn Layout.scroll(mut l: Layout, dx: f64, dy: f64) {
+    l.x += dx
+    l.y += dy
+    settle(mut l)
+}
+
+pub fn Layout.zoom_to(mut l: Layout, zoom: f64, ax: f64, ay: f64) {
+    l.fit = false
+    l.zoom = between(zoom, MIN_ZOOM, MAX_ZOOM)
+    replace_about(mut l, ax, ay)
+}
+
+pub fn Layout.fit_width(mut l: Layout) {
+    l.fit = true
+    replace_about(mut l, l.vw / 2.0, 0.0)
+}
+
+/// The next zoom step up or down from the current zoom.
+pub fn Layout.step(l: Layout, up: bool) -> f64 {
+    let best = if up { MAX_ZOOM } else { MIN_ZOOM }
+    for z in ZOOM_STEPS {
+        if up && z > l.zoom * 1.001 && z < best { best = z }
+        if !up && z < l.zoom * 0.999 && z > best { best = z }
+    }
+    best
+}
+
+pub fn Layout.page_count(l: Layout) -> u64 { l.pages.len() }
+
+/// The page the reader is on: the one a third of the way down the window.
+pub fn Layout.current(l: Layout) -> u64 { page_at(l, l.y + l.vh / 3.0) }
+
+pub fn Layout.go_to(mut l: Layout, i: u64) {
+    if i >= l.pages.len() { return }
+    l.y = l.pages[i].y - gap(l)
+    settle(mut l)
+}
+
+/// First and one past the last page in the window.
+pub fn Layout.visible_pages(l: Layout) -> (u64, u64) {
+    if l.pages.len() == 0 { return (0, 0) }
+    let first = page_at(l, l.y)
+    let end = first
+    while end < l.pages.len() && l.pages[end].y < l.y + l.vh { end += 1 }
+    (first, end)
+}
+
+/// Where a tile appears in the window. A tile drawn at another scale is stretched into place.
+pub fn Layout.tile_spot(l: Layout, k: TileKey) -> Spot {
+    let p = l.page_spot(k.page)
+    let r = l.scale() / k.scale
+    let size = TILE.to_f64()
+    let x = k.col.to_f64() * size * r
+    let y = k.row.to_f64() * size * r
+    Spot { x: p.x + x, y: p.y + y, w: std.num.min<f64>(size * r, p.w - x), h: std.num.min<f64>(size * r, p.h - y) }
+}
+
+pub fn Layout.shows(l: Layout, s: Spot) -> bool { s.w > 0.0 && s.h > 0.0 && s.x < l.vw && s.y < l.vh && s.x + s.w > 0.0 && s.y + s.h > 0.0 }
+
+/// The tiles the window shows, page by page.
+pub fn Layout.tiles(l: Layout) -> Vec<TileKey> {
+    let out: Vec<TileKey> = []
+    let (first, end) = l.visible_pages()
+    let size = TILE.to_f64()
+    for page in first..end {
+        let s = l.page_spot(page)
+        let x0 = between(0.0 - s.x, 0.0, s.w)
+        let x1 = between(l.vw - s.x, 0.0, s.w)
+        let y0 = between(0.0 - s.y, 0.0, s.h)
+        let y1 = between(l.vh - s.y, 0.0, s.h)
+        for row in (y0 / size).to_u64()..std.f64.ceil(y1 / size).to_u64() {
+            for col in (x0 / size).to_u64()..std.f64.ceil(x1 / size).to_u64() {
+                out.push(TileKey { page, col, row, scale: l.scale() })
+            }
+        }
+    }
+    out
+}

@@ -2,7 +2,7 @@
 """Scores the renderer against Poppler on the pdf.js and PDFBox test files.
 
     python3 tools/corpus.py fetch                     # into corpus/, which git ignores
-    blood build viewer.render.main -o blood-pdf
+    blood build cli.main -o blood-pdf
     python3 tools/corpus.py score --out after.json
     python3 tools/corpus.py score --out after.json --against before.json
 

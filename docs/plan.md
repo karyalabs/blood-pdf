@@ -4,10 +4,11 @@ Backend in Blood, two front ends: a standalone Blood viewer on `pkg/ui`, and the
 for GPUI apps. Each phase ends with a corpus score: the pdf.js and PDFBox test PDFs, rendered
 by Poppler as reference, pixel difference and text match per file.
 
-1. **Skeleton** (this repository's first PR). Workspace, `font` stub, spike renderer as
-   `pdfrender`, CLI viewer, Rust crate. Next in this phase: a document handle API (open
-   once, render many), tile rendering, ASCII85/LZW/RunLength filters, clipping paths, a
-   corpus script, and a `pkg/ui` window that scrolls and zooms.
+1. **Skeleton** (done). Workspace, `font` stub, `pdfrender`, Rust crate, document handles
+   (open once, render many), tiles, ASCII85/LZW/RunLength filters, clipping paths, the corpus
+   script, and a `pkg/ui` window that scrolls and zooms. Left for later phases: dashed lines
+   and Form XObjects (small, and worth doing with phase 2 since many files put their text in
+   forms), Separation and ICC colors (phase 3), and repair of broken xref tables (phase 5).
 2. **Text.** `font`: sfnt tables, `cmap`, `hmtx`, TrueType `glyf` outlines, CFF and Type1
    charstrings. Glyphs as paths through the same rasterizer with a glyph cache. ToUnicode
    maps and a text layer (glyph boxes plus Unicode) for selection, search and copy. The 14
