@@ -15,6 +15,7 @@ priv enum Filter {
     Ascii85
     AsciiHex
     RunLength
+    Brotli
     Jpeg
 }
 
@@ -37,6 +38,7 @@ priv fn filter_named(name: str) -> Filter fails { pdf.Error } {
     if name == "ASCII85Decode" || name == "A85" { return .Ascii85 }
     if name == "ASCIIHexDecode" || name == "AHx" { return .AsciiHex }
     if name == "RunLengthDecode" || name == "RL" { return .RunLength }
+    if name == "BrotliDecode" || name == "Br" { return .Brotli }
     if name == "DCTDecode" || name == "DCT" { return .Jpeg }
     fail .Unsupported { what: "stream filter /$name" }
 }
@@ -125,6 +127,7 @@ priv fn apply_stage(st: Stage, raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Err
         .Ascii85 => ascii85_decode(raw, limit)?,
         .AsciiHex => asciihex_decode(raw, limit)?,
         .RunLength => runlength_decode(raw, limit)?,
+        .Brotli => unpredict(st, brotli.decompress(raw, limit) catch { _ => fail .BadDecompress { msg: "invalid Brotli stream" } })?,
         .Jpeg => fail .Unsupported { what: "JPEG outside an image" },
     }
 }
@@ -206,7 +209,8 @@ priv fn ascii85_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
         if c == '~' { break }
         if out.len() > limit { fail too_large() }
         if c == 'z' && n == 0 { for _ in 0..4 { out.push(0) }; continue }
-        if c < '!' || c > 'u' { fail .BadDecompress { msg: "invalid ASCII85 data" } }
+        // Other viewers pass over stray characters too.
+        if c < '!' || c > 'u' { continue }
         acc = acc * 85 + (c - '!').to_u64()
         n += 1
         if n == 5 {
@@ -230,9 +234,7 @@ priv fn asciihex_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
     for c in raw {
         if is_ws(c) { continue }
         if c == '>' { break }
-        let v = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else {
-            fail .BadDecompress { msg: "invalid ASCIIHex data" }
-        }
+        let v = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { continue }
         if half { out.push(hi * 16 + v) } else { hi = v }
         half = !half
         if out.len() > limit { fail too_large() }

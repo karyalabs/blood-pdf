@@ -107,7 +107,8 @@ pub fn page_contents(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo, mut out: Vec
         .Array { start, len } => {
             for i in 0..len.to_u64() {
                 let item = doc.arena.items()[start.to_u64() + i]
-                append_stream(data, mut doc, item, mut out)?
+                // What can be read of the page is better than nothing.
+                let _ = try append_stream(data, mut doc, item, mut out)
             }
         },
         _ => append_stream(data, mut doc, r, mut out)?,

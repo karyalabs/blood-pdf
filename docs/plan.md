@@ -6,8 +6,7 @@ by Poppler as reference, pixel difference and text match per file.
 
 1. **Skeleton** (done). Workspace, `font` stub, `pdfrender`, Rust crate, document handles
    (open once, render many), tiles, ASCII85/LZW/RunLength filters, clipping paths, the corpus
-   script, and a `pkg/ui` window that scrolls and zooms. Left for later: repair of broken xref
-   tables (phase 5).
+   script, and a `pkg/ui` window that scrolls and zooms.
 2. **Text** (done). Fonts, glyphs, and a text layer with a box for every character. Also form
    XObjects, dashed lines, Type 3 fonts drawn with paths, and the appearances of annotations and
    form fields. See "Text" below for what is left out. Still to look at by eye: an arXiv paper of
@@ -91,6 +90,16 @@ work, with the user's or the owner's password, and streams may name a crypt filt
 the password. A missing or wrong one gives its own error, so a host can ask for it. Left out: files
 locked to certificates, passwords that need Unicode normalization (type them as they normalize), and a
 password prompt in the viewer.
+
+## Damaged files
+
+`pkg/pdf` takes only files that follow the format to the letter. When it refuses one, `render/mend.blood` writes a
+clean copy: it finds every `N G obj` in the file, unpacks the object streams, writes each object out again in clean
+form with a new table, and gives the pages a new flat tree. The last object with a number counts. The old table is not
+read at all. An encrypted file is mended, unlocked and mended again. The copy takes about the size of the file in memory.
+
+Some damage only shows on the page. So the objects a page uses are looked over before it is first drawn, and if one cannot be
+read the document goes over to a clean copy, once.
 
 ## Font engine
 
