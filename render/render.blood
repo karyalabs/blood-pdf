@@ -1,5 +1,5 @@
-/// A vector-only content-stream interpreter: paths, fills, strokes, colors, CTM.
-/// Text, images, clipping, shadings and transparency are skipped.
+/// A vector-only content-stream interpreter: paths, fills, strokes, clips, colors, CTM.
+/// Text, images, shadings and transparency are skipped.
 namespace pdfrender
 
 @derive(Copy)
@@ -11,6 +11,8 @@ priv struct Gs {
     priv cap: svg.LineCap,
     priv join: svg.LineJoin,
     priv miter: f64,
+    /// The clip in force, as `paint_fill` numbers them.
+    priv clip: u64,
 }
 
 @derive(Copy)
@@ -25,11 +27,12 @@ pub struct RenderStats {
 pub struct Renderer {
     priv path: svg.PathBuf,
     priv stroked: svg.PathBuf,
-    priv rsc: svg.RasterScratch,
+    priv paint: Painter,
     priv ssc: svg.StrokeScratch,
     priv stack: Vec<Gs>,
     priv nums: Vec<f64>,
-    priv content: Vec<u8>,
+    /// Set by `W` or `W*`; the next painting operator clips to its path.
+    priv pending_clip: Option<svg.FillRule>,
     pub stats: RenderStats,
 }
 
@@ -37,11 +40,11 @@ pub fn Renderer.new(w: u64, h: u64) -> Renderer {
     Renderer {
         path: svg.path_buf_new(256),
         stroked: svg.path_buf_new(256),
-        rsc: svg.raster_scratch_new(w, h),
+        paint: Painter.new(w, h),
         ssc: svg.stroke_scratch_new(),
         stack: [],
         nums: Vec.with_capacity<f64>(16),
-        content: [],
+        pending_clip: .None,
         stats: RenderStats { ops: 0, fills: 0, strokes: 0, skipped_text: 0, skipped_images: 0 },
     }
 }
@@ -127,30 +130,43 @@ priv fn op_is(s: [u8], a: u64, b: u64, lit: str) -> bool {
 }
 
 priv fn fill_path(mut r: Renderer, mut canvas: svg.Canvas, gs: Gs, rule: svg.FillRule) {
-    svg.raster_fill_solid(mut canvas, r.path, gs.ctm, rule, gs.fill, mut r.rsc)
+    paint_fill(mut r.paint, mut canvas, gs.clip, r.path, gs.ctm, rule, gs.fill)
     r.stats.fills += 1
 }
 
 priv fn stroke_path(mut r: Renderer, mut canvas: svg.Canvas, gs: Gs) {
     let scale = gs.ctm.max_scale()
     let lw = if gs.lw * scale < 1.0 { if scale > 0.0 { 1.0 / scale } else { gs.lw } } else { gs.lw }
+    r.stats.strokes += 1
+    // Miters and square caps reach past half the line width; skip strokes that miss this tile.
+    if !may_show(r.paint, canvas, gs.clip, r.path, gs.ctm, lw * scale * std.num.max<f64>(gs.miter, 1.5)) { return }
     let st = svg.StrokeStyle { width: lw, cap: gs.cap, join: gs.join, miter_limit: gs.miter }
     let tol = if scale > 0.0 { 0.25 / scale } else { 0.25 }
     r.stroked.clear()
     svg.expand_stroke(r.path, st, tol, mut r.ssc, mut r.stroked)
-    svg.raster_fill_solid(mut canvas, r.stroked, gs.ctm, .NonZero, gs.stroke, mut r.rsc)
-    r.stats.strokes += 1
+    paint_fill(mut r.paint, mut canvas, gs.clip, r.stroked, gs.ctm, .NonZero, gs.stroke)
+}
+
+/// Finishes a painting operator: applies a waiting `W`, then drops the path.
+priv fn end_path(mut r: Renderer, canvas: svg.Canvas, mut gs: Gs) {
+    if r.pending_clip is .Some(rule) && !r.path.is_empty() {
+        let keep = if r.stack.len() > 0 { r.stack[r.stack.len() - 1].clip } else { 0 }
+        gs.clip = clip_to(mut r.paint, canvas, gs.clip, keep, r.path, gs.ctm, rule)
+    }
+    r.pending_clip = .None
+    r.path.clear()
 }
 
 /// Interprets `s` into `canvas` with `base` mapping PDF user space to pixels.
 pub fn run_content(mut r: Renderer, s: [u8], base: svg.Transform, mut canvas: svg.Canvas) {
-    let gs = Gs { ctm: base, fill: 0xff00_0000u32, stroke: 0xff00_0000u32, lw: 1.0, cap: .Butt, join: .Miter, miter: 10.0 }
+    let gs = Gs { ctm: base, fill: 0xff00_0000u32, stroke: 0xff00_0000u32, lw: 1.0, cap: .Butt, join: .Miter, miter: 10.0, clip: 0 }
     r.stack.clear()
     r.path.clear()
     r.nums.clear()
+    r.paint.clips.clear()
+    r.pending_clip = .None
     let cx: f64 = 0.0
     let cy: f64 = 0.0
-    let in_text = false
     let p: u64 = 0
     let n = s.len()
     while p < n {
@@ -184,11 +200,6 @@ pub fn run_content(mut r: Renderer, s: [u8], base: svg.Transform, mut canvas: sv
         let k = r.nums.len()
         let o0 = s[a]
         let len = b - a
-        if in_text {
-            if op_is(s, a, b, "ET") { in_text = false }
-            r.nums.clear()
-            continue
-        }
         if len == 1 {
             if o0 == 'm' && k >= 2 { cx = r.nums[k - 2]; cy = r.nums[k - 1]; r.path.move_to(cx, cy) }
             else if o0 == 'l' && k >= 2 { cx = r.nums[k - 2]; cy = r.nums[k - 1]; r.path.line_to(cx, cy) }
@@ -206,14 +217,15 @@ pub fn run_content(mut r: Renderer, s: [u8], base: svg.Transform, mut canvas: sv
                 r.path.cubic_to(r.nums[k - 4], r.nums[k - 3], cx, cy, cx, cy)
             }
             else if o0 == 'h' { r.path.close() }
-            else if o0 == 'f' || o0 == 'F' { fill_path(mut r, mut canvas, gs, .NonZero); r.path.clear() }
-            else if o0 == 'S' { stroke_path(mut r, mut canvas, gs); r.path.clear() }
-            else if o0 == 's' { r.path.close(); stroke_path(mut r, mut canvas, gs); r.path.clear() }
-            else if o0 == 'B' { fill_path(mut r, mut canvas, gs, .NonZero); stroke_path(mut r, mut canvas, gs); r.path.clear() }
-            else if o0 == 'b' { r.path.close(); fill_path(mut r, mut canvas, gs, .NonZero); stroke_path(mut r, mut canvas, gs); r.path.clear() }
-            else if o0 == 'n' { r.path.clear() }
+            else if o0 == 'f' || o0 == 'F' { fill_path(mut r, mut canvas, gs, .NonZero); end_path(mut r, canvas, mut gs) }
+            else if o0 == 'S' { stroke_path(mut r, mut canvas, gs); end_path(mut r, canvas, mut gs) }
+            else if o0 == 's' { r.path.close(); stroke_path(mut r, mut canvas, gs); end_path(mut r, canvas, mut gs) }
+            else if o0 == 'B' { fill_path(mut r, mut canvas, gs, .NonZero); stroke_path(mut r, mut canvas, gs); end_path(mut r, canvas, mut gs) }
+            else if o0 == 'b' { r.path.close(); fill_path(mut r, mut canvas, gs, .NonZero); stroke_path(mut r, mut canvas, gs); end_path(mut r, canvas, mut gs) }
+            else if o0 == 'n' { end_path(mut r, canvas, mut gs) }
             else if o0 == 'q' { r.stack.push(gs) }
-            else if o0 == 'Q' { if r.stack.len() > 0 { gs = r.stack.pop() ?? gs } }
+            else if o0 == 'Q' { if r.stack.len() > 0 { gs = r.stack.pop() ?? gs; r.paint.clips.truncate(gs.clip) } }
+            else if o0 == 'W' { r.pending_clip = .Some(.NonZero) }
             else if o0 == 'w' && k >= 1 { gs.lw = r.nums[k - 1] }
             else if o0 == 'J' && k >= 1 { let v = r.nums[k - 1]; gs.cap = if v == 1.0 { .Round } else if v == 2.0 { .Square } else { .Butt } }
             else if o0 == 'j' && k >= 1 { let v = r.nums[k - 1]; gs.join = if v == 1.0 { .Round } else if v == 2.0 { .Bevel } else { .Miter } }
@@ -235,12 +247,13 @@ pub fn run_content(mut r: Renderer, s: [u8], base: svg.Transform, mut canvas: sv
             }
             else if o0 == 'r' && o1 == 'g' && k >= 3 { gs.fill = pack_rgb(r.nums[k - 3], r.nums[k - 2], r.nums[k - 1]) }
             else if o0 == 'R' && o1 == 'G' && k >= 3 { gs.stroke = pack_rgb(r.nums[k - 3], r.nums[k - 2], r.nums[k - 1]) }
-            else if o0 == 'f' && o1 == '*' { fill_path(mut r, mut canvas, gs, .EvenOdd); r.path.clear() }
-            else if o0 == 'B' && o1 == '*' { fill_path(mut r, mut canvas, gs, .EvenOdd); stroke_path(mut r, mut canvas, gs); r.path.clear() }
-            else if o0 == 'b' && o1 == '*' { r.path.close(); fill_path(mut r, mut canvas, gs, .EvenOdd); stroke_path(mut r, mut canvas, gs); r.path.clear() }
+            else if o0 == 'f' && o1 == '*' { fill_path(mut r, mut canvas, gs, .EvenOdd); end_path(mut r, canvas, mut gs) }
+            else if o0 == 'B' && o1 == '*' { fill_path(mut r, mut canvas, gs, .EvenOdd); stroke_path(mut r, mut canvas, gs); end_path(mut r, canvas, mut gs) }
+            else if o0 == 'b' && o1 == '*' { r.path.close(); fill_path(mut r, mut canvas, gs, .EvenOdd); stroke_path(mut r, mut canvas, gs); end_path(mut r, canvas, mut gs) }
+            else if o0 == 'W' && o1 == '*' { r.pending_clip = .Some(.EvenOdd) }
             else if o0 == 's' && o1 == 'c' { gs.fill = color_from(r.nums.view_of()) ?? gs.fill }
             else if o0 == 'S' && o1 == 'C' { gs.stroke = color_from(r.nums.view_of()) ?? gs.stroke }
-            else if o0 == 'B' && o1 == 'T' { in_text = true; r.stats.skipped_text += 1 }
+            else if o0 == 'B' && o1 == 'T' { r.stats.skipped_text += 1 }
             else if o0 == 'D' && o1 == 'o' { r.stats.skipped_images += 1 }
             else if o0 == 'I' && o1 == 'D' { p = skip_inline_image(s, p + 1); r.stats.skipped_images += 1 }
         } else if len == 3 {
@@ -249,20 +262,4 @@ pub fn run_content(mut r: Renderer, s: [u8], base: svg.Transform, mut canvas: sv
         }
         r.nums.clear()
     }
-}
-
-/// Renders page `index` at `scale` pixels per point into a new white canvas.
-pub fn render_page(data: [u8], mut doc: pdf.Doc, pages: [pdf.PageInfo], index: u64, scale: f64, mut r: Renderer) -> svg.Canvas fails { pdf.Error } {
-    let p = pages[index]
-    let bx = page_box(data, mut doc, p)?
-    let w = ((bx.x1 - bx.x0) * scale + 0.5).to_u64()
-    let h = ((bx.y1 - bx.y0) * scale + 0.5).to_u64()
-    let canvas = svg.canvas_try_new(w, h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
-    svg.canvas_clear(mut canvas, 0xffff_ffffu32)
-    page_contents(data, mut doc, p, mut r.content)?
-    let base = svg.Transform { a: scale, b: 0.0, c: 0.0, d: 0.0 - scale, e: 0.0 - bx.x0 * scale, f: bx.y1 * scale }
-    let content = std.mem.take(mut r.content)
-    run_content(mut r, content.view_of(), base, mut canvas)
-    r.content = move content
-    canvas
 }

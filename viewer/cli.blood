@@ -19,16 +19,20 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let data = std.sys.Fs.read(a[0]) catch { _ => { std.sys.Stdio.eprintln("read failed"); return 1 } }
     let page = std.num.parse_u64(a[1]) ?? 1
     let scale = std.num.parse_f64(a[2]) ?? 1.0
-    let doc = pdf.parse_doc(data.view_of()) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
-    let pages = pdf.collect_pages(data.view_of(), mut doc) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
-    let r = pdfrender.Renderer.new(2000, 2000)
+    let bytes = data.view_of()
+    let doc = pdfrender.Document.open(bytes) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
     let first = if page == 0 { 0 } else { page - 1 }
-    let last = if page == 0 { pages.len() } else { page }
+    let last = if page == 0 { doc.page_count() } else { page }
+    if last > doc.page_count() { std.sys.Stdio.eprintln("no page $page of ${doc.page_count()}"); return 1 }
     let canvas = svg.Canvas { width: 0, height: 0, pixels: [] }
     for i in first..last {
-        canvas = pdfrender.render_page(data.view_of(), mut doc, pages.view_of(), i, scale, mut r) catch { e => { std.sys.Stdio.eprintln("render failed: ${pdf.format_pdf_error(e)}"); return 1 } }
+        canvas = try {
+            let whole = doc.whole_page(bytes, i, scale)?
+            doc.render(bytes, i, scale, whole)?
+        } catch { e => { std.sys.Stdio.eprintln("render failed: ${pdf.format_pdf_error(e)}"); return 1 } }
     }
-    std.sys.Stdio.eprintln("pages=${pages.len()} ops=${r.stats.ops} fills=${r.stats.fills} strokes=${r.stats.strokes} text_blocks=${r.stats.skipped_text} images=${r.stats.skipped_images}")
+    let st = doc.stats()
+    std.sys.Stdio.eprintln("pages=${doc.page_count()} ops=${st.ops} fills=${st.fills} strokes=${st.strokes} text_blocks=${st.skipped_text} images=${st.skipped_images}")
     write_ppm(canvas, a[3]) catch { _ => { std.sys.Stdio.eprintln("write failed"); return 1 } }
     0
 }

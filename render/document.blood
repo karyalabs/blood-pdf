@@ -1,0 +1,77 @@
+/// An open PDF: parse once, then render any page, or any tile of one, many times.
+namespace pdfrender
+
+/// A pixel rectangle of a page drawn at some scale. It may reach past the page, which leaves
+/// that part white.
+@derive(Copy, Eq, Show)
+pub struct Tile {
+    pub x: u64,
+    pub y: u64,
+    pub w: u64,
+    pub h: u64,
+}
+
+/// Decoded content of the page drawn last, so its next tile skips the filters.
+priv struct LoadedPage {
+    priv index: u64,
+    priv view: PageView,
+    priv content: Vec<u8>,
+}
+
+/// The parsed file and its render scratch. It does not keep the file's bytes: every call takes
+/// the same `data` that `Document.open` was given.
+pub struct Document {
+    priv doc: pdf.Doc,
+    priv pages: Vec<pdf.PageInfo>,
+    priv r: Renderer,
+    priv loaded: Option<LoadedPage>,
+}
+
+pub fn Document.open(data: [u8]) -> Document fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let pages = pdf.collect_pages(data, mut doc)?
+    Document { doc: move doc, pages: move pages, r: Renderer.new(1024, 1024), loaded: .None }
+}
+
+pub fn Document.page_count(d: Document) -> u64 { d.pages.len() }
+
+/// Whether `data` can be the file this document was opened from.
+pub fn Document.matches(d: Document, data: [u8]) -> bool { d.doc.file_size == data.len() }
+
+pub fn Document.stats(d: Document) -> RenderStats { d.r.stats }
+
+/// Page width and height in points, after rotation. `index` must be below `page_count`.
+pub fn Document.page_size(mut d: Document, data: [u8], index: u64) -> (f64, f64) fails { pdf.Error } {
+    page_view(data, mut d.doc, d.pages[index])?.size()
+}
+
+/// Pixels needed for a side of `points` at `scale`: rounded up, less float noise.
+pub fn pixels_for(points: f64, scale: f64) -> u64 fails { pdf.Error } {
+    let v = points * scale
+    if !(v > 0.0) || v > 1.0e9 { fail .LimitExceeded { what: "page size in pixels" } }
+    std.num.max<u64>((v + 0.999_999).to_u64(), 1)
+}
+
+/// The tile that covers all of page `index` at `scale`.
+pub fn Document.whole_page(mut d: Document, data: [u8], index: u64, scale: f64) -> Tile fails { pdf.Error } {
+    let (w, h) = d.page_size(data, index)?
+    Tile { x: 0, y: 0, w: pixels_for(w, scale)?, h: pixels_for(h, scale)? }
+}
+
+/// Draws `tile` of page `index` at `scale` pixels per point, on white.
+pub fn Document.render(mut d: Document, data: [u8], index: u64, scale: f64, tile: Tile) -> svg.Canvas fails { pdf.Error } {
+    let canvas = svg.canvas_try_new(tile.w, tile.h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
+    svg.canvas_clear(mut canvas, 0xffff_ffff)
+    let ready = if d.loaded is .Some(l) { l.index == index } else { false }
+    if !ready {
+        let content: Vec<u8> = []
+        let view = page_view(data, mut d.doc, d.pages[index])?
+        page_contents(data, mut d.doc, d.pages[index], mut content)?
+        d.loaded = .Some(LoadedPage { index, view, content: move content })
+    }
+    if d.loaded is .Some(l) {
+        let shift = svg.tf_translate(0.0 - tile.x.to_f64(), 0.0 - tile.y.to_f64())
+        run_content(mut d.r, l.content.view_of(), svg.tf_mul(shift, l.view.transform(scale)), mut canvas)
+    }
+    canvas
+}

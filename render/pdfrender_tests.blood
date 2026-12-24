@@ -1,0 +1,182 @@
+namespace pdfrender
+
+/// A one-page PDF whose page dictionary holds `page` and whose content stream has `entries` and `body`.
+priv fn one_page(page: str, entries: str, body: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let at: Vec<u64> = []
+    out.push_str("%PDF-1.4\n")
+    at.push(out.len())
+    out.push_str("1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n")
+    at.push(out.len())
+    out.push_str("2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n")
+    at.push(out.len())
+    out.push_str("3 0 obj\n<</Type/Page/Parent 2 0 R/Contents 4 0 R $page>>\nendobj\n")
+    at.push(out.len())
+    out.push_str("4 0 obj\n<</Length ${body.len()} $entries>>\nstream\n")
+    out.push_bytes(body)
+    out.push_str("\nendstream\nendobj\n")
+    let xref = out.len()
+    out.push_str("xref\n0 5\n0000000000 65535 f \n")
+    for off in at {
+        let digits = "$off"
+        for _ in digits.len()..10 { out.push_byte('0') }
+        out.push_str("$digits 00000 n \n")
+    }
+    out.push_str("trailer\n<</Size 5/Root 1 0 R>>\nstartxref\n$xref\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv const BOX20: str = "/MediaBox[0 0 20 20]"
+
+priv fn draw(page: str, body: str) -> svg.Canvas fails { pdf.Error } {
+    let file = one_page(page, "", std.bytes.of_str(body).view_of())
+    let d = Document.open(file.view_of())?
+    let whole = d.whole_page(file.view_of(), 0, 1.0)?
+    d.render(file.view_of(), 0, 1.0, whole)?
+}
+
+/// Red, green and blue at a pixel, as 0xRRGGBB.
+priv fn at(c: svg.Canvas, x: u64, y: u64) -> u32 {
+    let i = (y * c.width + x) * 4
+    (c.pixels[i].to_u32() << 16) | (c.pixels[i + 1].to_u32() << 8) | c.pixels[i + 2].to_u32()
+}
+
+priv fn decoded(entries: str, body: [u8]) -> Vec<u8> fails { pdf.Error } {
+    let file = one_page(BOX20, entries, body)
+    let doc = pdf.parse_doc(file.view_of())?
+    let pages = pdf.collect_pages(file.view_of(), mut doc)?
+    let out: Vec<u8> = []
+    page_contents(file.view_of(), mut doc, pages[0], mut out)?
+    // page_contents ends each stream with a newline.
+    out.truncate(out.len() - 1)
+    out
+}
+
+priv fn is_text(got: Vec<u8>, want: str) -> bool { std.bytes.eq(got.view_of(), want) }
+
+test "ASCII85, with a short final group and z" {
+    assert is_text(decoded("/Filter/ASCII85Decode", "87cURD]i,\"Ebo80~>")?, "Hello World!")
+    assert is_text(decoded("/Filter/A85", "87cUR\nD]i,\"Ebo7~>")?, "Hello World")
+    assert std.bytes.eq(decoded("/Filter/A85", "z~>")?.view_of(), [0u8, 0, 0, 0])
+}
+
+test "ASCIIHex pads an odd digit" {
+    assert is_text(decoded("/Filter/AHx", "48 65 6C 6c 6F 2>")?, "Hello ")
+}
+
+test "RunLength copies and repeats" {
+    assert is_text(decoded("/Filter/RunLengthDecode", [2u8, 97, 98, 99, 254, 122, 128, 9])?, "abczzz")
+}
+
+test "LZW decodes the example in the PDF specification" {
+    // ISO 32000-1, 7.4.4.2.
+    let raw = [0x80u8, 0x0b, 0x60, 0x50, 0x22, 0x0c, 0x0c, 0x85, 0x01]
+    assert std.bytes.eq(decoded("/Filter/LZWDecode", raw)?.view_of(), [45u8, 45, 45, 45, 45, 65, 45, 45, 45, 66])
+}
+
+test "filter chains run in order" {
+    // RunLength of "abczzz", written in hex.
+    assert is_text(decoded("/Filter[/AHx/RL]", "02616263FE7A80>")?, "abczzz")
+}
+
+test "Flate with a PNG up predictor" {
+    let raw = std.compress.deflate.deflate_zlib([2u8, 1, 2, 3, 2, 1, 1, 1])
+    let got = decoded("/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 3>>", raw.view_of())?
+    assert std.bytes.eq(got.view_of(), [1u8, 2, 3, 2, 3, 4])
+}
+
+test "image filters are refused, not misread" {
+    let refused = try { let _ = decoded("/Filter/DCTDecode", "x")?; false } catch { pdf.Error.Unsupported { .. } => true, e => fail e }
+    assert refused
+}
+
+test "a rectangular clip limits a fill and Q lifts it" {
+    let c = draw(BOX20, "q 5 5 10 10 re W n 1 0 0 rg 0 0 20 20 re f Q 0 0 1 rg 0 0 2 2 re f")?
+    assert at(c, 10, 10) == 0xff0000
+    assert at(c, 5, 5) == 0xff0000
+    assert at(c, 4, 10) == 0xffffff
+    assert at(c, 15, 10) == 0xffffff
+    assert at(c, 0, 19) == 0x0000ff
+}
+
+test "a rectangular clip off the pixel grid covers its edge in part" {
+    let c = draw(BOX20, "5.5 5 10 10 re W n 0 g 0 0 20 20 re f")?
+    assert at(c, 5, 10) == 0x7f7f7f || at(c, 5, 10) == 0x808080
+    assert at(c, 6, 10) == 0x000000
+}
+
+test "clips nest, and a shaped clip keeps its shape" {
+    // A triangle, then a rectangle over its left half.
+    let c = draw(BOX20, "0 0 m 20 0 l 0 20 l h W n 0 0 10 20 re W n 0 g 0 0 20 20 re f")?
+    assert at(c, 2, 15) == 0x000000
+    assert at(c, 15, 18) == 0xffffff
+    assert at(c, 9, 2) == 0xffffff
+}
+
+test "even-odd clip leaves the hole open" {
+    let c = draw(BOX20, "0 0 20 20 re 5 5 10 10 re W* n 0 g 0 0 20 20 re f")?
+    assert at(c, 2, 2) == 0x000000
+    assert at(c, 10, 10) == 0xffffff
+}
+
+test "an empty clip hides everything" {
+    let c = draw(BOX20, "5 5 0 0 re W n 0 g 0 0 20 20 re f")?
+    assert at(c, 5, 14) == 0xffffff
+}
+
+test "clipping follows the painting operator, which still paints" {
+    let c = draw(BOX20, "0 g 5 5 10 10 re W f 1 0 0 rg 0 0 20 20 re f")?
+    assert at(c, 10, 10) == 0xff0000
+    assert at(c, 1, 1) == 0xffffff
+}
+
+test "colors set inside a text object outlive it" {
+    let c = draw(BOX20, "BT 1 0 0 rg ET 0 0 20 20 re f")?
+    assert at(c, 10, 10) == 0xff0000
+}
+
+test "crop box and rotation place the page" {
+    // The lower left quarter is red. Turned clockwise once, it moves to the upper left.
+    let c = draw("/MediaBox[0 0 40 40]/CropBox[0 0 20 10]/Rotate 90", "1 0 0 rg 0 0 10 5 re f")?
+    assert c.width == 10 && c.height == 20
+    assert at(c, 1, 1) == 0xff0000
+    assert at(c, 8, 1) == 0xffffff
+    assert at(c, 1, 18) == 0xffffff
+}
+
+test "tiles match the whole page" {
+    let body = "q 3.3 2.7 m 18 4 l 9 19 l h W n 0.2 0.5 0.9 rg 0 0 20 20 re f Q 2 w 1 1 m 7 20 14 0 19 19 c S"
+    let file = one_page(BOX20, "", std.bytes.of_str(body).view_of())
+    let d = Document.open(file.view_of())?
+    let whole = d.render(file.view_of(), 0, 3.0, Tile { x: 0, y: 0, w: 60, h: 60 })?
+    for t in 0..9u64 {
+        let x = t % 3 * 20
+        let y = t / 3 * 20
+        let part = d.render(file.view_of(), 0, 3.0, Tile { x, y, w: 20, h: 20 })?
+        for i in 0..400u64 {
+            for ch in 0..3u64 {
+                let a = part.pixels[i * 4 + ch].to_i32()
+                let b = whole.pixels[((y + i / 20) * 60 + x + i % 20) * 4 + ch].to_i32()
+                assert a - b <= 2 && b - a <= 2
+            }
+        }
+    }
+}
+
+test "a handle opens once, renders, and is refused after close" {
+    let file = one_page(BOX20, "", "0 g 0 0 20 20 re f")
+    let h: u64 = 0
+    assert pdfrender.cabi.c_open(file.view_of(), mut h) == 1
+    let size = [0.0f64, 0.0]
+    assert pdfrender.cabi.c_page_size(h, file.view_of(), 0, mut size) == 0
+    assert size[0] == 20.0 && size[1] == 20.0
+    let px = [9u8; 64]
+    assert pdfrender.cabi.c_render(h, file.view_of(), 0, 1.0, 8, 8, 4, 4, mut px) == 64
+    assert px[0] == 0 && px[3] == 255
+    assert pdfrender.cabi.c_render(h, file.view_of(), 1, 1.0, 0, 0, 4, 4, mut px) == -2
+    assert pdfrender.cabi.c_render(h, file.view_of(), 0, 1.0, 0, 0, 5, 4, mut px) == -3
+    assert pdfrender.cabi.c_render(h, "other", 0, 1.0, 0, 0, 4, 4, mut px) == -7
+    assert pdfrender.cabi.c_close(h) == 0
+    assert pdfrender.cabi.c_close(h) == -7
+    assert pdfrender.cabi.c_render(h, file.view_of(), 0, 1.0, 0, 0, 4, 4, mut px) == -7
+}
