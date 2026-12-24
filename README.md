@@ -21,7 +21,7 @@ Needs Blood 0.0.22 (`blood --version`), Clang 16+, and Rust for `rust/`.
 
 ```sh
 blood pkg lock && blood check && blood test
-blood build cli.main -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|outline|info
+blood build cli.main -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|fields|outline|info | FILE 0 fill OUT.pdf NAME=VALUE ...
 python3 tools/make_test_pdfs.py /tmp/pdfs   # test PDFs are generated, never committed
 python3 tools/check_fonts.py /usr/share/fonts   # every glyph against FreeType
 cd rust && cargo run --release --example render -- /tmp/pdfs/vector.pdf

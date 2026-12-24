@@ -86,6 +86,11 @@ streams away and drew them again: by eye they come out very close to the origina
 the words of `pdftotext`, against 686. Page labels are the same as PDFium's on all 41 files that have them, and titles, authors and dates
 on all but 3 of 1,240. 29,434 runs over broken copies of files with annotations, fields or labels gave no trap and no hang.
 
+Filling in forms: we filled up to three fields of each kind in 132 test files and saved them. Every copy starts with the original's bytes,
+gives no new complaints from qpdf, and reads back with the new values. Poppler and PDFium draw them as we do, apart from the smoothing of
+letters and, in one file, an accented letter that Poppler does not find in a font without an encoding. 48,550 runs that listed or filled in broken
+copies of 120 forms gave no trap and no hang. The same holds for a form encrypted in each of the six ways qpdf knows, revisions 2 to 6.
+
 `tools/corpus.py text`: of the 818 pages where `pdftotext -raw` finds words, 663 give at least 99% of
 the same words and 685 at least 90% (phase 4). Since damaged files open, it is 685 of 840. `pdftotext` puts direction marks around
 Hebrew and Arabic words, so those never count as the same. Much of the rest is text that `pdftotext` breaks into

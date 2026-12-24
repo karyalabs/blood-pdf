@@ -186,3 +186,18 @@ priv fn aes_unseal(key: [u8], data: [u8]) -> Vec<u8> {
     if pad >= 1 && pad <= 16 { out.truncate(out.len() - pad) }
     out
 }
+
+/// Encrypts data for `aes_unseal`. The starting block comes from the key, the object and the data: it only has to
+/// differ where they do, and nothing here can make random numbers.
+priv fn aes_seal(key: [u8], num: u64, data: [u8]) -> Vec<u8> {
+    let m = key.to_vec()
+    for i in 0..4u64 { m.push(((num >> (i * 8)) & 255).to_u8()) }
+    m.push_bytes(data)
+    let first = std.crypto.md5(m.view_of())
+    let out = first.to_vec()
+    let text = data.to_vec()
+    let pad = 16 - data.len() % 16
+    for _ in 0..pad { text.push(pad.to_u8()) }
+    out.push_bytes(cbc_encrypt(key, load_block(first, 0), text.view_of()).view_of())
+    out
+}

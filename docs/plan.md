@@ -144,8 +144,15 @@ passwords), choices, check boxes, radio buttons and push buttons, and `typeset.b
 A field's border, comb lines and check mark are drawn as Acrobat and PDFium do, where Poppler leaves some out. The outline of a link sits
 inside its box, and shows only when the file asks for one.
 
-Left out for now: rich text styles, cloudy borders, icons on push buttons, values that a script formats, and filling in or saving
-a form.
+`render/fields.blood` lists the fields of a page and fills them in: `Document.fields`, `set_field` and `save`, by the same names in
+Rust. What is filled in stays beside the parsed file, so a page shows it at once. `render/save.blood` writes a copy: the original
+byte for byte, then the fields that changed with their new drawings and a table that points to them, so signatures still cover what they
+signed. The copy of an encrypted file is encrypted with the same key. A form's second copy in XML (XFA) is dropped from the saved file,
+because programs that prefer it would show the old values. Text that only a stand-in font has makes the saved form ask for redrawing,
+since no font is embedded.
+
+Left out for now: rich text styles, cloudy borders, icons on push buttons, running a file's scripts (so sums and formats do not
+follow what is filled in), signing, and saving a file that was both damaged and encrypted.
 
 ## Encryption
 
