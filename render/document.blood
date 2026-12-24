@@ -99,10 +99,20 @@ priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>, mended: bool) -> Doc
     let bytes = if fixed is .Some(f) { f.view_of() } else { data }
     let doc = pdf.parse_doc(bytes)?
     let pages = pdf.collect_pages(bytes, mut doc)?
-    let r = Renderer.new(1024, 1024)
+    let r = Renderer.new()
     r.layers = (try load_layers(bytes, mut doc)).ok() ?? layers_none()
+    r.overprints = (try made_for_print(bytes, mut doc)).ok() ?? false
     if pages.is_empty() && !mended { fail .InvalidPageTree { msg: "no pages" } }
     Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None }
+}
+
+/// Whether the file is PDF/X. Other viewers show overprint only in those, and many other files ask for it by mistake.
+priv fn made_for_print(data: [u8], mut doc: pdf.Doc) -> bool fails { pdf.Error } {
+    let .Some((root, _)) = doc.root_ref else { return false }
+    let catalog = pdf.get_obj(data, mut doc, root)?
+    let .Some(all) = dict_find(data, mut doc, catalog, "OutputIntents")? else { return false }
+    for i in 0..array_len(doc, all) { if array_item(data, mut doc, all, i)? is .Some(one) && name_at(data, mut doc, one, "S")? == "GTS_PDFX" { return true } }
+    false
 }
 
 /// Goes over to a clean copy of the file, for damage that only shows once a page is read. Stays as it is when the copy has

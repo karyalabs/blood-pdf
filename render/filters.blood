@@ -132,13 +132,13 @@ priv fn stages_of(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Vec<Stage> f
 /// data yields what could be decoded, as other viewers do.
 pub fn decode_stream(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Vec<u8> fails { pdf.Error } {
     let stages = stages_of(data, mut doc, dict)?
-    run_stages(stages.view_of(), raw)?
+    run_stages(stages.view_of(), raw, pdf.MAX_STREAM_DECODE)?
 }
 
-priv fn run_stages(stages: [Stage], raw: [u8]) -> Vec<u8> fails { pdf.Error } {
+priv fn run_stages(stages: [Stage], raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
     if stages.len() == 0 { return raw.to_vec() }
-    let cur = apply_stage(stages[0], raw, pdf.MAX_STREAM_DECODE)?
-    for i in 1..stages.len() { cur = apply_stage(stages[i], cur.view_of(), pdf.MAX_STREAM_DECODE)? }
+    let cur = apply_stage(stages[0], raw, limit)?
+    for i in 1..stages.len() { cur = apply_stage(stages[i], cur.view_of(), limit)? }
     cur
 }
 

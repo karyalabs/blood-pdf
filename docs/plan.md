@@ -19,10 +19,11 @@ by Poppler as reference, pixel difference and text match per file.
    (`/TR`) of the graphics state, pattern colors, shading types 1 to 7, and encrypted files (RC4 and
    AES) with or without a password. See "Transparency" and "Encryption" below for what is left out.
 5. **Long tail.** JPX (done), JBIG2 (done), CCITT (done), damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers (done),
-   form fields without an appearance, repair of broken xref tables (done), the gamma and matrix of CalRGB.
+   form fields without an appearance, repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
-6. **Speed.** A sparse-strip or SIMD rasterizer, multi-threaded tiles. Gate: dense vector
-   page at 2x at or under hayro's 26 ms.
+6. **Speed** (under way). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
+   between. Next: letters kept once drawn, patterns and shadings, JPEGs, multi-threaded tiles. Gate: dense vector
+   page at 2x at or under hayro on the same machine. See "Speed" in `docs/evaluation.md`.
 
 ## Text
 
@@ -51,9 +52,11 @@ Shrinking averages every source pixel. Enlarging blends up to 4 times and shows 
 that, as Poppler does. An image grows to whole pixels so that strips of one picture leave no gaps
 between them; a one-bit mask keeps its exact edges.
 
-`render/color.blood` numbers the color spaces of a document. ICC profiles are not read: the number of
-channels picks gray, RGB or CMYK. CMYK blends the 16 full mixes of ink, measured from Poppler's
-output. `pkg/image` returns CMYK JPEGs with the black already mixed in, so those are decoded twice
+`render/color.blood` numbers the color spaces of a document. `render/icc.blood` turns
+ICC profiles, CalRGB and CalGray into sRGB: relative to the white of the paper, with black kept black. A profile within two
+levels of sRGB counts as sRGB. Profiles without color tables for the channels they name are left out, and the number of
+channels then picks gray, RGB or CMYK. DefaultGray, DefaultRGB and DefaultCMYK are followed. CMYK without a profile blends the
+16 full mixes of ink, measured from Poppler's output. `pkg/image` returns CMYK JPEGs with the black already mixed in, so those are decoded twice
 to get the four inks apart.
 
 An image that cannot be decoded is left out, and `Stats.skipped_images` counts it.
@@ -90,7 +93,10 @@ in `render/shading.blood`, meshes in `render/mesh.blood`.
 Where we differ from Poppler on purpose: knockout groups (Poppler ignores them), a soft mask's value
 outside its group, and transfer functions.
 
-Left out for now: overprint, transfer functions on shadings, and text that knocks itself out (`/TK`).
+Overprint shows in files made for print (PDF/X), as in Acrobat: ink that leaves others alone is multiplied with what is
+below, which is exact where the two share no ink. In other files it is ignored, as other viewers do.
+
+Left out for now: transfer functions on shadings, and text that knocks itself out (`/TK`).
 Blending happens in RGB whatever color space the group names.
 
 ## Links and the outline
@@ -124,7 +130,10 @@ Each turn of the loop does one piece of work: a missing tile first, then the tex
 then one more page of the search. The search starts at the reader's page, stops at 10,000 matches, and
 keeps each page's text so that the next one is quicker.
 
-Left out for now: clickable links and the outline, which wait for the engine calls.
+A link in a file can name any program's address, so only `http`, `https` and `mailto` ones open. The address goes
+to the system's opener as one argument, never through a shell.
+
+Left out for now: links to other files, and reaching links without a pointer.
 
 ## Damaged files
 

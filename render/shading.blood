@@ -197,6 +197,8 @@ priv fn do_shading(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     let .Some(n) = shading_number(mut r, data, mut doc, id) else { return }
     let made = clear_canvas(at)
     paint_shading(r.shadings[n], gs.ctm, mut made, at, false)
-    lay_canvas(mut r.paint, mut canvas, gs.clip, made, at, fill_ink(r, gs))
+    let ink = fill_ink(r, gs)
+    ink.mode = gs.mode
+    lay_canvas(mut r.paint, mut canvas, gs.clip, made, at, ink)
     r.stats.fills += 1
 }

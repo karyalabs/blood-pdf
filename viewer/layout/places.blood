@@ -1,0 +1,73 @@
+/// Moving to where a link or an outline entry leads, and the outline as a list that folds.
+namespace viewer.layout
+
+/// The zoom at which `w` by `h` points fill the window.
+priv fn filling(l: Layout, w: f64, h: f64) -> f64 {
+    let room = 2.0 * gap(l)
+    std.num.min<f64>((l.vw - room) / w, (l.vh - room) / h) / l.backing
+}
+
+/// Shows a destination: its page at the size it asks for, with its place at the top of the window.
+pub fn Layout.follow(mut l: Layout, d: pdfrender.Destination) {
+    if d.page >= l.pages.len() { return }
+    let size = l.sizes[d.page]
+    match d.fit {
+        .Keep => {},
+        .Zoom(z) => l.zoom_to(z, l.vw / 2.0, 0.0),
+        .Page => l.fit_page(),
+        .Width => l.fit_width(),
+        .Height => l.zoom_to(filling(l, 1.0, size.1), l.vw / 2.0, 0.0),
+        .Area(a) => if a.x1 > a.x0 && a.y1 > a.y0 { l.zoom_to(filling(l, a.x1 - a.x0, a.y1 - a.y0), l.vw / 2.0, 0.0) },
+    }
+    l.go_to(d.page)
+    let p = l.page_spot(d.page)
+    if d.y is .Some(y) { l.y += p.y + std.num.max<f64>(y, 0.0) * l.scale() - gap(l) }
+    if d.x is .Some(x) && p.w > l.vw { l.x += p.x + x * l.scale() - gap(l) }
+    settle(mut l)
+}
+
+/// Whether an address found in a file may be handed to the system: the web and mail, nothing else.
+pub fn may_open(address: str) -> bool {
+    if address.len() > 8192 { return false }
+    for b in std.bytes.of_str(address) { if b <= 32 || b == 127 { return false } }
+    let low = std.text.ascii_lower_str(address)
+    for scheme in ["http://", "https://", "mailto:"] { if low.starts_with(scheme) && low.len() > scheme.len() { return true } }
+    false
+}
+
+/// One entry of the outline; its children follow it, one deeper.
+@derive(Copy)
+pub struct Entry {
+    pub depth: u64,
+    pub open: bool,
+    pub page: Option<u64>,
+}
+
+pub struct Outline { pub entries: Vec<Entry> }
+
+pub fn Outline.has_children(o: Outline, i: u64) -> bool { i + 1 < o.entries.len() && o.entries[i + 1].depth > o.entries[i].depth }
+
+pub fn Outline.toggle(mut o: Outline, i: u64) { if i < o.entries.len() { o.entries[i].open = !o.entries[i].open } }
+
+/// The entries that show: all but those inside a closed one.
+pub fn Outline.rows(o: Outline) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let closed: Option<u64> = .None
+    for i in 0..o.entries.len() {
+        let e = o.entries[i]
+        if closed is .Some(depth) { if e.depth > depth { continue } }
+        closed = if e.open { .None } else { .Some(e.depth) }
+        out.push(i)
+    }
+    out
+}
+
+/// The entry the reader is in, out of those that show: the last one that starts on or before `page`.
+pub fn Outline.current(o: Outline, rows: [u64], page: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let at: u64 = 0
+    for i in rows {
+        if o.entries[i].page is .Some(p) { if p <= page && (best is .None || p >= at) { best = .Some(i); at = p } }
+    }
+    best
+}

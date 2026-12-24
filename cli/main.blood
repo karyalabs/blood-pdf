@@ -24,6 +24,27 @@ priv fn print_text(mut doc: pdfrender.Document, data: [u8], page: u64) needs { s
     }
 }
 
+/// Prints how long page `page` takes at `scale`, best of `runs`, in milliseconds: opening the file, drawing the page for the
+/// first time, and drawing it again with its fonts and images at hand.
+priv fn print_times(data: [u8], password: [u8], page: u64, scale: f64, runs: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { pdf.Error } {
+    let best: [u64; 3] = [std.u64.MAX; 3]
+    let fonts = hostfonts.HostFonts.new()
+    for _ in 0..std.num.max<u64>(runs, 1) {
+        let t0 = std.perf.now_ns()
+        let doc = pdfrender.Document.open_with(data, password)?
+        if page == 0 || page > doc.page_count() { fail .LimitExceeded { what: "page number" } }
+        let t1 = std.perf.now_ns()
+        let whole = doc.whole_page(data, page - 1, scale)?
+        let _ = doc.render(data, page - 1, scale, whole)?
+        while fonts.supply(mut doc) { let _ = doc.render(data, page - 1, scale, whole)? }
+        let t2 = std.perf.now_ns()
+        let _ = doc.render(data, page - 1, scale, whole)?
+        let t3 = std.perf.now_ns()
+        best = [std.num.min<u64>(best[0], t1 - t0), std.num.min<u64>(best[1], t2 - t1), std.num.min<u64>(best[2], t3 - t2)]
+    }
+    std.sys.Stdio.eprintln("open ${best[0].to_f64() / 1.0e6} first ${best[1].to_f64() / 1.0e6} again ${best[2].to_f64() / 1.0e6}")
+}
+
 priv fn target_line(t: pdfrender.Target) -> str {
     match t {
         .Nothing => "nothing",
@@ -54,6 +75,7 @@ priv fn print_outline(mut doc: pdfrender.Document, data: [u8]) needs { std.sys.S
 
 priv fn print_line(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") catch { std.sys.IoError { .. } => {} } }
 
+/// blood-pdf FILE PAGE SCALE time RUNS    (prints milliseconds)
 /// blood-pdf FILE PAGE SCALE OUT.ppm  (PAGE is 1-based; 0 renders every page and writes the last)
 /// blood-pdf FILE PAGE text           (0 prints every page)
 /// blood-pdf FILE PAGE links          (0 prints every page)
@@ -64,12 +86,17 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let text = a.len() == 3 && a[2] == "text"
     let links = a.len() == 3 && a[2] == "links"
     let outline = a.len() == 3 && a[2] == "outline"
-    if a.len() < 4 && !text && !links && !outline { std.sys.Stdio.eprintln("usage: blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|outline"); return 2 }
+    if a.len() < 4 && !text && !links && !outline { std.sys.Stdio.eprintln("usage: blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE SCALE time RUNS | FILE PAGE text|links|outline"); return 2 }
     let data = std.sys.Fs.read(a[0]) catch { _ => { std.sys.Stdio.eprintln("read failed"); return 1 } }
     let page = std.num.parse_u64(a[1]) ?? 1
     let scale = std.num.parse_f64(a[2]) ?? 1.0
     let bytes = data.view_of()
-    let doc = pdfrender.Document.open_with(bytes, std.bytes.of_str(std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? "").view_of()) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
+    let password = std.bytes.of_str(std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? "")
+    if a.len() == 5 && a[3] == "time" {
+        print_times(bytes, password.view_of(), page, scale, std.num.parse_u64(a[4]) ?? 5) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
+        return 0
+    }
+    let doc = pdfrender.Document.open_with(bytes, password.view_of()) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
     let first = if page == 0 { 0 } else { page - 1 }
     let last = if page == 0 { doc.page_count() } else { page }
     if last > doc.page_count() { std.sys.Stdio.eprintln("no page $page of ${doc.page_count()}"); return 1 }

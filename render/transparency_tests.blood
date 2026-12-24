@@ -190,3 +190,28 @@ test "groups, masks and patterns that contain themselves end" {
     )?
     assert p.width == 20
 }
+
+/// Paints `under` and then, with overprint as `state` sets it, `over`, in a file with output intent `intent`.
+priv fn overprinted(intent: str, state: str, under: str, over: str) -> u32 fails { pdf.Error } {
+    let spot = "/S[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 1 0]/N 1>>]"
+    let cover = "0 0 20 20 re f"
+    let file = std.bytes.of_str("1 0 obj<</Type/Catalog/Pages 2 0 R/OutputIntents[<</S/$intent>>]>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 20 20]/Contents 4 0 R/Resources<</ColorSpace<<$spot>>/ExtGState<</G<<$state>>>>>>>>endobj\n4 0 obj<<>>stream\n$under $cover /G gs $over $cover\nendstream endobj\n")
+    let d = Document.open(file.view_of())?
+    at(d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?, 10, 10)
+}
+
+test "in files made for print, ink that overprints keeps what is below" {
+    let yellow = overprinted("GTS_PDFX", "", "1 g", "/S cs 1 sc")?
+    let cyan = overprinted("GTS_PDFX", "", "1 g", "1 0 0 0 k")?
+    let both = overprinted("GTS_PDFX", "/OP true", "1 0 0 0 k", "/S cs 1 sc")?
+    assert both != yellow && both != cyan
+    // Green: red as low as cyan's, blue as low as yellow's.
+    assert both >> 16 == cyan >> 16 && both & 255 == yellow & 255
+    // Not for other files, nor without the switch, nor when `op` turns it off for fills.
+    assert overprinted("GTS_PDFA1", "/OP true", "1 0 0 0 k", "/S cs 1 sc")? == yellow
+    assert overprinted("GTS_PDFX", "", "1 0 0 0 k", "/S cs 1 sc")? == yellow
+    assert overprinted("GTS_PDFX", "/OP true/op false", "1 0 0 0 k", "/S cs 1 sc")? == yellow
+    // Zeros in CMYK spare an ink only in mode 1.
+    assert overprinted("GTS_PDFX", "/OP true", "1 0 0 0 k", "0 0 1 0 k")? == yellow
+    assert overprinted("GTS_PDFX", "/OP true/OPM 1", "1 0 0 0 k", "0 0 1 0 k")? == both
+}

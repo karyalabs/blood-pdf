@@ -6,6 +6,8 @@ namespace pdfrender
 priv const MAX_KEPT: u64 = 384 * 1024 * 1024
 /// Pixels of a mask or stencil.
 priv const MAX_MASK: u64 = 64 * 1024 * 1024
+/// Bytes of an image as the file packs them.
+priv const MAX_SAMPLES: u64 = 512 * 1024 * 1024
 priv const MAX_SIDE: u64 = 1_000_000
 
 /// Coverage or tone, one byte per pixel.
@@ -160,7 +162,7 @@ priv fn image_bytes(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, i: ImageInfo) -
 /// Runs the filters before the one that is an image format of its own.
 priv fn before_image(stages: [Stage], raw: [u8]) -> Vec<u8> fails { pdf.Error } {
     let n = stages.len()
-    run_stages(stages[0..(if n > 0 && (stages[n - 1].filter == .Jpeg || stages[n - 1].filter == .Jbig2 || stages[n - 1].filter == .Jpx) { n - 1 } else { n })], raw)?
+    run_stages(stages[0..(if n > 0 && (stages[n - 1].filter == .Jpeg || stages[n - 1].filter == .Jbig2 || stages[n - 1].filter == .Jpx) { n - 1 } else { n })], raw, MAX_SAMPLES)?
 }
 
 priv fn load_picture(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, need: u32, resources: Option<pdf.ObjId>) -> Option<Picture> fails { pdf.Error } {
@@ -278,7 +280,7 @@ priv fn samples_of(i: ImageInfo, n: u64, move bytes: Vec<u8>, need: u32) -> (Sam
     if n == 0 || bytes.is_empty() { fail bad_image() }
     let row = (i.w * n * bits + 7) / 8
     let want = row * i.h
-    if want > pdf.MAX_STREAM_DECODE { fail too_large() }
+    if want > MAX_SAMPLES { fail too_large() }
     if want > bytes.len() { bytes.resize_u8(want, 0xff) }
     (Samples { w: i.w, h: i.h, n, step: n, bits, row, bytes: move bytes }, 8)
 }
