@@ -1,0 +1,78 @@
+namespace pdfrender
+
+/// A page whose content fills it with red, from objects as they come: `objects` holds everything behind the header.
+priv fn red_page(objects: str) -> bool fails { pdf.Error } {
+    let file = std.bytes.of_str(objects)
+    let d = Document.open(file.view_of())?
+    let c = d.render(file.view_of(), 0, 1.0, d.whole_page(file.view_of(), 0, 1.0)?)?
+    d.page_count() == 1 && c.width == 20 && c.height == 20 && at(c, 10, 10) == 0xff0000
+}
+
+priv const TREE: str = "1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 20 20]>>\nendobj\n"
+priv const PAGE: str = "3 0 obj\n<</Type/Page/Parent 2 0 R/Contents 4 0 R>>\nendobj\n"
+priv const RED: str = "4 0 obj\n<</Length 24>>\nstream\n1 0 0 rg 0 0 20 20 re f \nendstream\nendobj\n"
+
+test "a file without a table, a trailer or a header opens" {
+    assert red_page("%PDF-1.4\n$TREE$PAGE$RED")?
+    assert red_page("$TREE$PAGE${RED}trailer\n<</Root 1 0 R>>\nstartxref\n7\n%%EOF")?
+}
+
+test "the last of several objects with one number counts" {
+    let blue = RED.replace("1 0 0 rg", "0 0 1 rg")
+    assert red_page("%PDF-1.4\n$TREE$PAGE$blue$RED")?
+    assert !red_page("%PDF-1.4\n$TREE$PAGE$RED$blue")?
+}
+
+test "streams with a wrong length, no length or no end are read" {
+    for body in [
+        RED.replace("24", "3"),
+        RED.replace("24", "99999"),
+        RED.replace("/Length 24", ""),
+        RED.replace("/Length 24", "/Length 9 0 R"),
+        RED.replace("stream\n1", "stream\r1"),
+        RED.replace("endstream\n", ""),
+        "4 0 obj\n<</Length 24>>\nstream\n1 0 0 rg 0 0 20 20 re f ",
+    ] { assert red_page("%PDF-1.4\n$TREE$PAGE$body")? }
+}
+
+test "page trees that go in circles, miss types or name no pages are put right" {
+    for tree in [
+        TREE.replace("/Type/Pages", "").replace("/Type/Catalog", ""),
+        TREE.replace("[3 0 R]", "[2 0 R 3 0 R 2 0 R]"),
+        TREE.replace("[3 0 R]", " 3 0 R]"),
+        "2 0 obj\n<</Type/Pages/Kids[3 0 R]/MediaBox[0 0 20 20]>>\nendobj\n",
+    ] { assert red_page("%PDF-1.4\n$tree$PAGE${RED}trailer <</Root 1 0 R>>")? }
+    let alone = PAGE.replace("/Parent", "/MediaBox[0 0 20 20]/Parent")
+    assert red_page("%PDF-1.4\n$alone$RED")?
+}
+
+test "values that make no sense do not spoil the rest of their dictionary" {
+    for junk in ["/A --5", "/A 1.2.3", "/A )", "/A", "/A foo", "7 /A 1", "/A 99999999999999999999999"] {
+        assert red_page("%PDF-1.4\n$TREE${PAGE.replace("/Type/Page", "$junk/Type/Page")}$RED")?
+    }
+}
+
+test "damage that shows only once the page is drawn is mended too" {
+    // The table is right, but the content stream has no line end behind `stream`.
+    let file = one_page(BOX20, "", "1 0 0 rg 0 0 20 20 re f")
+    let bytes = file.view_of()
+    let i = find_text(bytes, 0, "stream\n")
+    let bad = bytes[0..i].to_vec()
+    bad.push_bytes("stream\r")
+    bad.push_bytes(bytes[(i + 7)..bytes.len()])
+    let d = Document.open(bad.view_of())?
+    let c = d.render(bad.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?
+    assert at(c, 10, 10) == 0xff0000
+}
+
+test "an encrypted file with a broken table opens with its password" {
+    for file in sealed_pages() {
+        let bad = file.clone()
+        bad[find_text(file.view_of(), 0, "xref\n0 6")] = 'y'
+        let d = Document.open_with(bad.view_of(), hex("75").view_of())?
+        let c = d.render(bad.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?
+        assert dot(c, 10, 10) == 0xff0000
+        let .Some(e) = (try Document.open_with(bad.view_of(), hex("78").view_of())).err() else { assert false; return }
+        assert needs_password(e)
+    }
+}

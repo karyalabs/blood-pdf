@@ -1,0 +1,385 @@
+/// Color by measurement: ICC profiles, and the CalRGB and CalGray spaces, which say much the same in fewer words. All
+/// are turned into sRGB, relative to the white of the paper and with black kept black, as Poppler does.
+namespace pdfrender
+
+/// Entries of the tables that stand for curves. Bytes hit them exactly.
+priv const CURVE_SIZE: u64 = 256
+/// Steps of the table from linear light to sRGB.
+priv const LIGHT_SIZE: u64 = 4096
+/// Nodes of a profile's color table.
+priv const MAX_GRID: u64 = 2_000_000
+
+/// The white that profiles measure from, D50.
+priv const D50: [f64; 3] = [0.964_22, 1.0, 0.825_21]
+/// Measured color to linear sRGB, whose own white is D65.
+priv const TO_SRGB: [f64; 9] = [3.133_856_1, -1.616_866_7, -0.490_614_6, -0.978_768_4, 1.916_141_5, 0.033_454, 0.071_945_3, -0.228_991_4, 1.405_242_7]
+
+/// Three curves and a matrix, from color values to linear sRGB.
+priv struct Matrixed {
+    priv curves: Vec<f64>,
+    priv m: [f64; 9],
+}
+
+/// A table of colors over a grid of `inks` dimensions, with a curve in front of each. The nodes are sRGB from 0 to 255.
+priv struct Gridded {
+    priv inks: u64,
+    priv curves: Vec<f64>,
+    priv points: [u64; 4],
+    priv nodes: Vec<f32>,
+}
+
+priv fn product(a: [f64; 9], b: [f64; 9]) -> [f64; 9] {
+    let out: [f64; 9] = [0.0; 9]
+    for i in 0..3u64 { for j in 0..3u64 { for k in 0..3u64 { out[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j] } } }
+    out
+}
+
+priv fn turned(m: [f64; 9], v: [f64; 3]) -> [f64; 3] {
+    let out: [f64; 3] = [0.0; 3]
+    for i in 0..3u64 { for k in 0..3u64 { out[i] += m[i * 3 + k] * v[k] } }
+    out
+}
+
+/// Bradford's change of white, from `white` to D50.
+priv fn to_d50(white: [f64; 3]) -> [f64; 9] {
+    let cone: [f64; 9] = [0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296]
+    let back: [f64; 9] = [0.986_992_9, -0.147_054_3, 0.159_962_7, 0.432_305_3, 0.518_360_3, 0.049_291_2, -0.008_528_7, 0.040_042_8, 0.968_486_7]
+    let from = turned(cone, white)
+    let to = turned(cone, D50)
+    let scale: [f64; 9] = [0.0; 9]
+    for i in 0..3u64 { scale[i * 4] = if from[i] > 0.0001 { to[i] / from[i] } else { 1.0 } }
+    product(back, product(scale, cone))
+}
+
+/// `table`, whose entries are evenly spread over 0 to 1, at `x`.
+priv fn looked_up(table: [f64], x: f64) -> f64 {
+    let at = clamp01(x) * (table.len() - 1).to_f64()
+    let i = std.num.min<u64>(at.to_u64(), table.len() - 1)
+    if i + 1 >= table.len() { return table[i] }
+    table[i] + (table[i + 1] - table[i]) * (at - i.to_f64())
+}
+
+priv fn linear_rgb(p: Matrixed, v: [f64]) -> [f64; 3] {
+    let t = p.curves.view_of()
+    turned(p.m, [looked_up(t[0..CURVE_SIZE], v[0]), looked_up(t[CURVE_SIZE..(CURVE_SIZE * 2)], v[1]), looked_up(t[(CURVE_SIZE * 2)..(CURVE_SIZE * 3)], v[2])])
+}
+
+priv fn matrixed_rgb(p: Matrixed, light: [u8], v: [f64]) -> u32 {
+    let c = linear_rgb(p, v)
+    let top = (LIGHT_SIZE - 1).to_f64()
+    let out: u32 = 0xff00_0000
+    for i in 0..3u64 { out |= light[(clamp01(c[i]) * top + 0.5).to_u64()].to_u32() << (i * 8).to_u32() }
+    out
+}
+
+/// sRGB for evenly spread amounts of light. Dark tones need the finer steps near 0 less than the table is off by there.
+priv fn light_table() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..LIGHT_SIZE { out.push((clamp01(srgb_curve(i.to_f64() / (LIGHT_SIZE - 1).to_f64())) * 255.0 + 0.5).to_u8()) }
+    out
+}
+
+/// Whether `p` gives the color back within two levels, so that it can count as sRGB itself.
+priv fn is_srgb(p: Matrixed, light: [u8]) -> bool {
+    for i in 0..125u64 {
+        let v = [(i % 5).to_f64() / 4.0, (i / 5 % 5).to_f64() / 4.0, (i / 25).to_f64() / 4.0]
+        let c = matrixed_rgb(p, light, v)
+        for k in 0..3u64 {
+            let off = ((c >> (k * 8).to_u32()) & 255).to_f64() - v[k] * 255.0
+            if off > 2.6 || off < -2.6 { return false }
+        }
+    }
+    true
+}
+
+priv fn gridded_rgb(g: Gridded, v: [f64]) -> u32 {
+    let c = mixed(g, 3, v)
+    pack_rgb(c[0] / 255.0, c[1] / 255.0, c[2] / 255.0)
+}
+
+/// What the grid, whose nodes have `outs` numbers each, comes to at `v`.
+priv fn mixed(g: Gridded, outs: u64, v: [f64]) -> [f64; 4] {
+    let base: u64 = 0
+    let step: [u64; 4] = [0; 4]
+    let part: [f64; 4] = [0.0; 4]
+    let stride = outs
+    // The last ink changes fastest.
+    for n in 0..g.inks {
+        let k = g.inks - 1 - n
+        let at = clamp01(looked_up(g.curves.view_of()[(k * CURVE_SIZE)..((k + 1) * CURVE_SIZE)], v[k])) * (g.points[k] - 1).to_f64()
+        let i = std.num.min<u64>(at.to_u64(), g.points[k] - 1)
+        base += i * stride
+        part[k] = at - i.to_f64()
+        step[k] = if i + 1 < g.points[k] { stride } else { 0 }
+        stride *= g.points[k]
+    }
+    let out: [f64; 4] = [0.0; 4]
+    for corner in 0..(1u64 << g.inks) {
+        let w = 1.0f64
+        let at = base
+        for k in 0..g.inks { if (corner >> k) & 1 == 1 { w *= part[k]; at += step[k] } else { w *= 1.0 - part[k] } }
+        if w == 0.0 { continue }
+        for c in 0..outs { out[c] += w * g.nodes[at + c].to_f64() }
+    }
+    out
+}
+
+/// CalRGB, and CalGray as the same with one curve and equal parts of its white.
+priv fn cal_space(mut st: Spaces, data: [u8], mut doc: pdf.Doc, about: pdf.ObjId, gray: bool) -> Option<u64> fails { pdf.Error } {
+    let w = numbers_at(data, mut doc, about, "WhitePoint")?
+    if w.len() != 3 || !(w[0] > 0.0) || w[1] != 1.0 || !(w[2] > 0.0) { return .Some(if gray { GRAY } else { RGB }) }
+    let curves: Vec<f64> = []
+    if gray {
+        let g = number_at(data, mut doc, about, "Gamma")? ?? 1.0
+        return add_gray(mut st, power_curve(if g > 0.0 { g } else { 1.0 }).view_of())
+    }
+    let gamma = numbers_at(data, mut doc, about, "Gamma")?
+    for i in 0..3u64 { curves.append_copy(power_curve(if gamma.len() == 3 && gamma[i] > 0.0 { gamma[i] } else { 1.0 })) }
+    let given = numbers_at(data, mut doc, about, "Matrix")?
+    let m: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    // The file lists it by columns.
+    if given.len() == 9 { for i in 0..9u64 { m[i % 3 * 3 + i / 3] = given[i] } }
+    add_matrixed(mut st, Matrixed { curves: move curves, m: product(TO_SRGB, product(to_d50([w[0], w[1], w[2]]), m)) })
+}
+
+priv fn power_curve(g: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..CURVE_SIZE { out.push(std.f64.pow(i.to_f64() / (CURVE_SIZE - 1).to_f64(), g)) }
+    out
+}
+
+/// The space of a gray whose light follows `curve`; plain gray when that comes to the same.
+priv fn add_gray(mut st: Spaces, curve: [f64]) -> Option<u64> {
+    let tones: Vec<u8> = []
+    let same = true
+    for i in 0..256u64 {
+        let v = (clamp01(srgb_curve(clamp01(looked_up(curve, i.to_f64() / 255.0)))) * 255.0 + 0.5).to_u8()
+        if v.to_i32() - i.to_i32() > 2 || i.to_i32() - v.to_i32() > 2 { same = false }
+        tones.push(v)
+    }
+    if same { .Some(GRAY) } else { .Some(add_space(mut st, .Toned { tones: move tones })) }
+}
+
+priv fn add_matrixed(mut st: Spaces, move p: Matrixed) -> Option<u64> {
+    if st.light.is_empty() { st.light = light_table() }
+    if is_srgb(p, st.light.view_of()) { .Some(RGB) } else { .Some(add_space(mut st, .Matrixed(move p))) }
+}
+
+// Numbers in a profile.
+priv fn be16(s: [u8], p: u64) -> u64 { if p + 2 <= s.len() { std.bytes.load_u16_be(s, p).to_u64() } else { 0 } }
+
+priv fn be32(s: [u8], p: u64) -> u64 { if p + 4 <= s.len() { std.bytes.load_u32_be(s, p).to_u64() } else { 0 } }
+
+/// A signed number with 16 bits behind the point.
+priv fn fixed(s: [u8], p: u64) -> f64 {
+    let v = be32(s, p).to_i64()
+    (if v >= 0x8000_0000 { v - 0x1_0000_0000 } else { v }).to_f64() / 65536.0
+}
+
+/// Where the data of tag `name` starts.
+priv fn profile_tag(s: [u8], name: str) -> Option<u64> {
+    for i in 0..std.num.min<u64>(be32(s, 128), 200) {
+        let p = 132 + i * 12
+        if begins(s, p, name) && be32(s, p + 4) + 8 <= s.len() { return .Some(be32(s, p + 4)) }
+    }
+    .None
+}
+
+/// The curve at `p` as a table, and its length in the file.
+priv fn profile_curve(s: [u8], p: u64) -> Option<(Vec<f64>, u64)> {
+    if begins(s, p, "curv") {
+        let n = be32(s, p + 8)
+        if n == 0 { return .Some((power_curve(1.0), 12)) }
+        if n == 1 { return .Some((power_curve(be16(s, p + 12).to_f64() / 256.0), 14)) }
+        if n > 65536 || p + 12 + n * 2 > s.len() { return .None }
+        let table: Vec<f64> = []
+        for i in 0..n { table.push(be16(s, p + 12 + i * 2).to_f64() / 65535.0) }
+        return .Some((resampled(table.view_of()), 12 + n * 2))
+    }
+    if !begins(s, p, "para") { return .None }
+    let kind = be16(s, p + 8)
+    if kind > 4 { return .None }
+    let count = [1u64, 3, 4, 5, 7][kind]
+    let q: [f64; 7] = [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0..count { q[i] = fixed(s, p + 12 + i * 4) }
+    let (g, a, b, c, d, e, f) = (q[0], q[1], q[2], q[3], q[4], q[5], q[6])
+    let out: Vec<f64> = []
+    for i in 0..CURVE_SIZE {
+        let x = i.to_f64() / (CURVE_SIZE - 1).to_f64()
+        let power = std.f64.pow(std.num.max<f64>(a * x + b, 0.0), g)
+        out.push(clamp01(match kind {
+            0 => std.f64.pow(x, g),
+            1 => if a * x + b >= 0.0 { power } else { 0.0 },
+            2 => if a * x + b >= 0.0 { power + c } else { c },
+            3 => if x >= d { power } else { c * x },
+            _ => if x >= d { power + e } else { c * x + f },
+        }))
+    }
+    .Some((move out, 12 + count * 4))
+}
+
+priv fn resampled(t: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..CURVE_SIZE { out.push(looked_up(t, i.to_f64() / (CURVE_SIZE - 1).to_f64())) }
+    out
+}
+
+/// Curves one after the other from `p`, each on a multiple of 4 bytes.
+priv fn curve_row(s: [u8], p0: u64, n: u64) -> Option<Vec<f64>> {
+    let out: Vec<f64> = []
+    let p = p0
+    for _ in 0..n {
+        let (t, size) = profile_curve(s, p)?
+        out.append_copy(t)
+        p += (size + 3) / 4 * 4
+    }
+    .Some(move out)
+}
+
+/// The space for the ICC profile `s` with `n` channels; `None` when it cannot be used.
+priv fn profile_space(mut st: Spaces, s: [u8], n: u64) -> Option<u64> {
+    if s.len() < 132 || !begins(s, 36, "acsp") { return .None }
+    if !begins(s, 16, if n == 1 { "GRAY" } else if n == 3 { "RGB " } else { "CMYK" }) { return .None }
+    if n == 1 && profile_tag(s, "kTRC") is .Some(p) {
+        let (curve, _) = profile_curve(s, p)?
+        return add_gray(mut st, curve.view_of())
+    }
+    let table: Option<u64> = if profile_tag(s, "A2B1") is .Some(p) { .Some(p) } else { profile_tag(s, "A2B0") }
+    if table is .Some(p) { return .Some(add_space(mut st, .Gridded(profile_grid(s, p, n)?))) }
+    if n != 3 { return .None }
+    let curves: Vec<f64> = []
+    let m: [f64; 9] = [0.0; 9]
+    let names = ["rTRC", "gTRC", "bTRC", "rXYZ", "gXYZ", "bXYZ"]
+    for i in 0..3u64 {
+        let (curve, _) = profile_curve(s, profile_tag(s, names[i])?)?
+        curves.append_copy(curve)
+        let at = profile_tag(s, names[i + 3])?
+        for k in 0..3u64 { m[k * 3 + i] = fixed(s, at + 8 + k * 4) }
+    }
+    add_matrixed(mut st, Matrixed { curves: move curves, m: product(TO_SRGB, m) })
+}
+
+/// What stands between a profile's grid and measured color: curves, a matrix and curves again.
+priv struct AfterGrid {
+    /// One curve for each output, `size` entries each; empty changes nothing.
+    priv first: Vec<f64> = [],
+    priv m: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+    priv shift: [f64; 3] = [0.0, 0.0, 0.0],
+    priv last: Vec<f64> = [],
+}
+
+priv fn through(curves: Vec<f64>, mut v: [f64; 3]) {
+    if curves.is_empty() { return }
+    let size = curves.len() / 3
+    for i in 0..3u64 { v[i] = looked_up(curves.view_of()[(i * size)..((i + 1) * size)], v[i]) }
+}
+
+/// The table of the older kinds at `p`, with `n` inputs and `outs` outputs, and the curves behind it.
+priv fn old_grid(s: [u8], p: u64, n: u64, outs: u64) -> Option<(Gridded, Vec<f64>)> {
+    let wide = begins(s, p, "mft2")
+    if (!wide && !begins(s, p, "mft1")) || p + 52 > s.len() || s[p + 8].to_u64() != n || s[p + 9].to_u64() != outs { return .None }
+    let bytes: u64 = if wide { 2 } else { 1 }
+    let ins = if wide { be16(s, p + 48) } else { 256 }
+    let ends = if wide { be16(s, p + 50) } else { 256 }
+    if ins < 2 || ends < 2 || ins > 4096 || ends > 4096 { return .None }
+    let g = Gridded { inks: n, curves: [], points: [1; 4], nodes: [] }
+    for k in 0..n { g.points[k] = s[p + 10].to_u64() }
+    let from = if wide { p + 52 } else { p + 48 }
+    for k in 0..n {
+        let t = numbers_in(s, from + k * ins * bytes, ins, bytes)?
+        g.curves.append_copy(resampled(t.view_of()))
+    }
+    let grid = from + n * ins * bytes
+    let count = node_count(g)? * outs
+    for v in numbers_in(s, grid, count, bytes)? { g.nodes.push(v.to_f32()) }
+    let last = numbers_in(s, grid + count * bytes, ends * outs, bytes)?
+    .Some((move g, move last))
+}
+
+/// The table of the newer kind.
+priv fn new_grid(s: [u8], p: u64, n: u64, mut after: AfterGrid) -> Option<Gridded> {
+    if !begins(s, p, "mAB ") || p + 32 > s.len() || s[p + 8].to_u64() != n || s[p + 9] != 3 { return .None }
+    let at: [u64; 5] = [0; 5]
+    for i in 0..5u64 { at[i] = be32(s, p + 12 + i * 4) }
+    if at[0] > 0 { after.last = curve_row(s, p + at[0], 3)? }
+    if at[1] > 0 {
+        for i in 0..9u64 { after.m[i] = fixed(s, p + at[1] + i * 4) }
+        for i in 0..3u64 { after.shift[i] = fixed(s, p + at[1] + 36 + i * 4) }
+    }
+    if at[2] > 0 { after.first = curve_row(s, p + at[2], 3)? }
+    // Without a grid the inputs are the outputs. Few profiles in documents are made that way.
+    if at[3] == 0 || at[4] == 0 || p + at[3] + 20 > s.len() { return .None }
+    let g = Gridded { inks: n, curves: curve_row(s, p + at[4], n)?, points: [1; 4], nodes: [] }
+    for k in 0..n { g.points[k] = s[p + at[3] + k].to_u64() }
+    let bytes = s[p + at[3] + 16].to_u64()
+    if bytes != 1 && bytes != 2 { return .None }
+    for v in numbers_in(s, p + at[3] + 20, node_count(g)? * 3, bytes)? { g.nodes.push(v.to_f32()) }
+    .Some(move g)
+}
+
+/// Reads the color table at `p` and turns its nodes into sRGB.
+priv fn profile_grid(s: [u8], p: u64, n: u64) -> Option<Gridded> {
+    let after = AfterGrid {}
+    let g = Gridded { inks: 0, curves: [], points: [1; 4], nodes: [] }
+    if begins(s, p, "mAB ") { g = new_grid(s, p, n, mut after)? } else {
+        let (found, last) = old_grid(s, p, n, 3)?
+        g = move found
+        after.last = move last
+    }
+    let lab = begins(s, 20, "Lab ")
+    // The older 16-bit tables put 100 and 0 a little lower.
+    let more = if begins(s, p, "mft2") { 65535.0 / 65280.0 } else { 1.0 }
+    let count = g.nodes.len() / 3
+    for i in 0..count {
+        let v: [f64; 3] = [g.nodes[i * 3].to_f64(), g.nodes[i * 3 + 1].to_f64(), g.nodes[i * 3 + 2].to_f64()]
+        through(after.first, mut v)
+        v = turned(after.m, v)
+        for k in 0..3u64 { v[k] += after.shift[k] }
+        through(after.last, mut v)
+        if lab {
+            let fy = (v[0] * more * 100.0 + 16.0) / 116.0
+            v = [
+                lab_part(fy + (v[1] * more * 255.0 - 128.0) / 500.0) * D50[0],
+                lab_part(fy),
+                lab_part(fy - (v[2] * more * 255.0 - 128.0) / 200.0) * D50[2],
+            ]
+        } else { for k in 0..3u64 { v[k] *= 1.999_969_482_421_875 } }
+        for k in 0..3u64 { g.nodes[i * 3 + k] = v[k].to_f32() }
+    }
+    // The darkest the device gets becomes black.
+    let dark = std.num.min<f64>(g.nodes[1].to_f64(), g.nodes[count * 3 - 2].to_f64())
+    if black_inks(s, n) is .Some(inks) { dark = mixed(g, 3, inks.view_of())[1] }
+    dark = hold(dark, 0.0, 0.18)
+    for i in 0..count {
+        let c: [f64; 3] = [0.0; 3]
+        for k in 0..3u64 { c[k] = (g.nodes[i * 3 + k].to_f64() - dark * D50[k]) / (1.0 - dark) }
+        c = turned(TO_SRGB, c)
+        for k in 0..3u64 { g.nodes[i * 3 + k] = (clamp01(srgb_curve(std.num.max<f64>(c[k], 0.0))) * 255.0).to_f32() }
+    }
+    .Some(move g)
+}
+
+/// The inks a CMYK profile prints black with, which is less than all of them in full.
+priv fn black_inks(s: [u8], n: u64) -> Option<Vec<f64>> {
+    if n != 4 || !begins(s, 20, "Lab ") { return .None }
+    let (g, last) = old_grid(s, profile_tag(s, "B2A0")?, 3, n)?
+    let v = mixed(g, n, [0.0, 0.501_96, 0.501_96])
+    let size = last.len() / n
+    let out: Vec<f64> = []
+    for k in 0..n { out.push(looked_up(last.view_of()[(k * size)..((k + 1) * size)], v[k])) }
+    .Some(move out)
+}
+
+priv fn node_count(g: Gridded) -> Option<u64> {
+    let count: u64 = 1
+    for k in 0..g.inks { count *= g.points[k]; if count == 0 || count > MAX_GRID { return .None } }
+    .Some(count)
+}
+
+/// `n` numbers of `bytes` bytes at `p`, scaled to 0..1.
+priv fn numbers_in(s: [u8], p: u64, n: u64, bytes: u64) -> Option<Vec<f64>> {
+    if p + n * bytes > s.len() { return .None }
+    let out = Vec.with_capacity<f64>(n)
+    for i in 0..n { out.push(if bytes == 2 { be16(s, p + i * 2).to_f64() / 65535.0 } else { s[p + i].to_f64() / 255.0 }) }
+    .Some(move out)
+}

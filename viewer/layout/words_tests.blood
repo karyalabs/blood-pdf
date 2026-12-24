@@ -1,0 +1,68 @@
+namespace viewer.layout
+
+/// `Ab c` over `ab-d` in 10-point squares, the second line 2 points below the first.
+priv fn sample() -> Words {
+    let w = Words { scalars: [], chars: [] }
+    let at: u32 = 0
+    let row: Vec<(u32, f32, f32)> = [('A', 0.0, 0.0), ('b', 10.0, 0.0), (' ', 20.0, 0.0), ('c', 25.0, 0.0), ('\n', 35.0, 0.0), ('a', 0.0, 12.0), ('b', 10.0, 12.0), ('-', 20.0, 12.0), ('d', 30.0, 12.0)]
+    for cell in row {
+        let (c, x, y) = cell
+        let side: f32 = if c == ' ' || c == '\n' { 0.0 } else { 10.0 }
+        w.scalars.push(c)
+        w.chars.push(pdfrender.TextChar { offset: at, len: 1, x0: x, y0: y, x1: x + side, y1: y + side })
+        at += 1
+    }
+    w
+}
+
+test "a press takes a letter gap, a word or a line" {
+    let w = sample()
+    assert(w.pick(2.0, 5.0, .Letter) == Run { from: 0, to: 0 })
+    assert(w.pick(18.0, 5.0, .Letter) == Run { from: 2, to: 2 })
+    assert(w.pick(500.0, 15.0, .Letter) == Run { from: 9, to: 9 })
+    assert(w.pick(12.0, 5.0, .Word) == Run { from: 0, to: 2 })
+    assert(w.pick(25.0, 15.0, .Word) == Run { from: 7, to: 8 })
+    assert(w.pick(12.0, 5.0, .Line) == Run { from: 0, to: 5 })
+    assert(w.pick(12.0, 15.0, .Line) == Run { from: 5, to: 9 })
+    assert(Words { scalars: [], chars: [] }.pick(1.0, 1.0, .Word) == Run { from: 0, to: 0 })
+}
+
+test "a highlight is one box a line" {
+    let got = sample().areas(Run { from: 0, to: 7 })
+    assert(got.len() == 2)
+    assert(got[0].x0 == 0.0 && got[0].x1 == 35.0 && got[0].y1 == 10.0)
+    assert(got[1].x1 == 20.0 && got[1].y0 == 12.0 && got[1].y1 == 22.0)
+    assert(sample().areas(Run { from: 2, to: 3 }).len() == 0)
+}
+
+test "search looks past case, line ends, quotes and ligatures" {
+    let runs = find("Ab c\nab", needle("AB").view_of())
+    assert(runs.len() == 2 && runs[1] == Run { from: 5, to: 7 })
+    let over = find("Ab c\nab", needle(" c  a ").view_of())
+    assert(over.len() == 1 && over[0] == Run { from: 3, to: 6 })
+    let lig = find("e\u{fb03}cient it\u{2019}s", needle("ffi").view_of())
+    assert(lig.len() == 1 && lig[0] == Run { from: 1, to: 2 })
+    assert(find("it\u{2019}s", needle("it's").view_of()).len() == 1)
+    assert(find("abc", needle("   ").view_of()).len() == 0)
+    assert(cut("it\u{2019}s so", Run { from: 2, to: 6 }) == "\u{2019}s s")
+}
+
+test "a search starts at the reader's page and goes round" {
+    let pages = ["one fish", "no", "red fish fish", "fish"]
+    let f = Finder.new()
+    f.start("fish", 2, 4)
+    assert(f.search(pages[f.wants() ?? 9]) && f.current() == .Some(Hit { page: 2, run: Run { from: 4, to: 8 } }))
+    while f.wants() is .Some(p) { assert(!f.search(pages[p])) }
+    assert(f.count() == 4 && f.summary() == "2 of 4")
+    f.step(false)
+    assert(f.summary() == "1 of 4" && f.on_page(2).len() == 2)
+    f.step(false)
+    assert(f.summary() == "4 of 4")
+    // Typing more keeps the place.
+    f.start("fish f", 0, 4)
+    while f.wants() is .Some(p) { let _ = f.search(pages[p]) }
+    assert(f.summary() == "1 of 1")
+    f.start("cat", 0, 4)
+    while f.wants() is .Some(p) { let _ = f.search(pages[p]) }
+    assert(f.summary() == "No matches" && f.current() is .None)
+}

@@ -1,0 +1,92 @@
+/// The arithmetic decoder that JBIG2 and JPEG 2000 share (the MQ decoder of T.88 and T.800).
+namespace pdfrender
+
+/// For each state times 2 plus its likelier bit: the chance of the other bit in the upper half, then the
+/// states that follow the other bit and the likelier one.
+priv const MQ_STATES: [u32; 94] = [
+    0x56010302, 0x56010203, 0x34010c04, 0x34010d05, 0x18011206, 0x18011307, 0x0ac11808, 0x0ac11909,
+    0x05213a0a, 0x05213b0b, 0x0221424c, 0x0221434d, 0x56010d0e, 0x56010c0f, 0x54011c10, 0x54011d11,
+    0x48011c12, 0x48011d13, 0x38011c14, 0x38011d15, 0x30012216, 0x30012317, 0x24012418, 0x24012519,
+    0x1c01281a, 0x1c01291b, 0x16012a3a, 0x16012b3b, 0x56011d1e, 0x56011c1f, 0x54011c20, 0x54011d21,
+    0x51011e22, 0x51011f23, 0x48012024, 0x48012125, 0x38012226, 0x38012327, 0x34012428, 0x34012529,
+    0x3001262a, 0x3001272b, 0x2801262c, 0x2801272d, 0x2401282e, 0x2401292f, 0x22012a30, 0x22012b31,
+    0x1c012c32, 0x1c012d33, 0x18012e34, 0x18012f35, 0x16013036, 0x16013137, 0x14013238, 0x14013339,
+    0x1201343a, 0x1201353b, 0x1101363c, 0x1101373d, 0x0ac1383e, 0x0ac1393f, 0x09c13a40, 0x09c13b41,
+    0x08a13c42, 0x08a13d43, 0x05213e44, 0x05213f45, 0x04414046, 0x04414147, 0x02a14248, 0x02a14349,
+    0x0221444a, 0x0221454b, 0x0141464c, 0x0141474d, 0x0111484e, 0x0111494f, 0x00854a50, 0x00854b51,
+    0x00494c52, 0x00494d53, 0x00254e54, 0x00254f55, 0x00155056, 0x00155157, 0x00095258, 0x00095359,
+    0x0005545a, 0x0005555b, 0x0001565a, 0x0001575b, 0x56015c5c, 0x56015d5d,
+]
+
+@derive(Copy)
+priv struct Mq {
+    /// The byte last read, and where the data stops.
+    priv at: u64 = 0,
+    priv end: u64 = 0,
+    priv a: u32 = 0,
+    priv c: u32 = 0,
+    priv left: u32 = 0,
+    /// Bytes made up after the end.
+    priv over: u32 = 0,
+}
+
+/// Starts on `s[from..end]`.
+priv fn mq_start(s: [u8], from: u64, end: u64) -> Mq {
+    let q = Mq { at: from, end: std.num.min<u64>(end, s.len()), a: 0x8000 }
+    q.c = (if from < q.end { s[from].to_u32() } else { 255 }) << 16
+    mq_byte(mut q, s)
+    q.c = q.c << 7
+    q.left -= 7
+    q
+}
+
+/// Takes in the next byte. After the end come ones, as an encoder may leave them off.
+@overflow(wrap)
+priv fn mq_byte(mut q: Mq, s: [u8]) {
+    let next: u32 = if q.at + 1 < q.end { s[q.at + 1].to_u32() } else { 255 }
+    if q.at + 1 >= q.end { q.over += 1 }
+    q.left = 8
+    if q.at >= q.end || s[q.at] == 255 {
+        if next > 0x8f { q.c += 0xff00; return }
+        q.at += 1
+        q.c += next << 9
+        q.left = 7
+        return
+    }
+    q.at += 1
+    q.c += next << 8
+}
+
+/// The next bit in context `i` of `contexts`.
+@inline(always)
+@overflow(wrap)
+priv fn mq_bit(mut q: Mq, s: [u8], mut contexts: [u8], i: u64) -> u32 {
+    let state = contexts[i]
+    let e = MQ_STATES[state.to_u64()]
+    let chance = e >> 16
+    let likely = (state & 1).to_u32()
+    q.a -= chance
+    if q.c >> 16 >= chance {
+        q.c -= chance << 16
+        if q.a & 0x8000 != 0 { return likely }
+        let bit = if q.a < chance { contexts[i] = ((e >> 8) & 255).to_u8(); likely ^ 1 } else { contexts[i] = (e & 255).to_u8(); likely }
+        mq_renew(mut q, s)
+        return bit
+    }
+    let bit = if q.a < chance { contexts[i] = (e & 255).to_u8(); likely } else { contexts[i] = ((e >> 8) & 255).to_u8(); likely ^ 1 }
+    q.a = chance
+    mq_renew(mut q, s)
+    bit
+}
+
+@inline
+@overflow(wrap)
+priv fn mq_renew(mut q: Mq, s: [u8]) {
+    while true {
+        if q.left == 0 { mq_byte(mut q, s) }
+        q.a = q.a << 1
+        q.c = q.c << 1
+        q.left -= 1
+        if q.a & 0x8000 != 0 { return }
+    }
+}

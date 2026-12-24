@@ -1,0 +1,243 @@
+/// What the window shows: the toolbar, the search bar and the pages with their highlights.
+namespace viewer
+
+/// `ui` boxes cannot sit at negative offsets, so the sheet that holds the pages starts this far
+/// above and left of the window and everything on it is placed that much further in.
+priv const SHEET: f32 = 4096.0
+
+priv fn keys(a: App, mut v: ui.View<Msg>) {
+    let cmd = ui.Mods { cmd: true }
+    let shift = ui.Mods { shift: true }
+    let plain = ui.Mods {}
+    v.key(.Char { ch: '=' }, cmd, .Zoom { up: true })
+    v.key(.Char { ch: '+' }, cmd, .Zoom { up: true })
+    v.key(.Char { ch: '+' }, ui.Mods { cmd: true, shift: true }, .Zoom { up: true })
+    v.key(.Char { ch: '-' }, cmd, .Zoom { up: false })
+    v.key(.Char { ch: '0' }, cmd, .ActualSize)
+    v.key(.Char { ch: '9' }, cmd, .FitWidth)
+    v.key(.Char { ch: '8' }, cmd, .FitPage)
+    v.key(.Char { ch: 'w' }, cmd, .Close)
+    v.key(.Char { ch: 'q' }, cmd, .Close)
+    v.key(.Char { ch: 'f' }, cmd, .Find)
+    v.key(.Char { ch: 'b' }, cmd, .ToggleOutline)
+    v.key(.Char { ch: '[' }, cmd, .Back)
+    v.key(.Escape, plain, .Escape)
+    v.key(.PageDown, plain, .Screens { tenths: 9 })
+    v.key(.PageUp, plain, .Screens { tenths: -9 })
+    if a.finding {
+        v.key(.Char { ch: 'g' }, cmd, .NextHit { forward: true })
+        v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, shift: true }, .NextHit { forward: false })
+        v.key(.F { n: 3 }, plain, .NextHit { forward: true })
+        v.key(.F { n: 3 }, shift, .NextHit { forward: false })
+    }
+    match a.typing {
+        .Query => {
+            v.key(.Enter, plain, .NextHit { forward: true })
+            v.key(.Enter, shift, .NextHit { forward: false })
+        },
+        .Page => v.key(.Enter, plain, .GoToTyped),
+        // These would take keys from a text field.
+        .Nothing => {
+            v.key(.Char { ch: 'c' }, cmd, .Copy)
+            v.key(.Char { ch: 'a' }, cmd, .SelectAll)
+            v.key(.Space, plain, .Screens { tenths: 9 })
+            v.key(.Space, shift, .Screens { tenths: -9 })
+            v.key(.Down, plain, .Screens { tenths: 1 })
+            v.key(.Up, plain, .Screens { tenths: -1 })
+            v.key(.Right, plain, .NextPage)
+            v.key(.Left, plain, .PreviousPage)
+            v.key(.Home, plain, .First)
+            v.key(.End, plain, .Last)
+        },
+    }
+}
+
+/// Opens a box at `s` on the sheet; later boxes draw over earlier ones.
+priv fn at_spot(s: viewer.layout.Spot, k: f64) -> ui.Box {
+    let left = SHEET + (s.x / k).to_f32()
+    let top = SHEET + (s.y / k).to_f32()
+    ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }
+}
+
+priv fn size_of(s: viewer.layout.Spot, k: f64) -> ui.Size { ui.Size { w: (s.w / k).to_f32(), h: (s.h / k).to_f32() } }
+
+/// The part of a spot that is in the window.
+priv fn in_window(l: viewer.layout.Layout, s: viewer.layout.Spot) -> viewer.layout.Spot {
+    let x = std.num.max<f64>(s.x, 0.0)
+    let y = std.num.max<f64>(s.y, 0.0)
+    viewer.layout.Spot { x, y, w: std.num.min<f64>(s.x + s.w, l.vw) - x, h: std.num.min<f64>(s.y + s.h, l.vh) - y }
+}
+
+/// Lays a color over a run of characters. The open box covers the window.
+priv fn shade(a: App, mut v: ui.View<Msg>, at: u64, run: viewer.layout.Run, fill: ui.Color) {
+    let k = a.layout.backing
+    for area in a.words[at].words.areas(run) {
+        let s = in_window(a.layout, a.layout.area_spot(a.words[at].page, area))
+        if !a.layout.shows(s) { continue }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: (s.x / k).to_f32(), y: (s.y / k).to_f32(), w: (s.w / k).to_f32(), h: (s.h / k).to_f32() }, fill, radius: 1.0 })
+    }
+}
+
+priv fn draw_highlights(a: App, mut v: ui.View<Msg>) {
+    let (first, end) = a.layout.visible_pages()
+    for page in first..end {
+        let .Some(at) = a.find_words(page) else { continue }
+        if a.finding {
+            for run in a.finder.on_page(page) {
+                let here = if a.finder.current() is .Some(c) { c == viewer.layout.Hit { page, run } } else { false }
+                shade(a, mut v, at, run, if here { ui.Color.from_rgb(0xf97316, 0.55) } else { ui.Color.from_rgb(0xfacc15, 0.4) })
+            }
+        }
+        shade(a, mut v, at, a.selected(page), ui.Color.from_rgb(0x3b82f6, 0.35))
+    }
+}
+
+priv fn draw_pages(a: App, mut v: ui.View<Msg>) {
+    let l = a.layout
+    let k = l.backing
+    let paper = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)) })
+    let note = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x52525b, 1.0)), pad: ui.Insets.all(24.0) })
+    let n: u64 = 0
+    let (first, end) = l.visible_pages()
+    for i in first..end {
+        // Only the part in the window, however tall the page is.
+        let part = in_window(l, l.page_spot(i))
+        if !l.shows(part) { continue }
+        let z = size_of(part, k)
+        v.col_ix(n, at_spot(part, k)) { mut v => v.rect("paper", ui.Box { w: .Fixed { pt: z.w }, h: .Fixed { pt: z.h }, style: paper }) }
+        n += 1
+        for f in a.failed {
+            if f.0 == i {
+                v.col_ix(n, at_spot(part, k)) { mut v => v.text("why", "This page can't be shown: ${f.1}", note) }
+                n += 1
+            }
+        }
+    }
+    // Tiles from the zoom before stand in, stretched, until the sharp ones that cover them arrive.
+    for sharp in [false, true] {
+        for t in a.tiles {
+            if (t.key.scale == l.scale()) != sharp { continue }
+            let s = l.tile_spot(t.key)
+            if !l.shows(s) || s.x < -4000.0 * k || s.y < -4000.0 * k { continue }
+            v.col_ix(n, at_spot(s, k)) { mut v => v.image("tile", size_of(s, k), t.image) }
+            n += 1
+        }
+    }
+    let pane = viewer.layout.Spot { x: 0.0, y: 0.0, w: l.vw, h: l.vh }
+    let z = size_of(pane, k)
+    let hint = a.hint()
+    if hint != "" {
+        let t = ui.Theme.dark()
+        let label = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), pad: ui.Insets.xy(8.0, 4.0), radius: 4.0 })
+        let low = viewer.layout.Spot { x: 8.0 * k, y: l.vh - 36.0 * k, w: 0.0, h: 0.0 }
+        v.col("hint", at_spot(low, k)) { mut v =>
+            v.row("line", ui.Box { w: .Hug, max_w: z.w - 16.0, style: label }) { mut v => v.text("where", hint, v.style(ui.Style { color: .Some(t.text) })) }
+        }
+    }
+    v.col("marks", at_spot(pane, k)) { mut v =>
+        v.stack("over", ui.Box { w: .Fixed { pt: z.w }, h: .Fixed { pt: z.h } }) { mut v => draw_highlights(a, mut v) }
+    }
+}
+
+priv fn draw_bar(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let l = a.layout
+    let bar = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(12.0, 0.0) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    v.row("bar", ui.Box { h: .Fixed { pt: BAR_PT }, align: .Center, gap: 8.0, style: bar }) { mut v =>
+        if a.items.len() > 0 { v.button("contents", "Contents", .ToggleOutline) }
+        if a.back.len() > 0 { v.button("return", "Back", .Back) }
+        v.text_box("title", a.title, .Fill, .Hug, v.style(ui.Style { color: .Some(t.text) }))
+        v.button("back", "‹", .PreviousPage)
+        v.text_field("page", "Page", a.page_field, ui.FieldSpec { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 28.0 }, style: v.style(field_style()) }) { move change => Msg.EditPage { change } }
+        v.text("pages", "of ${l.page_count()}", muted)
+        v.button("on", "›", .NextPage)
+        v.spacer("gap", .Fixed { pt: 8.0 }, .Hug)
+        v.button("out", "−", .Zoom { up: false })
+        v.text("zoom", "${(l.zoom * 100.0 + 0.5).to_u64()}%", muted)
+        v.button("in", "+", .Zoom { up: true })
+        v.button("width", "Fit width", .FitWidth)
+        v.button("whole", "Fit page", .FitPage)
+        v.button("search", "Find", .Find)
+    }
+    if !a.finding { return }
+    v.row("find", ui.Box { h: .Fixed { pt: BAR_PT }, align: .Center, gap: 8.0, style: bar }) { mut v =>
+        v.text_field("query", "Find in document", a.query, ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 28.0 }, style: v.style(field_style()) }) { move change => Msg.EditQuery { change } }
+        v.button("previous", "‹", .NextHit { forward: false })
+        v.button("next", "›", .NextHit { forward: true })
+        v.text("count", a.finder.summary(), muted)
+        v.spacer("push", .Fill, .Hug)
+        v.button("done", "Done", .Escape)
+    }
+}
+
+/// What the pointer and the wheel do over the pages.
+priv fn on_pane(a: App, e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Wheel { dx, dy, .. } => if e.mods.cmd { .Send(.ZoomAt { up: dy < 0.0, x: e.x, y: e.y }) } else { .Send(.Scroll { dx, dy }) },
+        .Down { button: .Left, clicks } => .Send(.Press { x: e.x, y: e.y, clicks, extend: e.mods.shift }),
+        .Move => {
+            if a.drag.is_some() { return .Send(.Drag { x: e.x, y: e.y }) }
+            let over = a.under(e.x, e.y)
+            if over != a.over { .Send(.Hover { over }) } else { .Pass }
+        },
+        .Up { .. } | .Cancel => .Send(.Release),
+        .Leave => if !(a.over is .Nothing) { .Send(.Hover { over: .Nothing }) } else { .Pass },
+        _ => .Pass,
+    }
+}
+
+priv fn draw_outline(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let height = a.side_height()
+    let rows = a.outline.rows()
+    let here = a.outline.current(rows.view_of(), a.layout.current())
+    let first = (a.outline_y / ROW_PT).to_u64()
+    let end = std.num.min<u64>(first + (height / ROW_PT).to_u64() + 2, rows.len())
+    // The row the scrolling cuts through is moved up under the toolbar by the inner box.
+    let cut = a.outline_y - first.to_f32() * ROW_PT
+    let quiet = v.style(ui.Style { color: .Some(t.muted), pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()) })
+    v.stack("side", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height }, style: v.style(ui.Style { bg: .Some(t.surface), clip_children: true }) }) { mut v =>
+        v.col("frame", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height }, justify: .End }) { mut v =>
+            v.col("rows", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height + cut } }) { mut v =>
+                for k in first..end {
+                    let i = rows[k]
+                    let item = a.items[i]
+                    let indent = std.num.min<u64>(item.depth, 8).to_f32() * 14.0
+                    let bg = if here == .Some(i) { ui.Color.over_srgb(t.surface, t.text, 0.12) } else { t.surface }
+                    let row = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.08)) })
+                    v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_PT }, align: .Center, gap: 4.0, pad: ui.Insets { left: 8.0 + indent, top: 0.0, right: 8.0, bottom: 0.0 }, style: row }) { mut v =>
+                        v.on_click(.Entry { i })
+                        if a.outline.has_children(i) {
+                            v.button_box("fold", if a.outline.entries[i].open { "▾" } else { "▸" }, .Fixed { pt: 18.0 }, .Fixed { pt: 22.0 }, quiet, .Fold { i })
+                        } else { v.spacer("fold", .Fixed { pt: 18.0 }, .Hug) }
+                        let face = if item.bold { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+                        v.text_box("title", item.title, .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(13.0, face) }))
+                    }
+                }
+            }
+        }
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { ui.Reply.Send(Msg.ScrollOutline { dy }) } else { .Pass } }
+}
+
+priv fn draw(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    keys(a, mut v)
+    let vw = (a.layout.vw / a.layout.backing).to_f32()
+    let vh = (a.layout.vh / a.layout.backing).to_f32()
+    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(t.bg) }) }) { mut v =>
+        draw_bar(a, mut v)
+        v.row("body", ui.Box { h: .Fixed { pt: vh } }) { mut v =>
+            if a.outline_open { draw_outline(a, mut v) }
+            v.stack("pane", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                v.col("across", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, align: .End }) { mut v =>
+                    v.row("down", ui.Box { w: .Fixed { pt: vw + SHEET }, h: .Fixed { pt: vh }, align: .End }) { mut v =>
+                        v.stack("sheet", ui.Box { w: .Fixed { pt: vw + SHEET }, h: .Fixed { pt: vh + SHEET } }) { mut v => draw_pages(a, mut v) }
+                    }
+                }
+            }
+            v.on_input { move e => on_pane(a, e) }
+        }
+    }
+}

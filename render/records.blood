@@ -1,0 +1,78 @@
+/// How lists cross the C interface: as bytes, little-endian and without padding. A count is a `u32`; a
+/// string is its length in bytes as a `u32`, then UTF-8.
+namespace pdfrender
+
+/// Stands for "none" where a page number goes.
+priv const NO_PAGE: u32 = 0xffff_ffff
+
+priv fn put_f32(mut out: std.bytes.Bytes, v: f64) { out.push_u32_le(v.to_f32().to_bits()) }
+
+/// NaN stands for "none".
+priv fn put_maybe(mut out: std.bytes.Bytes, v: Option<f64>) { if v is .Some(n) { put_f32(mut out, n) } else { out.push_u32_le(0x7fc0_0000) } }
+
+priv fn put_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_u32_le(s.len().to_u32())
+    out.push_str(s)
+}
+
+/// A byte for the kind, then
+/// - 0, nothing: no more
+/// - 1, a page: its number `u32`; `f32` x and y, NaN when left open; a byte for the fit (0 keep, 1 zoom,
+///   2 page, 3 width, 4 height, 5 area); `f32` zoom, or right of the area; `f32` bottom of the area
+/// - 2, an address: a string
+/// - 3, a file: its path, a string, then a page number `u32` or 0xffffffff
+priv fn put_target(mut out: std.bytes.Bytes, t: Target) {
+    match t {
+        .Nothing => out.push_byte(0),
+        .Page(to) => {
+            out.push_byte(1)
+            out.push_u32_le(to.page.to_u32())
+            put_maybe(mut out, to.x)
+            put_maybe(mut out, to.y)
+            let (kind, a, b): (u8, f64, f64) = match to.fit {
+                .Keep => (0, 0.0, 0.0),
+                .Zoom(z) => (1, z, 0.0),
+                .Page => (2, 0.0, 0.0),
+                .Width => (3, 0.0, 0.0),
+                .Height => (4, 0.0, 0.0),
+                .Area(r) => (5, r.x1, r.y1),
+            }
+            out.push_byte(kind)
+            put_f32(mut out, a)
+            put_f32(mut out, b)
+        },
+        .Uri(s) => { out.push_byte(2); put_str(mut out, s) },
+        .File { path, page } => {
+            out.push_byte(3)
+            put_str(mut out, path)
+            out.push_u32_le(if page is .Some(n) && n < NO_PAGE.to_u64() { n.to_u32() } else { NO_PAGE })
+        },
+    }
+}
+
+/// A count of links; for each a count of areas, four `f32` for each area, and the target.
+pub fn links_record(links: Vec<Link>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(links.len().to_u32())
+    for l in links {
+        out.push_u32_le(l.areas.len().to_u32())
+        for a in l.areas { for v in [a.x0, a.y0, a.x1, a.y1] { put_f32(mut out, v) } }
+        put_target(mut out, l.target)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A count of items; for each its depth `u32`, a byte of flags (1 open, 2 bold, 4 italic), its color
+/// 0xRRGGBB as `u32`, its title and its target.
+pub fn outline_record(items: Vec<OutlineItem>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(items.len().to_u32())
+    for it in items {
+        out.push_u32_le(it.depth.to_u32())
+        out.push_byte((if it.open { 1u8 } else { 0 }) | (if it.bold { 2u8 } else { 0 }) | (if it.italic { 4u8 } else { 0 }))
+        out.push_u32_le(it.color)
+        put_str(mut out, it.title)
+        put_target(mut out, it.target)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

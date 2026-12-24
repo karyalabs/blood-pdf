@@ -1,0 +1,338 @@
+/// JBIG2 symbols: the dictionaries that hold the shapes of letters, and the text regions that place them.
+namespace pdfrender
+
+/// The kinds of number the arithmetic decoder reads, each with contexts of its own.
+priv const INT_DT: u64 = 0
+priv const INT_FS: u64 = 1
+priv const INT_DS: u64 = 2
+priv const INT_IT: u64 = 3
+priv const INT_RI: u64 = 4
+priv const INT_RDW: u64 = 5
+priv const INT_RDH: u64 = 6
+priv const INT_RDX: u64 = 7
+priv const INT_RDY: u64 = 8
+priv const INT_DH: u64 = 9
+priv const INT_DW: u64 = 10
+priv const INT_EX: u64 = 11
+priv const INT_AI: u64 = 12
+
+/// How many bits a number of each size has, and the lowest one.
+priv const INT_SIZES: [(u32, i64); 6] = [(2, 0), (4, 4), (6, 20), (8, 84), (12, 340), (32, 4436)]
+
+priv const MAX_SYMBOLS: u64 = 1024 * 1024
+/// Made up bytes after which a stretch of numbers has run off the end of its data.
+priv const MAX_OVER: u32 = 64
+
+priv struct TextParms {
+    priv refine: bool = false,
+    priv strips: u32 = 0,
+    /// 0 bottom left, 1 top left, 2 bottom right, 3 top right.
+    priv corner: u64 = 1,
+    priv turned: bool = false,
+    priv how: u64 = LAY_OR,
+    priv black: bool = false,
+    priv spread: i64 = 0,
+    priv template: u64 = 0,
+    priv free: [i64; 8] = [0; 8],
+    priv count: u64 = 0,
+    /// Bits of a symbol number.
+    priv id_bits: u32 = 0,
+    /// By `TAB_`; empty when the region is coded arithmetically.
+    priv tables: Vec<Huff> = [],
+    /// Codes for the symbols, empty where they are plain numbers.
+    priv codes: Vec<Huff> = [],
+}
+
+priv const TAB_FS: u64 = 0
+priv const TAB_DS: u64 = 1
+priv const TAB_DT: u64 = 2
+priv const TAB_RDW: u64 = 3
+priv const TAB_RDH: u64 = 4
+priv const TAB_RDX: u64 = 5
+priv const TAB_RDY: u64 = 6
+priv const TAB_SIZE: u64 = 7
+
+/// A number of kind `kind`; `None` for the end mark.
+priv fn mq_int(mut r: JbReader, s: [u8], kind: u64) -> Option<i64> fails { pdf.Error } {
+    if r.ints.is_empty() { r.ints = Vec.filled<u8>(13 * 512, 0) }
+    if r.mq.over > MAX_OVER { fail bad_bits() }
+    let base = kind * 512
+    let prev: u64 = 1
+    let minus = int_bit(mut r, s, base, mut prev)
+    let size: u64 = 0
+    while size < 5 && int_bit(mut r, s, base, mut prev) == 1 { size += 1 }
+    let (bits, low) = INT_SIZES[size]
+    let v: u64 = 0
+    for _ in 0..bits { v = v * 2 + int_bit(mut r, s, base, mut prev) }
+    let n = v.to_i64() + low
+    if minus == 0 { return .Some(n) }
+    if n == 0 { .None } else { .Some(0 - n) }
+}
+
+@inline
+priv fn int_bit(mut r: JbReader, s: [u8], base: u64, mut prev: u64) -> u64 {
+    let bit = mq_bit(mut r.mq, s, mut r.ints, base + prev).to_u64()
+    prev = if prev < 256 { prev * 2 + bit } else { ((prev * 2 + bit) & 511) | 256 }
+    bit
+}
+
+/// A symbol number of `n` bits.
+priv fn mq_id(mut r: JbReader, s: [u8], n: u32) -> u64 fails { pdf.Error } {
+    let size = 1u64 << n.to_u64()
+    if r.ids.len() < size { r.ids = Vec.filled<u8>(size, 0) }
+    if r.mq.over > MAX_OVER { fail bad_bits() }
+    let prev: u64 = 1
+    for _ in 0..n { prev = prev * 2 + mq_bit(mut r.mq, s, mut r.ids, prev).to_u64() }
+    prev - size
+}
+
+priv fn some_int(v: Option<i64>) -> i64 fails { pdf.Error } { v ?? { fail bad_bits() } }
+
+/// Reads a number of a text region, by its table or its kind.
+priv fn text_int(mut r: JbReader, s: [u8], p: TextParms, table: u64, kind: u64) -> Option<i64> fails { pdf.Error } {
+    if r.huff { huff_next(p.tables[table], s, mut r.bit)? } else { mq_int(mut r, s, kind)? }
+}
+
+/// Reads bits that change a symbol from its place in Huffman coded data.
+priv fn refine_between(s: [u8], mut r: JbReader, size: i64, w: i64, h: i64, template: u64, from: Bits, dx: i64, dy: i64, free: [i64; 8]) -> Bits fails { pdf.Error } {
+    if !r.huff { return jb_refine(s, mut r, w, h, template, from, dx, dy, false, free)? }
+    let at = (r.bit + 7) >> 3
+    if size < 0 || at + size.to_u64() > s.len() { fail bad_bits() }
+    r.mq = mq_start(s, at, at + size.to_u64())
+    let out = jb_refine(s, mut r, w, h, template, from, dx, dy, false, free)?
+    r.bit = (at + size.to_u64()) * 8
+    out
+}
+
+/// Draws a text region. `symbols` numbers bitmaps of `shapes`.
+priv fn jb_text(s: [u8], mut r: JbReader, w: i64, h: i64, p: TextParms, shapes: [Bits], symbols: [u32]) -> Bits fails { pdf.Error } {
+    let out = bits_new(w, h)?
+    if p.black { for b in mut out.px { b = 0xff } }
+    let step = 1i64 << p.strips.to_i64()
+    let strip = 0 - some_int(text_int(mut r, s, p, TAB_DT, INT_DT)?)? * step
+    let first: i64 = 0
+    let done: u64 = 0
+    while done < p.count {
+        strip += some_int(text_int(mut r, s, p, TAB_DT, INT_DT)?)? * step
+        first += some_int(text_int(mut r, s, p, TAB_FS, INT_FS)?)?
+        let at = first
+        while true {
+            let across = strip
+            if p.strips > 0 { across += if r.huff { take_bits(s, mut r.bit, p.strips)?.to_i64() } else { some_int(mq_int(mut r, s, INT_IT)?)? } }
+            let id = if !r.huff { mq_id(mut r, s, p.id_bits)? } else if p.codes.is_empty() { take_bits(s, mut r.bit, p.id_bits)? } else { some_int(huff_next(p.codes[0], s, mut r.bit)?)?.to_u64() }
+            if id >= symbols.len() { fail bad_bits() }
+            let n = symbols[id].to_u64()
+            let changed = p.refine && (if r.huff { take_bits(s, mut r.bit, 1)?.to_i64() } else { some_int(mq_int(mut r, s, INT_RI)?)? }) != 0
+            let sw = shapes[n].w.to_i64()
+            let sh = shapes[n].h.to_i64()
+            let new = Bits {}
+            if changed {
+                let dw = some_int(text_int(mut r, s, p, TAB_RDW, INT_RDW)?)?
+                let dh = some_int(text_int(mut r, s, p, TAB_RDH, INT_RDH)?)?
+                let dx = some_int(text_int(mut r, s, p, TAB_RDX, INT_RDX)?)?
+                let dy = some_int(text_int(mut r, s, p, TAB_RDY, INT_RDY)?)?
+                let size = if r.huff { some_int(huff_next(p.tables[TAB_SIZE], s, mut r.bit)?)? } else { 0 }
+                sw += dw
+                sh += dh
+                if sw > 65535 || sh > 65535 { fail bad_bits() }
+                new = refine_between(s, mut r, size, sw, sh, p.template, shapes[n], (dw >> 1) + dx, (dh >> 1) + dy, p.free)?
+            }
+            let right = p.corner >= 2
+            let top = p.corner & 1 == 1
+            if !p.turned && right { at += sw - 1 } else if p.turned && !top { at += sh - 1 }
+            let x = if p.turned { across } else { at }
+            let y = if p.turned { at } else { across }
+            if right { x -= sw - 1 }
+            if !top { y -= sh - 1 }
+            if changed { lay_bits(mut out, new, x, y, p.how) } else { lay_bits(mut out, shapes[n], x, y, p.how) }
+            if !p.turned && !right { at += sw - 1 } else if p.turned && top { at += sh - 1 }
+            done += 1
+            let .Some(gap) = text_int(mut r, s, p, TAB_DS, INT_DS)? else { break }
+            if done >= p.count { break }
+            at += gap + p.spread
+        }
+    }
+    out
+}
+
+/// The free pixels a segment gives for `n` places, at `at`, which moves on.
+priv fn read_free(s: [u8], mut at: u64, n: u64) -> [i64; 8] fails { pdf.Error } {
+    let out: [i64; 8] = [0; 8]
+    if at + n * 2 > s.len() { fail bad_bits() }
+    for i in 0..(n * 2) { let v = s[at + i].to_i64(); out[i] = if v > 127 { v - 256 } else { v } }
+    at += n * 2
+    out
+}
+
+/// Picks standard table `n`, or for 0 the file's next own one.
+priv fn pick_table(n: u64, own: [Huff], mut used: u64) -> Huff fails { pdf.Error } {
+    if n > 0 { return huff_standard(n) }
+    if used >= own.len() { fail bad_bits() }
+    used += 1
+    own[used - 1].clone()
+}
+
+/// Reads a text segment, `s` from after its place on the page.
+priv fn jb_text_segment(s: [u8], w: i64, h: i64, shapes: [Bits], symbols: [u32], own: [Huff]) -> Bits fails { pdf.Error } {
+    if s.len() < 6 { fail bad_bits() }
+    let flags = std.bytes.load_u16_be(s, 0).to_u64()
+    let huff = flags & 1 == 1
+    let spread = ((flags >> 10) & 31).to_i64()
+    let p = TextParms {
+        refine: flags & 2 != 0, strips: ((flags >> 2) & 3).to_u32(), corner: (flags >> 4) & 3, turned: flags & 64 != 0,
+        how: (flags >> 7) & 3, black: flags & 512 != 0, spread: if spread > 15 { spread - 32 } else { spread }, template: flags >> 15,
+    }
+    let at: u64 = 2
+    if huff {
+        let pick = std.bytes.load_u16_be(s, 2).to_u64()
+        at = 4
+        let used: u64 = 0
+        let choices: [[u64; 4]; 8] = [[6, 7, 0, 0], [8, 9, 10, 0], [11, 12, 13, 0], [14, 15, 0, 0], [14, 15, 0, 0], [14, 15, 0, 0], [14, 15, 0, 0], [1, 0, 1, 0]]
+        for i in 0..8u64 { p.tables.push(pick_table(choices[i][(pick >> (i * 2)) & 3], own, mut used)?) }
+    }
+    if p.refine && p.template == 0 { p.free = read_free(s, mut at, 2)? }
+    if at + 4 > s.len() { fail bad_bits() }
+    p.count = std.bytes.load_u32_be(s, at).to_u64()
+    at += 4
+    p.id_bits = bits_for(symbols.len())
+    let r = JbReader { huff }
+    if huff {
+        r.bit = at * 8
+        p.codes.push(symbol_codes(s, mut r.bit, symbols.len())?)
+    } else { r.mq = mq_start(s, at, s.len()) }
+    jb_text(s, mut r, w, h, p, shapes, symbols)?
+}
+
+/// The codes a text segment gives to `n` symbols.
+priv fn symbol_codes(s: [u8], mut bit: u64, n: u64) -> Huff fails { pdf.Error } {
+    let runs: Vec<HuffLine> = []
+    for i in 0..35i64 { runs.push(HuffLine { low: i, len: take_bits(s, mut bit, 4)?.to_u32(), more: 0, kind: 0 }) }
+    let run = huff_from(runs.view_of())
+    let out: Vec<HuffLine> = []
+    let before: u32 = 0
+    while out.len() < n {
+        let v = some_int(huff_next(run, s, mut bit)?)?
+        let (len, times): (u32, u64) = if v < 32 { (v.to_u32(), 1) }
+            else if v == 32 { (before, take_bits(s, mut bit, 2)? + 3) }
+            else if v == 33 { (0, take_bits(s, mut bit, 3)? + 3) }
+            else { (0, take_bits(s, mut bit, 7)? + 11) }
+        before = len
+        for _ in 0..times { if out.len() < n { out.push(HuffLine { low: out.len().to_i64(), len, more: 0, kind: 0 }) } }
+    }
+    bit = (bit + 7) & ~7u64
+    huff_from(out.view_of())
+}
+
+/// What a dictionary leaves for the next one that asks for it.
+priv struct JbKept {
+    priv pixels: Vec<u8> = [],
+    priv changes: Vec<u8> = [],
+}
+
+/// Reads a dictionary segment. New shapes are added to `shapes`; the answer numbers the ones it hands on. `symbols` are those
+/// of the dictionaries it builds on.
+priv fn jb_dictionary(s: [u8], mut shapes: Vec<Bits>, symbols: [u32], own: [Huff], mut kept: JbKept) -> Vec<u32> fails { pdf.Error } {
+    if s.len() < 10 { fail bad_bits() }
+    let flags = std.bytes.load_u16_be(s, 0).to_u64()
+    let huff = flags & 1 == 1
+    let grouped = flags & 2 != 0
+    let template = (flags >> 10) & 3
+    let at: u64 = 2
+    let free = if huff { usual_free(template) } else { read_free(s, mut at, free_count(template))? }
+    let p = TextParms { refine: true, template: (flags >> 12) & 1 }
+    if grouped && p.template == 0 { p.free = read_free(s, mut at, 2)? }
+    if at + 8 > s.len() { fail bad_bits() }
+    let handed = std.bytes.load_u32_be(s, at).to_u64()
+    let count = std.bytes.load_u32_be(s, at + 4).to_u64()
+    at += 8
+    if count > MAX_SYMBOLS || shapes.len() + count > MAX_SYMBOLS || handed > symbols.len() + count { fail too_large() }
+    let r = JbReader { huff }
+    if flags & 256 != 0 { r.pixels = kept.pixels.clone(); r.changes = kept.changes.clone() }
+    // Heights, widths, the size of a strip of shapes, and how many shapes make up one.
+    let tables: Vec<Huff> = []
+    if huff {
+        let used: u64 = 0
+        tables.push(pick_table(match (flags >> 2) & 3 { 0 => 4, 1 => 5, _ => 0 }, own, mut used)?)
+        tables.push(pick_table(match (flags >> 4) & 3 { 0 => 2, 1 => 3, _ => 0 }, own, mut used)?)
+        tables.push(pick_table(1 - ((flags >> 6) & 1), own, mut used)?)
+        tables.push(pick_table(1 - ((flags >> 7) & 1), own, mut used)?)
+        for n in [6u64, 8, 11, 15, 15, 15, 15, 1] { p.tables.push(huff_standard(n)) }
+        r.bit = at * 8
+    } else { r.mq = mq_start(s, at, s.len()) }
+    let all = symbols.to_vec()
+    p.id_bits = bits_for(symbols.len() + count)
+    if huff { p.id_bits = std.num.max<u32>(p.id_bits, 1) }
+    let total = symbols.len() + count
+    let h: i64 = 0
+    let spent: u64 = 0
+    while all.len() < total {
+        h += some_int(if huff { huff_next(tables[0], s, mut r.bit)? } else { mq_int(mut r, s, INT_DH)? })?
+        if h < 0 || h > 65535 { fail bad_bits() }
+        let w: i64 = 0
+        let widths: Vec<i64> = []
+        let across: i64 = 0
+        while (if huff { huff_next(tables[1], s, mut r.bit)? } else { mq_int(mut r, s, INT_DW)? }) is .Some(dw) {
+            if all.len() + widths.len() >= total { fail bad_bits() }
+            w += dw
+            if w < 0 || w > 65535 { fail bad_bits() }
+            spent += (w * h).to_u64() / 8
+            if spent > pdf.MAX_STREAM_DECODE { fail too_large() }
+            if huff && !grouped { widths.push(w); across += w; continue }
+            let shape = if !grouped { jb_generic(s, mut r, w, h, template, false, free, Bits {})? } else {
+                let n = some_int(if huff { huff_next(tables[3], s, mut r.bit)? } else { mq_int(mut r, s, INT_AI)? })?
+                if n == 1 {
+                    let id = if huff { take_bits(s, mut r.bit, p.id_bits)? } else { mq_id(mut r, s, p.id_bits)? }
+                    let dx = some_int(text_int(mut r, s, p, TAB_RDX, INT_RDX)?)?
+                    let dy = some_int(text_int(mut r, s, p, TAB_RDY, INT_RDY)?)?
+                    let size = if huff { some_int(huff_next(p.tables[TAB_SIZE], s, mut r.bit)?)? } else { 0 }
+                    if id >= all.len() { fail bad_bits() }
+                    refine_between(s, mut r, size, w, h, p.template, shapes[all[id].to_u64()], dx, dy, p.free)?
+                } else {
+                    p.count = if n > 0 { n.to_u64() } else { 0 }
+                    jb_text(s, mut r, w, h, p, shapes.view_of(), all.view_of())?
+                }
+            }
+            all.push(shapes.len().to_u32())
+            shapes.push(move shape)
+        }
+        if huff && !grouped {
+            // All shapes of one height sit side by side in one bitmap.
+            let size = some_int(huff_next(tables[2], s, mut r.bit)?)?
+            let from = (r.bit + 7) >> 3
+            let strip = Bits {}
+            if size == 0 {
+                strip = bits_new(across, h)?
+                if from + strip.px.len() > s.len() { fail bad_bits() }
+                r.bit = (from + strip.px.len()) * 8
+                strip.px = s[from..(from + strip.px.len())].to_vec()
+            } else {
+                if size < 0 || from + size.to_u64() > s.len() { fail bad_bits() }
+                let bit = from * 8
+                strip = jb_fax(s[0..(from + size.to_u64())], mut bit, across, h)?
+                r.bit = (from + size.to_u64()) * 8
+            }
+            let x: i64 = 0
+            for one in widths {
+                all.push(shapes.len().to_u32())
+                shapes.push(cut_bits(strip, x, 0, one, h)?)
+                x += one
+            }
+        }
+    }
+    let out: Vec<u32> = []
+    let i: u64 = 0
+    let on = false
+    let runs = if huff { huff_standard(1) } else { huff_from([]) }
+    let idle: u64 = 0
+    while i < all.len() {
+        let n = some_int(if huff { huff_next(runs, s, mut r.bit)? } else { mq_int(mut r, s, INT_EX)? })?
+        if n < 0 || n > (all.len() - i).to_i64() { fail bad_bits() }
+        idle = if n == 0 { idle + 1 } else { 0 }
+        if idle > 4 { fail bad_bits() }
+        if on { for k in i..(i + n.to_u64()) { out.push(all[k]) } }
+        i += n.to_u64()
+        on = !on
+    }
+    if flags & 512 != 0 { kept.pixels = std.mem.take(mut r.pixels); kept.changes = std.mem.take(mut r.changes) }
+    out
+}

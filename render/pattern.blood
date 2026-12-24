@@ -2,11 +2,18 @@
 /// `Painter.tint`, and the shape then takes its pixels from there.
 namespace pdfrender
 
+/// `Some` for spot inks, which never touch the others; `Zeros` for CMYK in which some are 0. Those are only spared in the
+/// overprint mode 1.
+@derive(Copy, Eq)
+priv enum Spared { None, Some, Zeros }
+
 /// A color to paint with: a plain one, or one past the number of a pattern. `color` 0 leaves no mark.
 @derive(Copy)
 priv struct Paint {
     priv color: u32,
     priv pattern: u64 = 0,
+    /// Which inks of the page the color says nothing about, for overprint.
+    priv spared: Spared = .None,
 }
 
 @derive(Copy)

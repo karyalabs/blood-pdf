@@ -51,8 +51,8 @@ priv fn Raster.fit(mut s: Raster, w: u64, h: u64) {
 }
 
 /// Lengthens `v` to `n` with copies of `x`.
-priv fn grow<T: Copy>(mut v: Vec<T>, n: u64, x: T) {
-    if v.len() < n { v.append_copy(Vec.filled<T>(n - v.len(), x)) }
+priv fn grow<T: Clone>(mut v: Vec<T>, n: u64, x: T) {
+    while v.len() < n { v.push(x.clone()) }
 }
 
 @derive(Copy)

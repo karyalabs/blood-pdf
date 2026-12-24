@@ -1,0 +1,581 @@
+/// Damaged files. `pkg/pdf` takes only files that follow the format to the letter, so a damaged one is opened from a
+/// clean copy: every object that can still be found, written out again with a new table. The cross-reference table of
+/// the original is not consulted at all.
+namespace pdfrender
+
+/// Bytes of object streams unpacked for one file.
+priv const MAX_PACKED: u64 = 256 * 1024 * 1024
+/// Deeper values are left out; `pkg/pdf` refuses files that nest past 64.
+priv const MAX_VALUE_DEPTH: u64 = 56
+/// The page attributes a page takes from the nodes above it.
+priv const INHERITED: [str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"]
+
+/// Where a value starts: in the file, or in the text of its unpacked object streams.
+@derive(Copy, Eq, Hash)
+priv struct Place {
+    priv packed: bool,
+    priv at: u64,
+}
+
+@derive(Copy)
+priv struct Piece {
+    priv num: u64,
+    priv gen: u64,
+    /// Where in the file it was found. Of two objects with one number the later counts.
+    priv order: u64,
+    priv place: Place,
+    /// The bytes of a stream; `to` is 0 when it is none.
+    priv from: u64,
+    priv to: u64,
+}
+
+/// What was found in a damaged file.
+priv struct Wreck {
+    priv packed: Vec<u8>,
+    /// By number.
+    priv pieces: Vec<Piece>,
+    /// Trailers and cross-reference streams, in the order of the file.
+    priv trailers: Vec<Place>,
+}
+
+priv struct Leaf {
+    priv num: u64,
+    priv place: Place,
+    priv inherited: [Option<Place>; 4],
+}
+
+/// A PDF being written.
+priv struct Copy {
+    priv out: std.bytes.Bytes,
+    /// Number, generation and offset.
+    priv table: Vec<(u64, u64, u64)>,
+}
+
+priv fn skip_space(s: [u8], p0: u64) -> u64 {
+    let p = p0
+    while p < s.len() {
+        if is_ws(s[p]) { p += 1 } else if s[p] == '%' { while p < s.len() && s[p] != '\n' && s[p] != '\r' { p += 1 } } else { break }
+    }
+    p
+}
+
+priv fn word_end(s: [u8], p0: u64) -> u64 {
+    let p = p0
+    while p < s.len() && !is_ws(s[p]) && !is_delim(s[p]) { p += 1 }
+    p
+}
+
+priv fn begins(s: [u8], p: u64, lit: str) -> bool { p + lit.len() <= s.len() && op_is(s, p, p + lit.len(), lit) }
+
+/// Whether a word that cannot be part of a value starts at `p`.
+priv fn stops(s: [u8], p: u64) -> bool {
+    p >= s.len() || begins(s, p, "endobj") || begins(s, p, "stream") || begins(s, p, "endstream") || begins(s, p, "obj")
+        || begins(s, p, "xref") || begins(s, p, "trailer") || begins(s, p, "startxref")
+}
+
+/// The whole number at `p` and where it ends.
+priv fn plain_int(s: [u8], p0: u64) -> Option<(u64, u64)> {
+    let p = p0
+    let v: u64 = 0
+    while p < s.len() && s[p] >= '0' && s[p] <= '9' && p - p0 < 11 { v = v * 10 + (s[p] - '0').to_u64(); p += 1 }
+    if p == p0 { .None } else { .Some((v, p)) }
+}
+
+/// The object a reference at `p` is to, and where the reference ends.
+priv fn reference(s: [u8], p: u64) -> Option<(u64, u64)> {
+    let (num, a) = plain_int(s, p)?
+    let b = skip_space(s, a)
+    if b == a { return .None }
+    let (_, c) = plain_int(s, b)?
+    let d = skip_space(s, c)
+    if d == c || !begins(s, d, "R") || word_end(s, d) != d + 1 { return .None }
+    .Some((num, d + 1))
+}
+
+/// Where the value at `p0` ends. Brackets that do not match close whatever is open.
+priv fn skip_value(s: [u8], p0: u64) -> u64 {
+    let p = skip_space(s, p0)
+    let depth: u64 = 0
+    while !stops(s, p) {
+        let c = s[p]
+        let two = p + 1 < s.len() && s[p + 1] == c
+        if c == '(' { p = std.num.min<u64>(skip_string(s, p), s.len()) }
+        else if c == '<' && two { depth += 1; p += 2 }
+        else if c == '<' { p = std.num.min<u64>(skip_until(s, p, '>'), s.len()) }
+        else if c == '[' { depth += 1; p += 1 }
+        else if c == ']' || (c == '>' && two) {
+            if depth == 0 { return p }
+            depth -= 1
+            p += if c == ']' { 1 } else { 2 }
+        }
+        else if c == '/' { p = word_end(s, p + 1) }
+        else if is_delim(c) { p += 1 }
+        else if reference(s, p) is .Some((_, end)) { p = end }
+        else { p = word_end(s, p) }
+        if depth == 0 { return p }
+        p = skip_space(s, p)
+    }
+    p
+}
+
+/// The value of `key` in the dictionary at `at`.
+priv fn value_of(s: [u8], at: u64, key: str) -> Option<u64> {
+    let p = skip_space(s, at)
+    if !begins(s, p, "<<") { return .None }
+    p = skip_space(s, p + 2)
+    while !stops(s, p) && !begins(s, p, ">>") {
+        if s[p] != '/' { p = skip_space(s, std.num.max<u64>(skip_value(s, p), p + 1)); continue }
+        let end = word_end(s, p + 1)
+        let v = skip_space(s, end)
+        if op_is(s, p + 1, end, key) { return .Some(v) }
+        p = skip_space(s, skip_value(s, v))
+    }
+    .None
+}
+
+priv fn is_name(s: [u8], at: u64, name: str) -> bool { at < s.len() && s[at] == '/' && op_is(s, at + 1, word_end(s, at + 1), name) }
+
+priv fn has_type(s: [u8], at: u64, name: str) -> bool { if value_of(s, at, "Type") is .Some(v) { is_name(s, v, name) } else { false } }
+
+/// Where the bytes of a stream start, `p` being behind the word `stream`.
+priv fn body_start(s: [u8], p0: u64) -> u64 {
+    let p = p0
+    while p < s.len() && (s[p] == ' ' || s[p] == '\t') { p += 1 }
+    if begins(s, p, "\r\n") { p + 2 } else if p < s.len() && (s[p] == '\n' || s[p] == '\r') { p + 1 } else { p0 }
+}
+
+/// Whether a stream's bytes may end at `to`.
+priv fn ends_at(s: [u8], to: u64) -> bool {
+    if to >= s.len() { return false }
+    let p = to
+    while p < s.len() && is_ws(s[p]) && p < to + 4 { p += 1 }
+    begins(s, p, "endstream")
+}
+
+/// The end of a stream whose length is not known. `sealed` turns false once the file has no `endstream` left.
+priv fn body_end(s: [u8], from: u64, mut sealed: bool) -> u64 {
+    let end = if sealed { find_text(s, from, "endstream") } else { s.len() }
+    if end == s.len() { sealed = false }
+    // Another object starts before that when the stream has lost its last word.
+    let other = find_text(s[0..end], from, "endobj")
+    if other < end {
+        let p = skip_space(s, other + 6)
+        if end == s.len() || object_head(s, p).is_some() { end = other }
+    }
+    if end > from && s[end - 1] == '\n' { end -= 1 }
+    if end > from && s[end - 1] == '\r' { end -= 1 }
+    end
+}
+
+/// Number and generation when `N G obj` starts at `p`.
+priv fn object_head(s: [u8], p: u64) -> Option<(u64, u64)> {
+    let (num, a) = plain_int(s, p)?
+    let b = skip_space(s, a)
+    let (gen, c) = plain_int(s, b)?
+    if b == a || !begins(s, skip_space(s, c), "obj") { .None } else { .Some((num, gen)) }
+}
+
+/// Number and generation in front of the word `obj` at `p`.
+priv fn head_before(s: [u8], p: u64) -> Option<(u64, u64)> {
+    let q = p
+    for _ in 0..2 {
+        while q > 0 && is_ws(s[q - 1]) { q -= 1 }
+        let end = q
+        while q > 0 && s[q - 1] >= '0' && s[q - 1] <= '9' && end - q < 10 { q -= 1 }
+        if q == end { return .None }
+    }
+    object_head(s, q)
+}
+
+/// Finds the objects and trailers of the file. Objects inside object streams come later.
+priv fn find_pieces(s: [u8]) -> Wreck {
+    let w = Wreck { packed: [], pieces: [], trailers: [] }
+    let sealed = true
+    let p: u64 = 0
+    while p < s.len() {
+        let word = find_text(s, p, "obj")
+        // Trailers stand between objects.
+        let t = find_text(s[0..word], p, "trailer")
+        while t < word {
+            w.trailers.push(Place { packed: false, at: t + 7 })
+            t = find_text(s[0..word], t + 7, "trailer")
+        }
+        if word == s.len() { break }
+        p = word + 3
+        let .Some((num, gen)) = head_before(s, word) else { continue }
+        if num == 0 || num >= pdf.MAX_XREF_SIZE || gen > 65535 { continue }
+        let at = skip_space(s, p)
+        let end = skip_value(s, at)
+        if end == at { continue }
+        let one = Piece { num, gen, order: at, place: Place { packed: false, at }, from: 0, to: 0 }
+        let q = skip_space(s, end)
+        // A string that never closes takes in the rest of the file: look for objects in there.
+        if q < s.len() { p = q }
+        if begins(s, q, "stream") && begins(s, at, "<<") {
+            one.from = body_start(s, q + 6)
+            let said: Option<(u64, u64)> = if value_of(s, at, "Length") is .Some(v) && reference(s, v).is_none() { plain_int(s, v) } else { .None }
+            one.to = if said is .Some((n, _)) && ends_at(s, one.from + n) { one.from + n } else { body_end(s, one.from, mut sealed) }
+            p = std.num.max<u64>(one.to, q + 6)
+        }
+        if has_type(s, at, "XRef") { w.trailers.push(one.place) } else { w.pieces.push(one) }
+    }
+    w
+}
+
+/// Puts the pieces in order and drops the ones a later piece replaces.
+priv fn Wreck.settle(mut w: Wreck) {
+    w.pieces.sort_by { a, b => if a.num == b.num { a.order.cmp(b.order) } else { a.num.cmp(b.num) } }
+    let kept: Vec<Piece> = []
+    for one in w.pieces {
+        if !kept.is_empty() && kept[kept.len() - 1].num == one.num { kept[kept.len() - 1] = one } else { kept.push(one) }
+    }
+    w.pieces = move kept
+}
+
+priv fn Wreck.find(w: Wreck, num: u64) -> Option<Piece> {
+    let lo: u64 = 0
+    let hi = w.pieces.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if w.pieces[mid].num < num { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < w.pieces.len() && w.pieces[lo].num == num { .Some(w.pieces[lo]) } else { .None }
+}
+
+priv fn text_at(s: [u8], w: Wreck, p: Place) -> [u8] { if p.packed { w.packed.view_of() } else { s } }
+
+/// What the value at `p` comes to once references are followed, and the number of the object it is, or 0.
+priv fn Wreck.follow(w: Wreck, s: [u8], p: Place) -> Option<(Place, u64)> {
+    let at = p
+    let num: u64 = 0
+    for _ in 0..16 {
+        let .Some((to, _)) = reference(text_at(s, w, at), at.at) else { return .Some((at, num)) }
+        at = w.find(to)?.place
+        num = to
+    }
+    .None
+}
+
+/// Entry `key` of the dictionary at `p`, with references followed.
+priv fn Wreck.entry(w: Wreck, s: [u8], p: Place, key: str) -> Option<(Place, u64)> {
+    let v = value_of(text_at(s, w, p), p.at, key)?
+    w.follow(s, Place { packed: p.packed, at: v })
+}
+
+priv fn Wreck.is_dict(w: Wreck, s: [u8], p: Place) -> bool { begins(text_at(s, w, p), p.at, "<<") }
+
+/// Takes the lengths that are objects of their own at their word where the file bears them out.
+priv fn Wreck.measure(mut w: Wreck, s: [u8]) {
+    for i in 0..w.pieces.len() {
+        let one = w.pieces[i]
+        if one.to == 0 { continue }
+        let .Some(v) = value_of(s, one.place.at, "Length") else { continue }
+        if reference(s, v).is_none() { continue }
+        let .Some((p, _)) = w.follow(s, Place { packed: false, at: v }) else { continue }
+        if plain_int(text_at(s, w, p), p.at) is .Some((n, _)) && ends_at(s, one.from + n) { w.pieces[i].to = one.from + n }
+    }
+}
+
+/// Adds the objects that object streams hold.
+priv fn Wreck.unpack(mut w: Wreck, s: [u8]) fails { pdf.Error } {
+    // `decode_stream` reads dictionaries through `pkg/pdf`, so the streams go into a small PDF first.
+    let small = copy_new()
+    let from: Vec<Piece> = []
+    for one in w.pieces {
+        if one.to == 0 || !has_type(s, one.place.at, "ObjStm") { continue }
+        from.push(one)
+        small.begin(from.len(), 0)
+        small.stream(s, s, one, w)
+    }
+    if from.is_empty() { return }
+    small.begin(from.len() + 1, 0)
+    small.out.push_str("<</Type/Catalog>>\nendobj\n")
+    let bytes = small.finish(std.bytes.of_str("/Root ${from.len() + 1} 0 R").view_of())
+    let doc = pdf.parse_doc(bytes.view_of())?
+    for k in 0..from.len() {
+        let .Some(body) = (try packed_stream(bytes.view_of(), mut doc, (k + 1).to_u32())).ok() ?? .None else { continue }
+        if w.packed.len() + body.len() > MAX_PACKED { break }
+        let s_at = from[k].place.at
+        let .Some((count, _)) = whole_entry(s, w, s_at, "N") else { continue }
+        let .Some((first, _)) = whole_entry(s, w, s_at, "First") else { continue }
+        let base = w.packed.len()
+        w.packed.push_bytes(body.view_of())
+        // Nothing runs on into the next stream.
+        w.packed.push_bytes(" endobj ")
+        let p: u64 = 0
+        for _ in 0..count {
+            let .Some((num, a)) = plain_int(body.view_of(), skip_space(body.view_of(), p)) else { break }
+            let .Some((off, b)) = plain_int(body.view_of(), skip_space(body.view_of(), a)) else { break }
+            p = b
+            if num == 0 || num >= pdf.MAX_XREF_SIZE || first + off >= body.len() { continue }
+            w.pieces.push(Piece { num, gen: 0, order: from[k].order, place: Place { packed: true, at: skip_space(w.packed.view_of(), base + first + off) }, from: 0, to: 0 })
+        }
+    }
+    w.settle()
+}
+
+priv fn packed_stream(data: [u8], mut doc: pdf.Doc, num: u32) -> Option<Vec<u8>> fails { pdf.Error } {
+    let id = pdf.get_obj(data, mut doc, num)?
+    stream_bytes(data, mut doc, id)?
+}
+
+priv fn whole_entry(s: [u8], w: Wreck, at: u64, key: str) -> Option<(u64, u64)> {
+    let (p, _) = w.entry(s, Place { packed: false, at }, key)?
+    plain_int(text_at(s, w, p), p.at)
+}
+
+priv fn copy_new() -> Copy {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.7\n")
+    Copy { out: move out, table: [] }
+}
+
+priv fn Copy.begin(mut c: Copy, num: u64, gen: u64) {
+    c.table.push((num, gen, c.out.len()))
+    c.out.push_str("$num $gen obj\n")
+}
+
+/// Writes the dictionary at `at` without the keys in `drop`, and with `more` at its end. Returns where it ends.
+priv fn Copy.dict(mut c: Copy, s: [u8], at: u64, w: Wreck, drop: [str], more: str, depth: u64) -> u64 {
+    let p = skip_space(s, at + 2)
+    let name: Vec<u8> = []
+    c.out.push_str("<<")
+    while !stops(s, p) {
+        if begins(s, p, ">>") { p += 2; break }
+        // `]` can only be left over from something damaged.
+        if s[p] != '/' { p = skip_space(s, std.num.max<u64>(skip_value(s, p), p + 1)); continue }
+        p = read_name(s, p, mut name)
+        let left = false
+        for d in drop { if std.bytes.eq(name.view_of(), d) { left = true } }
+        if left { p = skip_space(s, skip_value(s, p)); continue }
+        c.name(name)
+        c.out.push_byte(' ')
+        p = skip_space(s, c.value(s, p, w, depth + 1))
+    }
+    c.out.push_str(more)
+    c.out.push_str(">>")
+    p
+}
+
+priv fn Copy.name(mut c: Copy, name: Vec<u8>) {
+    c.out.push_byte('/')
+    for b in name { if b <= 32 || b > 126 || b == '#' || is_delim(b) { c.out.push_byte('#'); push_hex(mut c.out, b) } else { c.out.push_byte(b) } }
+}
+
+priv fn Copy.string(mut c: Copy, text: Vec<u8>) {
+    c.out.push_byte('<')
+    for b in text { push_hex(mut c.out, b) }
+    c.out.push_byte('>')
+}
+
+/// Writes the value at `p0` in clean form, with `null` for what makes no sense, and returns where it ends.
+priv fn Copy.value(mut c: Copy, s: [u8], p0: u64, w: Wreck, depth: u64) -> u64 {
+    let p = skip_space(s, p0)
+    if stops(s, p) || s[p] == ']' || begins(s, p, ">>") { c.out.push_str("null"); return p }
+    let b = s[p]
+    if depth > MAX_VALUE_DEPTH { c.out.push_str("null"); return skip_value(s, p) }
+    if begins(s, p, "<<") { return c.dict(s, p, w, [], "", depth) }
+    if b == '[' {
+        p = skip_space(s, p + 1)
+        c.out.push_byte('[')
+        while !stops(s, p) && s[p] != ']' && !begins(s, p, ">>") {
+            p = skip_space(s, c.value(s, p, w, depth + 1))
+            c.out.push_byte(' ')
+        }
+        c.out.push_byte(']')
+        return if p < s.len() && s[p] == ']' { p + 1 } else { p }
+    }
+    if b == '(' || b == '<' || b == '/' {
+        let text: Vec<u8> = []
+        let end = if b == '(' { read_literal(s, p, mut text) } else if b == '<' { read_hex(s, p, mut text) } else { read_name(s, p, mut text) }
+        if b == '/' { c.name(text) } else { c.string(text) }
+        return std.num.min<u64>(end, s.len())
+    }
+    if is_delim(b) { c.out.push_str("null"); return p + 1 }
+    if reference(s, p) is .Some((num, end)) {
+        c.out.push_str("$num ${if w.find(num) is .Some(o) { o.gen } else { 0 }} R")
+        return end
+    }
+    let end = word_end(s, p)
+    if (b >= '0' && b <= '9') || b == '-' || b == '+' || b == '.' { c.number(s[p..end]) }
+    else { c.out.push_str(if begins(s, p, "true") { "true" } else if begins(s, p, "false") { "false" } else { "null" }) }
+    end
+}
+
+/// Writes the number that `t` starts with. Some files double the sign or run two numbers together.
+priv fn Copy.number(mut c: Copy, t: [u8]) {
+    let p: u64 = 0
+    while p < t.len() && (t[p] == '-' || t[p] == '+') { p += 1 }
+    if t[0] == '-' { c.out.push_byte('-') }
+    let from = p
+    while p < t.len() && t[p] >= '0' && t[p] <= '9' { p += 1 }
+    if p == from { c.out.push_byte('0') }
+    c.out.push_bytes(t[from..p])
+    // Past 18 digits it no longer fits a whole number.
+    let point = p < t.len() && t[p] == '.'
+    if !point && p - from <= 18 { return }
+    c.out.push_byte('.')
+    let digits = if point { p + 1 } else { p }
+    p = digits
+    while p < t.len() && t[p] >= '0' && t[p] <= '9' { p += 1 }
+    c.out.push_bytes(t[digits..p])
+    if p == digits { c.out.push_byte('0') }
+}
+
+/// Writes stream `one`, whose dictionary is in `s` and whose bytes are in `data`.
+priv fn Copy.stream(mut c: Copy, data: [u8], s: [u8], one: Piece, w: Wreck) {
+    c.dict(s, one.place.at, w, ["Length"], "/Length ${one.to - one.from}", 0)
+    c.out.push_str("\nstream\n")
+    c.out.push_bytes(data[one.from..one.to])
+    c.out.push_str("\nendstream\nendobj\n")
+}
+
+/// Ends the file with its table and a trailer that holds `trailer`.
+priv fn Copy.finish(mut c: Copy, trailer: [u8]) -> Vec<u8> {
+    let at = c.out.len()
+    let top: u64 = 0
+    c.out.push_str("xref\n0 1\n0000000000 65535 f \n")
+    for (num, gen, off) in c.table {
+        top = std.num.max<u64>(top, num)
+        c.out.push_str("$num 1\n")
+        push_padded(mut c.out, off, 10)
+        c.out.push_byte(' ')
+        push_padded(mut c.out, gen, 5)
+        c.out.push_str(" n \n")
+    }
+    c.out.push_str("trailer\n<</Size ${top + 1}")
+    c.out.push_bytes(trailer)
+    c.out.push_str(">>\nstartxref\n$at\n%%EOF\n")
+    let done = std.mem.replace(mut c.out, std.bytes.Bytes.new())
+    std.bytes.Bytes.into_vec(move done)
+}
+
+/// `v` with zeros in front, `width` digits wide.
+priv fn push_padded(mut out: std.bytes.Bytes, v: u64, width: u64) {
+    let digits = "$v"
+    for _ in digits.len()..width { out.push_byte('0') }
+    out.push_str(digits)
+}
+
+/// The document's catalog and its number: from the last trailer that leads to one with pages, or whatever calls itself one.
+priv fn Wreck.catalog(w: Wreck, s: [u8]) -> Option<(Place, u64)> {
+    let spare: Option<(Place, u64)> = .None
+    for i in 0..w.trailers.len() {
+        let .Some((root, num)) = w.entry(s, w.trailers[w.trailers.len() - 1 - i], "Root") else { continue }
+        if !w.is_dict(s, root) { continue }
+        if w.entry(s, root, "Pages") is .Some((pages, _)) && w.is_dict(s, pages) { return .Some((root, num)) }
+        if spare.is_none() { spare = .Some((root, num)) }
+    }
+    for one in w.pieces { if has_type(text_at(s, w, one.place), one.place.at, "Catalog") { spare = .Some((one.place, one.num)) } }
+    spare
+}
+
+/// Adds the pages at and below the page tree node `at`, whose object is `num`, or 0 when it has none.
+priv fn Wreck.leaves(w: Wreck, s: [u8], at: Place, num: u64, above: [Option<Place>; 4], mut seen: Set<Place>, mut out: Vec<Leaf>, depth: u64) {
+    if !w.is_dict(s, at) || depth > MAX_VALUE_DEPTH || out.len() >= pdf.MAX_PAGES { return }
+    let t = text_at(s, w, at)
+    let inherited = above
+    for i in 0..4u64 { if value_of(t, at.at, INHERITED[i]) is .Some(v) { inherited[i] = .Some(Place { packed: at.packed, at: v }) } }
+    let .Some((kids, one)) = w.entry(s, at, "Kids") else {
+        if !has_type(t, at.at, "Pages") { out.push(Leaf { num, place: at, inherited }) }
+        return
+    }
+    if !seen.insert(at) { return }
+    let k = text_at(s, w, kids)
+    // A list that lost its brackets still leads to its first page.
+    if w.is_dict(s, kids) && one > 0 { w.leaves(s, kids, one, inherited, mut seen, mut out, depth + 1); return }
+    if kids.at >= k.len() || k[kids.at] != '[' { return }
+    let p = skip_space(k, kids.at + 1)
+    while !stops(k, p) && k[p] != ']' && !begins(k, p, ">>") {
+        if w.follow(s, Place { packed: kids.packed, at: p }) is .Some((kid, n)) { w.leaves(s, kid, n, inherited, mut seen, mut out, depth + 1) }
+        p = skip_space(k, std.num.max<u64>(skip_value(k, p), p + 1))
+    }
+}
+
+priv fn Wreck.pages(w: Wreck, s: [u8], root: Option<(Place, u64)>) -> Vec<Leaf> {
+    let out: Vec<Leaf> = []
+    let seen: Set<Place> = Set.new()
+    let bare: [Option<Place>; 4] = [.None, .None, .None, .None]
+    if root is .Some((at, _)) && w.entry(s, at, "Pages") is .Some((top, num)) { w.leaves(s, top, num, bare, mut seen, mut out, 0) }
+    if !out.is_empty() { return out }
+    // Without a catalog, the top of the tree is the node that has none above it.
+    for one in w.pieces {
+        let t = text_at(s, w, one.place)
+        if value_of(t, one.place.at, "Kids").is_some() && value_of(t, one.place.at, "Parent").is_none() && has_type(t, one.place.at, "Pages") { w.leaves(s, one.place, one.num, bare, mut seen, mut out, 0) }
+    }
+    if !out.is_empty() { return out }
+    for one in w.pieces { if has_type(text_at(s, w, one.place), one.place.at, "Page") { w.leaves(s, one.place, one.num, bare, mut seen, mut out, 0) } }
+    out
+}
+
+/// A clean copy of the damaged file `s`. An encrypted one stays encrypted, and its object streams packed: it has to go
+/// through `unlock` and then through here again.
+priv fn mend(s: [u8]) -> Vec<u8> fails { pdf.Error } {
+    if s.len() > pdf.MAX_FILE_SIZE { fail too_large() }
+    let w = find_pieces(s)
+    w.settle()
+    w.measure(s)
+    let lock: Option<Place> = .None
+    for t in w.trailers { if value_of(s, t.at, "Encrypt").is_some() { lock = .Some(t) } }
+    if lock.is_none() { w.unpack(s)? }
+    if w.pieces.is_empty() { fail .InvalidTrailer }
+    let c = copy_new()
+    if lock is .Some(t) {
+        for one in w.pieces { c.piece(s, w, one) }
+        let tail = copy_new()
+        tail.out.clear()
+        tail.dict(s, skip_space(s, t.at), w, ["Size", "Prev", "XRefStm", "Type", "W", "Index", "Length", "Filter", "DecodeParms"], "", 0)
+        return c.finish(tail.out.view_of()[2..(tail.out.len() - 2)])
+    }
+    let root = w.catalog(s)
+    let leaves = w.pages(s, root)
+    if leaves.is_empty() { fail .InvalidPageTree { msg: "no pages" } }
+    // Pages get a tree of their own, one level deep. A page that is there twice needs a number for each.
+    let next = w.pieces[w.pieces.len() - 1].num + 1
+    let tree = next
+    next += 1
+    let used: Set<u64> = Set.new()
+    if root is .Some((_, num)) && num > 0 { let _ = used.insert(num) }
+    let kids = std.bytes.Bytes.new()
+    for i in 0..leaves.len() {
+        let num = leaves[i].num
+        if num == 0 || !used.insert(num) { num = next; next += 1 }
+        let gen = if w.find(num) is .Some(o) { o.gen } else { 0 }
+        kids.push_str("$num $gen R ")
+        c.begin(num, gen)
+        let at = leaves[i].place
+        c.dict(text_at(s, w, at), at.at, w, ["Type", "Parent", INHERITED[0], INHERITED[1], INHERITED[2], INHERITED[3]], "", 0)
+        // Open the dictionary again for what the page inherits.
+        c.out.truncate(c.out.len() - 2)
+        c.out.push_str("/Type/Page/Parent $tree 0 R")
+        for k in 0..4u64 {
+            let .Some(v) = leaves[i].inherited[k] else { continue }
+            let .Some((to, _)) = w.follow(s, v) else { continue }
+            let t = text_at(s, w, to)
+            // `pkg/pdf` wants whole turns.
+            if k == 3 && plain_int(t, if begins(t, to.at, "-") { to.at + 1 } else { to.at }).is_none() { continue }
+            c.out.push_str("/${INHERITED[k]} ")
+            c.value(text_at(s, w, v), v.at, w, 1)
+        }
+        c.out.push_str(">>\nendobj\n")
+    }
+    c.begin(tree, 0)
+    c.out.push_str("<</Type/Pages/Count ${leaves.len()}/Kids[")
+    c.out.push_bytes(kids.view_of())
+    c.out.push_str("]>>\nendobj\n")
+    let top = next
+    let gen: u64 = 0
+    if root is .Some((_, num)) && num > 0 { top = num; gen = if w.find(num) is .Some(o) { o.gen } else { 0 } }
+    c.begin(top, gen)
+    if root is .Some((at, _)) { c.dict(text_at(s, w, at), at.at, w, ["Type", "Pages"], "/Type/Catalog/Pages $tree 0 R", 0) } else { c.out.push_str("<</Type/Catalog/Pages $tree 0 R>>") }
+    c.out.push_str("\nendobj\n")
+    for one in w.pieces { if !used.contains(one.num) { c.piece(s, w, one) } }
+    c.finish(std.bytes.of_str("/Root $top $gen R").view_of())
+}
+
+priv fn Copy.piece(mut c: Copy, s: [u8], w: Wreck, one: Piece) {
+    c.begin(one.num, one.gen)
+    if one.to > 0 { c.stream(s, s, one, w); return }
+    c.value(text_at(s, w, one.place), one.place.at, w, 0)
+    c.out.push_str("\nendobj\n")
+}

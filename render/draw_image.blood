@@ -8,10 +8,12 @@ priv fn eighths_for(m: svg.Transform, w: u64, h: u64) -> u32 {
 }
 
 priv fn draw_picture(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, picture: Option<u64>, f: Frame) {
+    if r.hidden { return }
     let .Some(n) = picture else { r.stats.skipped_images += 1; return }
     r.stats.images += 1
     // The bars of a Type 3 glyph keep their weight, as those of other fonts do.
     let ink = fill_ink(r, gs)
+    if !r.pictures.all[n].stencil { ink.mode = gs.mode }
     if r.pictures.all[n].stencil && ink.tinted && !ready_tint(mut r, data, mut doc, gs, gs.fill, square_box(gs.ctm), 1.0, f) { return }
     // A soft mask of the image's own takes the place of the graphics state's.
     if r.pictures.all[n].soft { ink.mask = 0 }
@@ -58,8 +60,8 @@ priv fn inline_value(s: [u8], mut p: u64, mut parms: Vec<(u64, str, f64)>) -> In
                 let key = std.text.from_utf8_slice(word.view_of()) ?? ""
                 while p < s.len() && is_ws(s[p]) { p += 1 }
                 let (n, e) = read_num(s, p)
-                // `true` counts as 1.
-                if e > p { parms.push((place, move key, n)); p = e } else if p < s.len() && s[p] == 't' { parms.push((place, move key, 1.0)) }
+                // `true` counts as 1 and `false` as 0.
+                if e > p { parms.push((place, move key, n)); p = e } else if p < s.len() && (s[p] == 't' || s[p] == 'f') { parms.push((place, move key, if s[p] == 't' { 1.0 } else { 0.0 })) }
             }
             p += 2
         }
@@ -82,12 +84,17 @@ priv fn inline_value(s: [u8], mut p: u64, mut parms: Vec<(u64, str, f64)>) -> In
 
 priv fn stage_with(mut st: Stage, key: str, value: f64) {
     let v = whole(value)
+    if key == "K" { st.fax.k = v }
     if v < 0 { return }
     let n = v.to_u64()
     if key == "Predictor" { st.predictor = n }
     else if key == "Colors" { st.colors = n }
     else if key == "BitsPerComponent" { st.bits = n }
-    else if key == "Columns" { st.columns = n }
+    else if key == "Columns" { st.columns = n; st.fax.columns = n }
+    else if key == "Rows" { st.fax.rows = n }
+    else if key == "BlackIs1" { st.fax.black = n > 0 }
+    else if key == "EncodedByteAlign" { st.fax.align = n > 0 }
+    else if key == "EndOfBlock" { st.fax.ends = n > 0 }
     else if key == "EarlyChange" { st.early = n }
     else if key == "ColorTransform" { st.transform = .Some(n) }
 }
@@ -177,6 +184,7 @@ priv fn inline_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: 
         }
     }
     for (place, name, value) in parms { if place < i.stages.len() { stage_with(mut i.stages[place], name, value) } }
+    fit_fax(mut i)
     // One white space follows ID, or a line end of two characters.
     if p + 1 < s.len() && s[p] == '\r' && s[p + 1] == '\n' { p += 2 } else if p < s.len() && is_ws(s[p]) { p += 1 }
     let from = std.num.min<u64>(p, s.len())
@@ -206,5 +214,5 @@ priv fn inline_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: 
 }
 
 priv fn inline_picture(st: Spaces, i: ImageInfo, raw: [u8]) -> Option<Picture> fails { pdf.Error } {
-    make_picture(st, i, before_jpeg(i.stages.view_of(), raw)?, 8)?
+    make_picture(st, i, before_image(i.stages.view_of(), raw)?, 8)?
 }

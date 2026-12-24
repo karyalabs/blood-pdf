@@ -118,7 +118,14 @@ priv fn image_info(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, 
             named_space(mut st, data, mut doc, resources, std.bytes.of_str(name_text(data, doc, cs)).view_of())
         } else { space_number(mut st, data, mut doc, cs, 0) }
     }
+    fit_fax(mut i)
     i
+}
+
+/// A fax page is read up to the height of its image, whatever number of lines it gives.
+priv fn fit_fax(mut i: ImageInfo) {
+    let n = i.stages.len()
+    if n > 0 && i.stages[n - 1].filter == .Fax && i.h > 0 && i.h <= MAX_SIDE { i.stages[n - 1].fax.rows = i.h }
 }
 
 /// The picture for image stream `id`, decoded on first use. `need` is how many eighths of its size it will be
@@ -133,15 +140,24 @@ priv fn picture_number(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.Ob
     keep_picture(mut r.pictures, key, move p)
 }
 
-/// The encoded or raw samples of image stream `id`, up to a JPEG stage.
-priv fn image_bytes(data: [u8], doc: pdf.Doc, id: pdf.ObjId, i: ImageInfo) -> Vec<u8> fails { pdf.Error } {
+/// The samples of image stream `id`, still encoded if they are a JPEG.
+priv fn image_bytes(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, i: ImageInfo) -> Vec<u8> fails { pdf.Error } {
     let .Stream { data_src: .Main, data_start, data_len, .. } = pdf.arena_get(doc.arena, id) else { fail .Unsupported { what: "image stream" } }
-    before_jpeg(i.stages.view_of(), data[data_start..(data_start + data_len)])?
+    let raw = before_image(i.stages.view_of(), data[data_start..(data_start + data_len)])?
+    let n = i.stages.len()
+    if n == 0 || i.stages[n - 1].filter != .Jbig2 { return raw }
+    if i.w == 0 || i.h == 0 || i.w > MAX_SIDE || i.h > MAX_SIDE { fail bad_image() }
+    let shared: Vec<u8> = []
+    if i.stages[n - 1].shared is .Some(g) && pdf.arena_get(doc.arena, g) is .Stream { dict, data_src: .Main, data_start, data_len, .. } {
+        shared = decode_stream(data, mut doc, dict, data[data_start..(data_start + data_len)])?
+    }
+    jbig2_decode(raw.view_of(), shared.view_of(), i.w, i.h)?
 }
 
-priv fn before_jpeg(stages: [Stage], raw: [u8]) -> Vec<u8> fails { pdf.Error } {
+/// Runs the filters before the one that is an image format of its own.
+priv fn before_image(stages: [Stage], raw: [u8]) -> Vec<u8> fails { pdf.Error } {
     let n = stages.len()
-    run_stages(stages[0..(if n > 0 && stages[n - 1].filter == .Jpeg { n - 1 } else { n })], raw)?
+    run_stages(stages[0..(if n > 0 && (stages[n - 1].filter == .Jpeg || stages[n - 1].filter == .Jbig2) { n - 1 } else { n })], raw)?
 }
 
 priv fn load_picture(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, need: u32, resources: Option<pdf.ObjId>) -> Option<Picture> fails { pdf.Error } {
@@ -149,7 +165,7 @@ priv fn load_picture(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId
     let soft = dict_find(data, mut doc, id, "SMask")?
     let hard = dict_find(data, mut doc, id, "Mask")?
     if soft is .None && hard is .Some(m) && pdf.arena_get(doc.arena, m) is .Array { .. } { info.key = numbers_at(data, mut doc, id, "Mask")? }
-    let bytes = image_bytes(data, doc, id, info)?
+    let bytes = image_bytes(data, mut doc, id, info)?
     let .Some(p) = make_picture(st, info, move bytes, need)? else { return .None }
     if p.stencil { return .Some(move p) }
     if soft is .Some(m) {
@@ -169,7 +185,7 @@ priv fn load_soft_mask(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.Obj
     let info = image_info(mut st, data, mut doc, id, .None)?
     info.stencil = false
     info.space = .Some(GRAY)
-    let bytes = image_bytes(data, doc, id, info)?
+    let bytes = image_bytes(data, mut doc, id, info)?
     let (s, _) = samples_of(info, 1, move bytes, need)?
     let tones = tone_table(info.decode.view_of(), s.bits)
     tones_of(s, tones)
@@ -177,7 +193,7 @@ priv fn load_soft_mask(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.Obj
 
 priv fn load_stencil(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Plane fails { pdf.Error } {
     let info = image_info(mut st, data, mut doc, id, .None)?
-    let bytes = image_bytes(data, doc, id, info)?
+    let bytes = image_bytes(data, mut doc, id, info)?
     let .Some(p) = make_picture(st, info, move bytes, 8)? else { fail .Unsupported { what: "image mask" } }
     Plane { w: p.w, h: p.h, px: std.mem.take(mut p.px) }
 }
