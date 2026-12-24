@@ -1,0 +1,74 @@
+/// Text strings: the ones a PDF means for people to read, such as titles, as UTF-8.
+namespace pdfrender
+
+/// What PDFDocEncoding has at 0x18 to 0x1f and at 0x80 to 0xa0. The rest of it is Latin-1.
+priv const DOC_LOW: [u32; 8] = [0x2d8, 0x2c7, 0x2c6, 0x2d9, 0x2dd, 0x2db, 0x2da, 0x2dc]
+priv const DOC_HIGH: [u32; 33] = [
+    0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x192, 0x2044, 0x2039, 0x203a, 0x2212, 0x2030, 0x201e, 0x201c, 0x201d, 0x2018, 0x2019,
+    0x201a, 0x2122, 0xfb01, 0xfb02, 0x141, 0x152, 0x160, 0x178, 0x17d, 0x131, 0x142, 0x153, 0x161, 0x17e, 0xfffd, 0x20ac,
+]
+
+/// Starts and ends a language code within UTF-16 text.
+priv const ESCAPE: u32 = 0x1b
+
+priv fn utf16_unit(b: [u8], i: u64, little: bool) -> u32 {
+    if little { b[i].to_u32() | (b[i + 1].to_u32() << 8) } else { (b[i].to_u32() << 8) | b[i + 1].to_u32() }
+}
+
+/// The scalars of text string `b`: UTF-16 or UTF-8 when it starts with their mark, else PDFDocEncoding.
+priv fn text_scalars(b: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let little = std.bytes.starts_with(b, [0xffu8, 0xfe])
+    if little || std.bytes.starts_with(b, [0xfeu8, 0xff]) {
+        let i: u64 = 2
+        let coded = false
+        while i + 2 <= b.len() {
+            let c = utf16_unit(b, i, little)
+            i += 2
+            if c == ESCAPE { coded = !coded; continue }
+            if coded || c == 0 { continue }
+            if c >= 0xd800 && c < 0xdc00 && i + 2 <= b.len() {
+                let low = utf16_unit(b, i, little)
+                if low >= 0xdc00 && low < 0xe000 { c = 0x10000 + ((c - 0xd800) << 10) + (low - 0xdc00); i += 2 }
+            }
+            out.push(c)
+        }
+        return out
+    }
+    if std.bytes.starts_with(b, [0xefu8, 0xbb, 0xbf]) && std.bytes.is_valid_utf8(b) {
+        let s = std.text.from_utf8_slice(b[3..b.len()]) catch { std.Malformed { .. } => "" }
+        for c: u32 in s.chars() { if c != 0 { out.push(c) } }
+        return out
+    }
+    for c in b {
+        if c == 0 { continue }
+        out.push(if c >= 0x18 && c < 0x20 { DOC_LOW[c.to_u64() - 0x18] } else if c >= 0x80 && c <= 0xa0 { DOC_HIGH[c.to_u64() - 0x80] } else { c.to_u32() })
+    }
+    out
+}
+
+priv fn scalars_str(s: [u32]) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in s { let _ = out.push_scalar(c) }
+    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => "" }
+}
+
+/// Text string `key` of `dict`; empty when it has none.
+priv fn text_at(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> str fails { pdf.Error } {
+    let .Some(id) = dict_find(data, mut doc, dict, key)? else { return "" }
+    scalars_str(text_scalars(string_bytes(data, doc, id).view_of()).view_of())
+}
+
+/// Like `text_at` for text that goes on one line: line ends and control characters become spaces, and
+/// none are left at the ends.
+priv fn line_at(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> str fails { pdf.Error } {
+    let .Some(id) = dict_find(data, mut doc, dict, key)? else { return "" }
+    let s = text_scalars(string_bytes(data, doc, id).view_of())
+    for c in mut s { if c < ' ' { c = ' ' } }
+    scalars_str(s.view_of()).trim()
+}
+
+/// Bytes meant as ASCII or UTF-8, such as an address; as Latin-1 when they are neither.
+priv fn plain_str(b: [u8]) -> str {
+    std.text.from_utf8_slice(b) catch { std.Malformed { .. } => scalars_str([c.to_u32() for c in b].view_of()) }
+}

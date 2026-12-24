@@ -54,6 +54,19 @@ pub struct Document {
     priv loaded: Option<LoadedPage>,
     /// What `page_text` last returned to the C interface, which hands it over in a second call.
     priv held_text: PageText,
+    /// The bytes that the C interface hands over in a second call.
+    priv held: Vec<u8>,
+    priv places: Option<Places>,
+}
+
+/// Keeps `bytes` for `copy_held`, and answers how many there are.
+pub fn Document.hold(mut d: Document, move bytes: Vec<u8>) -> u64 { d.held = move bytes; d.held.len() }
+
+/// Copies out what `hold` kept. False when `out` is too short.
+pub fn Document.copy_held(d: Document, mut out: [u8]) -> bool {
+    if out.len() < d.held.len() { return false }
+    let _ = std.slice.copy_bytes(mut out, d.held.view_of())
+    true
 }
 
 /// Runs `page_text` and keeps the result; answers how many bytes and characters it has.
@@ -101,7 +114,7 @@ priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>) -> Document fails { 
     let bytes = if fixed is .Some(f) { f.view_of() } else { data }
     let doc = pdf.parse_doc(bytes)?
     let pages = pdf.collect_pages(bytes, mut doc)?
-    Document { fixed: move fixed, length: data.len(), doc: move doc, pages: move pages, r: Renderer.new(1024, 1024), loaded: .None, held_text: page_text_new(0.0, 0.0) }
+    Document { fixed: move fixed, length: data.len(), doc: move doc, pages: move pages, r: Renderer.new(1024, 1024), loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None }
 }
 
 pub fn Document.page_count(d: Document) -> u64 { d.pages.len() }

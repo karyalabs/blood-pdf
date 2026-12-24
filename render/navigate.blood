@@ -1,0 +1,407 @@
+/// Ways around a document: the links on its pages, its outline, and the places both lead to. Places are
+/// in points on the page as shown, from its top left corner, like the boxes of `PageText`.
+namespace pdfrender
+
+/// Outline entries, and nodes of the tree of named places, read at most.
+priv const MAX_NODES: u64 = 200_000
+
+@derive(Copy, Eq, Show)
+pub struct Area {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+/// How large to show the page a link leads to.
+@derive(Copy, Eq, Show)
+pub enum Fit {
+    /// As large as pages are shown now.
+    Keep,
+    /// Pixels per point.
+    Zoom(f64),
+    Page,
+    Width,
+    Height,
+    Area(Area),
+}
+
+@derive(Copy, Eq, Show)
+pub struct Destination {
+    /// Counted from 0, and always a page the document has.
+    pub page: u64,
+    pub fit: Fit,
+    /// What to bring to the window's left and top edge. `None` leaves that direction to the viewer.
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+}
+
+/// What a link or an outline entry does.
+@derive(Eq, Show)
+pub enum Target {
+    /// Nothing, or something this package does not know, such as a script.
+    Nothing,
+    Page(Destination),
+    /// An address, as the file has it. It may have any scheme, so check before opening it.
+    Uri(str),
+    /// Another file, and the page of it when the link names one by number.
+    File { path: str, page: Option<u64> },
+}
+
+pub struct Link {
+    /// Where to click. There is more than one when the link's text breaks across lines.
+    pub areas: Vec<Area>,
+    pub target: Target,
+}
+
+pub struct OutlineItem {
+    pub title: str,
+    /// 0 for the top level. An item's children follow it, one deeper.
+    pub depth: u64,
+    /// Whether its children show at first.
+    pub open: bool,
+    pub bold: bool,
+    pub italic: bool,
+    /// 0xRRGGBB.
+    pub color: u32,
+    pub target: Target,
+}
+
+priv struct Named {
+    priv name: Vec<u8>,
+    priv value: pdf.ObjId,
+}
+
+/// What places are looked up in, read when one is first needed.
+priv struct Places {
+    /// Page objects with their page numbers, in object order.
+    priv pages: Vec<(u32, u64)>,
+    /// Named places in the order of their names.
+    priv named: Vec<Named>,
+    /// What addresses without a scheme continue.
+    priv base: str,
+}
+
+priv fn catalog(data: [u8], mut doc: pdf.Doc) -> pdf.ObjId fails { pdf.Error } {
+    let .Some((num, _)) = doc.root_ref else { fail .InvalidTrailer }
+    pdf.get_obj(data, mut doc, num)?
+}
+
+priv fn places_new(data: [u8], mut doc: pdf.Doc, pages: Vec<pdf.PageInfo>) -> Places {
+    let by_object: Vec<(u32, u64)> = []
+    for i in 0..pages.len() { by_object.push((pages[i].obj_num, i)) }
+    by_object.sort_by { a, b => a.0.cmp(b.0) }
+    let out = Places { pages: move by_object, named: [], base: "" }
+    let _ = try read_named(data, mut doc, mut out.named)
+    out.named.sort_by { a, b => std.bytes.cmp(a.name.view_of(), b.name.view_of()) }
+    out.base = (try base_address(data, mut doc)).ok() ?? ""
+    out
+}
+
+priv fn base_address(data: [u8], mut doc: pdf.Doc) -> str fails { pdf.Error } {
+    let root = catalog(data, mut doc)?
+    let .Some(all) = dict_find(data, mut doc, root, "URI")? else { return "" }
+    let .Some(base) = dict_find(data, mut doc, all, "Base")? else { return "" }
+    plain_str(string_bytes(data, doc, base).view_of())
+}
+
+/// Collects the named places: those of the name tree, then the older dictionary's.
+priv fn read_named(data: [u8], mut doc: pdf.Doc, mut out: Vec<Named>) fails { pdf.Error } {
+    let root = catalog(data, mut doc)?
+    if dict_find(data, mut doc, root, "Names")? is .Some(names) {
+        if dict_find(data, mut doc, names, "Dests")? is .Some(top) {
+            let nodes: Vec<pdf.ObjId> = [top]
+            let at: u64 = 0
+            // `nodes` only grows, so a tree that contains itself ends at the limit.
+            while at < nodes.len() && nodes.len() < MAX_NODES {
+                let node = nodes[at]
+                at += 1
+                if ((try dict_find(data, mut doc, node, "Kids")).ok() ?? .None) is .Some(kids) {
+                    for i in 0..array_len(doc, kids) {
+                        if ((try array_item(data, mut doc, kids, i)).ok() ?? .None) is .Some(kid) { nodes.push(kid) }
+                    }
+                }
+                let .Some(pairs) = (try dict_find(data, mut doc, node, "Names")).ok() ?? .None else { continue }
+                for i in 0..(array_len(doc, pairs) / 2) {
+                    let .Some(name) = (try array_item(data, mut doc, pairs, i * 2)).ok() ?? .None else { continue }
+                    let .Some(value) = raw_item(doc, pairs, i * 2 + 1) else { continue }
+                    out.push(Named { name: string_bytes(data, doc, name), value })
+                }
+            }
+        }
+    }
+    let .Some(older) = dict_find(data, mut doc, root, "Dests")? else { return }
+    let .Dict { start, len } = pdf.arena_get(doc.arena, older) else { return }
+    for i in 0..len.to_u64() {
+        let e = doc.arena.entries()[start.to_u64() + i]
+        let key = std.bytes.Bytes.new()
+        pdf.push_span(mut key, data, doc.arena.pool(), doc.objstm_pool.view_of(), e.key)
+        out.push(Named { name: std.bytes.Bytes.into_vec(move key), value: e.val })
+    }
+}
+
+/// Item `i` as the array has it, without following a reference.
+priv fn raw_item(doc: pdf.Doc, id: pdf.ObjId, i: u64) -> Option<pdf.ObjId> {
+    let .Array { start, len } = pdf.arena_get(doc.arena, id) else { return .None }
+    if i < len.to_u64() { .Some(doc.arena.items()[start.to_u64() + i]) } else { .None }
+}
+
+priv fn page_of(p: Places, num: u32) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = p.pages.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if p.pages[mid].0 < num { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < p.pages.len() && p.pages[lo].0 == num { .Some(p.pages[lo].1) } else { .None }
+}
+
+/// The first place with the name.
+priv fn place_named(p: Places, name: [u8]) -> Option<pdf.ObjId> {
+    let lo: u64 = 0
+    let hi = p.named.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if std.bytes.cmp(p.named[mid].name.view_of(), name) is .Less { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < p.named.len() && std.bytes.eq(p.named[lo].name.view_of(), name) { .Some(p.named[lo].value) } else { .None }
+}
+
+/// Follows names and dictionaries to the array that describes a place.
+priv fn place_array(data: [u8], mut doc: pdf.Doc, p: Places, id: pdf.ObjId) -> Option<pdf.ObjId> fails { pdf.Error } {
+    let cur = pdf.resolve_obj(data, mut doc, id)?
+    // A name leads to an array, or to a dictionary with one.
+    for _ in 0..4u64 {
+        let next: Option<pdf.ObjId> = match pdf.arena_get(doc.arena, cur) {
+            .Array { .. } => return .Some(cur),
+            .Dict { .. } => dict_find(data, mut doc, cur, "D")?,
+            .Str(_) => place_named(p, string_bytes(data, doc, cur).view_of()),
+            .Name(span) => {
+                let name = std.bytes.Bytes.new()
+                pdf.push_span(mut name, data, doc.arena.pool(), doc.objstm_pool.view_of(), span)
+                place_named(p, name.view_of())
+            },
+            _ => .None,
+        }
+        let .Some(found) = next else { return .None }
+        cur = pdf.resolve_obj(data, mut doc, found)?
+    }
+    .None
+}
+
+priv fn destination(data: [u8], mut doc: pdf.Doc, p: Places, pages: Vec<pdf.PageInfo>, id: pdf.ObjId) -> Option<Destination> fails { pdf.Error } {
+    let .Some(list) = place_array(data, mut doc, p, id)? else { return .None }
+    let .Some(first) = raw_item(doc, list, 0) else { return .None }
+    let page: Option<u64> = match pdf.arena_get(doc.arena, first) {
+        .Ref { num, .. } => page_of(p, num),
+        // Meant for other files, but some use it for their own pages.
+        .Int(n) => if n >= 0 && n.to_u64() < pages.len() { .Some(n.to_u64()) } else { .None },
+        _ => .None,
+    }
+    let .Some(index) = page else { return .None }
+    let kind = if array_item(data, mut doc, list, 1)? is .Some(k) { name_text(data, doc, k) } else { "" }
+    let n: [Option<f64>; 4] = [.None; 4]
+    for i in 0..4u64 {
+        if array_item(data, mut doc, list, i + 2)? is .Some(v) && is_number(doc, v) { n[i] = .Some(num_of(data, doc, v)) }
+    }
+    let view = page_view(data, mut doc, pages[index])?
+    let out = Destination { page: index, fit: .Keep, x: .None, y: .None }
+    let zoom = n[2] ?? 0.0
+    match kind {
+        "XYZ" => {
+            if zoom > 0.0 { out.fit = .Zoom(zoom) }
+            bring(mut out, view, n[0], n[1])
+        },
+        "FitH" | "FitBH" => { out.fit = .Width; bring(mut out, view, .None, n[0]) },
+        "FitV" | "FitBV" => { out.fit = .Height; bring(mut out, view, n[0], .None) },
+        "FitR" => {
+            if n[0] is .Some(x0) && n[1] is .Some(y0) && n[2] is .Some(x1) && n[3] is .Some(y1) {
+                let area = area_on_page(view, x0, y0, x1, y1)
+                out.fit = .Area(area)
+                out.x = .Some(area.x0)
+                out.y = .Some(area.y0)
+            }
+        },
+        "Fit" | "FitB" => out.fit = .Page,
+        _ => {},
+    }
+    .Some(out)
+}
+
+/// Has `to` bring a point of the page into view, when only some of it may be given. On a page turned
+/// sideways, left and top trade places.
+priv fn bring(mut to: Destination, v: PageView, left: Option<f64>, top: Option<f64>) {
+    let p = v.transform(1.0).apply(left ?? v.area.x0, top ?? v.area.y1)
+    let (has_x, has_y) = if v.turns % 2 == 0 { (left.is_some(), top.is_some()) } else { (top.is_some(), left.is_some()) }
+    if has_x { to.x = .Some(p.x) }
+    if has_y { to.y = .Some(p.y) }
+}
+
+priv fn area_on_page(v: PageView, x0: f64, y0: f64, x1: f64, y1: f64) -> Area {
+    let b = turned_box(v.transform(1.0), x0, y0, x1, y1)
+    Area { x0: b.min_x, y0: b.min_y, x1: b.max_x, y1: b.max_y }
+}
+
+/// Whether `s` starts with a scheme, such as `https:`.
+priv fn has_scheme(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == ':' { return i > 0 }
+        let letter = (c | 32) >= 'a' && (c | 32) <= 'z'
+        if !letter && (i == 0 || !((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) { return false }
+    }
+    false
+}
+
+/// What `owner`, a link annotation or an outline entry, leads to. `here` is the page it is on.
+priv fn target_of(data: [u8], mut doc: pdf.Doc, p: Places, pages: Vec<pdf.PageInfo>, owner: pdf.ObjId, here: Option<u64>) -> Target fails { pdf.Error } {
+    if dict_find(data, mut doc, owner, "Dest")? is .Some(d) {
+        return if destination(data, mut doc, p, pages, d)? is .Some(to) { .Page(to) } else { .Nothing }
+    }
+    let .Some(action) = dict_find(data, mut doc, owner, "A")? else { return .Nothing }
+    let to = dict_find(data, mut doc, action, "D")?
+    match name_at(data, mut doc, action, "S")? {
+        "GoTo" => {
+            if to is .Some(d) { if destination(data, mut doc, p, pages, d)? is .Some(found) { return .Page(found) } }
+            .Nothing
+        },
+        "URI" => {
+            let .Some(id) = dict_find(data, mut doc, action, "URI")? else { return .Nothing }
+            let uri = plain_str(string_bytes(data, doc, id).view_of())
+            if uri.is_empty() { .Nothing } else if has_scheme(uri) { .Uri(move uri) } else { .Uri("${p.base}$uri") }
+        },
+        "GoToR" | "Launch" => {
+            let path = file_name(data, mut doc, action)?
+            if path.is_empty() { return .Nothing }
+            let page: Option<u64> = .None
+            if to is .Some(d) {
+                if array_item(data, mut doc, d, 0)? is .Some(n) && pdf.arena_get(doc.arena, n) is .Int(v) && v >= 0 { page = .Some(v.to_u64()) }
+            }
+            .File { path: move path, page }
+        },
+        "Named" => {
+            let last = pages.len().saturating_sub(1)
+            let page: Option<u64> = match name_at(data, mut doc, action, "N")? {
+                "FirstPage" => .Some(0),
+                "LastPage" => .Some(last),
+                "NextPage" => if here is .Some(i) { .Some(std.num.min<u64>(i + 1, last)) } else { .None },
+                "PrevPage" => if here is .Some(i) { .Some(i.saturating_sub(1)) } else { .None },
+                _ => .None,
+            }
+            if page is .Some(i) { .Page(Destination { page: i, fit: .Keep, x: .None, y: .None }) } else { .Nothing }
+        },
+        _ => .Nothing,
+    }
+}
+
+/// The path in an action's file specification.
+priv fn file_name(data: [u8], mut doc: pdf.Doc, action: pdf.ObjId) -> str fails { pdf.Error } {
+    let .Some(f) = dict_find(data, mut doc, action, "F")? else { return "" }
+    if pdf.arena_get(doc.arena, f) is .Str(_) { return plain_str(string_bytes(data, doc, f).view_of()) }
+    let name = text_at(data, mut doc, f, "UF")?
+    if name.is_empty() { text_at(data, mut doc, f, "F")? } else { name }
+}
+
+/// The patches in `QuadPoints`, as boxes on the page as shown.
+priv fn quad_areas(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, view: PageView) -> Vec<Area> fails { pdf.Error } {
+    let out: Vec<Area> = []
+    let .Some(list) = dict_find(data, mut doc, a, "QuadPoints")? else { return out }
+    let tf = view.transform(1.0)
+    for q in 0..(array_len(doc, list) / 8) {
+        let b = svg.bbox_empty()
+        for i in 0..4u64 {
+            let .Some(x) = array_item(data, mut doc, list, q * 8 + i * 2)? else { return out }
+            let .Some(y) = array_item(data, mut doc, list, q * 8 + i * 2 + 1)? else { return out }
+            let at = tf.apply(num_of(data, doc, x), num_of(data, doc, y))
+            svg.bbox_include(mut b, at.x, at.y)
+        }
+        if b.valid && b.max_x > b.min_x && b.max_y > b.min_y { out.push(Area { x0: b.min_x, y0: b.min_y, x1: b.max_x, y1: b.max_y }) }
+    }
+    out
+}
+
+priv fn link_of(data: [u8], mut doc: pdf.Doc, p: Places, pages: Vec<pdf.PageInfo>, index: u64, view: PageView, a: pdf.ObjId) -> Option<Link> fails { pdf.Error } {
+    let kind = name_at(data, mut doc, a, "Subtype")?
+    // Buttons of a form can lead somewhere too.
+    if kind != "Link" && kind != "Widget" { return .None }
+    let flags = (number_at(data, mut doc, a, "F")? ?? 0.0).to_i64()
+    if flags & (HIDDEN | NO_VIEW) != 0 { return .None }
+    let target = target_of(data, mut doc, p, pages, a, .Some(index))?
+    if target is .Nothing { return .None }
+    let rect_id = dict_find(data, mut doc, a, "Rect")?
+    let .Some(r) = read_box(data, mut doc, rect_id)? else { return .None }
+    let whole = area_on_page(view, r.x0, r.y0, r.x1, r.y1)
+    let areas = quad_areas(data, mut doc, a, view)?
+    // Patches that reach outside the link's box are wrong, and the box counts.
+    for q in areas {
+        if q.x0 < whole.x0 - 1.0 || q.y0 < whole.y0 - 1.0 || q.x1 > whole.x1 + 1.0 || q.y1 > whole.y1 + 1.0 { areas = []; break }
+    }
+    if areas.is_empty() { areas.push(whole) }
+    .Some(Link { areas: move areas, target: move target })
+}
+
+/// The links of page `index`, which must be below `page_count`. Where two overlap, the later one is on
+/// top. Links that lead nowhere are left out.
+pub fn Document.links(mut d: Document, data: [u8], index: u64) -> Vec<Link> fails { pdf.Error } {
+    d.find_places(data)
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let out: Vec<Link> = []
+    let .Some(places) = d.places else { return out }
+    let view = page_view(bytes, mut d.doc, d.pages[index])?
+    let page = pdf.get_obj(bytes, mut d.doc, d.pages[index].obj_num)?
+    let .Some(list) = dict_find(bytes, mut d.doc, page, "Annots")? else { return out }
+    for i in 0..array_len(d.doc, list) {
+        let .Some(a) = (try array_item(bytes, mut d.doc, list, i)).ok() ?? .None else { continue }
+        if move ((try link_of(bytes, mut d.doc, places, d.pages, index, view, a)).ok() ?? .None) is .Some(link) { out.push(move link) }
+    }
+    out
+}
+
+/// The document's outline (its bookmarks), each item followed by its children. Empty when it has none.
+pub fn Document.outline(mut d: Document, data: [u8]) -> Vec<OutlineItem> fails { pdf.Error } {
+    d.find_places(data)
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let out: Vec<OutlineItem> = []
+    let .Some(places) = d.places else { return out }
+    let root = catalog(bytes, mut d.doc)?
+    let .Some(top) = dict_find(bytes, mut d.doc, root, "Outlines")? else { return out }
+    let .Some(first) = dict_find(bytes, mut d.doc, top, "First")? else { return out }
+    let seen: Set<pdf.ObjId> = Set.new()
+    let todo: Vec<(pdf.ObjId, u64)> = [(first, 0)]
+    while out.len() < MAX_NODES {
+        let .Some((id, depth)) = (try todo.pop()).ok() else { break }
+        if !seen.insert(id) { continue }
+        if move (try outline_item(bytes, mut d.doc, places, d.pages, id, depth)).ok() is .Some(item) { out.push(move item) }
+        if ((try dict_find(bytes, mut d.doc, id, "Next")).ok() ?? .None) is .Some(next) { todo.push((next, depth)) }
+        if ((try dict_find(bytes, mut d.doc, id, "First")).ok() ?? .None) is .Some(child) { todo.push((child, depth + 1)) }
+    }
+    out
+}
+
+priv fn outline_item(data: [u8], mut doc: pdf.Doc, p: Places, pages: Vec<pdf.PageInfo>, id: pdf.ObjId, depth: u64) -> OutlineItem fails { pdf.Error } {
+    let flags = (number_at(data, mut doc, id, "F")? ?? 0.0).to_i64()
+    let color: u32 = 0
+    if dict_find(data, mut doc, id, "C")? is .Some(c) {
+        for i in 0..3u64 {
+            let v = if array_item(data, mut doc, c, i)? is .Some(n) { num_of(data, doc, n) } else { 0.0 }
+            color = (color << 8) | (clamp01(v) * 255.0 + 0.5).to_u32()
+        }
+    }
+    OutlineItem {
+        title: line_at(data, mut doc, id, "Title")?,
+        depth,
+        open: (number_at(data, mut doc, id, "Count")? ?? 0.0) > 0.0,
+        bold: flags & 2 != 0,
+        italic: flags & 1 != 0,
+        color,
+        // A broken place does not cost the title.
+        target: (try target_of(data, mut doc, p, pages, id, .None)).ok() ?? .Nothing,
+    }
+}
+
+priv fn Document.find_places(mut d: Document, data: [u8]) {
+    if d.places.is_some() { return }
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let found = places_new(bytes, mut d.doc, d.pages)
+    d.places = .Some(move found)
+}
