@@ -180,3 +180,12 @@ test "a handle opens once, renders, and is refused after close" {
     assert pdfrender.cabi.c_close(h) == -7
     assert pdfrender.cabi.c_render(h, file.view_of(), 0, 1.0, 0, 0, 4, 4, mut px) == -7
 }
+
+test "a free entry with generation 65536 still opens" {
+    let file = one_page(BOX20, "", "0 g 0 0 20 20 re f")
+    let at = std.bytes.find(file.view_of(), 0, file.len(), "65535")
+    file[at + 4] = '6'
+    let d = Document.open(file.view_of())?
+    let c = d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?
+    assert at > 0 && c.pixels[0] == 0
+}

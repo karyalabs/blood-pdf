@@ -18,9 +18,30 @@ priv struct LoadedPage {
     priv content: Vec<u8>,
 }
 
+/// `data` with free-list generations of 65536 set to 65535, the highest `pkg/pdf` takes; `None` when
+/// it has none. Common PDF tools write the higher number, and nothing reads it.
+priv fn lower_generations(data: [u8]) -> Option<Vec<u8>> {
+    let found = false
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 18 <= data.len() {
+        let at = std.bytes.find_byte(data, i, data.len() - 7, '6')
+        if at + 7 > data.len() { break }
+        i = at + 1
+        if at < 11 || !std.bytes.eq(data[at..(at + 6)], "65536 ") || data[at - 1] != ' ' { continue }
+        if data[at + 6] != 'f' && data[at + 6] != 'n' { continue }
+        if !std.bytes.eq(data[(at - 11)..(at - 1)], "0000000000") { continue }
+        if !found { out.push_bytes(data); found = true }
+        out[at + 4] = '5'
+    }
+    if found { .Some(move out) } else { .None }
+}
+
 /// The parsed file and its render scratch. It does not keep the file's bytes: every call takes
 /// the same `data` that `Document.open` was given.
 pub struct Document {
+    /// A corrected copy of the file, read in place of `data` when the original would not parse.
+    priv fixed: Option<Vec<u8>>,
     priv doc: pdf.Doc,
     priv pages: Vec<pdf.PageInfo>,
     priv r: Renderer,
@@ -28,9 +49,20 @@ pub struct Document {
 }
 
 pub fn Document.open(data: [u8]) -> Document fails { pdf.Error } {
-    let doc = pdf.parse_doc(data)?
-    let pages = pdf.collect_pages(data, mut doc)?
-    Document { doc: move doc, pages: move pages, r: Renderer.new(1024, 1024), loaded: .None }
+    open_fixed(data, .None) catch {
+        pdf.Error.InvalidXref { at } => {
+            let .Some(copy) = lower_generations(data) else { fail .InvalidXref { at } }
+            open_fixed(data, .Some(move copy))?
+        },
+        e => fail e,
+    }
+}
+
+priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>) -> Document fails { pdf.Error } {
+    let bytes = if fixed is .Some(f) { f.view_of() } else { data }
+    let doc = pdf.parse_doc(bytes)?
+    let pages = pdf.collect_pages(bytes, mut doc)?
+    Document { fixed: move fixed, doc: move doc, pages: move pages, r: Renderer.new(1024, 1024), loaded: .None }
 }
 
 pub fn Document.page_count(d: Document) -> u64 { d.pages.len() }
@@ -42,7 +74,8 @@ pub fn Document.stats(d: Document) -> RenderStats { d.r.stats }
 
 /// Page width and height in points, after rotation. `index` must be below `page_count`.
 pub fn Document.page_size(mut d: Document, data: [u8], index: u64) -> (f64, f64) fails { pdf.Error } {
-    page_view(data, mut d.doc, d.pages[index])?.size()
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    page_view(bytes, mut d.doc, d.pages[index])?.size()
 }
 
 /// Pixels needed for a side of `points` at `scale`: rounded up, less float noise.
@@ -64,9 +97,10 @@ pub fn Document.render(mut d: Document, data: [u8], index: u64, scale: f64, tile
     svg.canvas_clear(mut canvas, 0xffff_ffff)
     let ready = if d.loaded is .Some(l) { l.index == index } else { false }
     if !ready {
+        let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
         let content: Vec<u8> = []
-        let view = page_view(data, mut d.doc, d.pages[index])?
-        page_contents(data, mut d.doc, d.pages[index], mut content)?
+        let view = page_view(bytes, mut d.doc, d.pages[index])?
+        page_contents(bytes, mut d.doc, d.pages[index], mut content)?
         d.loaded = .Some(LoadedPage { index, view, content: move content })
     }
     if d.loaded is .Some(l) {
