@@ -18,8 +18,8 @@ by Poppler as reference, pixel difference and text match per file.
 4. **Transparency and shading** (done). Groups, the 16 blend modes, soft masks and transfer functions
    (`/TR`) of the graphics state, pattern colors, shading types 1 to 7, and encrypted files (RC4 and
    AES) with or without a password. See "Transparency" and "Encryption" below for what is left out.
-5. **Long tail.** JPX, JBIG2, CCITT (done), damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers,
-   form fields without an appearance, repair of broken xref tables (done), the gamma and matrix of CalRGB.
+5. **Long tail.** JPX, JBIG2 (done), CCITT (done), damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers (done),
+   annotations and form fields without an appearance (done), page labels and document details (done), repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed.** A sparse-strip or SIMD rasterizer, multi-threaded tiles. Gate: dense vector
    page at 2x at or under hayro's 26 ms.
@@ -51,9 +51,11 @@ Shrinking averages every source pixel. Enlarging blends up to 4 times and shows 
 that, as Poppler does. An image grows to whole pixels so that strips of one picture leave no gaps
 between them; a one-bit mask keeps its exact edges.
 
-`render/color.blood` numbers the color spaces of a document. ICC profiles are not read: the number of
-channels picks gray, RGB or CMYK. CMYK blends the 16 full mixes of ink, measured from Poppler's
-output. `pkg/image` returns CMYK JPEGs with the black already mixed in, so those are decoded twice
+`render/color.blood` numbers the color spaces of a document. `render/icc.blood` turns
+ICC profiles, CalRGB and CalGray into sRGB: relative to the white of the paper, with black kept black. A profile within two
+levels of sRGB counts as sRGB. Profiles without color tables for the channels they name are left out, and the number of
+channels then picks gray, RGB or CMYK. DefaultGray, DefaultRGB and DefaultCMYK are followed. CMYK without a profile blends the
+16 full mixes of ink, measured from Poppler's output. `pkg/image` returns CMYK JPEGs with the black already mixed in, so those are decoded twice
 to get the four inks apart.
 
 An image that cannot be decoded is left out, and `Stats.skipped_images` counts it.
@@ -62,6 +64,11 @@ An image that cannot be decoded is left out, and `Stats.skipped_images` counts i
 
 `render/fax.blood` reads CCITT fax pages, Group 3 and Group 4. Damaged lines keep what came before the
 damage, and lines that are missing are white.
+
+`render/jbig2.blood` walks the segments of a JBIG2 image, `jbig2_region.blood` decodes bitmaps, changes to bitmaps and
+halftones, and `jbig2_symbol.blood` has the dictionaries and text. All 96 `bitmap-*` files of the pdf.js set,
+which hold one picture coded in as many ways, come out the same to the pixel. Left out: the extended template with 12
+free pixels, and colored text.
 
 ## Transparency
 
@@ -80,7 +87,10 @@ in `render/shading.blood`, meshes in `render/mesh.blood`.
 Where we differ from Poppler on purpose: knockout groups (Poppler ignores them), a soft mask's value
 outside its group, and transfer functions.
 
-Left out for now: overprint, transfer functions on shadings, and text that knocks itself out (`/TK`).
+Overprint shows in files made for print (PDF/X), as in Acrobat: ink that leaves others alone is multiplied with what is
+below, which is exact where the two share no ink. In other files it is ignored, as other viewers do.
+
+Left out for now: transfer functions on shadings, and text that knocks itself out (`/TK`).
 Blending happens in RGB whatever color space the group names.
 
 ## Links and the outline
@@ -92,6 +102,23 @@ Rust) give them. Lists cross the C interface as bytes, laid out as `render/recor
 
 Links into files embedded in the PDF (`GoToE`) and scripts are left out. An address comes as the file
 has it, so a host must check its scheme before opening it.
+
+`render/about.blood` gives what the document calls its pages (`iv`, `A-3`) and its title, author, programs and dates:
+`Document.page_labels` and `Document.info`, `page_labels` and `info` in Rust.
+
+## Annotations and form fields
+
+`render/annot.blood` draws the stream an annotation brings. When it brings none, one is written the first time the page is
+drawn, because its text may need a font from the host. `markup.blood` writes highlights, underlines, lines with their ends,
+shapes, ink, link borders, free text, stamps and note icons. `field.blood` writes text fields (one line, several, comb cells,
+passwords), choices, check boxes, radio buttons and push buttons, and `typeset.blood` measures and breaks their text. A form that sets
+`NeedAppearances` has its text fields and choices written again even if they bring streams.
+
+A field's border, comb lines and check mark are drawn as Acrobat and PDFium do, where Poppler leaves some out. The outline of a link sits
+inside its box, and shows only when the file asks for one.
+
+Left out for now: rich text styles, cloudy borders, icons on push buttons, values that a script formats, and filling in or saving
+a form.
 
 ## Encryption
 
@@ -114,7 +141,10 @@ Each turn of the loop does one piece of work: a missing tile first, then the tex
 then one more page of the search. The search starts at the reader's page, stops at 10,000 matches, and
 keeps each page's text so that the next one is quicker.
 
-Left out for now: clickable links and the outline, which wait for the engine calls.
+A link in a file can name any program's address, so only `http`, `https` and `mailto` ones open. The address goes
+to the system's opener as one argument, never through a shell.
+
+Left out for now: links to other files, and reaching links without a pointer.
 
 ## Damaged files
 
@@ -125,6 +155,13 @@ read at all. An encrypted file is mended, unlocked and mended again. The copy ta
 
 Some damage only shows on the page. So the objects a page uses are looked over before it is first drawn, and if one cannot be
 read the document goes over to a clean copy, once.
+
+## Layers
+
+`render/layers.blood` reads which layers (optional content) the document switches on, and skips marked content, forms, images and
+annotations of the ones that are off, in the text layer too. Membership dictionaries and visibility expressions work.
+`Document.layers` lists the layers and `Document.show_layer` switches one. The C interface, the Rust crate and the viewer do not
+offer that yet.
 
 ## Font engine
 

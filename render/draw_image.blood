@@ -8,10 +8,12 @@ priv fn eighths_for(m: svg.Transform, w: u64, h: u64) -> u32 {
 }
 
 priv fn draw_picture(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, picture: Option<u64>, f: Frame) {
+    if r.hidden { return }
     let .Some(n) = picture else { r.stats.skipped_images += 1; return }
     r.stats.images += 1
     // The bars of a Type 3 glyph keep their weight, as those of other fonts do.
     let ink = fill_ink(r, gs)
+    if !r.pictures.all[n].stencil { ink.mode = gs.mode }
     if r.pictures.all[n].stencil && ink.tinted && !ready_tint(mut r, data, mut doc, gs, gs.fill, square_box(gs.ctm), 1.0, f) { return }
     // A soft mask of the image's own takes the place of the graphics state's.
     if r.pictures.all[n].soft { ink.mask = 0 }
@@ -212,5 +214,5 @@ priv fn inline_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: 
 }
 
 priv fn inline_picture(st: Spaces, i: ImageInfo, raw: [u8]) -> Option<Picture> fails { pdf.Error } {
-    make_picture(st, i, before_jpeg(i.stages.view_of(), raw)?, 8)?
+    make_picture(st, i, before_image(i.stages.view_of(), raw)?, 8)?
 }

@@ -3,7 +3,7 @@ Package {
     name: "viewer"
     version: "0.0.1"
     entry: "viewer.main"
-    caps: [.Fs, .Env, .Stdio]
+    caps: [.Fs, .Env, .Stdio, .Process]
     deps: [
         Dep { name: "pdf", source: .Blood }
         Dep { name: "svg", source: .Blood }

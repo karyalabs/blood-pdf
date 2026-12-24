@@ -1,0 +1,93 @@
+namespace pdfrender
+
+/// Paints a page with `color` in a file whose object 5 is `extra`.
+priv fn painted(resources: str, color: str, extra: str) -> u32 fails { pdf.Error } {
+    let file = std.bytes.of_str("1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 20 20]/Contents 4 0 R/Resources<</ColorSpace<<$resources>>>>>>endobj\n4 0 obj<<>>stream\n$color 0 0 20 20 re f\nendstream endobj\n5 0 obj$extra\nendobj\n")
+    let d = Document.open(file.view_of())?
+    at(d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?, 10, 10)
+}
+
+priv fn channels_near(got: u32, want: u32, off: i64) -> bool {
+    for k in 0..3u32 {
+        let d = ((got >> (k * 8)) & 255).to_i64() - ((want >> (k * 8)) & 255).to_i64()
+        if d > off || d < 0 - off { return false }
+    }
+    true
+}
+
+test "CalGray follows its gamma" {
+    let space = "/C[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 1>>]"
+    // Half the light is a light gray in sRGB.
+    assert painted(space, "/C cs 0.5 sc", "")? == 0xbcbcbc
+    assert painted(space, "/C cs 1 sc", "")? == 0xffffff
+}
+
+test "CalRGB with sRGB's own numbers changes nothing, and with others does" {
+    let own = "/C[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[2.2 2.2 2.2]/Matrix[0.4124 0.2126 0.0193 0.3576 0.7152 0.1192 0.1805 0.0722 0.9505]>>]"
+    assert channels_near(painted(own, "/C cs 0.8 0.4 0.2 sc", "")?, 0xcc6633, 6)
+    let swapped = "/C[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[2.2 2.2 2.2]/Matrix[0.3576 0.7152 0.1192 0.4124 0.2126 0.0193 0.1805 0.0722 0.9505]>>]"
+    assert channels_near(painted(swapped, "/C cs 1 0 0 sc", "")?, 0x00ff00, 2)
+}
+
+test "plain colors take the space the resources name for them" {
+    let gray = "/DefaultGray[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 1>>]"
+    assert painted(gray, "0.5 g", "")? == 0xbcbcbc
+    assert painted(gray, "/DeviceGray cs 0.5 sc", "")? == 0xbcbcbc
+    assert painted(gray, "0.5 0.5 0.5 rg", "")? == 0x808080
+    // One with another number of parts is not used.
+    assert painted("/DefaultRGB/DeviceGray", "1 0 0 rg", "")? == 0xff0000
+}
+
+/// A profile: its header, then `tags`, each a name and its data in hex.
+priv fn profile(space: str, measured: str, tags: [(str, str)]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..16 { out.push_byte(0) }
+    out.push_str("$space$measured")
+    for _ in 24..36 { out.push_byte(0) }
+    out.push_str("acsp")
+    for _ in 40..128 { out.push_byte(0) }
+    out.push_u32_be(tags.len().to_u32())
+    let at = 132 + tags.len() * 12
+    for (name, body) in tags {
+        out.push_str(name)
+        out.push_u32_be(at.to_u32())
+        out.push_u32_be((body.len() / 2).to_u32())
+        at += body.len() / 2
+    }
+    for (_, body) in tags { out.push_bytes(hex(body).view_of()) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv const GAMMA_2: str = "63757276000000000000000102000000"
+
+test "a gray profile's curve is followed" {
+    let st = spaces_new()
+    let .Some(n) = profile_space(mut st, profile("GRAY", "XYZ ", [("kTRC", GAMMA_2)]).view_of(), 1) else { assert false; return }
+    // A quarter of the light.
+    assert space_color(st, n, [0.5]) == 0xff898989
+}
+
+test "a CMYK table goes through Lab, and its darkest ink is black" {
+    // Two steps for each ink, no curves. Any ink at all leaves L 50, all of them L 10.
+    let ramp = ""
+    for i in 0..256u64 { let h = "0123456789abcdef"; ramp.push(h[(i / 16)..(i / 16 + 1)]); ramp.push(h[(i % 16)..(i % 16 + 1)]) }
+    let body = "6d667431000000000403020000010000000000000000000000000000000100000000000000000000000000000001000000"
+    body = body[0..96].clone()
+    for _ in 0..4 { body.push(ramp) }
+    for i in 0..16u64 { body.push(if i == 0 { "ff8080" } else if i == 15 { "1a8080" } else { "808080" }) }
+    for _ in 0..3 { body.push(ramp) }
+    let st = spaces_new()
+    let file = profile("CMYK", "Lab ", [("A2B1", body)])
+    let .Some(n) = profile_space(mut st, file.view_of(), 4) else { assert false; return }
+    assert channels_near(space_color(st, n, [0.0, 0.0, 0.0, 0.0]), 0xffffff, 1)
+    assert channels_near(space_color(st, n, [1.0, 1.0, 1.0, 1.0]), 0x000000, 1)
+    assert channels_near(space_color(st, n, [0.0, 1.0, 0.0, 0.0]), 0x757575, 4)
+}
+
+test "profiles cut short or for another number of channels are not used" {
+    let good = profile("GRAY", "XYZ ", [("kTRC", GAMMA_2)])
+    let st = spaces_new()
+    assert profile_space(mut st, good.view_of(), 3).is_none()
+    for n in 0..good.len() { let _ = profile_space(mut st, good.view_of()[0..n], 1) }
+    assert profile_space(mut st, good.view_of()[0..140], 1).is_none()
+}

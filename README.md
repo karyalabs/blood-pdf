@@ -10,7 +10,7 @@ selection and search. Encrypted files open with their password. Rarer image form
 | --- | --- | --- |
 | `font/` | `font` | Pure-Blood font engine: TrueType, CFF and Type1 outlines |
 | `render/` | `pdfrender` | Pages to pixels and a text layer, with a C ABI (`pdfr_*`) |
-| `viewer/` | `viewer` | The standalone viewer: a `pkg/ui` window with search, text selection and a password prompt |
+| `viewer/` | `viewer` | The standalone viewer: a `pkg/ui` window with search, text selection, links, an outline and a password prompt |
 | `cli/` | `cli` | Draws one page to a PPM file or prints its text; needs no display |
 | `hostfonts/` | `hostfonts` | Finds system fonts for text whose font a PDF does not carry |
 | `rust/` | `blood-pdf` crate | Safe Rust API that links `pdfrender` as a static library |
@@ -48,8 +48,11 @@ wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
 | Drag, double click, triple click, Shift with a click | Select letters, words, lines, or up to here |
 | Ctrl with `A` / `C` | Select all / copy |
 | Ctrl with `F`, then Enter or Shift Enter | Find, next match, previous match |
+| Ctrl with `B` | Show or hide the document's outline |
+| Click a link; Ctrl with `[` | Follow it; go back |
 | Escape | Leave the search, or drop the selection |
 
+Web and mail links open in the system's own programs, and the window shows an address before you click it.
 Click the page number to type another. An encrypted file asks for its password; `BLOOD_PDF_PASSWORD` in
 the environment answers for you.
 

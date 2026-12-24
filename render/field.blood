@@ -265,7 +265,7 @@ priv fn chosen_values(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Vec<Vec<u32
 priv fn picked_rows(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, options: Vec<(Vec<u32>, Vec<u32>)>, values: Vec<Vec<u32>>) -> Vec<u64> fails { pdf.Error } {
     let out: Vec<u64> = []
     if inherited(data, mut doc, a, "I")? is .Some(list) {
-        for v in numbers_in(data, mut doc, list, 100_000)? {
+        for v in list_numbers(data, mut doc, list, 100_000)? {
             let row = std.num.max<f64>(v, 0.0).to_u64()
             if row >= options.len() || !values.contains(options[row].0) { out.clear(); break }
             out.push(row)

@@ -38,6 +38,8 @@ priv fn iso_date(s: str) -> str {
     let n = from
     while n < s.len() && n < from + 14 && is_digit(s.byte(n)) { n += 1 }
     if n < from + 4 { return "" }
+    // Half a part says nothing.
+    n -= (n - from) % 2
     // What a missing part stands for.
     let digits = "${s[from..n]}${"00000101000000"[(n - from)..14]}"
     let at = "${digits[0..4]}-${digits[4..6]}-${digits[6..8]}T${digits[8..10]}:${digits[10..12]}:${digits[12..14]}"

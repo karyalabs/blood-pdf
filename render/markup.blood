@@ -39,7 +39,7 @@ priv fn markup_content(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form
             put_op(mut o, [1.0], "j")
             for i in 0..std.num.min<u64>(array_len(doc, lists), MAX_POINTS) {
                 let .Some(list) = array_item(data, mut doc, lists, i)? else { break }
-                let v = numbers_in(data, mut doc, list, MAX_POINTS)?
+                let v = list_numbers(data, mut doc, list, MAX_POINTS)?
                 if v.len() < 2 { continue }
                 put_line(mut o, v.view_of())
                 // A dot is a stroke that goes nowhere.

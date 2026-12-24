@@ -18,12 +18,13 @@ priv struct Appearance {
 }
 
 /// The appearances page `p` shows, in drawing order. Damaged annotations are left out.
-priv fn page_appearances(data: [u8], mut doc: pdf.Doc, form: Form, p: pdf.PageInfo) -> Vec<Appearance> {
+priv fn page_appearances(data: [u8], mut doc: pdf.Doc, form: Form, p: pdf.PageInfo, layers: Layers) -> Vec<Appearance> {
     let out: Vec<Appearance> = []
     let .Some(page) = (try pdf.get_obj(data, mut doc, p.obj_num)).ok() else { return out }
     let .Some(list) = (try dict_find(data, mut doc, page, "Annots")).ok() ?? .None else { return out }
     for i in 0..array_len(doc, list) {
         let .Some(a) = (try array_item(data, mut doc, list, i)).ok() ?? .None else { continue }
+        if switched_off(layers, data, mut doc, a) { continue }
         let shown = (try appearance_of(data, mut doc, form, a)).ok() ?? .None
         if shown is .Some(found) { out.push(found) }
     }
@@ -137,10 +138,10 @@ priv const CIRCLE: f64 = 0.5523
 priv fn list_at(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str, most: u64) -> Option<Vec<f64>> fails { pdf.Error } {
     let .Some(list) = dict_find(data, mut doc, dict, key)? else { return .None }
     if !(pdf.arena_get(doc.arena, list) is .Array { .. }) { return .None }
-    .Some(numbers_in(data, mut doc, list, most)?)
+    .Some(list_numbers(data, mut doc, list, most)?)
 }
 
-priv fn numbers_in(data: [u8], mut doc: pdf.Doc, list: pdf.ObjId, most: u64) -> Vec<f64> fails { pdf.Error } {
+priv fn list_numbers(data: [u8], mut doc: pdf.Doc, list: pdf.ObjId, most: u64) -> Vec<f64> fails { pdf.Error } {
     let out: Vec<f64> = []
     for i in 0..std.num.min<u64>(array_len(doc, list), most) {
         let .Some(v) = array_item(data, mut doc, list, i)? else { break }
@@ -181,7 +182,7 @@ priv fn border_of(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Border fails { 
     } else if dict_find(data, mut doc, a, "Border")? is .Some(old) {
         if array_len(doc, old) >= 3 { b.width = num_of(data, doc, array_item(data, mut doc, old, 2)? ?? old) }
         if array_item(data, mut doc, old, 3)? is .Some(dash) {
-            b.dash = numbers_in(data, mut doc, dash, 8)?
+            b.dash = list_numbers(data, mut doc, dash, 8)?
             if !b.dash.is_empty() { b.style = "D" }
         }
     }
