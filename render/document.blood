@@ -250,6 +250,7 @@ pub fn Document.page_text(mut d: Document, data: [u8], index: u64) -> PageText f
     let nothing = svg.Canvas { width: 0, height: 0, pixels: [] }
     d.run_loaded(data, svg.tf_identity(), 1.0, mut nothing)
     d.r.collect = false
+    text_in_reading_order(mut d.r.sink)
     std.mem.replace(mut d.r.sink, page_text_new(w, h))
 }
 
