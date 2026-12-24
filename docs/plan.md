@@ -168,7 +168,7 @@ locked to certificates, passwords that need Unicode normalization (type them as 
 ## Viewer
 
 `viewer/window.blood` holds the state and the loop, `draw.blood` what the window shows, `password.blood` the
-prompt for encrypted files. `viewer/layout` has everything that needs no window, with its tests: where pages
+prompt for encrypted files, `form.blood` filling in forms. `viewer/layout` has everything that needs no window, with its tests: where pages
 sit, what a click takes, highlight boxes, and the search.
 
 Each turn of the loop does one piece of work: a missing tile first, then the text of the pages in the window,
@@ -178,7 +178,13 @@ keeps each page's text so that the next one is quicker.
 A link in a file can name any program's address, so only `http`, `https` and `mailto` ones open. The address goes
 to the system's opener as one argument, never through a shell.
 
-Left out for now: links to other files, and reaching links without a pointer.
+Filling in a form: the open field gets a text box over the page. Blood's `ui` has only a simple text box of one line, so a
+field of several lines gets it beside the field, with `↵` where a line ends, and the page shows the result while you type.
+Lists open a list of rows. A value goes into the document when the reader leaves the field, and only the tiles under the
+fields of that name are drawn again. Tab follows the order the fields have in the file. The copy goes next to the original under
+a name that is free, because `ui` has no save dialog on Linux.
+
+Left out for now: push buttons, signing, sums and formats that a file's scripts would work out, links to other files, and reaching links without a pointer.
 
 ## Damaged files
 

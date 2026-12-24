@@ -1,0 +1,37 @@
+namespace viewer.layout
+
+priv fn a_field(id: u64, read_only: bool) -> pdfrender.Field {
+    pdfrender.Field {
+        id, name: "", label: "", kind: .Text, area: pdfrender.Area { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }, value: "", on: false, options: [], picked: [],
+        read_only, required: false, multiline: false, password: false, several: false, editable: false, limit: 0,
+    }
+}
+
+test "tab passes over fields that can't be filled in" {
+    let all: Vec<pdfrender.Field> = [a_field(0, false), a_field(7, false), a_field(8, true), a_field(9, false)]
+    let f = all.view_of()
+    assert(next_field(f, 0, true) == .Some(1u64) && next_field(f, 7, true) == .Some(3u64) && next_field(f, 9, true) is .None)
+    assert(next_field(f, 0, false) == .Some(3u64) && next_field(f, 9, false) == .Some(1u64) && next_field(f, 7, false) is .None)
+    assert(next_field([], 0, true) is .None && next_field([], 0, false) is .None)
+}
+
+test "lines fit in one line and come back" {
+    assert(one_line("a\nb\n") == "a↵b↵" && many_lines("a↵b↵") == "a\nb\n" && one_line("") == "")
+    assert(at_most("héllo", 2) == "hé" && at_most("abc", 0) == "abc" && at_most("abc", 9) == "abc")
+}
+
+test "a filled-in copy gets a name of its own" {
+    assert(copy_path("/a/b.pdf", 1) == "/a/b (filled).pdf" && copy_path("b.PDF", 3) == "b (filled 3).pdf" && copy_path("b", 1) == "b (filled).pdf")
+    assert(copy_path("b (filled).pdf", 2) == "b (filled 2).pdf" && copy_path("b (filled 2).pdf", 1) == "b (filled).pdf")
+    assert(copy_path("b (filled in).pdf", 1) == "b (filled in) (filled).pdf")
+}
+
+priv fn same(a: Spot, x: f64, y: f64) -> bool { a.x == x && a.y == y && a.w == 200.0 && a.h == 100.0 }
+
+test "a list opens where there is room" {
+    let l = Layout.new([(612.0, 792.0)])
+    let _ = l.resize(800.0, 600.0, 1.0)
+    assert(same(l.beside(Spot { x: 10.0, y: 100.0, w: 50.0, h: 20.0 }, 200.0, 100.0), 10.0, 120.0))
+    assert(same(l.beside(Spot { x: 700.0, y: 550.0, w: 50.0, h: 20.0 }, 200.0, 100.0), 600.0, 450.0))
+    assert(same(l.beside(Spot { x: -5.0, y: 0.0, w: 50.0, h: 600.0 }, 200.0, 100.0), 0.0, 500.0))
+}

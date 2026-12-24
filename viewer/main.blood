@@ -8,7 +8,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
     let bytes = data.view_of()
     let name = a[0].split("/")
     let code = try {
-        provide { ui.WindowHost } { viewer.show(name[name.len() - 1], bytes, std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? "")? }
+        provide { ui.WindowHost } { viewer.show(name[name.len() - 1], a[0], bytes, std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? "")? }
     } catch { e => { std.sys.Stdio.eprintln("${a[0]}: ${pdf.format_pdf_error(e)}"); return 1 } }
     if code == 2 { std.sys.Stdio.eprintln("cannot open a window") }
     code
