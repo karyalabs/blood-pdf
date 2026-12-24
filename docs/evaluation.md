@@ -61,7 +61,7 @@ two smooth edges differently: averaged over 6-pixel blocks, 740 pages are within
 From phase 2 to 3, 107 pages came closer and 13 moved away. The three that moved furthest have an image that
 should not show as it is: a hidden layer, a soft mask and a transfer function of the graphics state. The
 others are one-bit glyphs whose edges the two smooth differently, and a page that needs transparency.
-134 pages still leave an image out: 102 need JBIG2, 14 JPX and 8 CCITT. The rest are damaged files,
+134 pages still left an image out: 102 needed JBIG2, 14 JPX and 8 CCITT, which phase 5 reads. The rest are damaged files,
 and one uses Brotli.
 
 From phase 3 to 4, 133 pages came closer and 13 moved away, and 16 encrypted files open. Of those that
