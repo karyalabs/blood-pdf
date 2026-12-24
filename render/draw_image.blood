@@ -58,8 +58,8 @@ priv fn inline_value(s: [u8], mut p: u64, mut parms: Vec<(u64, str, f64)>) -> In
                 let key = std.text.from_utf8_slice(word.view_of()) ?? ""
                 while p < s.len() && is_ws(s[p]) { p += 1 }
                 let (n, e) = read_num(s, p)
-                // `true` counts as 1.
-                if e > p { parms.push((place, move key, n)); p = e } else if p < s.len() && s[p] == 't' { parms.push((place, move key, 1.0)) }
+                // `true` counts as 1 and `false` as 0.
+                if e > p { parms.push((place, move key, n)); p = e } else if p < s.len() && (s[p] == 't' || s[p] == 'f') { parms.push((place, move key, if s[p] == 't' { 1.0 } else { 0.0 })) }
             }
             p += 2
         }
@@ -82,12 +82,17 @@ priv fn inline_value(s: [u8], mut p: u64, mut parms: Vec<(u64, str, f64)>) -> In
 
 priv fn stage_with(mut st: Stage, key: str, value: f64) {
     let v = whole(value)
+    if key == "K" { st.fax.k = v }
     if v < 0 { return }
     let n = v.to_u64()
     if key == "Predictor" { st.predictor = n }
     else if key == "Colors" { st.colors = n }
     else if key == "BitsPerComponent" { st.bits = n }
-    else if key == "Columns" { st.columns = n }
+    else if key == "Columns" { st.columns = n; st.fax.columns = n }
+    else if key == "Rows" { st.fax.rows = n }
+    else if key == "BlackIs1" { st.fax.black = n > 0 }
+    else if key == "EncodedByteAlign" { st.fax.align = n > 0 }
+    else if key == "EndOfBlock" { st.fax.ends = n > 0 }
     else if key == "EarlyChange" { st.early = n }
     else if key == "ColorTransform" { st.transform = .Some(n) }
 }
@@ -177,6 +182,7 @@ priv fn inline_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: 
         }
     }
     for (place, name, value) in parms { if place < i.stages.len() { stage_with(mut i.stages[place], name, value) } }
+    fit_fax(mut i)
     // One white space follows ID, or a line end of two characters.
     if p + 1 < s.len() && s[p] == '\r' && s[p + 1] == '\n' { p += 2 } else if p < s.len() && is_ws(s[p]) { p += 1 }
     let from = std.num.min<u64>(p, s.len())
