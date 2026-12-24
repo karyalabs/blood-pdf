@@ -1,0 +1,224 @@
+/// Mends JPEG data the decoder turns down. Files that were cut off or have a few wrong bytes still hold most
+/// of their picture, and other viewers show it. The scan is copied code by code; where it stops making sense,
+/// blocks without detail take the place of what is lost.
+namespace pdfrender
+
+/// A Huffman table, and the codes of its symbol 0: no change of level, or the end of a block.
+priv struct JpegCodes {
+    /// By length: the first code, the place of its symbol, and how many there are.
+    priv first: [u32; 17],
+    priv at: [u32; 17],
+    priv count: [u32; 17],
+    priv symbols: Vec<u8>,
+    /// Code and length; length 0 when the table has no symbol 0.
+    priv zero: (u32, u32),
+}
+
+/// Reads the bits of one stretch of scan data between two markers.
+priv struct ScanBits {
+    priv at: u64,
+    priv end: u64,
+    priv byte: u32,
+    priv left: u32,
+}
+
+priv struct ScanOut {
+    priv bytes: Vec<u8>,
+    priv hold: u32,
+    priv used: u32,
+}
+
+priv fn jpeg_codes(counts: [u8], symbols: [u8]) -> JpegCodes {
+    let t = JpegCodes { first: [0; 17], at: [0; 17], count: [0; 17], symbols: symbols.to_vec(), zero: (0, 0) }
+    let code: u32 = 0
+    let at: u32 = 0
+    for n in 1u64..17 {
+        t.first[n] = code
+        t.at[n] = at
+        t.count[n] = counts[n - 1].to_u32()
+        for i in 0..t.count[n] {
+            if symbols[(at + i).to_u64()] == 0 && t.zero.1 == 0 { t.zero = (code + i, n.to_u32()) }
+        }
+        code = (code + t.count[n]) << 1
+        at += t.count[n]
+    }
+    t
+}
+
+priv fn next_bit(s: [u8], mut b: ScanBits) -> Option<u32> {
+    if b.left == 0 {
+        if b.at >= b.end { return .None }
+        b.byte = s[b.at].to_u32()
+        b.at += 1
+        if b.byte == 0xff && b.at < b.end && s[b.at] == 0 { b.at += 1 }
+        b.left = 8
+    }
+    b.left -= 1
+    .Some((b.byte >> b.left) & 1)
+}
+
+priv fn put_bits(mut o: ScanOut, value: u32, n: u32) {
+    let i = n
+    while i > 0 {
+        i -= 1
+        o.hold = (o.hold << 1) | ((value >> i) & 1)
+        o.used += 1
+        if o.used == 8 {
+            o.bytes.push(o.hold.to_u8())
+            if o.hold == 0xff { o.bytes.push(0) }
+            o.hold = 0
+            o.used = 0
+        }
+    }
+}
+
+/// Reads a code and the bits after it, which its symbol counts, onto `block`. Returns the symbol.
+priv fn copy_code(s: [u8], mut b: ScanBits, t: JpegCodes, mut block: Vec<(u32, u32)>) -> Option<u32> {
+    let code: u32 = 0
+    for n in 1u64..17 {
+        code = (code << 1) | next_bit(s, mut b)?
+        if code >= t.first[n] && code - t.first[n] < t.count[n] {
+            let symbol = t.symbols[(t.at[n] + code - t.first[n]).to_u64()].to_u32()
+            block.push((code, n.to_u32()))
+            let more: u32 = 0
+            for _ in 0..symbol & 15 { more = (more << 1) | next_bit(s, mut b)? }
+            if symbol & 15 > 0 { block.push((more, symbol & 15)) }
+            return .Some(symbol)
+        }
+    }
+    .None
+}
+
+/// Copies one block onto `block`; None when it is damaged.
+priv fn copy_block(s: [u8], mut b: ScanBits, dc: JpegCodes, ac: JpegCodes, mut block: Vec<(u32, u32)>) -> Option<()> {
+    block.clear()
+    if copy_code(s, mut b, dc, mut block)? > 11 { return .None }
+    let k: u32 = 1
+    while k < 64 {
+        let symbol = copy_code(s, mut b, ac, mut block)?
+        if symbol == 0 { break }
+        if symbol & 15 == 0 && symbol != 0xf0 { return .None }
+        k += (symbol >> 4) + 1
+        if k > 64 { return .None }
+    }
+    .Some(())
+}
+
+/// Where the next marker is at or after `at`, or the end of `s`.
+priv fn next_marker(s: [u8], at: u64) -> u64 {
+    let p = at
+    while p + 1 < s.len() { if s[p] == 0xff && s[p + 1] != 0 && s[p + 1] != 0xff { return p }; p += 1 }
+    s.len()
+}
+
+/// `s` with its scan made whole. A progressive file loses its last scan instead, which has the finest detail.
+priv fn mend_jpeg(s: [u8]) -> Vec<u8> fails { pdf.Error } {
+    let tables: Vec<JpegCodes> = []
+    // Which of `tables` is number 0 to 3 of each class.
+    let table_of: [u64; 8] = [std.u64.MAX; 8]
+    let interval: u64 = 0
+    let frame: u64 = 0
+    let progressive = false
+    let p: u64 = 2
+    let scan: u64 = 0
+    while p + 4 <= s.len() {
+        if s[p] != 0xff { fail bad_jpeg() }
+        let kind = s[p + 1]
+        if kind == 0xff { p += 1; continue }
+        let size = std.bytes.load_u16_be(s, p + 2).to_u64()
+        let end = p + 2 + size
+        if size < 2 || end > s.len() { fail bad_jpeg() }
+        if kind == 0xc4 {
+            let q = p + 4
+            while q + 17 <= end {
+                let n: u64 = 0
+                for i in 0..16u64 { n += s[q + 1 + i].to_u64() }
+                if q + 17 + n > end || s[q] & 0xef > 3 { fail bad_jpeg() }
+                tables.push(jpeg_codes(s[q + 1..q + 17], s[q + 17..q + 17 + n]))
+                table_of[(s[q] >> 4).to_u64() * 4 + (s[q] & 3).to_u64()] = tables.len() - 1
+                q += 17 + n
+            }
+        } else if kind == 0xdd && size >= 4 { interval = std.bytes.load_u16_be(s, p + 4).to_u64() }
+        else if kind == 0xc0 || kind == 0xc1 { frame = p + 4 }
+        else if kind == 0xc2 { progressive = true }
+        else if kind == 0xda { scan = p; break }
+        p = end
+    }
+    if scan == 0 { fail bad_jpeg() }
+    if progressive { return without_last_scan(s, scan)? }
+    let body = scan + 2 + std.bytes.load_u16_be(s, scan + 2).to_u64()
+    let n = s[scan + 4].to_u64()
+    if frame == 0 || frame + 6 > s.len() || n == 0 || n > 4 || scan + 8 + n * 2 != body { fail bad_jpeg() }
+    let channels = s[frame + 5].to_u64()
+    let h = std.bytes.load_u16_be(s, frame + 1).to_u64()
+    let w = std.bytes.load_u16_be(s, frame + 3).to_u64()
+    if channels != n || frame + 6 + n * 3 > scan || w == 0 || h == 0 || s[frame] != 8 { fail bad_jpeg() }
+
+    // The tables of each block of a unit, in the order they come in.
+    let units: Vec<(u64, u64)> = []
+    let across: u64 = 1
+    let down: u64 = 1
+    for c in 0..n {
+        let factors = s[frame + 6 + c * 3 + 1].to_u64()
+        across = std.num.max<u64>(across, factors >> 4)
+        down = std.num.max<u64>(down, factors & 15)
+        let pick = s[scan + 5 + c * 2 + 1].to_u64()
+        if s[scan + 5 + c * 2] != s[frame + 6 + c * 3] || pick >> 4 > 3 || pick & 15 > 3 { fail bad_jpeg() }
+        let pair = (table_of[pick >> 4], table_of[4 + (pick & 15)])
+        if pair.0 >= tables.len() || pair.1 >= tables.len() || tables[pair.0].zero.1 == 0 || tables[pair.1].zero.1 == 0 { fail bad_jpeg() }
+        for _ in 0..(if n == 1 { 1 } else { (factors >> 4) * (factors & 15) }) { units.push(pair) }
+    }
+    if units.len() == 0 || units.len() > 10 || across > 4 || down > 4 { fail bad_jpeg() }
+    if n == 1 { across = 1; down = 1 }
+    let total = ((w + across * 8 - 1) / (across * 8)) * ((h + down * 8 - 1) / (down * 8))
+    if total > 1 << 24 { fail bad_jpeg() }
+
+    let o = ScanOut { bytes: Vec.with_capacity<u8>(s.len()), hold: 0, used: 0 }
+    // A baseline scan has all 64 values of each block, whatever its header says.
+    o.bytes.push_bytes(s[0..scan + 5 + n * 2])
+    o.bytes.push_bytes([0, 63, 0])
+    let block: Vec<(u32, u32)> = []
+    let from = body
+    let end = next_marker(s, from)
+    let done: u64 = 0
+    let part: u64 = 0
+    while done < total {
+        let size = if interval == 0 { total } else { std.num.min<u64>(interval, total - done) }
+        let bits = ScanBits { at: from, end, byte: 0, left: 0 }
+        // A marker further on says that the stretch before it is missing.
+        let ahead = if end < s.len() && s[end + 1] >= 0xd0 && s[end + 1] <= 0xd7 { ((s[end + 1] - 0xd0).to_u64() + 8 - part % 8) % 8 } else { 0 }
+        let lost = ahead > 0 && ahead < 4
+        let good = !lost
+        for _ in 0..size {
+            for u in units {
+                if good && copy_block(s, mut bits, tables[u.0], tables[u.1], mut block).is_none() { good = false }
+                if good { for b in block { put_bits(mut o, b.0, b.1) } } else {
+                    put_bits(mut o, tables[u.0].zero.0, tables[u.0].zero.1)
+                    put_bits(mut o, tables[u.1].zero.0, tables[u.1].zero.1)
+                }
+            }
+        }
+        while o.used != 0 { put_bits(mut o, 1, 1) }
+        done += size
+        if done < total { o.bytes.push(0xff); o.bytes.push(0xd0 + (part % 8).to_u8()) }
+        part += 1
+        if !lost && end < s.len() && s[end + 1] >= 0xd0 && s[end + 1] <= 0xd7 { from = end + 2; end = next_marker(s, from) }
+        else if !lost { from = end }
+    }
+    o.bytes.push_bytes([0xff, 0xd9])
+    o.bytes
+}
+
+/// A progressive file up to its last scan, of those after the first at `scan`.
+priv fn without_last_scan(s: [u8], scan: u64) -> Vec<u8> fails { pdf.Error } {
+    let last = scan
+    let p = next_marker(s, scan + 2)
+    while p < s.len() {
+        if s[p + 1] == 0xda { last = p }
+        p = next_marker(s, p + 2)
+    }
+    if last == scan { fail bad_jpeg() }
+    let out = s[0..last].to_vec()
+    out.push_bytes([0xff, 0xd9])
+    out
+}

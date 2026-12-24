@@ -50,7 +50,7 @@ pages with parts missing.
 | Phase 2 | 1,178 | 60 | 0 | 36 | 238 / 541 / 758 |
 | Phase 3 | 1,178 | 60 | 0 | 36 | 255 / 570 / 792 |
 | Phase 4 | 1,192 | 44 | 2 | 36 | 294 / 644 / 875 |
-| Phases 5 and 6 so far | 1,230 | 4 | 4 | 36 | 632 / 979 / 1,103 |
+| Phases 5 and 6 so far | 1,230 | 4 | 4 | 36 | 641 / 983 / 1,109 |
 
 Of the 44 refused in phase 4, 21 had a broken or missing xref table. Of the 4 still refused, two need a password,
 one has a damaged encryption dictionary and one a damaged Brotli stream. The 4 of the wrong size are files Poppler
