@@ -19,7 +19,7 @@ by Poppler as reference, pixel difference and text match per file.
 4. **Transparency and shading** (done). Groups, the 16 blend modes, soft masks and transfer functions
    (`/TR`) of the graphics state, pattern colors, shading types 1 to 7, and encrypted files (RC4 and
    AES) with or without a password. See "Transparency" and "Encryption" below for what is left out.
-5. **Long tail.** JPX, JBIG2, CCITT, damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers,
+5. **Long tail.** JPX, JBIG2, CCITT (done), damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers,
    form fields without an appearance, repair of broken xref tables, the gamma and matrix of CalRGB.
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed.** A sparse-strip or SIMD rasterizer, multi-threaded tiles. Gate: dense vector
@@ -58,6 +58,11 @@ output. `pkg/image` returns CMYK JPEGs with the black already mixed in, so those
 to get the four inks apart.
 
 An image that cannot be decoded is left out, and `Stats.skipped_images` counts it.
+
+## Scans
+
+`render/fax.blood` reads CCITT fax pages, Group 3 and Group 4. Damaged lines keep what came before the
+damage, and lines that are missing are white.
 
 ## Transparency
 

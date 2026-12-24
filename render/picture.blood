@@ -118,7 +118,14 @@ priv fn image_info(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, 
             named_space(mut st, data, mut doc, resources, std.bytes.of_str(name_text(data, doc, cs)).view_of())
         } else { space_number(mut st, data, mut doc, cs, 0) }
     }
+    fit_fax(mut i)
     i
+}
+
+/// A fax page is read up to the height of its image, whatever number of lines it gives.
+priv fn fit_fax(mut i: ImageInfo) {
+    let n = i.stages.len()
+    if n > 0 && i.stages[n - 1].filter == .Fax && i.h > 0 && i.h <= MAX_SIDE { i.stages[n - 1].fax.rows = i.h }
 }
 
 /// The picture for image stream `id`, decoded on first use. `need` is how many eighths of its size it will be
