@@ -141,6 +141,26 @@ priv fn blend_row(mut dst: [u8], src: [u8], cov: [u8]) {
     }
 }
 
+/// `blend_row` for a group that knocks out: `src` takes its whole share of what was there, and `dim` makes only `src` fainter.
+@overflow(wrap)
+priv fn knock_row(mut dst: [u8], src: [u8], cov: [u8], dim: [u8]) {
+    let n = cov.len
+    if dst.len != n * 4 || src.len != n * 4 || dim.len != n { return }
+    let full = std.simd.u32x8.splat(255)
+    let i: u64 = 0
+    while n - i >= 8 {
+        if std.bytes.load_u64_le(cov, i) == 0 { i += 8; continue }
+        let s = scale_px_8(std.simd.u32x8.load(src, i * 4), lanes_of(cov, i))
+        std.simd.u32x8.store(scale_px_8(s, lanes_of(dim, i)) + scale_px_8(std.simd.u32x8.load(dst, i * 4), full - (s >> 24u32)), mut dst, i * 4)
+        i += 8
+    }
+    while i < n {
+        let s = scale_px(std.bytes.load_u32_le(src, i * 4), cov[i].to_u32())
+        std.bytes.store_u32_le_slice(mut dst, i * 4, scale_px(s, dim[i].to_u32()) + scale_px(std.bytes.load_u32_le(dst, i * 4), 255 - (s >> 24)))
+        i += 1
+    }
+}
+
 /// Fills `m.dim` with the opacity of `ink` along row `y`.
 priv fn dim_row(mut m: Mixer, ink: Ink, y: u64, x0: u64, x1: u64) {
     m.dim.clear()
@@ -162,26 +182,108 @@ priv fn lay_row(mut m: Mixer, mut canvas: svg.Canvas, y: u64, x0: u64, x1: u64, 
     let w = x1 - x0
     let from = ((y - m.view.y0) * canvas.width + x0 - m.view.x0) * 4
     let dst = canvas.pixels.slice_mut(from, from + w * 4)
+    let first: u64 = 0
     if !m.knockout {
         if ink.mask > 0 {
             dim_row(mut m, ink, y, x0, x1)
             mul_row(mut m.cov.slice_mut(0, w), m.dim.view_of())
         } else if ink.alpha != 255 { dim_all(mut m.cov.slice_mut(0, w), ink.alpha) }
         if ink.mode == .Normal { blend_row(mut dst, src, m.cov.view_of()); return }
-    } else { dim_row(mut m, ink, y, x0, x1) }
-    for i in 0..w {
-        let s = std.bytes.load_u32_le(src, i * 4)
-        if s == 0 || m.cov[i] == 0 { continue }
-        s = scale_px(s, m.cov[i].to_u32())
-        let d = std.bytes.load_u32_le(dst, i * 4)
-        if ink.mode != .Normal {
-            let behind = if m.under.is_empty() { 0u32 } else { std.bytes.load_u32_le(m.under.view_of(), from + i * 4) }
-            s = blend_px(ink.mode, if m.knockout { behind } else { over_px(d, behind) }, s)
+        if is_even(ink.mode) && w >= 8 {
+            let done = w / 8 * 8
+            mix_row(ink.mode, mut dst, m.under.view_of()[(if m.under.is_empty() { 0 } else { from })..(if m.under.is_empty() { 0 } else { from + w * 4 })], src, m.cov.view_of(), done)
+            first = done
         }
-        // Knocking out takes the shape's whole share of what was there, however faint the shape itself is.
-        let rest = scale_px(d, 255 - (s >> 24))
-        std.bytes.store_u32_le_slice(mut dst, i * 4, rest + (if m.knockout { scale_px(s, m.dim[i].to_u32()) } else { s }))
+    } else {
+        dim_row(mut m, ink, y, x0, x1)
+        if ink.mode == .Normal { knock_row(mut dst, src, m.cov.view_of(), m.dim.view_of()); return }
     }
+    for i in first..w {
+        let s = std.bytes.load_u32_le(src, i * 4)
+        if s != 0 && m.cov[i] != 0 { lay_px(m, mut dst, from, i, s, ink) }
+    }
+}
+
+/// Lays pixel `i` of a row of a group that knocks out, or in a blend mode. `from` is where the row starts in the canvas.
+@inline
+priv fn lay_px(m: Mixer, mut dst: [u8], from: u64, i: u64, color: u32, ink: Ink) {
+    let s = scale_px(color, m.cov[i].to_u32())
+    let d = std.bytes.load_u32_le(dst, i * 4)
+    if ink.mode != .Normal {
+        let behind = if m.under.is_empty() { 0u32 } else { std.bytes.load_u32_le(m.under.view_of(), from + i * 4) }
+        s = blend_px(ink.mode, if m.knockout { behind } else { over_px(d, behind) }, s)
+    }
+    // Knocking out takes the shape's whole share of what was there, however faint the shape itself is.
+    let rest = scale_px(d, 255 - (s >> 24))
+    std.bytes.store_u32_le_slice(mut dst, i * 4, rest + (if m.knockout { scale_px(s, m.dim[i].to_u32()) } else { s }))
+}
+
+/// Whether the mode takes each channel by itself and needs no division.
+priv fn is_even(b: Blend) -> bool {
+    b == .Multiply || b == .Screen || b == .Overlay || b == .Darken || b == .Lighten || b == .HardLight || b == .Difference || b == .Exclusion
+}
+
+/// Blends the first `n` pixels of `src` into `dst`, where `cov` lets them show. `n` is a multiple of 8, and `mode` one that
+/// `is_even`. `under` is what lies behind `dst`, if anything.
+@overflow(wrap)
+priv fn mix_row(mode: Blend, mut dst: [u8], under: [u8], src: [u8], cov: [u8], n: u64) {
+    if dst.len < n * 4 || src.len < n * 4 || cov.len < n || !under.is_empty() && under.len < n * 4 { return }
+    let full = std.simd.u32x8.splat(255)
+    let i: u64 = 0
+    while i < n {
+        let at = i * 4
+        let share = std.bytes.load_u64_le(cov, i)
+        let s = std.simd.u32x8.load(src, at)
+        i += 8
+        if share == 0 || std.simd.u32x8.reduce_max(s) == 0 { continue }
+        if share != 0xffff_ffff_ffff_ffff { s = scale_px_8(s, lanes_of(cov, i - 8)) }
+        let d = std.simd.u32x8.load(dst, at)
+        let b = if under.is_empty() { d } else { d + scale_px_8(std.simd.u32x8.load(under, at), full - (d >> 24u32)) }
+        let sa = s >> 24u32
+        let ba = b >> 24u32
+        let rest = full - sa
+        let alpha = sa + part_255((d >> 24u32) * rest)
+        let out = alpha << 24u32
+        for k in 0..3u32 {
+            let sc = (s >> (k * 8)) & full
+            let bc = (b >> (k * 8)) & full
+            let mixed = mix_part(mode, sc, bc, sa, ba)
+            out = out | (std.simd.u32x8.min(part_255(sc * (full - ba) + mixed + ((d >> (k * 8)) & full) * rest), alpha) << (k * 8))
+        }
+        std.simd.u32x8.store(out, mut dst, at)
+    }
+}
+
+/// `v / 255`, rounded.
+@inline(always)
+@overflow(wrap)
+priv fn part_255(v: simd<u32, 8>) -> simd<u32, 8> {
+    let t = v + std.simd.u32x8.splat(128)
+    (t + (t >> 8u32)) >> 8u32
+}
+
+/// One channel of the blend where both the source `s` and the backdrop `b` are, times 255. Each comes multiplied with its
+/// alpha, `sa` or `ba`.
+@inline(always)
+@overflow(wrap)
+priv fn mix_part(mode: Blend, s: simd<u32, 8>, b: simd<u32, 8>, sa: simd<u32, 8>, ba: simd<u32, 8>) -> simd<u32, 8> {
+    match mode {
+        .Multiply => s * b,
+        .Screen => s * ba + b * sa - s * b,
+        .Darken => std.simd.u32x8.min(s * ba, b * sa),
+        .Lighten => std.simd.u32x8.max(s * ba, b * sa),
+        .Difference => std.simd.u32x8.max(s * ba, b * sa) - std.simd.u32x8.min(s * ba, b * sa),
+        .Exclusion => s * ba + b * sa - ((s * b) << 1u32),
+        .HardLight => hard_light(s, b, sa, ba, (s << 1u32) <= sa),
+        .Overlay => hard_light(s, b, sa, ba, (b << 1u32) <= ba),
+        _ => s * ba,
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn hard_light(s: simd<u32, 8>, b: simd<u32, 8>, sa: simd<u32, 8>, ba: simd<u32, 8>, dark: simd<bool, 8>) -> simd<u32, 8> {
+    std.simd.u32x8.select(dark, (s * b) << 1u32, sa * ba - (((ba - b) * (sa - s)) << 1u32))
 }
 
 /// `s` with its color blended with the backdrop `b`, both premultiplied. Laying the result plainly gives the blend.
@@ -207,7 +309,10 @@ priv fn blend_px(mode: Blend, b: u32, s: u32) -> u32 {
 }
 
 @inline
-priv fn unmul(px: u32, shift: u32, a: u32) -> i32 { std.num.min<u32>((((px >> shift) & 255) * 255 + a / 2) / a, 255).to_i32() }
+priv fn unmul(px: u32, shift: u32, a: u32) -> i32 {
+    if a == 255 { return ((px >> shift) & 255).to_i32() }
+    std.num.min<u32>((((px >> shift) & 255) * 255 + a / 2) / a, 255).to_i32()
+}
 
 /// One channel, 0 to 255, of the modes that treat each channel by itself. `b` is the backdrop.
 priv fn blend_part(mode: Blend, b: i32, s: i32) -> i32 {

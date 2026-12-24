@@ -22,7 +22,7 @@ by Poppler as reference, pixel difference and text match per file.
    annotations and form fields without an appearance (done), page labels and document details (done), repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed** (under way). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
-   between, and `render/letters.blood` keeps the coverage of each letter. Next: patterns and shadings, JPEGs, multi-threaded tiles. Gate: dense vector
+   between, and `render/letters.blood` keeps the coverage of each letter. Next: JPEGs, multi-threaded tiles. Gate: dense vector
    page at 2x at or under hayro on the same machine. See "Speed" in `docs/evaluation.md`.
 
 ## Text

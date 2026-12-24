@@ -118,11 +118,7 @@ priv fn paint_shading(s: Shading, place: svg.Transform, mut canvas: svg.Canvas, 
     } else {
         for y in at.y0..at.y1 {
             let row = canvas.pixels.slice_mut((y - at.y0) * canvas.width * 4, (y - at.y0 + 1) * canvas.width * 4)
-            for x in at.x0..at.x1 {
-                let q = back.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
-                let c = point_color(s, q.x, q.y) ?? ground
-                if c != 0 { std.bytes.store_u32_le_slice(mut row, (x - at.x0) * 4, c) }
-            }
+            shade_row(s, back.apply(at.x0.to_f64() + 0.5, y.to_f64() + 0.5), back.a, back.b, ground, mut row)
         }
     }
     let .Some(b) = s.bbox else { return }
@@ -135,26 +131,33 @@ priv fn paint_shading(s: Shading, place: svg.Transform, mut canvas: svg.Canvas, 
     }
 }
 
-/// The color at a point of shading space, for the types that have one everywhere they reach.
-@inline
-priv fn point_color(s: Shading, x: f64, y: f64) -> Option<u32> {
+/// Colors `row`, whose first pixel is at `from` in shading space and each next one `ax` and `ay` further. Pixels
+/// the shading does not reach get `ground`. Not for meshes.
+priv fn shade_row(s: Shading, from: svg.Pt, ax: f64, ay: f64, ground: u32, mut row: [u8]) {
+    let n = row.len / 4
     match s.kind {
         .Plane { back, area } => {
-            let q = back.apply(x, y)
-            let u = (q.x - area.x0) / (area.x1 - area.x0)
-            let v = (q.y - area.y0) / (area.y1 - area.y0)
-            if !(u >= 0.0) || !(v >= 0.0) || u > 1.0 || v > 1.0 { return .None }
             let last = (PLANE - 1).to_f64()
-            .Some(s.plane[hold(v * PLANE.to_f64(), 0.0, last).to_u64() * PLANE + hold(u * PLANE.to_f64(), 0.0, last).to_u64()])
+            for i in 0..n {
+                let q = back.apply(from.x + i.to_f64() * ax, from.y + i.to_f64() * ay)
+                let u = (q.x - area.x0) / (area.x1 - area.x0)
+                let v = (q.y - area.y0) / (area.y1 - area.y0)
+                let c = if !(u >= 0.0) || !(v >= 0.0) || u > 1.0 || v > 1.0 { ground } else {
+                    s.plane[hold(v * PLANE.to_f64(), 0.0, last).to_u64() * PLANE + hold(u * PLANE.to_f64(), 0.0, last).to_u64()]
+                }
+                std.bytes.store_u32_le_slice(mut row, i * 4, c)
+            }
         },
         .Axial { x0, y0, x1, y1 } => {
             let dx = x1 - x0
             let dy = y1 - y0
             let len = dx * dx + dy * dy
-            if len == 0.0 { return .None }
-            let u = ((x - x0) * dx + (y - y0) * dy) / len
-            if u < 0.0 && !s.before || u > 1.0 && !s.after { return .None }
-            .Some(s.along(u))
+            let u0 = if len == 0.0 { 0.0 } else { ((from.x - x0) * dx + (from.y - y0) * dy) / len }
+            let du = if len == 0.0 { 0.0 } else { (ax * dx + ay * dy) / len }
+            let first = if len == 0.0 { ground } else { shade_at(s, u0, ground) }
+            // Straight down the page, a row has one color.
+            if std.f64.abs(du) * n.to_f64() * STEPS.to_f64() < 0.01 { return lay_plain(mut row, first) }
+            for i in 0..n { std.bytes.store_u32_le_slice(mut row, i * 4, shade_at(s, u0 + i.to_f64() * du, ground)) }
         },
         .Radial { x0, y0, r0, x1, y1, r1 } => {
             // Circle `u` of the family has its center and radius that far between the two given. The highest
@@ -162,31 +165,43 @@ priv fn point_color(s: Shading, x: f64, y: f64) -> Option<u32> {
             let dx = x1 - x0
             let dy = y1 - y0
             let dr = r1 - r0
-            let px = x - x0
-            let py = y - y0
             let a = dx * dx + dy * dy - dr * dr
-            let b = px * dx + py * dy + r0 * dr
-            let c = px * px + py * py - r0 * r0
-            let us = [0.0f64, 0.0]
-            if std.f64.abs(a) < 1.0e-9 * (dr * dr + 1.0e-9) {
-                if b == 0.0 { return .None }
-                us = [c / (2.0 * b), c / (2.0 * b)]
-            } else {
-                let d = b * b - a * c
-                if d < 0.0 { return .None }
-                let root = std.f64.sqrt(d)
-                us = if a > 0.0 { [(b + root) / a, (b - root) / a] } else { [(b - root) / a, (b + root) / a] }
+            let flat = std.f64.abs(a) < 1.0e-9 * (dr * dr + 1.0e-9)
+            let per = 1.0 / a
+            // Divided by a negative number, the smaller root comes out as the higher circle.
+            let side = if a > 0.0 { 1.0 } else { -1.0 }
+            for i in 0..n {
+                let px = from.x + i.to_f64() * ax - x0
+                let py = from.y + i.to_f64() * ay - y0
+                let b = px * dx + py * dy + r0 * dr
+                let c = px * px + py * py - r0 * r0
+                let color = ground
+                if flat {
+                    let u = c / (2.0 * b)
+                    if b != 0.0 && radial_shows(s, u, r0, dr) { color = s.along(u) }
+                } else {
+                    let d = b * b - a * c
+                    if d >= 0.0 {
+                        let root = std.f64.sqrt(d) * side
+                        let high = (b + root) * per
+                        let low = (b - root) * per
+                        if radial_shows(s, high, r0, dr) { color = s.along(high) } else if radial_shows(s, low, r0, dr) { color = s.along(low) }
+                    }
+                }
+                std.bytes.store_u32_le_slice(mut row, i * 4, color)
             }
-            for u in us {
-                if u.is_nan() || r0 + u * dr < 0.0 { continue }
-                if u < 0.0 && !s.before || u > 1.0 && !s.after { continue }
-                return .Some(s.along(u))
-            }
-            .None
         },
-        .Mesh => .None,
+        .Mesh => {},
     }
 }
+
+@inline
+priv fn shade_at(s: Shading, u: f64, ground: u32) -> u32 { if u < 0.0 && !s.before || u > 1.0 && !s.after { ground } else { s.along(u) } }
+
+@inline
+priv fn radial_shows(s: Shading, u: f64, r0: f64, dr: f64) -> bool { r0 + u * dr >= 0.0 && (u >= 0.0 || s.before) && (u <= 1.0 || s.after) }
+
+priv fn lay_plain(mut row: [u8], color: u32) { for i in 0..(row.len / 4) { std.bytes.store_u32_le_slice(mut row, i * 4, color) } }
 
 /// `sh`: paints the shading the last name operand names over everything the clip lets show.
 priv fn do_shading(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame) {

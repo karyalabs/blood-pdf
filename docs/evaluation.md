@@ -146,5 +146,15 @@ Letters now start where Poppler starts them, which brings most text pages closer
 are within 0.1 / 1 / 5% of Poppler, up from 301 / 757 / 999. 604 pages came closer and 21 moved away, by at most two
 points in a hundred. One file more counts than before, since Poppler finished it in time this once.
 
+Then patterns, shadings, blend modes and picture scaling took fewer steps per pixel, with scores unchanged:
+
+| Page | Scale | Before | After |
+| --- | --- | --- | --- |
+| Tiling patterns with images (`perf_patterns_tiling_images`) | 2x | 1,629 ms | 727 ms |
+| Colored tiling patterns (`perf_patterns_tiling_colored`) | 2x | 923 ms | 303 ms |
+| Gradients (`issue20513`) | 2x | 318 ms | 78 ms |
+| Knockout groups (`issue1905`) | 2x | 523 ms | 255 ms |
+| Blend modes (`perf_transparency_blend_modes`) | 2x | 248 ms | 138 ms |
+
 This VM is slower than the one of the trial, where the dense page took
 57 ms and hayro 26 ms.

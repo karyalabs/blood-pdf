@@ -1,0 +1,38 @@
+namespace pdfrender
+
+/// Eight pixels of `px`.
+priv fn eight(px: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..8 { for k in 0..4u32 { out.push(((px >> (k * 8)) & 255).to_u8()) } }
+    out
+}
+
+test "blending 8 pixels at once gives what one by one does" {
+    let modes: Vec<Blend> = [.Multiply, .Screen, .Overlay, .Darken, .Lighten, .HardLight, .Difference, .Exclusion]
+    let levels: Vec<u32> = [0, 60, 130, 200, 255]
+    for mode in modes {
+        assert is_even(mode)
+        for sa in levels {
+            for ba in levels {
+                for k in 0..5u32 {
+                    let s = scale_px(0xff00_0000u32 | (k * 60) | ((255 - k * 50) << 8) | (128u32 << 16), sa)
+                    let b = scale_px(0xff00_0000u32 | (200u32 - k * 40) | (90u32 << 8) | ((k * 63) << 16), ba)
+                    let dst = eight(b)
+                    mix_row(mode, mut dst.slice_mut(0, 32), [], eight(s).view_of(), Vec.filled<u8>(8, 255).view_of(), 8)
+                    let one = blend_px(mode, b, s) + scale_px(b, 255 - (s >> 24))
+                    for c in 0..4u64 {
+                        let want = ((one >> (c.to_u32() * 8)) & 255).to_i32()
+                        let have = dst[28 + c].to_i32()
+                        assert std.num.max<i32>(want, have) - std.num.min<i32>(want, have) <= 3
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "four pixels blend by their shares" {
+    assert mix_4(0xff00_00ffu32, 0xff00_00ffu32, 0xff00_00ffu32, 0xff00_00ffu32, 77, 200, 32768) == 0xff00_00ffu32
+    assert mix_4(0x0000_0000u32, 0x4080_10c0u32, 0, 0, 128, 0, 32768) == 0x2040_0860u32
+    assert mix_4(0, 0, 0x4080_10c0u32, 0, 0, 64, 32768) == 0x1020_0430u32
+}
