@@ -1,0 +1,192 @@
+namespace pdfrender
+
+/// Whether every channel of the pixel is within 2 of `want`.
+priv fn is_near(c: svg.Canvas, x: u64, y: u64, want: u32) -> bool {
+    let got = dot(c, x, y)
+    for shift in [0u32, 8, 16] {
+        let a = ((got >> shift) & 255).to_i32()
+        let b = ((want >> shift) & 255).to_i32()
+        if a - b > 2 || b - a > 2 { return false }
+    }
+    true
+}
+
+priv fn form(entries: str, body: str) -> (str, Vec<u8>) { ("/Subtype/Form/BBox[0 0 20 20]$entries", std.bytes.of_str(body)) }
+
+test "all sixteen blend modes follow their formulas" {
+    // Worked out from ISO 32000-1, 11.3.5, for 0.8 0.4 0.2 below and 0.4 0.6 1 on top.
+    for (mode, want) in [
+        ("Normal", 0x6699ffu32),
+        ("Multiply", 0x523d33),
+        ("Screen", 0xe0c2ff),
+        ("Overlay", 0xc27a66),
+        ("Darken", 0x666633),
+        ("Lighten", 0xcc99ff),
+        ("ColorDodge", 0xffffff),
+        ("ColorBurn", 0x800033),
+        ("HardLight", 0xa385ff),
+        ("SoftLight", 0xc47272),
+        ("Difference", 0x6633cc),
+        ("Exclusion", 0x8f85cc),
+        ("Hue", 0x5083e9),
+        ("Saturation", 0xcc6633),
+        ("Color", 0x5083e9),
+        ("Luminosity", 0xe27c49),
+    ] {
+        let c = draw_with("/ExtGState<</G<</BM/$mode>>>>", "0.8 0.4 0.2 rg 0 0 20 20 re f /G gs 0.4 0.6 1 rg 0 0 20 20 re f", [])?
+        assert is_near(c, 10, 10, want)
+    }
+}
+
+test "fill and stroke opacity are separate" {
+    let c = draw_with("/ExtGState<</G<</ca 0.5/CA 0.25>>>>", "/G gs 1 0 0 rg 0 0 1 RG 0 0 20 10 re f 8 w 0 16 m 20 16 l S", [])?
+    assert is_near(c, 10, 15, 0xff8080)
+    assert is_near(c, 10, 4, 0xbfbfff)
+}
+
+test "a group fades as one" {
+    let two = "1 0 0 rg 0 0 14 20 re f 0 0 1 rg 6 0 14 20 re f"
+    let c = draw_with("/ExtGState<</G<</ca 0.5>>>>/XObject<</F 5 0 R>>", "/G gs /F Do", [form("/Group<</S/Transparency>>", two)])?
+    assert is_near(c, 2, 10, 0xff8080)
+    assert is_near(c, 10, 10, 0x8080ff)
+    assert is_near(c, 17, 10, 0x8080ff)
+}
+
+test "an isolated group does not blend with what is below it" {
+    for (entries, want) in [("/I true", 0xff0000u32), ("", 0x000000)] {
+        let c = draw_with(
+            "/XObject<</F 5 0 R>>", "0 1 1 rg 0 0 20 20 re f /F Do",
+            [form("/Resources<</ExtGState<</M<</BM/Multiply>>>>>>/Group<</S/Transparency$entries>>", "/M gs 1 0 0 rg 0 0 20 20 re f")],
+        )?
+        assert is_near(c, 10, 10, want)
+    }
+}
+
+test "in a knockout group each object replaces the one before" {
+    let body = "/H gs 1 0 0 rg 0 0 20 20 re f 0 0 1 rg 0 0 20 20 re f"
+    for (entries, want) in [("/K true", 0x8080ffu32), ("", 0x8040bf)] {
+        let c = draw_with("/XObject<</F 5 0 R>>", "/F Do", [form("/Resources<</ExtGState<</H<</ca 0.5>>>>>>/Group<</S/Transparency$entries>>", body)])?
+        assert is_near(c, 10, 10, want)
+    }
+}
+
+test "on a page that is a group, blending sees nothing where the page is blank" {
+    // The entry closes the resources and gives the page itself a group.
+    for (more, want) in [("", 0x00ffffu32), (">>/Group<</S/Transparency", 0xff0000)] {
+        let c = draw_with("/ExtGState<</D<</BM/Difference>>>>$more", "/D gs 1 0 0 rg 0 0 20 10 re f", [])?
+        assert is_near(c, 10, 15, want)
+        assert dot(c, 10, 4) == 0xffffff
+    }
+}
+
+test "soft masks take lightness or opacity, a backdrop and a curve" {
+    let half = "0.5 g 0 0 10 20 re f"
+    let inverse = "/TR<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>"
+    for (entries, left, right) in [
+        ("/S/Luminosity", 0x808080u32, 0xffffffu32),
+        ("/S/Luminosity/BC[1]", 0x808080, 0x000000),
+        ("/S/Luminosity$inverse", 0x808080, 0x000000),
+        ("/S/Alpha", 0x000000, 0xffffff),
+        ("/S/Alpha$inverse", 0xffffff, 0x000000),
+    ] {
+        let c = draw_with(
+            "/ExtGState<</M<</SMask<</Type/Mask/G 5 0 R$entries>>>>>>", "/M gs 0 g 0 0 20 20 re f",
+            [form("/Group<</S/Transparency/CS/DeviceGray>>", half)],
+        )?
+        assert is_near(c, 4, 10, left)
+        assert is_near(c, 16, 10, right)
+    }
+}
+
+test "a soft mask ends with None" {
+    let c = draw_with(
+        "/ExtGState<</M<</SMask<</S/Alpha/G 5 0 R>>>>/N<</SMask/None>>>>", "/M gs 0 g 0 0 20 10 re f /N gs 0 10 20 10 re f",
+        [form("/Group<</S/Transparency>>", "")],
+    )?
+    assert dot(c, 10, 15) == 0xffffff
+    assert dot(c, 10, 4) == 0x000000
+}
+
+test "a transfer function changes the color that is drawn" {
+    let inverse = "<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>"
+    let c = draw_with("/ExtGState<</T<</TR $inverse>>/D<</TR2/Default>>>>", "/T gs 1 0 0 rg 0 0 20 10 re f /D gs 0 10 20 10 re f", [])?
+    assert is_near(c, 10, 15, 0x00ffff)
+    assert is_near(c, 10, 4, 0xff0000)
+}
+
+test "tiling patterns repeat, with their own color or the one given" {
+    let cell = "/PatternType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>"
+    let c = draw_with("/Pattern<</P 5 0 R>>", "/Pattern cs /P scn 0 0 20 20 re f", [("/PaintType 1$cell", std.bytes.of_str("0 1 0 rg 0 0 5 10 re f"))])?
+    for x in [2u64, 12] { assert dot(c, x, 10) == 0x00ff00 }
+    for x in [7u64, 17] { assert dot(c, x, 10) == 0xffffff }
+    let d = draw_with(
+        "/Pattern<</P 5 0 R>>/ColorSpace<</C[/Pattern/DeviceRGB]>>", "/C cs 0 0 1 /P scn 0 0 20 20 re f",
+        [("/PaintType 2$cell", std.bytes.of_str("0 0 5 10 re f"))],
+    )?
+    assert dot(d, 12, 10) == 0x0000ff
+    assert dot(d, 17, 10) == 0xffffff
+}
+
+priv const RED_TO_BLUE: str = "/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>"
+
+test "axial shadings run along their line and stop or extend at its ends" {
+    let line = "/ShadingType 2/ColorSpace/DeviceRGB/Coords[5 0 15 0]$RED_TO_BLUE"
+    let c = draw_with("/Shading<</S<<$line/Extend[true false]>>>>", "/S sh", [])?
+    assert dot(c, 1, 10) == 0xff0000
+    assert is_near(c, 9, 10, 0x8c0073)
+    assert dot(c, 18, 10) == 0xffffff
+    let p = draw_with("/Pattern<</P<</PatternType 2/Shading<<$line>>>>>>", "/Pattern cs /P scn 0 0 20 10 re f", [])?
+    assert dot(p, 1, 15) == 0xffffff
+    assert is_near(p, 9, 15, 0x8c0073)
+    assert dot(p, 9, 4) == 0xffffff
+}
+
+test "radial and function shadings" {
+    let c = draw_with("/Shading<</S<</ShadingType 3/ColorSpace/DeviceRGB/Coords[10 10 0 10 10 8]$RED_TO_BLUE>>>>", "/S sh", [])?
+    assert channel(c, 10, 10) > 225
+    assert channel(c, 16, 10) < 60
+    assert dot(c, 1, 1) == 0xffffff
+    let f = draw_with(
+        "/Shading<</S<</ShadingType 1/ColorSpace/DeviceRGB/Matrix[20 0 0 20 0 0]/Function 5 0 R>>>>", "/S sh",
+        [("/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]", std.bytes.of_str("{0}"))],
+    )?
+    assert is_near(f, 5, 15, 0x463900)
+}
+
+/// Mesh data in whole bytes: a flag where the type has one, then points in 0 to 255 for the page's 20, and colors.
+priv const MESH: str = "/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 20 0 20 0 1 0 1 0 1]"
+
+test "triangle meshes blend the colors of their corners" {
+    let free = draw_with("/Shading<</S 5 0 R>>", "/S sh", [("/ShadingType 4$MESH", hex("000000ff000000ff0000ff000000ff0000ff"))])?
+    assert is_near(free, 1, 18, 0xd91313)
+    assert dot(free, 18, 1) == 0xffffff
+    let grid = draw_with("/Shading<</S 5 0 R>>", "/S sh", [("/ShadingType 5/VerticesPerRow 2$MESH", hex("0000ff0000ff00ff000000ffff0000ffffff0000"))])?
+    assert dot(grid, 10, 10) == 0xff0000
+}
+
+test "patch meshes fill their outline" {
+    let edge = "000000005500aa00ff55ffaaffffffffaaff55ff00aa005500"
+    let colors = "ff0000ff00000000ff0000ff"
+    let coons = draw_with("/Shading<</S 5 0 R>>", "/S sh", [("/ShadingType 6$MESH", hex("$edge$colors"))])?
+    let tensor = draw_with("/Shading<</S 5 0 R>>", "/S sh", [("/ShadingType 7$MESH", hex("${edge}555555aaaaaaaa55$colors"))])?
+    for c in [coons, tensor] {
+        assert channel(c, 1, 10) > 225
+        assert channel(c, 18, 10) < 30
+        assert is_near(c, 10, 3, dot(c, 10, 16))
+    }
+}
+
+test "groups, masks and patterns that contain themselves end" {
+    let c = draw_with("/XObject<</F 5 0 R>>", "/F Do 0 g 0 0 5 5 re f", [form("/Resources<</XObject<</F 5 0 R>>>>/Group<</S/Transparency>>", "/F Do")])?
+    assert dot(c, 2, 18) == 0x000000
+    let m = draw_with(
+        "/ExtGState<</M 6 0 R>>", "/M gs 0 g 0 0 20 20 re f",
+        [form("/Resources<</ExtGState<</M 6 0 R>>>>/Group<</S/Transparency>>", "/M gs 0 0 20 20 re f"), ("/SMask<</S/Alpha/G 5 0 R>>", [])],
+    )?
+    assert m.width == 20
+    let p = draw_with(
+        "/Pattern<</P 5 0 R>>", "/Pattern cs /P scn 0 0 20 20 re f",
+        [("/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<</Pattern<</P 5 0 R>>>>", std.bytes.of_str("/Pattern cs /P scn 0 0 5 5 re f"))],
+    )?
+    assert p.width == 20
+}

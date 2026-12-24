@@ -1,0 +1,188 @@
+/// The ciphers of encrypted PDFs: RC4, and AES in CBC mode. Blood's own AES is private to its authenticated modes,
+/// which PDF does not use. These read files; they are not hardened against timing.
+namespace pdfrender
+
+@overflow(wrap)
+priv fn rc4(key: [u8], data: [u8]) -> Vec<u8> {
+    let s: [u8; 256] = [0; 256]
+    for i in 0..256u64 { s[i] = i.to_u8() }
+    let j: u64 = 0
+    for i in 0..256u64 {
+        j = (j + s[i].to_u64() + key[i % key.len()].to_u64()) & 255
+        let t = s[i]; s[i] = s[j]; s[j] = t
+    }
+    let out = Vec.with_capacity<u8>(data.len())
+    let a: u64 = 0
+    let b: u64 = 0
+    for v in data {
+        a = (a + 1) & 255
+        b = (b + s[a].to_u64()) & 255
+        let t = s[a]; s[a] = s[b]; s[b] = t
+        out.push(v ^ s[(s[a].to_u64() + s[b].to_u64()) & 255])
+    }
+    out
+}
+
+/// AES (FIPS 197) for one key, 16 or 32 bytes.
+priv struct Aes {
+    priv rounds: u64,
+    priv sbox: [u8; 256],
+    priv inverse: [u8; 256],
+    /// A byte put through the S-box and mixed, one table each way.
+    priv mix: [u32; 256],
+    priv unmix: [u32; 256],
+    priv keys: [u32; 60],
+    priv back_keys: [u32; 60],
+}
+
+@overflow(wrap)
+priv fn double(v: u32) -> u32 { ((v << 1) ^ (if v & 0x80 != 0 { 0x1b } else { 0 })) & 255 }
+
+priv fn times(v: u32, by: u32) -> u32 {
+    let out: u32 = 0
+    let x = v
+    let n = by
+    while n > 0 {
+        if n & 1 == 1 { out ^= x }
+        x = double(x)
+        n >>= 1
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn aes_new(key: [u8]) -> Aes {
+    let a = Aes { rounds: key.len() / 4 + 6, sbox: [0; 256], inverse: [0; 256], mix: [0; 256], unmix: [0; 256], keys: [0; 60], back_keys: [0; 60] }
+    // Walks the field with 3 and with its inverse, 0xf6, side by side.
+    let p: u32 = 1
+    let q: u32 = 1
+    a.sbox[0] = 0x63
+    for _ in 0..255 {
+        p = p ^ double(p)
+        q = times(q, 0xf6)
+        let w = q | (q << 8)
+        a.sbox[p.to_u64()] = ((q ^ (w >> 7) ^ (w >> 6) ^ (w >> 5) ^ (w >> 4) ^ 0x63) & 255).to_u8()
+    }
+    for i in 0..256u64 { a.inverse[a.sbox[i].to_u64()] = i.to_u8() }
+    for i in 0..256u64 {
+        let s = a.sbox[i].to_u32()
+        a.mix[i] = (times(s, 2) << 24) | (s << 16) | (s << 8) | times(s, 3)
+        let t = a.inverse[i].to_u32()
+        a.unmix[i] = (times(t, 14) << 24) | (times(t, 9) << 16) | (times(t, 13) << 8) | times(t, 11)
+    }
+    let n = key.len() / 4
+    let round: u32 = 1
+    for i in 0..(4 * (a.rounds + 1)) {
+        if i < n { a.keys[i] = std.bytes.load_u32_be(key, i * 4); continue }
+        let t = a.keys[i - 1]
+        if i % n == 0 {
+            t = a.sub_word((t << 8) | (t >> 24)) ^ (round << 24)
+            round = double(round)
+        } else if n > 6 && i % n == 4 { t = a.sub_word(t) }
+        a.keys[i] = a.keys[i - n] ^ t
+    }
+    for r in 0..=a.rounds {
+        for c in 0..4u64 {
+            let w = a.keys[(a.rounds - r) * 4 + c]
+            // The S-box undoes the inverse one built into the table.
+            let v = a.sub_word(w)
+            a.back_keys[r * 4 + c] = if r == 0 || r == a.rounds { w } else { spread(a.unmix, v, v >> 16, v >> 8, v) }
+        }
+    }
+    a
+}
+
+/// One column of a round: the top byte of `a`, the second of `b` already shifted down, and so on, through `t`.
+@inline(always)
+@overflow(wrap)
+priv fn spread(t: [u32; 256], a: u32, b: u32, c: u32, d: u32) -> u32 {
+    let y = t[(b & 255).to_u64()]
+    let z = t[(c & 255).to_u64()]
+    let w = t[(d & 255).to_u64()]
+    t[(a >> 24).to_u64()] ^ ((y >> 8) | (y << 24)) ^ ((z >> 16) | (z << 16)) ^ ((w >> 24) | (w << 8))
+}
+
+@overflow(wrap)
+priv fn Aes.sub_word(a: Aes, w: u32) -> u32 {
+    (a.sbox[(w >> 24).to_u64()].to_u32() << 24) | (a.sbox[((w >> 16) & 255).to_u64()].to_u32() << 16) |
+        (a.sbox[((w >> 8) & 255).to_u64()].to_u32() << 8) | a.sbox[(w & 255).to_u64()].to_u32()
+}
+
+@overflow(wrap)
+priv fn Aes.encrypt(a: Aes, block: [u32; 4]) -> [u32; 4] {
+    let s = [block[0] ^ a.keys[0], block[1] ^ a.keys[1], block[2] ^ a.keys[2], block[3] ^ a.keys[3]]
+    for r in 1..a.rounds {
+        let n: [u32; 4] = [0; 4]
+        for c in 0..4u64 { n[c] = spread(a.mix, s[c], s[(c + 1) & 3] >> 16, s[(c + 2) & 3] >> 8, s[(c + 3) & 3]) ^ a.keys[r * 4 + c] }
+        s = n
+    }
+    let out: [u32; 4] = [0; 4]
+    for c in 0..4u64 {
+        let w = (s[c] & 0xff00_0000) | (s[(c + 1) & 3] & 0x00ff_0000) | (s[(c + 2) & 3] & 0xff00) | (s[(c + 3) & 3] & 255)
+        out[c] = a.sub_word(w) ^ a.keys[a.rounds * 4 + c]
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn Aes.decrypt(a: Aes, block: [u32; 4]) -> [u32; 4] {
+    let s = [block[0] ^ a.back_keys[0], block[1] ^ a.back_keys[1], block[2] ^ a.back_keys[2], block[3] ^ a.back_keys[3]]
+    for r in 1..a.rounds {
+        let n: [u32; 4] = [0; 4]
+        for c in 0..4u64 { n[c] = spread(a.unmix, s[c], s[(c + 3) & 3] >> 16, s[(c + 2) & 3] >> 8, s[(c + 1) & 3]) ^ a.back_keys[r * 4 + c] }
+        s = n
+    }
+    let out: [u32; 4] = [0; 4]
+    for c in 0..4u64 {
+        let w = (a.inverse[(s[c] >> 24).to_u64()].to_u32() << 24) | (a.inverse[((s[(c + 3) & 3] >> 16) & 255).to_u64()].to_u32() << 16) |
+            (a.inverse[((s[(c + 2) & 3] >> 8) & 255).to_u64()].to_u32() << 8) | a.inverse[(s[(c + 1) & 3] & 255).to_u64()].to_u32()
+        out[c] = w ^ a.back_keys[a.rounds * 4 + c]
+    }
+    out
+}
+
+priv fn load_block(s: [u8], at: u64) -> [u32; 4] {
+    [std.bytes.load_u32_be(s, at), std.bytes.load_u32_be(s, at + 4), std.bytes.load_u32_be(s, at + 8), std.bytes.load_u32_be(s, at + 12)]
+}
+
+priv fn push_block(mut out: Vec<u8>, b: [u32; 4]) { for w in b { out.push_bytes([(w >> 24).to_u8(), ((w >> 16) & 255).to_u8(), ((w >> 8) & 255).to_u8(), (w & 255).to_u8()]) } }
+
+/// Decrypts the whole blocks of `data`.
+priv fn cbc_decrypt(key: [u8], start: [u32; 4], data: [u8]) -> Vec<u8> {
+    let a = aes_new(key)
+    let out = Vec.with_capacity<u8>(data.len())
+    let before = start
+    let at: u64 = 0
+    while at + 16 <= data.len() {
+        let b = load_block(data, at)
+        let p = a.decrypt(b)
+        push_block(mut out, [p[0] ^ before[0], p[1] ^ before[1], p[2] ^ before[2], p[3] ^ before[3]])
+        before = b
+        at += 16
+    }
+    out
+}
+
+/// Encrypts `data`, a whole number of blocks.
+priv fn cbc_encrypt(key: [u8], start: [u32; 4], data: [u8]) -> Vec<u8> {
+    let a = aes_new(key)
+    let out = Vec.with_capacity<u8>(data.len())
+    let before = start
+    let at: u64 = 0
+    while at + 16 <= data.len() {
+        let b = load_block(data, at)
+        before = a.encrypt([b[0] ^ before[0], b[1] ^ before[1], b[2] ^ before[2], b[3] ^ before[3]])
+        push_block(mut out, before)
+        at += 16
+    }
+    out
+}
+
+/// Data the way PDF stores it: the starting block first, padding last. Damaged padding is left on.
+priv fn aes_unseal(key: [u8], data: [u8]) -> Vec<u8> {
+    if data.len() < 32 { return [] }
+    let out = cbc_decrypt(key, load_block(data, 0), data[16..data.len()])
+    let pad = out[out.len() - 1].to_u64()
+    if pad >= 1 && pad <= 16 { out.truncate(out.len() - pad) }
+    out
+}

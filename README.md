@@ -3,8 +3,8 @@
 A PDF engine written in [Blood](https://github.com/anomalyco/blood): a font engine, a page
 renderer, a standalone viewer, and a Rust crate so GPUI apps (such as Matty) can show PDFs.
 
-Status: early. Pages render their text, images and vector content, and have a text layer for selection and
-search. Transparency is next. See [`docs/plan.md`](docs/plan.md).
+Status: early. Pages render their text, images, vector content and transparency, and have a text layer for
+selection and search. Encrypted files open with their password. Rarer image formats and damaged files are next. See [`docs/plan.md`](docs/plan.md).
 
 | Folder | Package | What it is |
 | --- | --- | --- |
@@ -45,6 +45,8 @@ wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
 | Ctrl or Cmd with the wheel, `+` or `-` | Zoom |
 | Ctrl or Cmd with `0` / `9` | Actual size / fit width |
 | Left, Right, Home, End | Previous, next, first, last page |
+
+The password of an encrypted file comes from the environment variable `BLOOD_PDF_PASSWORD`.
 
 ### Corpus score
 

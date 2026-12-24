@@ -14,7 +14,11 @@ priv const BAD_HANDLE: i64 = -7
 /// `pdfr_add_font`, and call again; repeat until some other result.
 priv const FONT_WANTED: i64 = -8
 
+/// The file is encrypted, and the password given, or none, does not open it.
+priv const PASSWORD_NEEDED: i64 = -9
+
 priv fn code_of(e: pdf.Error) -> i64 {
+    if pdfrender.needs_password(e) { return PASSWORD_NEEDED }
     match e {
         .Unsupported { .. } => UNSUPPORTED,
         .LimitExceeded { .. } => LIMIT,
@@ -35,12 +39,13 @@ priv fn with_doc(handle: u64, data: [u8], f: (mut pdfrender.Document) -> i64) ->
     }
 }
 
-/// Parses `data`, stores a handle in `handle` and returns the page count, or a negative code.
+/// Parses `data`, stores a handle in `handle` and returns the page count, or a negative code. `password` opens an
+/// encrypted file and may be empty; -9 says that it is needed or wrong.
 @export("pdfr_open")
-pub fn c_open(data: [u8], mut handle: u64) -> i64 {
+pub fn c_open(data: [u8], password: [u8], mut handle: u64) -> i64 {
     handle = 0
     try {
-        let d = pdfrender.Document.open(data)?
+        let d = pdfrender.Document.open_with(data, password)?
         let n = d.page_count().to_i64()
         match std.hot.try_box_new_shared(move d) {
             .Ok(h) => { handle = h; n },

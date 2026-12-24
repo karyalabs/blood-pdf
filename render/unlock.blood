@@ -1,0 +1,455 @@
+/// Encrypted files. `pkg/pdf` refuses them, so one is opened from a copy: the original with its objects added again,
+/// decrypted, behind it, the way an edited PDF gets its changes. Everything after that reads an ordinary file.
+namespace pdfrender
+
+/// What `Document.open` says about a file that needs a password, or another one.
+pub const PASSWORD_NEEDED: str = "encrypted PDF that needs a password"
+/// What `pkg/pdf` says about any encrypted file.
+priv const REFUSED: str = "encrypted PDF"
+
+priv const PADDING: [u8; 32] = [
+    0x28, 0xbf, 0x4e, 0x5e, 0x4e, 0x75, 0x8a, 0x41, 0x64, 0x00, 0x4e, 0x56, 0xff, 0xfa, 0x01, 0x08,
+    0x2e, 0x2e, 0x00, 0xb6, 0xd0, 0x68, 0x3e, 0x80, 0x2f, 0x0c, 0xa9, 0xfe, 0x64, 0x53, 0x69, 0x7a,
+]
+
+@derive(Copy, Eq)
+priv enum Cipher { Plain, Rc4, Aes128, Aes256 }
+
+priv struct Lock {
+    priv key: Vec<u8>,
+    priv strings: Cipher,
+    priv streams: Cipher,
+    /// The encryption dictionary.
+    priv dict: pdf.ObjId,
+}
+
+/// The entries of the encryption dictionary that keys are made from.
+priv struct LockInfo {
+    priv revision: u64,
+    priv size: u64,
+    priv owner: Vec<u8>,
+    priv user: Vec<u8>,
+    priv owner_key: Vec<u8>,
+    priv user_key: Vec<u8>,
+    priv rights: u32,
+    priv id: Vec<u8>,
+    priv metadata: bool,
+}
+
+pub fn needs_password(e: pdf.Error) -> bool { if e is .Unsupported { what } { what == PASSWORD_NEEDED } else { false } }
+
+priv fn is_encrypted(e: pdf.Error) -> bool { if e is .Unsupported { what } { what == REFUSED } else { false } }
+
+/// Finds `needle` in `s` from `from` on, or where `s` ends.
+priv fn find_text(s: [u8], from: u64, needle: str) -> u64 {
+    let first = needle.byte(0)
+    let i = from
+    while i + needle.len() <= s.len() {
+        i = std.bytes.find_byte(s, i, s.len(), first)
+        if i + needle.len() > s.len() { break }
+        if op_is(s, i, i + needle.len(), needle) { return i }
+        i += 1
+    }
+    s.len()
+}
+
+/// A UTF-8 password in the one-byte encoding of revisions 2 to 4, as far as Latin-1 has its letters.
+priv fn narrow(password: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < password.len() {
+        let b = password[i]
+        if (b == 0xc2 || b == 0xc3) && i + 1 < password.len() && password[i + 1] & 0xc0 == 0x80 {
+            out.push(((b & 3) << 6) | (password[i + 1] & 0x3f))
+            i += 1
+        } else { out.push(b) }
+        i += 1
+    }
+    out
+}
+
+/// A copy of `data` without encryption. `password` is UTF-8 and may be the user's or the owner's; many files need none.
+priv fn unlock(data: [u8], password: [u8]) -> Vec<u8> fails { pdf.Error } {
+    let out = data.to_vec()
+    // Under another name of the same length the entry goes unnoticed, and every offset stays right.
+    let trailers: Vec<u64> = []
+    let p: u64 = 0
+    while p < data.len() {
+        p = find_text(data, p, "/Encrypt")
+        if p == data.len() { break }
+        if p + 8 < data.len() && (is_ws(data[p + 8]) || is_delim(data[p + 8])) {
+            if trailers.len() < 256 { trailers.push(p) }
+            out[p + 1] = 'X'
+        }
+        p += 8
+    }
+    let doc = pdf.parse_doc(out.view_of())?
+    let old = out.view_of()
+    let found: Option<Lock> = .None
+    let failure = pdf.Error.InvalidTrailer
+    for at in trailers {
+        let .Some(trailer) = trailer_around(old, mut doc, at) else { continue }
+        let .Some(dict) = (try dict_find(old, mut doc, trailer, "Xncrypt")).ok() ?? .None else { continue }
+        match try make_lock(old, mut doc, dict, trailer, password) {
+            .Ok(l) => { found = .Some(move l); break },
+            .Err(e) => failure = move e,
+        }
+    }
+    let .Some(lock) = found else { fail failure }
+    add_decrypted(mut out, mut doc, lock)?
+    out
+}
+
+/// The dictionary that holds the name at `at`: a trailer's, or an xref stream's.
+priv fn trailer_around(s: [u8], mut doc: pdf.Doc, at: u64) -> Option<pdf.ObjId> {
+    let p = at
+    while p > 7 {
+        p -= 1
+        let from = if op_is(s, p - 7, p, "trailer") { p } else if op_is(s, p - 3, p, "obj") && !op_is(s, p - 6, p, "endobj") { p } else { continue }
+        let lex = pdf.Lexer.new(from, s.len())
+        return (try pdf.parse_value(s, doc.objstm_pool.view_of(), .Main, mut lex, mut doc.arena, 0)).ok()
+    }
+    .None
+}
+
+priv fn bytes_at(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Vec<u8> fails { pdf.Error } {
+    let .Some(id) = dict_find(data, mut doc, dict, key)? else { return [] }
+    string_bytes(data, doc, id)
+}
+
+priv fn bad_lock() -> pdf.Error { .Unsupported { what: "encryption method" } }
+
+priv fn make_lock(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, trailer: pdf.ObjId, password: [u8]) -> Lock fails { pdf.Error } {
+    if name_at(data, mut doc, dict, "Filter")? != "Standard" { fail bad_lock() }
+    let version = count_at(data, mut doc, dict, "V")?
+    let bits = count_at(data, mut doc, dict, "Length")?
+    // Some files give it in bytes.
+    if bits > 0 && bits < 40 { bits *= 8 }
+    let info = LockInfo {
+        revision: count_at(data, mut doc, dict, "R")?,
+        size: if version == 1 || bits == 0 { 5 } else { std.num.min<u64>(bits / 8, 16) },
+        owner: bytes_at(data, mut doc, dict, "O")?,
+        user: bytes_at(data, mut doc, dict, "U")?,
+        owner_key: bytes_at(data, mut doc, dict, "OE")?,
+        user_key: bytes_at(data, mut doc, dict, "UE")?,
+        rights: (whole(number_at(data, mut doc, dict, "P")? ?? 0.0) & 0xffff_ffff).to_u32(),
+        id: [],
+        metadata: true,
+    }
+    if dict_find(data, mut doc, trailer, "ID")? is .Some(ids) && array_item(data, mut doc, ids, 0)? is .Some(first) { info.id = string_bytes(data, doc, first) }
+    if dict_find(data, mut doc, dict, "EncryptMetadata")?.is_some() { info.metadata = flag_at(data, mut doc, dict, "EncryptMetadata")? }
+    let strings = Cipher.Rc4
+    let streams = Cipher.Rc4
+    if version == 4 || version == 5 {
+        strings = filter_cipher(data, mut doc, dict, dict, "StrF")?
+        streams = filter_cipher(data, mut doc, dict, dict, "StmF")?
+    } else if version != 1 && version != 2 { fail bad_lock() }
+    let key: Option<Vec<u8>> = .None
+    if version == 5 { key = new_key(info, password) } else {
+        let short = narrow(password)
+        // Version 4 has 16 bytes by the book. Some files make a shorter key and fill it up with zeros.
+        let said = info.size
+        if version == 4 { info.size = 16 }
+        key = old_key(info, short.view_of())
+        if key.is_none() && said != info.size {
+            info.size = said
+            if old_key(info, short.view_of()) is .Some(k) {
+                for _ in k.len()..16 { k.push(0) }
+                key = .Some(move k)
+            }
+        }
+    }
+    // Files that only lock their attachments open without a key.
+    if key.is_none() && strings == .Plain && streams == .Plain { key = .Some([]) }
+    let .Some(k) = key else { fail .Unsupported { what: PASSWORD_NEEDED } }
+    Lock { key: move k, strings, streams, dict }
+}
+
+/// The cipher of the crypt filter that `key` in the dictionary `user` names. `dict` is the encryption dictionary.
+priv fn filter_cipher(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, user: pdf.ObjId, key: str) -> Cipher fails { pdf.Error } {
+    let name = name_at(data, mut doc, user, key)?
+    if name == "" || name == "Identity" { return .Plain }
+    let .Some(all) = dict_find(data, mut doc, dict, "CF")? else { fail bad_lock() }
+    let .Some(one) = dict_find(data, mut doc, all, name)? else { fail bad_lock() }
+    match name_at(data, mut doc, one, "CFM")? {
+        "" | "None" => .Plain,
+        "V2" => .Rc4,
+        "AESV2" => .Aes128,
+        "AESV3" => .Aes256,
+        _ => fail bad_lock(),
+    }
+}
+
+/// `password` cut or filled up to 32 bytes.
+priv fn padded(password: [u8]) -> Vec<u8> {
+    let out = password[0..std.num.min<u64>(password.len(), 32)].to_vec()
+    for i in 0..(32 - out.len()) { out.push(PADDING[i]) }
+    out
+}
+
+/// RC4 once, or for later revisions twenty times with the key changed each time, `down` from 19 or up to it.
+priv fn rc4_rounds(key: [u8], data: [u8], revision: u64, down: bool) -> Vec<u8> {
+    if revision < 3 { return rc4(key, data) }
+    let cur = data.to_vec()
+    for i in 0..20u64 {
+        let with = (if down { 19 - i } else { i }).to_u8()
+        let k: Vec<u8> = []
+        for b in key { k.push(b ^ with) }
+        cur = rc4(k.view_of(), cur.view_of())
+    }
+    cur
+}
+
+/// The file key of revisions 2 to 4; `None` when the password is wrong.
+priv fn old_key(i: LockInfo, password: [u8]) -> Option<Vec<u8>> {
+    if i.owner.len() < 32 || i.user.len() < 16 || i.size < 5 { return .None }
+    if user_key(i, password) is .Some(k) { return .Some(move k) }
+    // As the owner's password it opens the user's.
+    let hash = std.crypto.md5(padded(password).view_of())
+    if i.revision >= 3 { for _ in 0..50 { hash = std.crypto.md5(hash) } }
+    let user = rc4_rounds(hash[0..i.size], i.owner.view_of()[0..32], i.revision, true)
+    user_key(i, user.view_of())
+}
+
+priv fn user_key(i: LockInfo, password: [u8]) -> Option<Vec<u8>> {
+    let m = padded(password)
+    m.push_bytes(i.owner.view_of()[0..32])
+    m.push_bytes([(i.rights & 255).to_u8(), ((i.rights >> 8) & 255).to_u8(), ((i.rights >> 16) & 255).to_u8(), (i.rights >> 24).to_u8()])
+    m.push_bytes(i.id.view_of())
+    if i.revision >= 4 && !i.metadata { m.push_bytes([255, 255, 255, 255]) }
+    let hash = std.crypto.md5(m.view_of())
+    if i.revision >= 3 { for _ in 0..50 { hash = std.crypto.md5(hash[0..i.size]) } }
+    let key = hash[0..i.size].to_vec()
+    let good = if i.revision < 3 {
+        i.user.len() >= 32 && std.bytes.eq(rc4(key.view_of(), PADDING).view_of(), i.user.view_of()[0..32])
+    } else {
+        let t = PADDING.to_vec()
+        t.push_bytes(i.id.view_of())
+        std.bytes.eq(rc4_rounds(key.view_of(), std.crypto.md5(t.view_of()), 3, false).view_of(), i.user.view_of()[0..16])
+    }
+    if good { .Some(move key) } else { .None }
+}
+
+/// The file key of revisions 5 and 6; `None` when the password is wrong.
+priv fn new_key(i: LockInfo, password: [u8]) -> Option<Vec<u8>> {
+    if i.owner.len() < 48 || i.user.len() < 48 || i.user_key.len() < 32 || i.owner_key.len() < 32 { return .None }
+    let pw = password[0..std.num.min<u64>(password.len(), 127)]
+    let user = i.user.view_of()[0..48]
+    let owner = i.owner.view_of()[0..48]
+    let none: [u8; 4] = [0; 4]
+    if std.bytes.eq(new_hash(i.revision, pw, user[32..40], none[0..0]).view_of(), user[0..32]) {
+        return .Some(cbc_decrypt(new_hash(i.revision, pw, user[40..48], none[0..0]).view_of(), [0, 0, 0, 0], i.user_key.view_of()[0..32]))
+    }
+    if std.bytes.eq(new_hash(i.revision, pw, owner[32..40], user).view_of(), owner[0..32]) {
+        return .Some(cbc_decrypt(new_hash(i.revision, pw, owner[40..48], user).view_of(), [0, 0, 0, 0], i.owner_key.view_of()[0..32]))
+    }
+    .None
+}
+
+/// Revision 5 hashes once; revision 6 goes at least 64 rounds through AES and SHA-2 (ISO 32000-2, algorithm 2.B).
+priv fn new_hash(revision: u64, password: [u8], salt: [u8], user: [u8]) -> Vec<u8> {
+    let m = password.to_vec()
+    m.push_bytes(salt)
+    m.push_bytes(user)
+    let k = std.crypto.sha256(m.view_of()).to_vec()
+    if revision < 6 { return k }
+    let round: u64 = 0
+    let last: u64 = 0
+    while round < 64 || last + 32 > round {
+        let text: Vec<u8> = []
+        for _ in 0..64 { text.push_bytes(password); text.push_bytes(k.view_of()); text.push_bytes(user) }
+        let e = cbc_encrypt(k.view_of()[0..16], load_block(k.view_of(), 16), text.view_of())
+        let sum: u64 = 0
+        for j in 0..16u64 { sum += e[j].to_u64() }
+        k = match sum % 3 {
+            0 => std.crypto.sha256(e.view_of()).to_vec(),
+            1 => std.crypto.sha384(e.view_of()).to_vec(),
+            _ => std.crypto.sha512(e.view_of()).to_vec(),
+        }
+        last = e[e.len() - 1].to_u64()
+        round += 1
+    }
+    k.truncate(32)
+    k
+}
+
+priv fn Lock.open(l: Lock, cipher: Cipher, num: u64, gen: u64, data: [u8]) -> Vec<u8> {
+    if cipher == .Plain || l.key.is_empty() { return data.to_vec() }
+    if cipher == .Aes256 { return aes_unseal(l.key.view_of(), data) }
+    let m = l.key.clone()
+    m.push_bytes([(num & 255).to_u8(), ((num >> 8) & 255).to_u8(), ((num >> 16) & 255).to_u8(), (gen & 255).to_u8(), ((gen >> 8) & 255).to_u8()])
+    if cipher == .Aes128 { m.push_bytes([0x73, 0x41, 0x6c, 0x54]) }
+    let key = std.crypto.md5(m.view_of())
+    let used = key[0..std.num.min<u64>(l.key.len() + 5, 16)]
+    if cipher == .Rc4 { rc4(used, data) } else { aes_unseal(used, data) }
+}
+
+/// Adds every object that holds encrypted data to the end of `out`, decrypted, and a table that points to them.
+priv fn add_decrypted(mut out: Vec<u8>, mut doc: pdf.Doc, lock: Lock) fails { pdf.Error } {
+    let more = std.bytes.Bytes.new()
+    let table = std.bytes.Bytes.new()
+    let old_len = out.len()
+    let data = out.view_of()
+    more.push_str("\n")
+    // An object takes at least a byte, so a larger size is not to be believed.
+    for n in 1..std.num.min<u64>(doc.declared_size, data.len()) {
+        // Objects inside an encrypted object stream fail here. They come with their stream.
+        let .Some(id) = (try pdf.get_obj(data, mut doc, n.to_u32())).ok() else { continue }
+        if lock.dict == id { continue }
+        if pdf.arena_get(doc.arena, id) is .Stream { dict, .. } && (try name_at(data, mut doc, dict, "Type")).ok() == .Some("XRef") { continue }
+        let place = locate(data, doc, id)
+        if !place.sealed || place.packed { continue }
+        let gen = if place.at < data.len() { generation_before(data, place.at) } else { 0 }
+        let digits = "${old_len + more.len()}"
+        table.push_str("$n 1\n")
+        for _ in digits.len()..10 { table.push_byte('0') }
+        table.push_str("$digits ")
+        let g = "$gen"
+        for _ in g.len()..5 { table.push_byte('0') }
+        table.push_str("$g n \n")
+        more.push_str("$n $gen obj\n")
+        write_open(mut more, data, mut doc, lock, id, n, gen)
+        more.push_str("\nendobj\n")
+        if old_len + more.len() > pdf.MAX_FILE_SIZE { fail too_large() }
+    }
+    let .Some((root, root_gen)) = doc.root_ref else { fail .InvalidTrailer }
+    let tail = if data.len() > 4096 { data.len() - 4096 } else { 0 }
+    let .Some(rel) = std.bytes.rfind(data[tail..data.len()], "startxref") else { fail .MissingStartXref }
+    let p = tail + rel + 9
+    while p < data.len() && is_ws(data[p]) { p += 1 }
+    let (before, _) = read_num(data, p)
+    let at = old_len + more.len()
+    more.push_str("xref\n")
+    more.push_bytes(table.view_of())
+    more.push_str("trailer\n<</Size ${doc.declared_size}/Root $root $root_gen R/Prev ${whole(before)}>>\nstartxref\n$at\n%%EOF\n")
+    out.push_bytes(more.view_of())
+}
+
+/// Whether an object holds strings or a stream, whether it came out of an object stream, and where in the file it
+/// has its first token.
+@derive(Copy)
+priv struct Located {
+    priv sealed: bool = false,
+    priv packed: bool = false,
+    priv at: u64 = 0xffff_ffff_ffff_ffff,
+}
+
+priv fn locate(data: [u8], doc: pdf.Doc, id: pdf.ObjId) -> Located {
+    let out = Located {}
+    let left: Vec<pdf.ObjId> = [id]
+    while !left.is_empty() {
+        let next = left.pop() ?? id
+        match pdf.arena_get(doc.arena, next) {
+            .Str(s) => { out.sealed = true; note_span(mut out, s) },
+            .Name(s) | .Real(s) => note_span(mut out, s),
+            .Stream { dict, .. } => { out.sealed = true; left.push(dict) },
+            .Array { start, len } => { for i in 0..len.to_u64() { left.push(doc.arena.items()[start.to_u64() + i]) } },
+            .Dict { start, len } => {
+                for i in 0..len.to_u64() {
+                    let e = doc.arena.entries()[start.to_u64() + i]
+                    note_span(mut out, e.key)
+                    left.push(e.val)
+                }
+            },
+            _ => {},
+        }
+    }
+    out
+}
+
+priv fn note_span(mut out: Located, s: pdf.ByteSpan) {
+    if s.src == .ObjStm { out.packed = true }
+    if s.src == .Main { out.at = std.num.min<u64>(out.at, s.start) }
+}
+
+/// The generation in the `N G obj` that comes before `at`.
+priv fn generation_before(s: [u8], at: u64) -> u64 {
+    let p = at
+    while p > 4 && !op_is(s, p - 3, p, "obj") { p -= 1 }
+    if p <= 4 { return 0 }
+    p -= 3
+    while p > 0 && is_ws(s[p - 1]) { p -= 1 }
+    while p > 0 && s[p - 1] >= '0' && s[p - 1] <= '9' { p -= 1 }
+    let (v, _) = read_num(s, p)
+    if v >= 0.0 && v < 65536.0 { v.to_u64() } else { 0 }
+}
+
+/// Writes object `id`, part of object `num`, with its strings and stream decrypted.
+priv fn write_open(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, lock: Lock, id: pdf.ObjId, num: u64, gen: u64) {
+    match pdf.arena_get(doc.arena, id) {
+        .Null => out.push_str("null"),
+        .Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        .Int(v) => out.push_i64(v),
+        .Real(s) => pdf.push_span(mut out, data, doc.arena.pool(), doc.objstm_pool.view_of(), s),
+        .Str(_) => {
+            out.push_byte('<')
+            for b in lock.open(lock.strings, num, gen, string_bytes(data, doc, id).view_of()) { push_hex(mut out, b) }
+            out.push_byte('>')
+        },
+        .Name(s) => write_name(mut out, data, doc, s),
+        .Ref { num: to, gen: g } => out.push_str("$to $g R"),
+        .Array { start, len } => {
+            out.push_byte('[')
+            for i in 0..len.to_u64() {
+                let item = doc.arena.items()[start.to_u64() + i]
+                write_open(mut out, data, mut doc, lock, item, num, gen)
+                out.push_byte(' ')
+            }
+            out.push_byte(']')
+        },
+        .Dict { .. } => write_dict(mut out, data, mut doc, lock, id, num, gen, .None),
+        .Stream { dict, data_start, data_len, .. } => {
+            let raw = data[data_start..(data_start + data_len)]
+            let cipher = (try stream_cipher(data, mut doc, lock, dict)).ok() ?? lock.streams
+            let body = lock.open(cipher, num, gen, raw)
+            write_dict(mut out, data, mut doc, lock, dict, num, gen, .Some(body.len()))
+            out.push_str("\nstream\n")
+            out.push_bytes(body.view_of())
+            out.push_str("\nendstream")
+        },
+    }
+}
+
+/// The cipher of one stream: its own, when its first filter is `Crypt`, or the file's.
+priv fn stream_cipher(data: [u8], mut doc: pdf.Doc, lock: Lock, dict: pdf.ObjId) -> Cipher fails { pdf.Error } {
+    let .Some(f) = dict_find(data, mut doc, dict, "Filter")? else { return lock.streams }
+    let parms = dict_find(data, mut doc, dict, "DecodeParms")?
+    let first = f
+    if pdf.arena_get(doc.arena, f) is .Array { .. } {
+        first = array_item(data, mut doc, f, 0)? ?? f
+        if parms is .Some(p) { parms = array_item(data, mut doc, p, 0)? }
+    }
+    if name_text(data, doc, first) != "Crypt" { return lock.streams }
+    let .Some(p) = parms else { return .Plain }
+    filter_cipher(data, mut doc, lock.dict, p, "Name")?
+}
+
+/// `length` takes the place of a stream's own.
+priv fn write_dict(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, lock: Lock, id: pdf.ObjId, num: u64, gen: u64, length: Option<u64>) {
+    let .Dict { start, len } = pdf.arena_get(doc.arena, id) else { return }
+    out.push_str("<<")
+    for i in 0..len.to_u64() {
+        let e = doc.arena.entries()[start.to_u64() + i]
+        if length.is_some() && pdf.span_eq(data, doc.arena.pool(), doc.objstm_pool.view_of(), e.key, "Length") { continue }
+        write_name(mut out, data, doc, e.key)
+        out.push_byte(' ')
+        write_open(mut out, data, mut doc, lock, e.val, num, gen)
+    }
+    if length is .Some(n) { out.push_str("/Length $n") }
+    out.push_str(">>")
+}
+
+priv fn write_name(mut out: std.bytes.Bytes, data: [u8], doc: pdf.Doc, s: pdf.ByteSpan) {
+    let text = std.bytes.Bytes.new()
+    pdf.push_span(mut text, data, doc.arena.pool(), doc.objstm_pool.view_of(), s)
+    out.push_byte('/')
+    for b in text.view_of() {
+        if b <= 32 || b > 126 || b == '#' || is_delim(b) { out.push_byte('#'); push_hex(mut out, b) } else { out.push_byte(b) }
+    }
+}
+
+priv fn push_hex(mut out: std.bytes.Bytes, b: u8) {
+    let digits = "0123456789abcdef"
+    out.push_byte(digits.byte((b >> 4).to_u64()))
+    out.push_byte(digits.byte((b & 15).to_u64()))
+}

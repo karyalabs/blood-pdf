@@ -1,0 +1,297 @@
+/// Transparency groups, soft masks and transfer curves: the parts of transparency that draw content aside before it
+/// joins the page.
+namespace pdfrender
+
+/// Bytes of group canvases open at once. Groups past this draw straight to the canvas below.
+priv const MAX_OPEN: u64 = 1024 * 1024 * 1024
+/// Bytes of soft masks kept before the ones nothing uses are dropped.
+priv const MAX_MASKS: u64 = 256 * 1024 * 1024
+
+/// The `/Group` entry of a form.
+@derive(Copy)
+priv struct GroupInfo {
+    priv isolated: bool,
+    priv knockout: bool,
+    /// The color space of the group, when it names one.
+    priv space: Option<pdf.ObjId>,
+}
+
+priv fn group_info(data: [u8], mut doc: pdf.Doc, form: pdf.ObjId) -> Option<GroupInfo> fails { pdf.Error } {
+    let .Some(g) = dict_find(data, mut doc, form, "Group")? else { return .None }
+    if name_at(data, mut doc, g, "S")? != "Transparency" { return .None }
+    .Some(GroupInfo { isolated: flag_at(data, mut doc, g, "I")?, knockout: flag_at(data, mut doc, g, "K")?, space: dict_find(data, mut doc, g, "CS")? })
+}
+
+/// Whether content with these resources may blend with what is behind it. Forms and patterns inside count as if
+/// they did.
+priv fn may_blend(data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>) -> bool fails { pdf.Error } {
+    let .Some(all) = resources else { return true }
+    if dict_find(data, mut doc, all, "Pattern")?.is_some() { return true }
+    let states = dict_values(data, mut doc, all, "ExtGState")?
+    for s in states { if dict_find(data, mut doc, s, "BM")? is .Some(m) && name_text(data, doc, m) != "Normal" { return true } }
+    let objects = dict_values(data, mut doc, all, "XObject")?
+    for o in objects { if name_at(data, mut doc, o, "Subtype")? != "Image" { return true } }
+    false
+}
+
+/// The values of the dictionary under `key`, resolved.
+priv fn dict_values(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Vec<pdf.ObjId> fails { pdf.Error } {
+    let out: Vec<pdf.ObjId> = []
+    let .Some(d) = dict_find(data, mut doc, dict, key)? else { return out }
+    let .Dict { start, len } = pdf.arena_get(doc.arena, d) else { return out }
+    for i in 0..len.to_u64() {
+        let v = doc.arena.entries()[start.to_u64() + i].val
+        out.push(pdf.resolve_obj(data, mut doc, v)?)
+    }
+    out
+}
+
+/// What drawing something aside must not disturb.
+priv struct Aside {
+    priv path: svg.PathBuf,
+    priv text_clip: svg.PathBuf,
+    priv pending_clip: Option<svg.FillRule>,
+    priv pen: svg.Transform,
+    priv line_start: svg.Transform,
+    priv clips: Vec<Clip>,
+    priv full: Px,
+    priv view: Px,
+    priv under: Vec<u8>,
+    priv knockout: bool,
+    priv tint: Tint,
+}
+
+priv fn set_aside(mut r: Renderer) -> Aside {
+    let a = Aside {
+        path: std.mem.replace(mut r.path, svg.path_buf_new(0)),
+        text_clip: std.mem.replace(mut r.text_clip, svg.path_buf_new(0)),
+        pending_clip: r.pending_clip,
+        pen: r.pen,
+        line_start: r.line_start,
+        clips: std.mem.take(mut r.paint.clips),
+        full: r.paint.full,
+        view: r.paint.mix.view,
+        under: std.mem.take(mut r.paint.mix.under),
+        knockout: r.paint.mix.knockout,
+        tint: std.mem.replace(mut r.paint.tint, tint_new()),
+    }
+    r.pending_clip = .None
+    r.paint.mix.knockout = false
+    a
+}
+
+priv fn bring_back(mut r: Renderer, move a: Aside) {
+    r.path = std.mem.replace(mut a.path, svg.path_buf_new(0))
+    r.text_clip = std.mem.replace(mut a.text_clip, svg.path_buf_new(0))
+    r.pending_clip = a.pending_clip
+    r.pen = a.pen
+    r.line_start = a.line_start
+    r.paint.clips = std.mem.take(mut a.clips)
+    r.paint.full = a.full
+    r.paint.mix.view = a.view
+    r.paint.mix.under = std.mem.take(mut a.under)
+    r.paint.mix.knockout = a.knockout
+    r.paint.tint = std.mem.replace(mut a.tint, tint_new())
+}
+
+pub fn Px.area(p: Px) -> u64 { if p.is_empty() { 0 } else { (p.x1 - p.x0) * (p.y1 - p.y0) } }
+
+priv fn clear_canvas(at: Px) -> svg.Canvas { svg.Canvas { width: at.x1 - at.x0, height: at.y1 - at.y0, pixels: Vec.filled<u8>(at.area() * 4, 0) } }
+
+/// How content number `n`, a form about to be drawn with `gs`, has to be grouped; `None` when drawing it straight
+/// to the canvas comes to the same.
+priv fn grouping(r: Renderer, n: u64, gs: Gs) -> Option<GroupInfo> {
+    let g = r.contents[n].group?
+    if gs.fill_alpha == 255 && gs.mode == .Normal && gs.mask == 0 && !g.knockout && !r.paint.mix.knockout {
+        if !g.isolated || !r.contents[n].blends { return .None }
+    }
+    if r.open + r.paint.bounds(gs.clip).area() * 8 > MAX_OPEN { return .None }
+    .Some(g)
+}
+
+/// Runs content `n` as the group `g`: on a canvas of its own, which then joins `canvas` as one object.
+priv fn run_group(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, n: u64, g: GroupInfo, outer: Gs, inner: Gs, f: Frame) {
+    let at = r.paint.bounds(inner.clip)
+    if at.is_empty() { return }
+    let ink = Ink { color: 0xffff_ffffu32, alpha: outer.fill_alpha, mode: outer.mode, mask: outer.mask }
+    let layer = clear_canvas(at)
+    let view = r.paint.mix.view
+    let behind: Vec<u8> = if !g.isolated && r.contents[n].blends { backdrop(r.paint.mix, canvas, at) } else { [] }
+    let under = std.mem.replace(mut r.paint.mix.under, move behind)
+    let knockout = r.paint.mix.knockout
+    let held = at.area() * 8
+    r.open += held
+    r.paint.mix.view = at
+    r.paint.mix.knockout = g.knockout
+    let within = inner
+    within.fill_alpha = 255
+    within.stroke_alpha = 255
+    within.mode = .Normal
+    within.mask = 0
+    run_nested(mut r, data, mut doc, mut layer, n, outer, within, f)
+    r.open -= held
+    r.paint.mix.view = view
+    r.paint.mix.under = move under
+    r.paint.mix.knockout = knockout
+    // The clip has cut every object of the group already.
+    lay_canvas(mut r.paint, mut canvas, 0, layer, at, ink)
+}
+
+/// The pixels of `at` as they look so far, with everything behind the group being drawn.
+priv fn backdrop(m: Mixer, canvas: svg.Canvas, at: Px) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(at.area() * 4)
+    let w = (at.x1 - at.x0) * 4
+    for y in at.y0..at.y1 {
+        let from = ((y - m.view.y0) * canvas.width + at.x0 - m.view.x0) * 4
+        let to = out.len()
+        out.push_bytes(canvas.pixels.view_of()[from..(from + w)])
+        if m.under.is_empty() { continue }
+        let row = out.slice_mut(to, to + w)
+        for i in 0..(w / 4) {
+            let px = over_px(std.bytes.load_u32_le(row, i * 4), std.bytes.load_u32_le(m.under.view_of(), from + i * 4))
+            std.bytes.store_u32_le_slice(mut row, i * 4, px)
+        }
+    }
+    out
+}
+
+priv fn same_tf(a: svg.Transform, b: svg.Transform) -> bool { a.a == b.a && a.b == b.b && a.c == b.c && a.d == b.d && a.e == b.e && a.f == b.f }
+
+/// One past the number of the soft mask `dict` describes, drawn with the transform of `gs`; 0 when it has none.
+priv fn mask_number(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, dict: pdf.ObjId, f: Frame) -> u64 fails { pdf.Error } {
+    if !(pdf.arena_get(doc.arena, dict) is .Dict { .. }) { return 0 }
+    let view = r.paint.mix.view
+    // Masks are looked for from the newest back, and only so far.
+    let count = r.paint.mix.masks.len()
+    for i in 0..std.num.min<u64>(count, 64) {
+        let k = count - 1 - i
+        let m = r.paint.mix.masks[k].view
+        if r.paint.mix.masks[k].from == dict && same_tf(r.paint.mix.masks[k].ctm, gs.ctm) && m.within(view) && view.within(m) { return k + 1 }
+    }
+    let .Some(form) = dict_find(data, mut doc, dict, "G")? else { return 0 }
+    let .Some(n) = content_number(mut r, data, mut doc, form) else { return 0 }
+    let by_alpha = name_at(data, mut doc, dict, "S")? == "Alpha"
+    let curve: [u8; 256] = tone_table([], 8)
+    if dict_find(data, mut doc, dict, "TR")? is .Some(t) && !(pdf.arena_get(doc.arena, t) is .Name(_)) {
+        let tr = load_functions(data, mut doc, t)?
+        if tr.len() == 1 { curve = curve_of(tr[0]) }
+    }
+    let ground: u32 = 0
+    if !by_alpha {
+        let bc = numbers_at(data, mut doc, dict, "BC")?
+        let space: Option<u64> = .None
+        if r.contents[n].group is .Some(g) && g.space is .Some(s) { space = space_number(mut r.spaces, data, mut doc, s, 0) }
+        let color = if bc.is_empty() { 0xff00_0000u32 } else { space_pick(r.spaces, space ?? GRAY, bc.view_of()) ?? 0xff00_0000u32 }
+        ground = lum_of([(color & 255).to_i32(), ((color >> 8) & 255).to_i32(), ((color >> 16) & 255).to_i32()]).to_u32()
+    }
+    // What the form can reach.
+    let place = svg.tf_mul(gs.ctm, r.contents[n].matrix)
+    let at = view
+    if r.contents[n].bbox is .Some(b) {
+        let t = turned_box(place, b.x0, b.y0, b.x1, b.y1)
+        at = if t.valid { px_around(PageBox { x0: t.min_x, y0: t.min_y, x1: t.max_x, y1: t.max_y }, r.paint.full.x1, r.paint.full.y1).meet(view) } else { Px { x0: 0, y0: 0, x1: 0, y1: 0 } }
+    }
+    if at.is_empty() { at = Px { x0: 0, y0: 0, x1: 0, y1: 0 } }
+    let layer = clear_canvas(at)
+    if !at.is_empty() {
+        let kept = set_aside(mut r)
+        r.paint.mix.view = at
+        // Keeps the mask still in force from being dropped, and hides its clip, which is set aside.
+        let holder = gs
+        holder.clip = 0
+        r.stack.push(holder)
+        do_form(mut r, data, mut doc, mut layer, form, gs_new(gs.ctm), Frame { resources: f.resources, floor: 0, depth: f.depth + 1, content: 0, base: gs.ctm })
+        let _ = r.stack.pop() ?? holder
+        bring_back(mut r, move kept)
+    }
+    let cells = Vec.with_capacity<u8>(at.area())
+    for i in 0..at.area() {
+        let px = std.bytes.load_u32_le(layer.pixels.view_of(), i * 4)
+        let a = px >> 24
+        let v = if by_alpha { a } else {
+            lum_of([(px & 255).to_i32(), ((px >> 8) & 255).to_i32(), ((px >> 16) & 255).to_i32()]).to_u32() + ((255 - a) * ground + 127) / 255
+        }
+        cells.push(curve[std.num.min<u32>(v, 255).to_u64()])
+    }
+    if r.paint.mix.mask_bytes + cells.len() > MAX_MASKS { drop_masks(mut r, gs.mask) }
+    r.paint.mix.mask_bytes += cells.len()
+    r.paint.mix.masks.push(Mask { px: at, cells: move cells, outside: curve[(if by_alpha { 0u32 } else { ground }).to_u64()], from: dict, ctm: gs.ctm, view })
+    r.paint.mix.masks.len()
+}
+
+/// Empties the masks no graphics state uses. Numbers stay as they are.
+priv fn drop_masks(mut r: Renderer, now: u64) {
+    let used = Vec.filled<bool>(r.paint.mix.masks.len() + 1, false)
+    used[now] = true
+    for g in r.stack { used[g.mask] = true }
+    for k in 0..r.paint.mix.masks.len() {
+        if used[k + 1] { continue }
+        r.paint.mix.mask_bytes -= r.paint.mix.masks[k].cells.len()
+        r.paint.mix.masks[k].cells = []
+        // Finds no match any more.
+        r.paint.mix.masks[k].view = Px { x0: 1, y0: 1, x1: 0, y1: 0 }
+    }
+}
+
+/// `f`, from 0..1 to 0..1, as a table of bytes.
+priv fn curve_of(f: Function) -> [u8; 256] {
+    let t: [u8; 256] = [0; 256]
+    let out: Vec<f64> = []
+    for i in 0..256u64 {
+        out.clear()
+        eval_function(f, [i.to_f64() / 255.0], mut out)
+        t[i] = if out.is_empty() { i.to_u8() } else { (clamp01(out[0]) * 255.0 + 0.5).to_u8() }
+    }
+    t
+}
+
+/// One past the number of the transfer curves `id` gives, `TR` or `TR2`; 0 when they change nothing.
+priv fn curve_number(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> u64 fails { pdf.Error } {
+    if pdf.arena_get(doc.arena, id) is .Name(_) { return 0 }
+    if r.curve_ids.get_cloned(id) is .Some(n) { return n }
+    let table = Vec.with_capacity<u8>(768)
+    if pdf.arena_get(doc.arena, id) is .Array { .. } {
+        for i in 0..std.num.min<u64>(array_len(doc, id), 3) {
+            let .Some(part) = array_item(data, mut doc, id, i)? else { return 0 }
+            // A name, such as Identity, leaves its color alone.
+            let one = if pdf.arena_get(doc.arena, part) is .Name(_) { tone_table([], 8) } else { curve_of(load_function(data, mut doc, part, 0)?) }
+            for v in one { table.push(v) }
+        }
+        if table.len() < 768 { return 0 }
+    } else {
+        let one = curve_of(load_function(data, mut doc, id, 0)?)
+        for _ in 0..3 { for v in one { table.push(v) } }
+    }
+    r.paint.mix.curves.push(move table)
+    r.curve_ids.insert(id, r.paint.mix.curves.len())
+    r.paint.mix.curves.len()
+}
+
+/// The parts of an ExtGState that have to do with transparency.
+priv fn with_transparency(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut next: Gs, state: pdf.ObjId, f: Frame) fails { pdf.Error } {
+    if number_at(data, mut doc, state, "ca")? is .Some(v) { next.fill_alpha = (clamp01(v) * 255.0 + 0.5).to_u8() }
+    if number_at(data, mut doc, state, "CA")? is .Some(v) { next.stroke_alpha = (clamp01(v) * 255.0 + 0.5).to_u8() }
+    if dict_find(data, mut doc, state, "BM")? is .Some(m) {
+        next.mode = .Normal
+        if pdf.arena_get(doc.arena, m) is .Array { .. } {
+            // The first one known counts.
+            for i in 0..array_len(doc, m) {
+                let .Some(one) = array_item(data, mut doc, m, i)? else { break }
+                if blend_named(name_text(data, doc, one)) is .Some(b) { next.mode = b; break }
+            }
+        } else { next.mode = blend_named(name_text(data, doc, m)) ?? .Normal }
+    }
+    let curves = dict_find(data, mut doc, state, "TR2")?
+    if curves is .None { curves = dict_find(data, mut doc, state, "TR")? }
+    if curves is .Some(id) { next.curve = (try curve_number(mut r, data, mut doc, id)).ok() ?? 0 }
+    if r.collect { return }
+    if dict_find(data, mut doc, state, "SMask")? is .Some(m) { next.mask = (try mask_number(mut r, data, mut doc, next, m, f)).ok() ?? 0 }
+}
+
+priv fn fill_ink(r: Renderer, gs: Gs) -> Ink {
+    Ink { color: curved(r.paint.mix, gs.curve, gs.fill.color), tinted: gs.fill.pattern > 0, alpha: gs.fill_alpha, mode: gs.mode, mask: gs.mask, curve: gs.curve }
+}
+
+priv fn stroke_ink(r: Renderer, gs: Gs) -> Ink {
+    Ink { color: curved(r.paint.mix, gs.curve, gs.stroke.color), tinted: gs.stroke.pattern > 0, alpha: gs.stroke_alpha, mode: gs.mode, mask: gs.mask, curve: gs.curve }
+}

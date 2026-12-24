@@ -1,0 +1,230 @@
+/// Blending: how a row of source pixels joins the pixels below it. Opacity, blend modes, soft masks, and the rules
+/// of the transparency group being drawn all meet in `lay_row`.
+namespace pdfrender
+
+@derive(Copy, Eq)
+priv enum Blend {
+    Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion,
+    Hue, Saturation, Color, Luminosity,
+}
+
+priv fn blend_named(name: str) -> Option<Blend> {
+    .Some(match name {
+        "Normal" | "Compatible" => .Normal,
+        "Multiply" => .Multiply,
+        "Screen" => .Screen,
+        "Overlay" => .Overlay,
+        "Darken" => .Darken,
+        "Lighten" => .Lighten,
+        "ColorDodge" => .ColorDodge,
+        "ColorBurn" => .ColorBurn,
+        "HardLight" => .HardLight,
+        "SoftLight" => .SoftLight,
+        "Difference" => .Difference,
+        "Exclusion" => .Exclusion,
+        "Hue" => .Hue,
+        "Saturation" => .Saturation,
+        "Color" => .Color,
+        "Luminosity" => .Luminosity,
+        _ => return .None,
+    })
+}
+
+/// What a shape is painted with, apart from its outline.
+@derive(Copy)
+priv struct Ink {
+    /// Opaque, or 0 for no mark at all.
+    priv color: u32,
+    /// Paints with the pixels of `Painter.tint` in place of `color`.
+    priv tinted: bool = false,
+    priv alpha: u8 = 255,
+    priv mode: Blend = .Normal,
+    /// One past the soft mask's number in `Mixer.masks`; 0 is none.
+    priv mask: u64 = 0,
+    /// One past the transfer curves' number in `Mixer.curves`; 0 is none.
+    priv curve: u64 = 0,
+}
+
+/// A soft mask of the graphics state, in page pixels: a byte for each pixel of `px`, and `outside` beyond.
+priv struct Mask {
+    priv px: Px,
+    priv cells: Vec<u8>,
+    priv outside: u8,
+    // What it was made from, to find it again.
+    priv from: pdf.ObjId,
+    priv ctm: svg.Transform,
+    priv view: Px,
+}
+
+/// What joining rows needs besides the pixels.
+pub struct Mixer {
+    /// The page pixels the canvas being drawn on stands for. A group's canvas covers only its part of the page.
+    priv view: Px,
+    /// Coverage of the row at hand, shape and clip.
+    priv cov: Vec<u8>,
+    priv dim: Vec<u8>,
+    priv masks: Vec<Mask>,
+    priv mask_bytes: u64,
+    /// Red, green and blue tables of 256 each.
+    priv curves: Vec<Vec<u8>>,
+    /// What lies behind a group that is not isolated, over the same pixels as its canvas; empty when nothing does.
+    priv under: Vec<u8>,
+    /// In a knockout group each object replaces the ones before it.
+    priv knockout: bool,
+}
+
+priv fn mixer_new() -> Mixer {
+    Mixer { view: Px { x0: 0, y0: 0, x1: 0, y1: 0 }, cov: [], dim: [], masks: [], mask_bytes: 0, curves: [], under: [], knockout: false }
+}
+
+/// Whether `ink` just covers what is below it.
+pub fn Mixer.is_plain(m: Mixer, ink: Ink) -> bool { ink.mask == 0 && ink.mode == .Normal && !m.knockout }
+
+priv fn curved(m: Mixer, curve: u64, color: u32) -> u32 {
+    if curve == 0 || color == 0 { return color }
+    let t = m.curves[curve - 1].view_of()
+    0xff00_0000u32 | (t[512 + ((color >> 16) & 255).to_u64()].to_u32() << 16) | (t[256 + ((color >> 8) & 255).to_u64()].to_u32() << 8) | t[(color & 255).to_u64()].to_u32()
+}
+
+@inline
+@overflow(wrap)
+priv fn scale_px(px: u32, cov: u32) -> u32 {
+    let rb = (px & 0x00ff_00ff) * cov + 0x0080_0080
+    let ag = ((px >> 8) & 0x00ff_00ff) * cov + 0x0080_0080
+    (((rb + ((rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff) | ((ag + ((ag >> 8) & 0x00ff_00ff)) & 0xff00_ff00)
+}
+
+@inline
+@overflow(wrap)
+priv fn over_px(top: u32, below: u32) -> u32 {
+    let a = top >> 24
+    if a == 255 { top } else if a == 0 { below } else { top + scale_px(below, 255 - a) }
+}
+
+priv fn blend_row(mut dst: [u8], src: [u8], cov: [u8]) {
+    for i in 0..cov.len() {
+        let s = std.bytes.load_u32_le(src, i * 4)
+        if s == 0 || cov[i] == 0 { continue }
+        let c = if cov[i] == 255 { s } else { scale_px(s, cov[i].to_u32()) }
+        std.bytes.store_u32_le_slice(mut dst, i * 4, over_px(c, std.bytes.load_u32_le(dst, i * 4)))
+    }
+}
+
+/// Fills `m.dim` with the opacity of `ink` along row `y`.
+priv fn dim_row(mut m: Mixer, ink: Ink, y: u64, x0: u64, x1: u64) {
+    m.dim.clear()
+    if ink.mask == 0 { for _ in x0..x1 { m.dim.push(ink.alpha) }; return }
+    let k = ink.mask - 1
+    let px = m.masks[k].px
+    let outside = mul255(m.masks[k].outside, ink.alpha)
+    let inside = y >= px.y0 && y < px.y1
+    let row = if inside { (y - px.y0) * (px.x1 - px.x0) } else { 0 }
+    for x in x0..x1 {
+        m.dim.push(if inside && x >= px.x0 && x < px.x1 { mul255(m.masks[k].cells[row + x - px.x0], ink.alpha) } else { outside })
+    }
+}
+
+/// Lays `src`, premultiplied pixels for columns `x0..x1` of row `y`, on `canvas` where `m.cov` lets it show.
+priv fn lay_row(mut m: Mixer, mut canvas: svg.Canvas, y: u64, x0: u64, x1: u64, src: [u8], ink: Ink) {
+    let w = x1 - x0
+    let from = ((y - m.view.y0) * canvas.width + x0 - m.view.x0) * 4
+    let dst = canvas.pixels.slice_mut(from, from + w * 4)
+    if ink.alpha == 255 && m.is_plain(ink) { blend_row(mut dst, src, m.cov.view_of()); return }
+    dim_row(mut m, ink, y, x0, x1)
+    if !m.knockout {
+        for i in 0..w { m.cov[i] = mul255(m.cov[i], m.dim[i]) }
+        if ink.mode == .Normal { blend_row(mut dst, src, m.cov.view_of()); return }
+    }
+    for i in 0..w {
+        let s = std.bytes.load_u32_le(src, i * 4)
+        if s == 0 || m.cov[i] == 0 { continue }
+        s = scale_px(s, m.cov[i].to_u32())
+        let d = std.bytes.load_u32_le(dst, i * 4)
+        if ink.mode != .Normal {
+            let behind = if m.under.is_empty() { 0u32 } else { std.bytes.load_u32_le(m.under.view_of(), from + i * 4) }
+            s = blend_px(ink.mode, if m.knockout { behind } else { over_px(d, behind) }, s)
+        }
+        // Knocking out takes the shape's whole share of what was there, however faint the shape itself is.
+        let rest = scale_px(d, 255 - (s >> 24))
+        std.bytes.store_u32_le_slice(mut dst, i * 4, rest + (if m.knockout { scale_px(s, m.dim[i].to_u32()) } else { s }))
+    }
+}
+
+/// `s` with its color blended with the backdrop `b`, both premultiplied. Laying the result plainly gives the blend.
+priv fn blend_px(mode: Blend, b: u32, s: u32) -> u32 {
+    let sa = s >> 24
+    let ba = b >> 24
+    if sa == 0 || ba == 0 { return s }
+    let cs = [unmul(s, 0, sa), unmul(s, 8, sa), unmul(s, 16, sa)]
+    let cb = [unmul(b, 0, ba), unmul(b, 8, ba), unmul(b, 16, ba)]
+    let mixed = match mode {
+        .Hue => with_lum(with_sat(cs, sat_of(cb)), lum_of(cb)),
+        .Saturation => with_lum(with_sat(cb, sat_of(cs)), lum_of(cb)),
+        .Color => with_lum(cs, lum_of(cb)),
+        .Luminosity => with_lum(cb, lum_of(cs)),
+        _ => [blend_part(mode, cb[0], cs[0]), blend_part(mode, cb[1], cs[1]), blend_part(mode, cb[2], cs[2])],
+    }
+    let out = sa << 24
+    for k in 0..3u64 {
+        let v = ((255 - ba).to_i32() * cs[k] + ba.to_i32() * mixed[k] + 127) / 255
+        out |= ((v.to_u32() * sa + 127) / 255) << (k.to_u32() * 8)
+    }
+    out
+}
+
+@inline
+priv fn unmul(px: u32, shift: u32, a: u32) -> i32 { std.num.min<u32>((((px >> shift) & 255) * 255 + a / 2) / a, 255).to_i32() }
+
+/// One channel, 0 to 255, of the modes that treat each channel by itself. `b` is the backdrop.
+priv fn blend_part(mode: Blend, b: i32, s: i32) -> i32 {
+    match mode {
+        .Multiply => (b * s + 127) / 255,
+        .Screen => b + s - (b * s + 127) / 255,
+        .Overlay => blend_part(.HardLight, s, b),
+        .Darken => std.num.min<i32>(b, s),
+        .Lighten => std.num.max<i32>(b, s),
+        .ColorDodge => if b == 0 { 0 } else if b >= 255 - s { 255 } else { b * 255 / (255 - s) },
+        .ColorBurn => if b == 255 { 255 } else if 255 - b >= s { 0 } else { 255 - (255 - b) * 255 / s },
+        .HardLight => if s < 128 { (b * 2 * s + 127) / 255 } else { blend_part(.Screen, b, 2 * s - 255) },
+        .SoftLight => {
+            let x = b.to_f64() / 255.0
+            let y = s.to_f64() / 255.0
+            let v = if y <= 0.5 { x - (1.0 - 2.0 * y) * x * (1.0 - x) } else {
+                let d = if x <= 0.25 { ((16.0 * x - 12.0) * x + 4.0) * x } else { std.f64.sqrt(x) }
+                x + (2.0 * y - 1.0) * (d - x)
+            }
+            (clamp01(v) * 255.0 + 0.5).to_i32()
+        },
+        .Difference => if b > s { b - s } else { s - b },
+        .Exclusion => b + s - (2 * b * s + 127) / 255,
+        _ => s,
+    }
+}
+
+priv fn lum_of(c: [i32; 3]) -> i32 { (c[0] * 77 + c[1] * 151 + c[2] * 28 + 128) >> 8 }
+
+priv fn most_of(c: [i32; 3]) -> i32 { std.num.max<i32>(c[0], std.num.max<i32>(c[1], c[2])) }
+
+priv fn least_of(c: [i32; 3]) -> i32 { std.num.min<i32>(c[0], std.num.min<i32>(c[1], c[2])) }
+
+priv fn sat_of(c: [i32; 3]) -> i32 { most_of(c) - least_of(c) }
+
+priv fn with_sat(c: [i32; 3], sat: i32) -> [i32; 3] {
+    let low = least_of(c)
+    let span = most_of(c) - low
+    if span == 0 { return [0, 0, 0] }
+    [(c[0] - low) * sat / span, (c[1] - low) * sat / span, (c[2] - low) * sat / span]
+}
+
+/// `c` moved to luminosity `lum`, and pulled toward gray as far as it takes to stay in range.
+priv fn with_lum(c: [i32; 3], lum: i32) -> [i32; 3] {
+    let by = lum - lum_of(c)
+    let out = [c[0] + by, c[1] + by, c[2] + by]
+    let l = lum_of(out)
+    let low = least_of(out)
+    let high = most_of(out)
+    if low < 0 && l > low { for k in 0..3u64 { out[k] = l + (out[k] - l) * l / (l - low) } }
+    if high > 255 && high > l { for k in 0..3u64 { out[k] = l + (out[k] - l) * (255 - l) / (high - l) } }
+    for k in 0..3u64 { out[k] = std.num.max<i32>(0, std.num.min<i32>(255, out[k])) }
+    out
+}

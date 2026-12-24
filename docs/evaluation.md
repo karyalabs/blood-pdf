@@ -49,8 +49,9 @@ pages with parts missing.
 | Phase 1 | 1,178 | 60 | 0 | 36 | 170 / 419 / 630 |
 | Phase 2 | 1,178 | 60 | 0 | 36 | 238 / 541 / 758 |
 | Phase 3 | 1,178 | 60 | 0 | 36 | 255 / 570 / 792 |
+| Phase 4 | 1,192 | 44 | 2 | 36 | 294 / 644 / 875 |
 
-Of the 60 refused, 17 are encrypted and 21 have a broken or missing xref table.
+Of the 44 refused, 21 have a broken or missing xref table and one needs a password.
 
 From phase 1 to 2, 608 pages came closer to Poppler and 90 moved away. Of the 24 that moved furthest,
 most need a later phase (a transparent or hidden shape that is now drawn solid) or have text that
@@ -63,8 +64,15 @@ others are one-bit glyphs whose edges the two smooth differently, and a page tha
 134 pages still leave an image out: 102 need JBIG2, 14 JPX and 8 CCITT. The rest are damaged files,
 and one uses Brotli.
 
-`tools/corpus.py text`: of the 806 pages where `pdftotext -raw` finds words, 654 give at least 99% of
-the same words and 675 at least 90%. Much of the rest is text that `pdftotext` breaks into
+From phase 3 to 4, 133 pages came closer and 13 moved away, and 16 encrypted files open. Of those that
+moved away, some have fine tiling patterns that were blank before, which scores better than thin lines
+that do not match to the pixel, and one has a hidden layer (phase 5). On most others Poppler is the one
+that looks wrong: it misses a soft mask's value outside its group or the curves of a transfer function.
+We compared several with PDFium as well. `crypt_filters.pdf` is a blank page in Poppler and whole in ours. So are
+`issue19484_1.pdf` and `issue19484_2.pdf`, whose short keys Poppler does not read; they count as wrong size.
+
+`tools/corpus.py text`: of the 818 pages where `pdftotext -raw` finds words, 663 give at least 99% of
+the same words and 685 at least 90%. Much of the rest is text that `pdftotext` breaks into
 single letters, or codes it cannot map, which it prints as they are.
 
 Speed, whole documents at 2x on a 4-core Linux VM: the 14 pages of `tracemonkey.pdf` (69,096 glyphs)
@@ -83,5 +91,19 @@ Images, whole process, best of 3, against `pdftoppm`:
 
 Images add 0.33 MB to the command line tool (0.89 to 1.22 MB).
 
+Pages with transparency or patterns, whole process at 1x, best of 3:
+
+| Page | Ours | Poppler |
+| --- | --- | --- |
+| Tiling patterns with images (`perf_patterns_tiling_images`) | 0.57 s | 0.58 s |
+| Colored tiling patterns (`perf_patterns_tiling_colored`) | 0.30 s | 0.36 s |
+| Architect's plan (`22060_A1_01_Plans`) | 0.25 s | 1.69 s |
+| Stacked groups (`perf_transparency_group_stacks`) | 0.10 s | 0.25 s |
+| Axial and radial shadings (`perf_shadings_axial_radial`) | 0.15 s | 0.07 s |
+
+An encrypted file of 40 MB opens and draws in 0.27 s (AES-128) or 0.36 s (AES-256).
+Transparency, patterns and encryption add 0.20 MB to the command line tool (1.22 to 1.42 MB).
+
 Damage: 17,184 broken copies of the test files, each drawn and read, gave no trap and no hang. Another
-51,200 broken copies of files with images and functions gave none either.
+51,200 broken copies of files with images and functions gave none either, nor did 31,000 of files with transparency, patterns
+or encryption.

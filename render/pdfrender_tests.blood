@@ -166,7 +166,7 @@ test "tiles match the whole page" {
 test "a handle opens once, renders, and is refused after close" {
     let file = one_page(BOX20, "", "0 g 0 0 20 20 re f")
     let h: u64 = 0
-    assert pdfrender.cabi.c_open(file.view_of(), mut h) == 1
+    assert pdfrender.cabi.c_open(file.view_of(), [], mut h) == 1
     let size = [0.0f64, 0.0]
     assert pdfrender.cabi.c_page_size(h, file.view_of(), 0, mut size) == 0
     assert size[0] == 20.0 && size[1] == 20.0

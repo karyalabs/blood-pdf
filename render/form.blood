@@ -13,6 +13,9 @@ priv struct Content {
     priv matrix: svg.Transform,
     priv bbox: Option<PageBox>,
     priv resources: Option<pdf.ObjId>,
+    priv group: Option<GroupInfo>,
+    /// Whether anything in a group may look at what is behind it.
+    priv blends: bool,
 }
 
 /// Where content runs: its resources, the saved graphics states that belong to whoever ran it, and how
@@ -23,6 +26,8 @@ priv struct Frame {
     priv floor: u64,
     priv depth: u64,
     priv content: u64,
+    /// The transform the content started with, which pattern matrices build on.
+    priv base: svg.Transform,
 }
 
 /// Entry `name` of the resource category `kind`.
@@ -49,11 +54,15 @@ priv fn content_number(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.Ob
 priv fn load_content(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<Content> fails { pdf.Error } {
     let .Some(body) = stream_bytes(data, mut doc, id)? else { return .None }
     let bbox = dict_find(data, mut doc, id, "BBox")?
+    let group = group_info(data, mut doc, id)?
+    let resources = dict_find(data, mut doc, id, "Resources")?
     .Some(Content {
         body: move body,
         matrix: matrix_at(data, mut doc, id, "Matrix")? ?? svg.tf_identity(),
         bbox: read_box(data, mut doc, bbox)?,
-        resources: dict_find(data, mut doc, id, "Resources")?,
+        resources,
+        group,
+        blends: group.is_some() && may_blend(data, mut doc, resources)?,
     })
 }
 
@@ -65,7 +74,7 @@ priv fn run_nested(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     let body = std.mem.take(mut r.contents[n].body)
     r.stack.push(outer)
     let floor = r.stack.len()
-    run(mut r, data, mut doc, mut canvas, body.view_of(), inner, Frame { resources: f.resources, floor, depth: f.depth, content: n + 1 })
+    run(mut r, data, mut doc, mut canvas, body.view_of(), inner, Frame { resources: f.resources, floor, depth: f.depth, content: n + 1, base: f.base })
     r.stack.truncate(floor - 1)
     r.paint.clips.truncate(outer.clip)
     r.path.clear()
@@ -89,13 +98,15 @@ priv fn do_form(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.C
     if r.contents[n].bbox is .Some(b) {
         r.path.clear()
         r.path.move_to(b.x0, b.y0); r.path.line_to(b.x1, b.y0); r.path.line_to(b.x1, b.y1); r.path.line_to(b.x0, b.y1); r.path.close()
-        if canvas.width > 0 { inner.clip = clip_to(mut r.paint, canvas, gs.clip, gs.clip, r.path, inner.ctm, .NonZero) }
+        if canvas.width > 0 { inner.clip = clip_to(mut r.paint, gs.clip, gs.clip, r.path, inner.ctm, .NonZero) }
         r.path.clear()
     }
     let resources = if r.contents[n].resources.is_some() { r.contents[n].resources } else { f.resources }
     let pen = r.pen
     let line_start = r.line_start
-    run_nested(mut r, data, mut doc, mut canvas, n, gs, inner, Frame { resources, floor: 0, depth: f.depth + 1, content: 0 })
+    let within = Frame { resources, floor: 0, depth: f.depth + 1, content: 0, base: inner.ctm }
+    if canvas.width > 0 && grouping(r, n, inner) is .Some(g) { run_group(mut r, data, mut doc, mut canvas, n, g, gs, inner, within) }
+    else { run_nested(mut r, data, mut doc, mut canvas, n, gs, inner, within) }
     r.pen = pen
     r.line_start = line_start
 }

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 mod ffi {
     extern "C" {
-        pub fn pdfr_open(p: *const u8, n: usize, handle: *mut u64) -> i64;
+        pub fn pdfr_open(p: *const u8, n: usize, password: *const u8, password_len: usize, handle: *mut u64) -> i64;
         pub fn pdfr_close(handle: u64) -> i64;
         pub fn pdfr_page_size(handle: u64, p: *const u8, n: usize, index: u64, size: *mut f64, size_len: usize) -> i64;
         #[allow(clippy::too_many_arguments)]
@@ -40,6 +40,8 @@ pub enum Error {
     NoSuchPage,
     /// The page needs a PDF feature the renderer does not have yet.
     Unsupported,
+    /// The file is encrypted, and the password given, or none, does not open it.
+    Locked,
     /// The file or the requested size is past a safety limit.
     TooLarge,
     /// A bug in the renderer. The document stays usable.
@@ -52,6 +54,7 @@ impl std::fmt::Display for Error {
             Error::Unreadable => "not a readable PDF",
             Error::NoSuchPage => "no such page",
             Error::Unsupported => "unsupported PDF feature",
+            Error::Locked => "needs a password, or another one",
             Error::TooLarge => "past a safety limit",
             Error::Internal => "internal renderer error",
         })
@@ -67,6 +70,7 @@ fn check(code: i64) -> Result<i64, Error> {
         -4 => Err(Error::Unsupported),
         -5 => Err(Error::TooLarge),
         -1 => Err(Error::Unreadable),
+        -9 => Err(Error::Locked),
         _ => Err(Error::Internal),
     }
 }
@@ -94,6 +98,8 @@ pub struct Document(Arc<Inner>);
 
 struct Inner {
     bytes: Arc<[u8]>,
+    /// What opens the file; empty when it needs nothing.
+    password: Box<[u8]>,
     pages: usize,
     /// Open handles no thread is using. A thread that finds none opens another, so there are
     /// as many as threads that ever rendered at once.
@@ -106,11 +112,11 @@ fn enter_thread() {
     ENTERED.with(|_| {});
 }
 
-fn open_handle(bytes: &[u8]) -> Result<(u64, usize), Error> {
+fn open_handle(bytes: &[u8], password: &[u8]) -> Result<(u64, usize), Error> {
     enter_thread();
     let mut handle = 0u64;
-    // SAFETY: the slice is valid for the call and not written by anyone; `handle` is ours.
-    let pages = check(unsafe { ffi::pdfr_open(bytes.as_ptr(), bytes.len(), &mut handle) })?;
+    // SAFETY: both slices are valid for the call and not written by anyone; `handle` is ours.
+    let pages = check(unsafe { ffi::pdfr_open(bytes.as_ptr(), bytes.len(), password.as_ptr(), password.len(), &mut handle) })?;
     // A trapped call returns 0 without storing a handle.
     if handle == 0 { return Err(Error::Internal); }
     Ok((handle, pages as usize))
@@ -142,7 +148,7 @@ impl Inner {
         let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
         let handle = match idle {
             Some(h) => h,
-            None => open_handle(&self.bytes)?.0,
+            None => open_handle(&self.bytes, &self.password)?.0,
         };
         let mut code = call(handle);
         while code == FONT_WANTED {
@@ -170,11 +176,15 @@ impl Drop for Inner {
 }
 
 impl Document {
-    /// Parses `bytes` and finds its pages.
-    pub fn open(bytes: impl Into<Arc<[u8]>>) -> Result<Self, Error> {
+    /// Parses `bytes` and finds its pages. [`Error::Locked`] asks for [`Document::open_with_password`].
+    pub fn open(bytes: impl Into<Arc<[u8]>>) -> Result<Self, Error> { Self::open_with_password(bytes, "") }
+
+    /// Opens an encrypted file with its user or owner password. Other files open too.
+    pub fn open_with_password(bytes: impl Into<Arc<[u8]>>, password: &str) -> Result<Self, Error> {
         let bytes = bytes.into();
-        let (handle, pages) = open_handle(&bytes)?;
-        Ok(Self(Arc::new(Inner { bytes, pages, idle: Mutex::new(vec![handle]) })))
+        let password: Box<[u8]> = password.as_bytes().into();
+        let (handle, pages) = open_handle(&bytes, &password)?;
+        Ok(Self(Arc::new(Inner { bytes, password, pages, idle: Mutex::new(vec![handle]) })))
     }
 
     pub fn page_count(&self) -> usize { self.0.pages }
@@ -291,6 +301,22 @@ mod tests {
         assert_eq!(doc.page_size(1), Err(Error::NoSuchPage));
         assert_eq!(doc.render(0, 1e6).err(), Some(Error::TooLarge));
         assert!(doc.render(0, 1.0).is_ok());
+    }
+
+    #[test]
+    fn a_locked_file_opens_with_its_password() {
+        // The page is empty, so only the dictionary has to be real. It was written by qpdf.
+        let lock = "trailer\n<</ID[<31415926535897932384626433832795><31415926535897932384626433832795>]/Encrypt<</Filter/Standard/V 1/R 2/P -12\
+            /O<853fee3f6550fc3bc212797eaed99cc9be53347583a738e25fdfb1242bf93366>\
+            /U<d233a934f8a794e352f70550015850f781b97a386736c78724ffbb51bebc0b59>>>";
+        let file = String::from_utf8(one_page("")).unwrap().replace("trailer\n<<", lock).into_bytes();
+        assert_eq!(Document::open(file.clone()).err(), Some(Error::Locked));
+        assert_eq!(Document::open_with_password(file.clone(), "x").err(), Some(Error::Locked));
+        let doc = Document::open_with_password(file, "u").unwrap();
+        // A second thread opens the file again.
+        std::thread::scope(|s| {
+            for _ in 0..3 { s.spawn(|| assert!(doc.render(0, 1.0).unwrap().rgba.iter().all(|&v| v == 255))); }
+        });
     }
 
     #[test]

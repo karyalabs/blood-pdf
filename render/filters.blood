@@ -86,13 +86,15 @@ priv fn stages_of(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Vec<Stage> f
     let .Array { len, .. } = pdf.arena_get(doc.arena, fid) else {
         // A lone filter may still carry its parameters in a one-element array.
         if parms is .Some(p) && pdf.arena_get(doc.arena, p) is .Array { .. } { parms = array_item(data, mut doc, p, 0)? }
-        out.push(stage_of(data, mut doc, fid, parms)?)
+        if name_text(data, doc, fid) != "Crypt" { out.push(stage_of(data, mut doc, fid, parms)?) }
         return out
     }
     let n = len.to_u64()
     if n > MAX_FILTERS { fail .LimitExceeded { what: "filter chain length" } }
     for i in 0..n {
         let .Some(name) = array_item(data, mut doc, fid, i)? else { break }
+        // `unlock` has done this one.
+        if name_text(data, doc, name) == "Crypt" { continue }
         let p: Option<pdf.ObjId> = .None
         if parms is .Some(ps) {
             if pdf.arena_get(doc.arena, ps) is .Dict { .. } { if n == 1 { p = .Some(ps) } } else { p = array_item(data, mut doc, ps, i)? }
