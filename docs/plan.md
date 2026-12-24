@@ -39,8 +39,7 @@ page leaves room, and drops text drawn twice in one place. `rust/src/text.rs` ha
 boxes and hit testing on top.
 
 Left out for now: the predefined CJK CMaps (except `Identity` and the UTF-16 ones), per-glyph vertical
-metrics (`W2`), and reordering of right-to-left text that is stored in visual order. The viewer does
-not select or search yet.
+metrics (`W2`), and reordering of right-to-left text that is stored in visual order.
 
 ## Images
 
@@ -93,8 +92,19 @@ work, with the user's or the owner's password, and streams may name a crypt filt
 
 `Document.open_with`, `Document::open_with_password` in Rust and `BLOOD_PDF_PASSWORD` for the tools take
 the password. A missing or wrong one gives its own error, so a host can ask for it. Left out: files
-locked to certificates, passwords that need Unicode normalization (type them as they normalize), and a
-password prompt in the viewer.
+locked to certificates, passwords that need Unicode normalization (type them as they normalize).
+
+## Viewer
+
+`viewer/window.blood` holds the state and the loop, `draw.blood` what the window shows, `password.blood` the
+prompt for encrypted files. `viewer/layout` has everything that needs no window, with its tests: where pages
+sit, what a click takes, highlight boxes, and the search.
+
+Each turn of the loop does one piece of work: a missing tile first, then the text of the pages in the window,
+then one more page of the search. The search starts at the reader's page, stops at 10,000 matches, and
+keeps each page's text so that the next one is quicker.
+
+Left out for now: clickable links and the outline, which wait for the engine calls.
 
 ## Damaged files
 

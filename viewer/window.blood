@@ -1,27 +1,51 @@
 /// The viewer window: a toolbar over a column of pages that scrolls and zooms. Pages are drawn one
-/// tile per turn of the event loop, so the window keeps answering while a slow page fills in.
+/// tile per turn of the event loop, and their text is read in the turns left over, so the window keeps
+/// answering while a slow page fills in.
 namespace viewer
 
+priv const WINDOW_W: f32 = 960.0
+priv const WINDOW_H: f32 = 1000.0
 priv const BAR_PT: f32 = 44.0
 /// Uploaded tiles kept, at 1 MiB each. The host holds at most 256 images.
 priv const MAX_TILES: u64 = 128
-/// `ui` boxes cannot sit at negative offsets, so the sheet that holds the pages starts this far
-/// above and left of the window and everything on it is placed that much further in.
-priv const SHEET: f32 = 4096.0
+/// Pages whose characters are kept with their boxes.
+priv const MAX_WORDS: u64 = 24
 
+/// Which text field has the keyboard.
 @derive(Copy, Eq)
+priv enum Typing {
+    Nothing
+    Page
+    Query
+}
+
 pub enum Msg {
     Scroll { dx: f32, dy: f32 }
     ZoomAt { up: bool, x: f32, y: f32 }
     Zoom { up: bool }
     ActualSize
     FitWidth
+    FitPage
     /// Moves by this many tenths of the window's height.
     Screens { tenths: i64 }
     NextPage
     PreviousPage
     First
     Last
+    EditPage { change: ui.FieldChange }
+    GoToTyped
+    Press { x: f32, y: f32, clicks: u32, extend: bool }
+    Drag { x: f32, y: f32 }
+    Release
+    /// The pointer moved on to text, or off it.
+    Over { text: bool }
+    SelectAll
+    Copy
+    Find
+    EditQuery { change: ui.FieldChange }
+    NextHit { forward: bool }
+    /// Leaves a text field, closes the search or drops the selection, whichever there is.
+    Escape
     Close
 }
 
@@ -33,132 +57,173 @@ priv struct Loaded {
     priv used: u64,
 }
 
+priv struct PageWords {
+    priv page: u64,
+    priv words: viewer.layout.Words,
+    priv used: u64,
+}
+
+/// What the reader has selected: everything between two places, taken by letters, words or lines.
+@derive(Copy)
+priv struct Selection {
+    priv anchor: viewer.layout.Mark,
+    priv head: viewer.layout.Mark,
+    priv unit: viewer.layout.Unit,
+    priv all: bool,
+}
+
 pub struct App {
     pub layout: viewer.layout.Layout,
     priv title: str,
     priv tiles: Vec<Loaded>,
     /// Pages that could not be drawn, and why.
     priv failed: Vec<(u64, str)>,
+    priv words: Vec<PageWords>,
+    /// The text of each page read so far; empty for one that cannot be read.
+    priv plain: Vec<Option<str>>,
+    priv typing: Typing,
+    priv page_field: ui.TextField,
+    priv finding: bool,
+    priv query: ui.TextField,
+    priv finder: viewer.layout.Finder,
+    /// The current hit is still to be scrolled to.
+    priv reveal: bool,
+    priv selection: Option<Selection>,
+    /// Where the pointer is, in points, while it drags a selection.
+    priv drag: Option<(f32, f32)>,
+    priv over_text: bool,
+    priv copying: bool,
+}
+
+priv fn App.new(move title: str, move sizes: Vec<(f64, f64)>) -> App {
+    let plain: Vec<Option<str>> = []
+    for _ in 0..sizes.len() { plain.push(.None) }
+    App {
+        layout: viewer.layout.Layout.new(move sizes), title: move title, tiles: [], failed: [], words: [], plain: move plain,
+        typing: .Nothing, page_field: ui.TextField {}, finding: false, query: ui.TextField {}, finder: viewer.layout.Finder.new(),
+        reveal: false, selection: .None, drag: .None, over_text: false, copying: false,
+    }
+}
+
+priv fn query_id() -> ui.Id { ui.key("root").child("find").child("query") }
+
+priv fn page_id() -> ui.Id { ui.key("root").child("bar").child("page") }
+
+priv fn App.mark_at(a: App, x: f32, y: f32) -> viewer.layout.Mark {
+    let k = a.layout.backing
+    a.layout.mark_at(x.to_f64() * k, y.to_f64() * k)
+}
+
+pub fn App.find_words(a: App, page: u64) -> Option<u64> {
+    for i in 0..a.words.len() { if a.words[i].page == page { return .Some(i) } }
+    .None
+}
+
+/// Whether the pointer is on text that can be selected.
+pub fn App.on_text(a: App, x: f32, y: f32) -> bool {
+    let m = a.mark_at(x, y)
+    let .Some(i) = a.find_words(m.page) else { return false }
+    if a.words[i].words.nearest(m.x, m.y) is .Some(near) { near.1 < 3.0 } else { false }
+}
+
+/// The selected characters of a page. Takes nothing from an end whose page has not been read yet.
+pub fn App.selected(a: App, page: u64) -> viewer.layout.Run {
+    let none = viewer.layout.Run { from: 0, to: 0 }
+    let whole = viewer.layout.Run { from: 0, to: std.u64.MAX }
+    let .Some(s) = a.selection else { return none }
+    if s.all { return whole }
+    let first = std.num.min<u64>(s.anchor.page, s.head.page)
+    let last = std.num.max<u64>(s.anchor.page, s.head.page)
+    if page < first || page > last { return none }
+    if page > first && page < last { return whole }
+    let .Some(i) = a.find_words(page) else { return none }
+    let words = a.words[i].words
+    if first == last {
+        let p = words.pick(s.anchor.x, s.anchor.y, s.unit)
+        let q = words.pick(s.head.x, s.head.y, s.unit)
+        return viewer.layout.Run { from: std.num.min<u64>(p.from, q.from), to: std.num.max<u64>(p.to, q.to) }
+    }
+    let m = if s.anchor.page == page { s.anchor } else { s.head }
+    let p = words.pick(m.x, m.y, s.unit)
+    if page == first { viewer.layout.Run { from: p.from, to: std.u64.MAX } } else { viewer.layout.Run { from: 0, to: p.to } }
+}
+
+priv fn App.search(mut a: App) {
+    a.finder.start(a.query.value, a.layout.current(), a.layout.page_count())
 }
 
 priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let k = a.layout.backing
     let page = a.layout.current()
-    match msg {
+    match move msg {
         .Scroll { dx, dy } => a.layout.scroll(dx.to_f64() * k, dy.to_f64() * k),
         .ZoomAt { up, x, y } => a.layout.zoom_to(a.layout.zoom * (if up { 1.1 } else { 1.0 / 1.1 }), x.to_f64() * k, y.to_f64() * k),
         .Zoom { up } => a.layout.zoom_to(a.layout.step(up), a.layout.vw / 2.0, a.layout.vh / 2.0),
         .ActualSize => a.layout.zoom_to(1.0, a.layout.vw / 2.0, a.layout.vh / 2.0),
         .FitWidth => a.layout.fit_width(),
+        .FitPage => a.layout.fit_page(),
         .Screens { tenths } => a.layout.scroll(0.0, a.layout.vh * tenths.to_f64() / 10.0),
         .NextPage => a.layout.go_to(page + 1),
         .PreviousPage => a.layout.go_to(page.saturating_sub(1)),
         .First => a.layout.go_to(0),
         .Last => a.layout.go_to(a.layout.page_count().saturating_sub(1)),
+        .EditPage { change } => { let _ = a.page_field.apply_change(change) },
+        .GoToTyped => {
+            let n = std.num.parse_u64(a.page_field.value.trim()) ?? 0
+            if n > 0 { a.layout.go_to(std.num.min<u64>(n, a.layout.page_count()).saturating_sub(1)) }
+            cmds.focus(ui.Id.none())
+        },
+        .Press { x, y, clicks, extend } => {
+            let m = a.mark_at(x, y)
+            a.drag = .Some((x, y))
+            let unit: viewer.layout.Unit = if clicks >= 3 { .Line } else if clicks == 2 { .Word } else { .Letter }
+            let before = a.selection
+            a.selection = .Some(Selection { anchor: m, head: m, unit, all: false })
+            if extend && before is .Some(s) && !s.all { a.selection = .Some(Selection { head: m, ..s }) }
+        },
+        .Drag { x, y } => a.drag_to(x, y),
+        .Release => a.drag = .None,
+        .Over { text } => a.over_text = text,
+        .SelectAll => {
+            let m = viewer.layout.Mark { page: 0, x: 0.0, y: 0.0 }
+            a.selection = .Some(Selection { anchor: m, head: m, unit: .Letter, all: true })
+        },
+        .Copy => a.copying = a.selection.is_some(),
+        .Find => {
+            a.finding = true
+            a.typing = .Query
+            a.query.select_all()
+            cmds.focus(query_id())
+        },
+        .EditQuery { change } => if a.query.apply_change(change) is .Changed { a.search() },
+        .NextHit { forward } => { a.finder.step(forward); a.reveal = true },
+        .Escape => {
+            if a.typing is .Page { cmds.focus(ui.Id.none()) } else if a.finding {
+                a.finding = false
+                a.typing = .Nothing
+                cmds.focus(ui.Id.none())
+            } else { a.selection = .None }
+        },
         .Close => cmds.quit(),
     }
     move cmds
 }
 
-priv fn keys(mut v: ui.View<Msg>) {
-    let cmd = ui.Mods { cmd: true }
-    v.key(.Char { ch: '=' }, cmd, .Zoom { up: true })
-    v.key(.Char { ch: '+' }, cmd, .Zoom { up: true })
-    v.key(.Char { ch: '+' }, ui.Mods { cmd: true, shift: true }, .Zoom { up: true })
-    v.key(.Char { ch: '-' }, cmd, .Zoom { up: false })
-    v.key(.Char { ch: '0' }, cmd, .ActualSize)
-    v.key(.Char { ch: '9' }, cmd, .FitWidth)
-    v.key(.Char { ch: 'w' }, cmd, .Close)
-    v.key(.Char { ch: 'q' }, cmd, .Close)
-    v.key(.PageDown, ui.Mods {}, .Screens { tenths: 9 })
-    v.key(.Space, ui.Mods {}, .Screens { tenths: 9 })
-    v.key(.PageUp, ui.Mods {}, .Screens { tenths: -9 })
-    v.key(.Space, ui.Mods { shift: true }, .Screens { tenths: -9 })
-    v.key(.Down, ui.Mods {}, .Screens { tenths: 1 })
-    v.key(.Up, ui.Mods {}, .Screens { tenths: -1 })
-    v.key(.Right, ui.Mods {}, .NextPage)
-    v.key(.Left, ui.Mods {}, .PreviousPage)
-    v.key(.Home, ui.Mods {}, .First)
-    v.key(.End, ui.Mods {}, .Last)
+priv fn App.drag_to(mut a: App, x: f32, y: f32) {
+    a.drag = .Some((x, y))
+    let m = a.mark_at(x, y)
+    if a.selection is .Some(s) { a.selection = .Some(Selection { head: m, ..s }) }
 }
 
-/// Opens a box at `s` on the sheet, `n`th in order; later boxes draw over earlier ones.
-priv fn at_spot(s: viewer.layout.Spot, k: f64) -> ui.Box {
-    let left = SHEET + (s.x / k).to_f32()
-    let top = SHEET + (s.y / k).to_f32()
-    ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }
-}
-
-priv fn size_of(s: viewer.layout.Spot, k: f64) -> ui.Size { ui.Size { w: (s.w / k).to_f32(), h: (s.h / k).to_f32() } }
-
-priv fn draw_pages(a: App, mut v: ui.View<Msg>) {
-    let l = a.layout
-    let k = l.backing
-    let paper = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)) })
-    let note = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x52525b, 1.0)), pad: ui.Insets.all(24.0) })
-    let n: u64 = 0
-    let (first, end) = l.visible_pages()
-    for i in first..end {
-        // Only the part in the window, however tall the page is.
-        let s = l.page_spot(i)
-        let x0 = std.num.max<f64>(s.x, 0.0)
-        let y0 = std.num.max<f64>(s.y, 0.0)
-        let part = viewer.layout.Spot { x: x0, y: y0, w: std.num.min<f64>(s.x + s.w, l.vw) - x0, h: std.num.min<f64>(s.y + s.h, l.vh) - y0 }
-        if !l.shows(part) { continue }
-        let z = size_of(part, k)
-        v.col_ix(n, at_spot(part, k)) { mut v => v.rect("paper", ui.Box { w: .Fixed { pt: z.w }, h: .Fixed { pt: z.h }, style: paper }) }
-        n += 1
-        for f in a.failed {
-            if f.0 == i {
-                v.col_ix(n, at_spot(part, k)) { mut v => v.text("why", "This page can't be shown: ${f.1}", note) }
-                n += 1
-            }
-        }
-    }
-    // Tiles from the zoom before stand in, stretched, until the sharp ones that cover them arrive.
-    for sharp in [false, true] {
-        for t in a.tiles {
-            if (t.key.scale == l.scale()) != sharp { continue }
-            let s = l.tile_spot(t.key)
-            if !l.shows(s) || s.x < -4000.0 * k || s.y < -4000.0 * k { continue }
-            v.col_ix(n, at_spot(s, k)) { mut v => v.image("tile", size_of(s, k), t.image) }
-            n += 1
-        }
-    }
-}
-
-priv fn draw(a: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let l = a.layout
-    keys(mut v)
-    let vw = (l.vw / l.backing).to_f32()
-    let vh = (l.vh / l.backing).to_f32()
-    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(t.bg) }) }) { mut v =>
-        let bar = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(12.0, 0.0) })
-        v.row("bar", ui.Box { h: .Fixed { pt: BAR_PT }, align: .Center, gap: 8.0, style: bar }) { mut v =>
-            v.text("title", a.title, v.style(ui.Style { color: .Some(t.text) }))
-            v.spacer("push", .Fill, .Hug)
-            let muted = v.style(ui.Style { color: .Some(t.muted) })
-            v.text("page", "${l.current() + 1} of ${l.page_count()}", muted)
-            v.button("out", "−", .Zoom { up: false })
-            v.text("zoom", "${(l.zoom * 100.0 + 0.5).to_u64()}%", muted)
-            v.button("in", "+", .Zoom { up: true })
-            v.button("fit", "Fit width", .FitWidth)
-        }
-        v.stack("pane", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-            v.col("across", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, align: .End }) { mut v =>
-                v.row("down", ui.Box { w: .Fixed { pt: vw + SHEET }, h: .Fixed { pt: vh }, align: .End }) { mut v =>
-                    v.stack("sheet", ui.Box { w: .Fixed { pt: vw + SHEET }, h: .Fixed { pt: vh + SHEET } }) { mut v => draw_pages(a, mut v) }
-                }
-            }
-        }
-        v.on_input { move e =>
-            match e.kind {
-                .Wheel { dx, dy, .. } => if e.mods.cmd { .Send(.ZoomAt { up: dy < 0.0, x: e.x, y: e.y }) } else { .Send(.Scroll { dx, dy }) },
-                _ => .Pass,
-            }
-        }
-    }
+/// Scrolls while a selection is dragged past the top or the bottom. Returns whether it did.
+priv fn App.drag_scroll(mut a: App) -> bool {
+    let .Some(at) = a.drag else { return false }
+    let y = at.1.to_f64() * a.layout.backing
+    let past = if y < 0.0 { y } else if y > a.layout.vh { y - a.layout.vh } else { return false }
+    let from = a.layout.y
+    a.layout.scroll(0.0, past * 0.3)
+    a.drag_to(at.0, at.1)
+    a.layout.y != from
 }
 
 /// The first tile the window needs and does not have. Marks the ones it has as used.
@@ -203,17 +268,118 @@ priv fn load_one(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts:
     true
 }
 
-/// Shows an open document until its window closes. Returns 2 when no window can open.
-pub fn show(move title: str, data: [u8], mut doc: pdfrender.Document) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } fails { pdf.Error } {
-    let sizes: Vec<(f64, f64)> = []
-    for i in 0..doc.page_count() { sizes.push(doc.page_size(data, i)?) }
-    let w_pt: f32 = 900.0
-    let h_pt: f32 = 1000.0
-    let sh = ui.Window.open(w_pt, h_pt, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+/// Reads the text of a page. `boxes` keeps its characters too, for the pointer and the highlights.
+priv fn read_page(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, page: u64, boxes: bool, turn: u64) needs { std.sys.Fs, std.sys.Env } {
+    let words = viewer.layout.Words.of("", [])
+    let text = try {
+        let t = doc.page_text(data, page)?
+        while fonts.supply(mut doc) { t = doc.page_text(data, page)? }
+        let s = t.text.to_str() ?? ""
+        if boxes { words = viewer.layout.Words.of(s, std.mem.take(mut t.chars)) }
+        s
+    } catch { _ => "" }
+    a.plain[page] = .Some(move text)
+    if !boxes || a.find_words(page) is .Some(_) { return }
+    if a.words.len() >= MAX_WORDS {
+        let oldest: u64 = 0
+        for i in 0..a.words.len() { if a.words[i].used < a.words[oldest].used { oldest = i } }
+        a.words.remove(oldest) catch { std.NotFound { .. } => return }
+    }
+    a.words.push(PageWords { page, words: move words, used: turn })
+}
+
+/// Reads a page's characters unless they are there. Returns whether it had to.
+priv fn need_words(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, page: u64, turn: u64) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if a.find_words(page) is .Some(i) { a.words[i].used = turn; return false }
+    read_page(mut a, mut doc, data, mut fonts, page, true, turn)
+    true
+}
+
+/// The selected text, pages parted by a line end.
+priv fn selected_text(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, turn: u64) -> str needs { std.sys.Fs, std.sys.Env } {
+    let out: str = ""
+    let .Some(s) = a.selection else { return out }
+    let first = if s.all { 0 } else { std.num.min<u64>(s.anchor.page, s.head.page) }
+    let last = if s.all { a.layout.page_count().saturating_sub(1) } else { std.num.max<u64>(s.anchor.page, s.head.page) }
+    if !s.all {
+        let _ = need_words(mut a, mut doc, data, mut fonts, first, turn)
+        let _ = need_words(mut a, mut doc, data, mut fonts, last, turn)
+    }
+    for page in first..=last {
+        if a.plain[page] is .None { read_page(mut a, mut doc, data, mut fonts, page, false, turn) }
+        let run = a.selected(page)
+        if a.plain[page] is .Some(text) {
+            if page > first && !out.ends_with("\n") { out.push("\n") }
+            out.push(viewer.layout.cut(text, run))
+        }
+    }
+    out
+}
+
+/// What a turn of the loop got done.
+@derive(Copy, Eq)
+priv enum Did {
+    Nothing
+    /// Something the window does not show.
+    Hidden
+    Shown
+}
+
+/// Does the most pressing piece of work: a copy, the hit to scroll to, a missing tile, the text of the pages
+/// in the window, then the next page of the search.
+priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) -> Did needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    if a.copying {
+        a.copying = false
+        let text = selected_text(mut a, mut doc, data, mut fonts, turn)
+        if text != "" { let _ = sh.clipboard_write(text) }
+        return .Hidden
+    }
+    if a.reveal {
+        a.reveal = false
+        if a.finder.current() is .Some(hit) {
+            let _ = need_words(mut a, mut doc, data, mut fonts, hit.page, turn)
+            if a.find_words(hit.page) is .Some(i) {
+                let areas = a.words[i].words.areas(hit.run)
+                if areas.len() > 0 { a.layout.reveal(hit.page, areas[0]) } else { a.layout.go_to(hit.page) }
+            }
+        }
+        return .Shown
+    }
+    if load_one(mut a, mut doc, data, mut fonts, mut sh, turn) { return .Shown }
+    let (first, end) = a.layout.visible_pages()
+    // At a tiny zoom more pages show than are kept, and nobody selects text there.
+    for page in first..std.num.min<u64>(end, first + MAX_WORDS / 2) {
+        if need_words(mut a, mut doc, data, mut fonts, page, turn) { return .Shown }
+    }
+    if a.finding && a.finder.wants() is .Some(page) {
+        if a.plain[page] is .None { read_page(mut a, mut doc, data, mut fonts, page, false, turn) }
+        if a.plain[page] is .Some(text) { if a.finder.search(text) { a.reveal = true } }
+        // Showing the count after every page would take longer than the search.
+        return if page % 16 == 0 || a.reveal || (page >= first && page < end) || a.finder.wants() is .None { .Shown } else { .Hidden }
+    }
+    .Nothing
+}
+
+/// Shows a file until its window closes, asking for its password first if it needs one that `password`
+/// is not. Returns 2 when no window can open.
+pub fn show(title: str, data: [u8], password: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } fails { pdf.Error } {
+    let opened: Option<pdfrender.Document> = .None
+    try { opened = .Some(pdfrender.Document.open_with(data, std.bytes.of_str(password).view_of())?) } catch { e => if !pdfrender.needs_password(e) { fail e } }
+    let sh = ui.Window.open(WINDOW_W, WINDOW_H, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }
     defer sh.close()
-    let a = App { layout: viewer.layout.Layout.new(move sizes), title: move title, tiles: [], failed: [] }
-    let w = ui.Scene.open<Msg>(256, w_pt, h_pt)
+    let _ = sh.set_min_size(560.0, 320.0)
+    if opened is .None { opened = ask_password(title, data, mut sh, password != "")? }
+    let .Some(doc) = move opened else { return 0 }
+    read(title, data, mut doc, mut sh)?
+    0
+}
+
+priv fn read(title: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env } fails { pdf.Error } {
+    let sizes: Vec<(f64, f64)> = []
+    for i in 0..doc.page_count() { sizes.push(doc.page_size(data, i)?) }
+    let a = App.new(title.clone(), move sizes)
+    let w = ui.Scene.open<Msg>(256, WINDOW_W, WINDOW_H)
     let ev = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let fonts = hostfonts.HostFonts.new()
     let turn: u64 = 0
@@ -221,16 +387,27 @@ pub fn show(move title: str, data: [u8], mut doc: pdfrender.Document) -> u8 need
         turn += 1
         let vp = w.vp()
         let backing = if sh.window_display() is .Some(d) && d.scale > 0.0 { d.scale.to_f64() } else { 1.0 }
-        let vh = std.num.max<f64>((vp.h - BAR_PT).to_f64(), 1.0)
+        let vh = std.num.max<f64>((vp.h - BAR_PT * (if a.finding { 2.0 } else { 1.0 })).to_f64(), 1.0)
         if a.layout.resize(std.f64.round(vp.w.to_f64() * backing), std.f64.round(vh * backing), backing) { w.invalidate() }
-        let more = load_one(mut a, mut doc, data, mut fonts, mut sh, turn)
-        if more { w.invalidate() }
+        let typing: Typing = if w.focused() == query_id() { .Query } else if w.focused() == page_id() { .Page } else { .Nothing }
+        if typing != a.typing {
+            a.typing = typing
+            if typing is .Page { a.page_field.select_all() }
+            w.invalidate()
+        }
+        if !(typing is .Page) {
+            let here = "${a.layout.current() + 1}"
+            if a.page_field.value != here { a.page_field.set(here); w.invalidate() }
+        }
+        let scrolled = a.drag_scroll()
+        let did = work(mut a, mut doc, data, mut fonts, mut sh, turn)
+        if scrolled || did is .Shown { w.invalidate() }
         let kind = w.step_host_with(a, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
+        let _ = sh.set_cursor(if a.over_text || a.drag.is_some() { .Text } else { .Default })
         let into = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
-        // Nothing changes without input, so only a missing tile or an animation cuts the wait short.
-        let wait: u64 = if more { 0 } else if w.wants_frame() { 16 } else { 1000 }
+        // Nothing changes without input, so only work left or an animation cuts the wait short.
+        let wait: u64 = if !(did is .Nothing) { 0 } else if scrolled || w.wants_frame() { 16 } else { 1000 }
         if !sh.poll_inputs_with(wait, mut into, mut w, mut a, ui.OutlineText {}, draw, update) { break }
     }
-    0
 }

@@ -1,0 +1,103 @@
+/// A search through the document, one page at a time from where the reader is, and its place in the hits.
+namespace viewer.layout
+
+/// The search stops once it has this many.
+priv const MAX_HITS: u64 = 10_000
+
+@derive(Copy, Eq, Show)
+pub struct Hit {
+    pub page: u64,
+    pub run: Run,
+}
+
+pub struct Finder {
+    priv want: Vec<u32>,
+    /// Where the search starts: it takes the first hit from here on as the current one.
+    priv from: Hit,
+    priv pages: u64,
+    priv scanned: u64,
+    /// Hits on the pages before the starting one, which are searched last, and on the others.
+    priv early: Vec<Hit>,
+    priv late: Vec<Hit>,
+    priv at: Option<Hit>,
+    priv full: bool,
+}
+
+pub fn Finder.new() -> Finder {
+    Finder { want: [], from: Hit { page: 0, run: Run { from: 0, to: 0 } }, pages: 0, scanned: 0, early: [], late: [], at: .None, full: false }
+}
+
+/// Starts over for what is now typed, from the current hit, or from the top of page `page` when there is none.
+pub fn Finder.start(mut f: Finder, typed: str, page: u64, pages: u64) {
+    f.from = f.at ?? Hit { page, run: Run { from: 0, to: 0 } }
+    f.want = needle(typed)
+    f.pages = pages
+    f.scanned = 0
+    f.early.clear()
+    f.late.clear()
+    f.at = .None
+    f.full = false
+}
+
+/// The next page to search, `None` when all are done.
+pub fn Finder.wants(f: Finder) -> Option<u64> {
+    if f.want.len() == 0 || f.full || f.scanned >= f.pages { .None } else { .Some((f.from.page + f.scanned) % f.pages) }
+}
+
+/// Searches the page `wants` named. Returns whether that found the current hit.
+pub fn Finder.search(mut f: Finder, text: str) -> bool {
+    let .Some(page) = f.wants() else { return false }
+    let first = f.at is .None
+    for run in find(text, f.want.view_of()) {
+        let hit = Hit { page, run }
+        if f.at is .None && (page != f.from.page || run.from >= f.from.run.from) { f.at = .Some(hit) }
+        if page < f.from.page { f.early.push(hit) } else { f.late.push(hit) }
+    }
+    f.scanned += 1
+    f.full = f.count() >= MAX_HITS
+    if f.at is .None && f.wants() is .None && f.count() > 0 { f.at = .Some(f.hit(0)) }
+    first && f.at.is_some()
+}
+
+pub fn Finder.count(f: Finder) -> u64 { f.early.len() + f.late.len() }
+
+pub fn Finder.hit(f: Finder, i: u64) -> Hit { if i < f.early.len() { f.early[i] } else { f.late[i - f.early.len()] } }
+
+pub fn Finder.current(f: Finder) -> Option<Hit> { f.at }
+
+/// The current hit's place among all of them, from 0.
+priv fn Finder.place(f: Finder) -> u64 {
+    if f.at is .Some(at) {
+        for i in 0..f.count() { if f.hit(i) == at { return i } }
+    }
+    0
+}
+
+/// Moves to the next or the previous hit, round the ends.
+pub fn Finder.step(mut f: Finder, forward: bool) {
+    let n = f.count()
+    if n == 0 { return }
+    let i = f.place()
+    f.at = .Some(f.hit(if forward { (i + 1) % n } else { (i + n - 1) % n }))
+}
+
+/// Hits on one page.
+pub fn Finder.on_page(f: Finder, page: u64) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for i in 0..f.count() {
+        let h = f.hit(i)
+        if h.page == page { out.push(h.run) } else if h.page > page { break }
+    }
+    out
+}
+
+/// What to tell the reader.
+pub fn Finder.summary(f: Finder) -> str {
+    if f.want.len() == 0 { return "" }
+    let busy = f.wants().is_some()
+    let n = f.count()
+    if n == 0 { return if busy { "Searching" } else { "No matches" } }
+    let more = if busy || f.full { "+" } else { "" }
+    if f.at.is_none() { return "${n}$more" }
+    "${f.place() + 1} of ${n}$more"
+}
