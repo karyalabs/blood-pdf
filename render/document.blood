@@ -22,30 +22,13 @@ priv struct LoadedPage {
     priv alone: bool,
 }
 
-/// `data` with free-list generations of 65536 set to 65535, the highest `pkg/pdf` takes; `None` when
-/// it has none. Common PDF tools write the higher number, and nothing reads it.
-priv fn lower_generations(data: [u8]) -> Option<Vec<u8>> {
-    let found = false
-    let out: Vec<u8> = []
-    let i: u64 = 0
-    while i + 18 <= data.len() {
-        let at = std.bytes.find_byte(data, i, data.len() - 7, '6')
-        if at + 7 > data.len() { break }
-        i = at + 1
-        if at < 11 || !std.bytes.eq(data[at..(at + 6)], "65536 ") || data[at - 1] != ' ' { continue }
-        if data[at + 6] != 'f' && data[at + 6] != 'n' { continue }
-        if !std.bytes.eq(data[(at - 11)..(at - 1)], "0000000000") { continue }
-        if !found { out.push_bytes(data); found = true }
-        out[at + 4] = '5'
-    }
-    if found { .Some(move out) } else { .None }
-}
-
 /// The parsed file and its render scratch. It does not keep the file's bytes: every call takes
 /// the same `data` that `Document.open` was given.
 pub struct Document {
     /// A corrected copy of the file, read in place of `data` when the original would not parse.
     priv fixed: Option<Vec<u8>>,
+    /// Set once the file was put together again from its pieces, or could not be. That is tried only once.
+    priv mended: bool,
     /// The length of the original.
     priv length: u64,
     priv doc: pdf.Doc,
@@ -54,6 +37,19 @@ pub struct Document {
     priv loaded: Option<LoadedPage>,
     /// What `page_text` last returned to the C interface, which hands it over in a second call.
     priv held_text: PageText,
+    /// The bytes that the C interface hands over in a second call.
+    priv held: Vec<u8>,
+    priv places: Option<Places>,
+}
+
+/// Keeps `bytes` for `copy_held`, and answers how many there are.
+pub fn Document.hold(mut d: Document, move bytes: Vec<u8>) -> u64 { d.held = move bytes; d.held.len() }
+
+/// Copies out what `hold` kept. False when `out` is too short.
+pub fn Document.copy_held(d: Document, mut out: [u8]) -> bool {
+    if out.len() < d.held.len() { return false }
+    let _ = std.slice.copy_bytes(mut out, d.held.view_of())
+    true
 }
 
 /// Runs `page_text` and keeps the result; answers how many bytes and characters it has.
@@ -84,24 +80,77 @@ pub fn Document.open(data: [u8]) -> Document fails { pdf.Error } { Document.open
 /// Opens an encrypted file with its user or owner password, in UTF-8. `needs_password` tells whether a failure asks for one;
 /// files that need none open either way.
 pub fn Document.open_with(data: [u8], password: [u8]) -> Document fails { pdf.Error } {
-    let refusal = try { return open_fixed(data, .None)? } catch { e => e }
-    if refusal is .InvalidXref { .. } {
-        let .Some(copy) = lower_generations(data) else { fail refusal }
-        if refused(copy.view_of()) { return open_fixed(data, .Some(unlock(copy.view_of(), password)?))? }
-        return open_fixed(data, .Some(move copy))?
+    let refusal = try { return open_fixed(data, .None, false)? } catch { e => e }
+    if is_encrypted(refusal) {
+        refusal = try { return open_fixed(data, .Some(unlock(data, password)?), false)? } catch { e => e }
+        if needs_password(refusal) { fail refusal }
     }
-    if !is_encrypted(refusal) { fail refusal }
-    open_fixed(data, .Some(unlock(data, password)?))?
+    open_fixed(data, .Some(mended_copy(data, password) catch { e => fail if needs_password(e) { e } else { refusal } }), true)?
 }
 
-/// Whether `data` parses but for being encrypted.
-priv fn refused(data: [u8]) -> bool { if (try pdf.parse_doc(data)).err() is .Some(e) { is_encrypted(e) } else { false } }
+/// A clean copy of a damaged file, without its encryption.
+priv fn mended_copy(data: [u8], password: [u8]) -> Vec<u8> fails { pdf.Error } {
+    let copy = mend(data)?
+    let locked = if (try pdf.parse_doc(copy.view_of())).err() is .Some(e) { is_encrypted(e) } else { false }
+    if locked { mend(unlock(copy.view_of(), password)?.view_of())? } else { copy }
+}
 
-priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>) -> Document fails { pdf.Error } {
+priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>, mended: bool) -> Document fails { pdf.Error } {
     let bytes = if fixed is .Some(f) { f.view_of() } else { data }
     let doc = pdf.parse_doc(bytes)?
     let pages = pdf.collect_pages(bytes, mut doc)?
-    Document { fixed: move fixed, length: data.len(), doc: move doc, pages: move pages, r: Renderer.new(1024, 1024), loaded: .None, held_text: page_text_new(0.0, 0.0) }
+    let r = Renderer.new(1024, 1024)
+    r.layers = (try load_layers(bytes, mut doc)).ok() ?? layers_none()
+    if pages.is_empty() && !mended { fail .InvalidPageTree { msg: "no pages" } }
+    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None }
+}
+
+/// Goes over to a clean copy of the file, for damage that only shows once a page is read. Stays as it is when the copy has
+/// other pages.
+priv fn Document.repair(mut d: Document, data: [u8]) {
+    if d.mended { return }
+    d.mended = true
+    let .Some(copy) = (try mend(if d.fixed is .Some(f) { f.view_of() } else { data })).ok() else { return }
+    let .Some(new) = (try open_fixed(data, .Some(move copy), true)).ok() else { return }
+    if new.pages.len() != d.pages.len() { return }
+    d.fixed = std.mem.take(mut new.fixed)
+    std.mem.swap(mut d.doc, mut new.doc)
+    std.mem.swap(mut d.pages, mut new.pages)
+    std.mem.swap(mut d.r, mut new.r)
+    // The reader may have switched some already.
+    for i in 0..std.num.min<u64>(d.r.layers.all.len(), new.r.layers.all.len()) { d.r.layers.all[i].shown = new.r.layers.all[i].shown }
+    d.loaded = .None
+    d.places = .None
+}
+
+/// How many objects of a page `page_damaged` looks at.
+priv const MAX_CHECKED: u64 = 4096
+
+/// Whether an object that page `p` uses cannot be read.
+priv fn page_damaged(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo) -> bool {
+    let .Some(page) = (try pdf.get_obj(data, mut doc, p.obj_num)).ok() else { return true }
+    let left: Vec<pdf.ObjId> = [page]
+    if p.inh_resources is .Some(r) { left.push(r) }
+    let seen: Set<u32> = Set.new()
+    while !left.is_empty() && seen.len() < MAX_CHECKED {
+        let id = left.pop() ?? page
+        match pdf.arena_get(doc.arena, id) {
+            .Ref { num, .. } => if seen.insert(num) {
+                match try pdf.get_obj(data, mut doc, num) { .Ok(to) => left.push(to), .Err(_) => return true }
+            },
+            .Array { start, len } => for i in 0..len.to_u64() { left.push(doc.arena.items()[start.to_u64() + i]) },
+            .Stream { dict, .. } => left.push(dict),
+            .Dict { start, len } => for i in 0..len.to_u64() {
+                let e = doc.arena.entries()[start.to_u64() + i]
+                let key = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), e.key)
+                // These lead to other pages and to what only links use.
+                if key == "Parent" || key == "P" || key == "Dest" || key == "A" || key == "AA" || key == "Popup" || key == "B" || key == "StructParent" { continue }
+                left.push(e.val)
+            },
+            _ => {},
+        }
+    }
+    false
 }
 
 pub fn Document.page_count(d: Document) -> u64 { d.pages.len() }
@@ -113,6 +162,12 @@ pub fn Document.stats(d: Document) -> RenderStats { d.r.stats }
 
 /// Page width and height in points, after rotation. `index` must be below `page_count`.
 pub fn Document.page_size(mut d: Document, data: [u8], index: u64) -> (f64, f64) fails { pdf.Error } {
+    let size = try d.size_of(data, index)
+    if size is .Err(_) && !d.mended { d.repair(data); return d.size_of(data, index)? }
+    size?
+}
+
+priv fn Document.size_of(mut d: Document, data: [u8], index: u64) -> (f64, f64) fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     page_view(bytes, mut d.doc, d.pages[index])?.size()
 }
@@ -157,12 +212,13 @@ priv fn blends_alone(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo) -> bool fail
 priv fn Document.load(mut d: Document, data: [u8], index: u64) fails { pdf.Error } {
     let ready = if d.loaded is .Some(l) { l.index == index } else { false }
     if !ready {
+        if !d.mended && page_damaged(if d.fixed is .Some(f) { f.view_of() } else { data }, mut d.doc, d.pages[index]) { d.repair(data) }
         let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
         let content: Vec<u8> = []
         let view = page_view(bytes, mut d.doc, d.pages[index])?
         page_contents(bytes, mut d.doc, d.pages[index], mut content)?
         let alone = (try blends_alone(bytes, mut d.doc, d.pages[index])).ok() ?? false
-        let annots = page_appearances(bytes, mut d.doc, d.pages[index])
+        let annots = page_appearances(bytes, mut d.doc, d.pages[index], d.r.layers)
         d.loaded = .Some(LoadedPage { index, view, content: move content, resources: d.pages[index].inh_resources, annots: move annots, alone })
         d.r.contents.clear()
         d.r.content_ids = Map.new()

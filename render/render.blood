@@ -64,6 +64,8 @@ pub struct Renderer {
     priv pending_clip: Option<svg.FillRule>,
     // Operands other than numbers: the last name, and strings with the numbers of the last array.
     priv name: Vec<u8>,
+    /// The name before that one.
+    priv tag: Vec<u8>,
     priv strs: Vec<u8>,
     priv items: Vec<Item>,
     priv dashes: Vec<Vec<f64>>,
@@ -73,6 +75,9 @@ pub struct Renderer {
     priv line_start: svg.Transform,
     /// Glyphs shown in a clipping mode since `BT`, in pixels.
     priv text_clip: svg.PathBuf,
+    priv layers: Layers,
+    /// Content of a layer that is off is being read.
+    priv hidden: bool,
     priv fonts: FontStore,
     priv spaces: Spaces,
     priv pictures: Pictures,
@@ -103,6 +108,7 @@ pub fn Renderer.new(w: u64, h: u64) -> Renderer {
         nums: Vec.with_capacity<f64>(16),
         pending_clip: .None,
         name: [],
+        tag: [],
         strs: [],
         items: [],
         dashes: [],
@@ -110,6 +116,8 @@ pub fn Renderer.new(w: u64, h: u64) -> Renderer {
         pen: svg.tf_identity(),
         line_start: svg.tf_identity(),
         text_clip: svg.path_buf_new(0),
+        layers: layers_none(),
+        hidden: false,
         fonts: font_store_new(),
         spaces: spaces_new(),
         pictures: pictures_new(),
@@ -187,12 +195,14 @@ priv fn op_is(s: [u8], a: u64, b: u64, lit: str) -> bool {
 }
 
 priv fn fill_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, rule: svg.FillRule, f: Frame) {
+    if r.hidden { return }
     r.stats.fills += 1
     if gs.fill.pattern > 0 && !ready_tint(mut r, data, mut doc, gs, gs.fill, device_box(r.path, gs.ctm), 1.0, f) { return }
     paint_fill(mut r.paint, mut canvas, gs.clip, r.path, gs.ctm, rule, fill_ink(r, gs))
 }
 
 priv fn stroke_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame) {
+    if r.hidden { return }
     let scale = gs.ctm.max_scale()
     let lw = if gs.lw * scale < 1.0 { if scale > 0.0 { 1.0 / scale } else { gs.lw } } else { gs.lw }
     r.stats.strokes += 1
@@ -285,6 +295,10 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canva
     r.strs.clear()
     r.name.clear()
     r.pending_clip = .None
+    r.tag.clear()
+    let marks: u64 = 0
+    let off_mark: u64 = 0
+    defer r.hidden = false
     let in_array = false
     let cx: f64 = 0.0
     let cy: f64 = 0.0
@@ -315,7 +329,7 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canva
         }
         if c == '>' { p += 1; continue }
         if c == '[' || c == ']' { in_array = c == '['; p += 1; continue }
-        if c == '/' { p = read_name(s, p, mut r.name); continue }
+        if c == '/' { std.mem.swap(mut r.tag, mut r.name); p = read_name(s, p, mut r.name); continue }
         if is_delim(c) { p += 1; continue }
         // operator
         let a = p
@@ -403,6 +417,7 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canva
             else if o0 == 'B' && o1 == 'I' { p = inline_image(mut r, data, mut doc, mut canvas, s, p, gs, f) }
         } else if len == 3 {
             if op_is(s, a, b, "scn") { gs.fill = operand_paint(mut r, data, mut doc, gs.fill_space, gs.fill, f) }
+            else if o0 == 'B' || o0 == 'E' { if s[a + 1] == 'M' || s[a + 1] == 'D' { mark_op(mut r, data, mut doc, if o0 == 'E' { o0 } else { s[a + 1] }, mut marks, mut off_mark, f) } }
             else if op_is(s, a, b, "SCN") { gs.stroke = operand_paint(mut r, data, mut doc, gs.stroke_space, gs.stroke, f) }
         }
         if gs.locked { gs.fill = start.fill; gs.stroke = start.fill }
@@ -411,6 +426,7 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canva
         r.items.clear()
         r.strs.clear()
         r.name.clear()
+        r.tag.clear()
     }
 }
 

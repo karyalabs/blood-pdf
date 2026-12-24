@@ -117,7 +117,7 @@ priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
         let drop = r.fonts.fonts[fi].drop
         // From ems to user space.
         let place = svg.tf_mul(r.pen, if vertical { svg.tf_mul(sized, svg.tf_translate(0.0 - width / 2.0, 0.0 - hang)) } else { sized })
-        if r.collect {
+        if r.collect && !r.hidden {
             r.scalars.clear()
             if !code_text(r.fonts.fonts[fi], c, mut r.scalars) { r.scalars.push(0xfffd) }
             let space = GlyphSpace {
@@ -129,7 +129,7 @@ priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
             }
             text_add(mut r.sink, r.scalars.view_of(), space)
         }
-        if canvas.width > 0 {
+        if canvas.width > 0 && !r.hidden {
             if r.fonts.fonts[fi].kind is .Type3 {
                 if t.mode != 3 { show_type3(mut r, data, mut doc, mut canvas, gs, fi, c, place, f) }
             } else { show_glyph(mut r, data, mut doc, mut canvas, gs, fi, g, c, place, f) }

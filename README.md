@@ -10,7 +10,7 @@ selection and search. Encrypted files open with their password. Rarer image form
 | --- | --- | --- |
 | `font/` | `font` | Pure-Blood font engine: TrueType, CFF and Type1 outlines |
 | `render/` | `pdfrender` | Pages to pixels and a text layer, with a C ABI (`pdfr_*`) |
-| `viewer/` | `viewer` | The standalone viewer: a `pkg/ui` window that scrolls and zooms |
+| `viewer/` | `viewer` | The standalone viewer: a `pkg/ui` window with search, text selection and a password prompt |
 | `cli/` | `cli` | Draws one page to a PPM file or prints its text; needs no display |
 | `hostfonts/` | `hostfonts` | Finds system fonts for text whose font a PDF does not carry |
 | `rust/` | `blood-pdf` crate | Safe Rust API that links `pdfrender` as a static library |
@@ -21,7 +21,7 @@ Needs Blood 0.0.22 (`blood --version`), Clang 16+, and Rust for `rust/`.
 
 ```sh
 blood pkg lock && blood check && blood test
-blood build cli.main -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text
+blood build cli.main -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|outline
 python3 tools/make_test_pdfs.py /tmp/pdfs   # test PDFs are generated, never committed
 python3 tools/check_fonts.py /usr/share/fonts   # every glyph against FreeType
 cd rust && cargo run --release --example render -- /tmp/pdfs/vector.pdf
@@ -39,14 +39,19 @@ On Linux, Blood 0.0.22 can't build `pkg/ui` as a dependency of another project, 
 wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
 [`pkg/ui` lists](https://github.com/anomalyco/blood/blob/v0.0.22/pkg/ui/README.md).
 
-| Keys | |
+| Keys (Cmd on a Mac, Ctrl elsewhere) | |
 | --- | --- |
 | Wheel, arrows up and down, Page Up and Down, Space | Scroll |
-| Ctrl or Cmd with the wheel, `+` or `-` | Zoom |
-| Ctrl or Cmd with `0` / `9` | Actual size / fit width |
+| Ctrl with the wheel, `+` or `-` | Zoom |
+| Ctrl with `0` / `9` / `8` | Actual size / fit width / fit page |
 | Left, Right, Home, End | Previous, next, first, last page |
+| Drag, double click, triple click, Shift with a click | Select letters, words, lines, or up to here |
+| Ctrl with `A` / `C` | Select all / copy |
+| Ctrl with `F`, then Enter or Shift Enter | Find, next match, previous match |
+| Escape | Leave the search, or drop the selection |
 
-The password of an encrypted file comes from the environment variable `BLOOD_PDF_PASSWORD`.
+Click the page number to type another. An encrypted file asks for its password; `BLOOD_PDF_PASSWORD` in
+the environment answers for you.
 
 ### Corpus score
 
