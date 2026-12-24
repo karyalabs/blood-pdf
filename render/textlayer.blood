@@ -1,6 +1,6 @@
 /// The text of a page: every character with the box it is drawn in, for selection, search and copy.
 /// Characters come in the order the page draws them, with spaces and line ends put in where the page
-/// only leaves room.
+/// only leaves room. Right-to-left text is put in reading order at the end.
 namespace pdfrender
 
 /// One Unicode scalar, `len` bytes at `offset` in the text. Its box is in points on the page as shown,
@@ -19,6 +19,11 @@ pub struct PageText {
     pub text: std.bytes.Bytes,
     pub chars: Vec<TextChar>,
     priv scalars: Vec<u32>,
+    /// Which glyph each character came from; a ligature's share theirs.
+    priv glyphs: Vec<u32>,
+    priv glyph: u32,
+    // Where the last character began.
+    priv begin: svg.Pt,
     // Page size, and where the last character ended, its direction and its height.
     priv w: f64,
     priv h: f64,
@@ -50,7 +55,7 @@ priv struct GlyphSpace {
 
 priv fn page_text_new(w: f64, h: f64) -> PageText {
     PageText {
-        text: std.bytes.Bytes.new(), chars: [], scalars: [], w, h,
+        text: std.bytes.Bytes.new(), chars: [], scalars: [], glyphs: [], glyph: 0, begin: svg.Pt { x: 0.0, y: 0.0 }, w, h,
         end: svg.Pt { x: 0.0, y: 0.0 }, dir: svg.Pt { x: 1.0, y: 0.0 }, em: 0.0, blank: true,
     }
 }
@@ -58,6 +63,7 @@ priv fn page_text_new(w: f64, h: f64) -> PageText {
 priv fn push_char(mut t: PageText, scalar: u32, b: svg.BBox) {
     let offset = t.text.len().to_u32()
     t.scalars.push(scalar)
+    t.glyphs.push(t.glyph)
     let len = t.text.push_scalar(scalar).to_u32()
     t.chars.push(TextChar { offset, len, x0: b.min_x.to_f32(), y0: b.min_y.to_f32(), x1: b.max_x.to_f32(), y1: b.max_y.to_f32() })
 }
@@ -85,8 +91,11 @@ priv fn drawn_before(t: PageText, scalar: u32, b: svg.BBox, near: f64) -> bool {
 }
 
 /// Adds the text of one glyph.
-priv fn text_add(mut t: PageText, scalars: [u32], g: GlyphSpace) {
-    if scalars.len() == 0 { return }
+priv fn text_add(mut t: PageText, shown: [u32], g: GlyphSpace) {
+    if shown.len() == 0 { return }
+    let scalars: Vec<u32> = []
+    for c in shown { push_plain(c, mut scalars) }
+    let rtl = is_rtl(scalars[0])
     let start = if g.vertical { g.tf.apply(g.x1 / 2.0, g.y1) } else { g.tf.apply(0.0, 0.0) }
     let end = if g.vertical { g.tf.apply(g.x1 / 2.0, g.y0) } else { g.tf.apply(g.x1, 0.0) }
     let whole = turned_box(g.tf, 0.0, g.y0, g.x1, g.y1)
@@ -106,25 +115,31 @@ priv fn text_add(mut t: PageText, scalars: [u32], g: GlyphSpace) {
         if (ahead < -0.02 || aside > 0.02) && drawn_before(t, scalars[0], whole, em * 0.1) { return }
         let turned = dir.x * t.dir.x + dir.y * t.dir.y < 0.9
         let gap = svg.BBox { valid: true, min_x: t.end.x, min_y: t.end.y, max_x: t.end.x, max_y: t.end.y }
-        if turned || aside > LINE_STEP || ahead < 0.0 - BACK_STEP {
+        // Arabic and Hebrew drawn in reading order go back by the width of each glyph.
+        let before = ((t.begin.x - end.x) * dir.x + (t.begin.y - end.y) * dir.y) / size
+        let onward = (rtl || blank) && ahead < 0.0 && before > -0.3 && before < 2.0 && (t.blank || is_rtl(t.scalars[t.scalars.len() - 1]))
+        t.glyph += 1
+        if turned || aside > LINE_STEP || (ahead < 0.0 - BACK_STEP && !onward) {
             push_char(mut t, '\n', gap)
             t.blank = true
-        } else if ahead > WORD_GAP && !t.blank && !blank {
+        } else if (if onward { before } else { ahead }) > WORD_GAP && !t.blank && !blank {
             push_char(mut t, ' ', gap)
         }
     }
     // A ligature's characters share its box.
+    t.glyph += 1
     let n = scalars.len().to_f64()
     for i in 0..scalars.len() {
         let c = scalars[i]
         let ok = c >= 32 && c <= 0x10_ffff && !(c >= 0xd800 && c < 0xe000)
-        let k = i.to_f64()
+        let k = (if rtl { scalars.len() - 1 - i } else { i }).to_f64()
         let b = if g.vertical { turned_box(g.tf, 0.0, g.y1 + (g.y0 - g.y1) * k / n, g.x1, g.y1 + (g.y0 - g.y1) * (k + 1.0) / n) }
             else { turned_box(g.tf, g.x1 * k / n, g.y0, g.x1 * (k + 1.0) / n, g.y1) }
         push_char(mut t, if ok { c } else if c < 32 { ' ' } else { 0xfffd }, b)
     }
     t.blank = blank
     t.end = end
+    t.begin = start
     t.dir = dir
     t.em = em
 }

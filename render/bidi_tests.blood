@@ -1,0 +1,37 @@
+namespace pdfrender
+
+/// The text of glyphs drawn on one line, each `scalars` at an x and half an em wide.
+priv fn line_text(glyphs: [([u32], f64)]) -> PageText {
+    let t = page_text_new(1000.0, 100.0)
+    for g in glyphs {
+        text_add(mut t, g.0, GlyphSpace { tf: svg.Transform { a: 10.0, b: 0.0, c: 0.0, d: -10.0, e: g.1, f: 50.0 }, x1: 0.5, y0: -0.2, y1: 0.8, vertical: false })
+    }
+    text_in_reading_order(mut t)
+    t
+}
+
+test "right-to-left text comes out in reading order however it is drawn" {
+    let (a, b, c) = ([0x5d0u32], [0x5d1u32], [0x5d2u32])
+    let across = line_text([(c, 10.0), (b, 15.0), (a, 20.0)])
+    let back = line_text([(a, 20.0), (b, 15.0), (c, 10.0)])
+    assert says(across, "אבג") && says(back, "אבג")
+    // The boxes go with their letters.
+    assert across.chars[0].x0 == 20.0 && across.chars[2].x0 == 10.0
+    // Room between two letters is a space, drawn either way.
+    assert says(line_text([(b, 10.0), (a, 20.0)]), "א ב") && says(line_text([(a, 20.0), (b, 10.0)]), "א ב")
+}
+
+test "numbers and Latin words inside right-to-left text keep their direction" {
+    let line = line_text([
+        ([0x28u32], 10.0), ([0x5d2u32], 15.0), ([0x29u32], 20.0), (['1'], 25.0), (['.'], 30.0), (['2'], 35.0), ([' '], 40.0), ([0x5d1u32], 45.0), ([0x5d0u32], 50.0),
+    ])
+    assert says(line, "אב 1.2(ג)")
+    let mixed = line_text([(['A'], 10.0), (['b'], 15.0), ([' '], 20.0), ([0x5d1u32], 25.0), ([0x5d0u32], 30.0), ([' '], 35.0), (['C'], 40.0), (['d'], 45.0)])
+    assert says(mixed, "Ab אב Cd")
+}
+
+test "ready-made shapes are read as their letters" {
+    // Lam with alef in one glyph, then the final shape of meem.
+    assert says(line_text([([0xfee2u32], 10.0), ([0xfefbu32], 15.0)]), "لام")
+    assert says(line_text([([0xfb01u32], 10.0), (['t'], 15.0)]), "fit")
+}
