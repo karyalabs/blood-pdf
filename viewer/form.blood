@@ -1,0 +1,393 @@
+/// Filling in the form of a document: the field that is open, what the reader does to it, and saving a copy.
+namespace viewer
+
+/// Rows of a list shown at once, and their height in points.
+priv const MAX_ROWS: u64 = 8
+priv const CHOICE_PT: f32 = 24.0
+/// A line of text needs this much height, in points, to be read while it is typed.
+priv const ENTRY_PT: f64 = 20.0
+
+/// A value on its way into the document. `update` has no document at hand.
+priv struct Filled {
+    priv id: u64,
+    priv name: str,
+    priv value: pdfrender.FieldValue,
+}
+
+pub struct Filling {
+    /// The open field, as it was when it was opened; its number is 0 when none is.
+    priv field: pdfrender.Field,
+    priv page: u64,
+    /// What is typed. Several lines are shown as one, and a password as dots.
+    priv entry: ui.TextField,
+    priv secret: Vec<u32>,
+    /// The typed text differs from the field's.
+    priv typed: bool,
+    /// The row the keyboard is on, whether it was moved there, and the first row shown.
+    priv row: u64,
+    priv moved: bool,
+    priv top: f32,
+    priv answers: Vec<Filled>,
+    /// The next field is on another page, so the document has to be asked.
+    priv hop: Option<bool>,
+    priv refocus: bool,
+    priv saving: bool,
+    priv unsaved: bool,
+    /// The reader was told that closing loses what they filled in.
+    priv warned: bool,
+    /// The file that is open, and the copy saved from this window.
+    priv path: str,
+    priv copy: str,
+    priv note: str,
+}
+
+priv fn no_field() -> pdfrender.Field {
+    pdfrender.Field {
+        id: 0, name: "", label: "", kind: .Signature, area: pdfrender.Area { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, value: "", on: false, options: [], picked: [],
+        read_only: true, required: false, multiline: false, password: false, several: false, editable: false, limit: 0,
+    }
+}
+
+pub fn Filling.new() -> Filling {
+    Filling {
+        field: no_field(), page: 0, entry: ui.TextField {}, secret: [], typed: false, row: 0, moved: false, top: 0.0, answers: [], hop: .None,
+        refocus: false, saving: false, unsaved: false, warned: false, path: "", copy: "", note: "",
+    }
+}
+
+pub fn Filling.is_open(f: Filling) -> bool { f.field.id != 0 }
+
+/// Whether the open field takes typed text.
+pub fn Filling.has_entry(f: Filling) -> bool { f.field.kind is .Text || (f.field.kind is .Combo && f.field.editable) }
+
+/// Whether the open field shows rows to pick from.
+pub fn Filling.has_rows(f: Filling) -> bool { f.field.kind is .List | .Combo && f.field.options.len() > 0 }
+
+priv fn entry_id() -> ui.Id {
+    ui.key("root").child("body").child("pane").child("across").child("down").child("sheet").child("entry").child("text")
+}
+
+priv fn layout_area(r: pdfrender.Area) -> viewer.layout.Area { viewer.layout.Area { x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 } }
+
+/// Whether a page in the window has a field to fill in.
+pub fn App.has_fields(a: App) -> bool {
+    let (first, end) = a.layout.visible_pages()
+    for w in a.words {
+        if w.page < first || w.page >= end { continue }
+        for f in w.fields { if viewer.layout.can_fill(f) { return true } }
+    }
+    false
+}
+
+/// Whether the pointer is on a field that a click changes at once.
+pub fn App.over_button(a: App) -> bool {
+    let .Field { page, i } = a.over else { return false }
+    let .Some(at) = a.find_words(page) else { return false }
+    i < a.words[at].fields.len() && !(a.words[at].fields[i].kind is .Text)
+}
+
+/// Where the typed text goes: over the field, or beside it when it has several lines, so that they show as they change. A tall
+/// and narrow one most likely runs up or down the page, and gets a level line beside it too.
+pub fn App.entry_spot(a: App) -> viewer.layout.Spot {
+    let l = a.layout
+    let k = l.backing
+    let s = l.area_spot(a.form.page, layout_area(a.form.field.area))
+    if a.form.field.multiline || s.h > s.w * 2.0 { return l.beside(s, std.num.min<f64>(std.num.max<f64>(s.w, 280.0 * k), l.vw), 28.0 * k) }
+    let h = std.num.max<f64>(s.h, ENTRY_PT * k)
+    viewer.layout.Spot { x: s.x, y: s.y - (h - s.h) / 2.0, w: std.num.max<f64>(s.w, 40.0 * k), h }
+}
+
+pub fn App.rows_spot(a: App) -> viewer.layout.Spot {
+    let k = a.layout.backing
+    let by = if a.form.has_entry() { a.entry_spot() } else { a.layout.area_spot(a.form.page, layout_area(a.form.field.area)) }
+    let rows = std.num.min<u64>(a.form.field.options.len(), MAX_ROWS)
+    a.layout.beside(by, std.num.min<f64>(std.num.max<f64>(by.w, 180.0 * k), a.layout.vw), rows.to_f64() * CHOICE_PT.to_f64() * k)
+}
+
+/// Whether a point of the window is on what the open field shows of its own.
+pub fn App.in_field_box(a: App, x: f32, y: f32) -> bool {
+    if !a.form.is_open() { return false }
+    let px = x.to_f64() * a.layout.backing
+    let py = y.to_f64() * a.layout.backing
+    (a.form.has_entry() && holds(a.entry_spot(), px, py)) || (a.form.has_rows() && holds(a.rows_spot(), px, py))
+}
+
+priv fn holds(s: viewer.layout.Spot, x: f64, y: f64) -> bool { x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h }
+
+pub fn App.answer(mut a: App, move value: pdfrender.FieldValue) {
+    a.form.answers.push(Filled { id: a.form.field.id, name: a.form.field.name.clone(), value: move value })
+    a.form.note = ""
+    a.form.warned = false
+}
+
+/// Opens field `i` of a page. A click also changes a check box or radio button.
+pub fn App.open_field(mut a: App, page: u64, i: u64, click: bool) {
+    a.leave_field()
+    let .Some(at) = a.find_words(page) else { return }
+    if i >= a.words[at].fields.len() { return }
+    let f = a.words[at].fields[i].clone()
+    // What was just left may be the same field, and the page has not heard of it yet.
+    for w in a.form.answers {
+        if w.id != f.id { continue }
+        match w.value {
+            .Text(s) => f.value = s.clone(),
+            .On(on) => f.on = on,
+            .Picked(rows) => { f.picked = rows.clone(); f.value = if rows.len() > 0 { f.options[rows[0]].clone() } else { "" } },
+        }
+    }
+    a.form.page = page
+    a.form.secret = []
+    a.form.typed = false
+    a.form.moved = false
+    a.form.row = if f.picked.len() > 0 { f.picked[0] } else { 0 }
+    a.form.top = 0.0
+    if f.password {
+        for c: u32 in f.value.chars() { a.form.secret.push(c) }
+        a.form.entry.set(dots_for(a.form.secret.len()))
+    } else { a.form.entry.set(viewer.layout.one_line(f.value)) }
+    if !f.multiline { a.form.entry.select_all() }
+    a.form.field = move f
+    a.show_row()
+    if click { if a.form.field.kind is .Check | .Radio { a.toggle() } } else { a.layout.reveal(page, layout_area(a.form.field.area)) }
+}
+
+pub fn App.toggle(mut a: App) {
+    // A radio button goes off when another one goes on.
+    if a.form.field.kind is .Radio && a.form.field.on { return }
+    a.form.field.on = !a.form.field.on
+    a.answer(.On(a.form.field.on))
+}
+
+pub fn App.typed_text(a: App) -> str {
+    let f = a.form.field
+    if f.password { text_of(a.form.secret.view_of()) } else if f.multiline { viewer.layout.many_lines(a.form.entry.value) } else { a.form.entry.value.clone() }
+}
+
+/// Closes the open field and keeps what is in it.
+pub fn App.leave_field(mut a: App) {
+    if !a.form.is_open() { return }
+    // The page followed several lines as they were typed.
+    if a.form.typed && !a.form.field.multiline { a.answer(.Text(a.typed_text())) } else if a.form.moved && a.form.field.kind is .Combo { a.answer(.Picked([a.form.row])) }
+    a.form.field = no_field()
+}
+
+/// Closes the open field and leaves it as it was.
+pub fn App.drop_field(mut a: App) {
+    if a.form.typed && a.form.field.multiline { a.answer(.Text(a.form.field.value.clone())) }
+    a.form.field = no_field()
+}
+
+/// Gives the keyboard to the open field, or to the pages.
+pub fn App.focus_field(a: App, mut cmds: ui.Cmds<Msg>) { cmds.focus(if a.form.is_open() && a.form.has_entry() { entry_id() } else { ui.Id.none() }) }
+
+pub fn App.next_field(mut a: App, forward: bool) {
+    let open = a.form.is_open()
+    let page = if open { a.form.page } else { a.layout.current() }
+    if a.find_words(page) is .Some(at) {
+        if viewer.layout.next_field(a.words[at].fields.view_of(), a.form.field.id, forward) is .Some(i) { a.open_field(page, i, false); return }
+    }
+    a.form.hop = .Some(forward)
+}
+
+pub fn App.edit_field(mut a: App, change: ui.FieldChange) {
+    if !a.form.is_open() { return }
+    if a.form.field.password {
+        if edit_secret(mut a.form.entry, mut a.form.secret, change) { a.form.typed = true }
+        return
+    }
+    if !(a.form.entry.apply_change(change) is .Changed) { return }
+    let fits = viewer.layout.at_most(a.form.entry.value, a.form.field.limit)
+    if fits.len != a.form.entry.value.len { a.form.entry.set(fits) }
+    a.text_changed()
+}
+
+pub fn App.text_changed(mut a: App) {
+    a.form.typed = true
+    a.form.moved = false
+    if a.form.field.multiline { a.answer(.Text(a.typed_text())) }
+}
+
+/// Enter ends a line, picks a row, or changes a check box; in a field of one line it is done.
+pub fn App.enter(mut a: App) {
+    let f = a.form.field
+    if f.kind is .Check | .Radio { a.toggle(); return }
+    if f.multiline {
+        if f.limit > 0 && scalar_count(a.form.entry.value) >= f.limit { return }
+        if a.form.entry.commit("↵", 0) is .Changed { a.text_changed() }
+        return
+    }
+    if f.kind is .List { if f.several { a.pick_row(a.form.row) } else { a.leave_field() }; return }
+    if f.kind is .Combo && !a.form.typed && a.form.has_rows() { a.pick_row(a.form.row) } else { a.leave_field() }
+}
+
+pub fn App.move_row(mut a: App, by: i64) {
+    let count = a.form.field.options.len()
+    if !a.form.has_rows() { return }
+    let to = a.form.row.to_i64() + by
+    if to < 0 || to >= count.to_i64() { return }
+    a.form.row = to.to_u64()
+    a.show_row()
+    if a.form.field.kind is .List {
+        if !a.form.field.several { a.form.field.picked = [a.form.row]; a.answer(.Picked([a.form.row])) }
+        return
+    }
+    a.form.moved = true
+    a.form.typed = false
+    if a.form.has_entry() { a.form.entry.set(a.form.field.options[a.form.row]); a.form.entry.select_all() }
+}
+
+/// Takes a row. A list of several stays open for more.
+pub fn App.pick_row(mut a: App, row: u64) {
+    if row >= a.form.field.options.len() { return }
+    a.form.row = row
+    let rows: Vec<u64> = []
+    if a.form.field.several {
+        let had = false
+        for p in a.form.field.picked { if p == row { had = true } else { rows.push(p) } }
+        if !had { rows.push(row) }
+        a.form.field.picked = rows.clone()
+    } else { rows.push(row) }
+    a.answer(.Picked(move rows))
+    if !a.form.field.several { a.form.field = no_field() }
+}
+
+pub fn App.scroll_rows(mut a: App, dy: f32) {
+    let count = a.form.field.options.len()
+    let most = count.saturating_sub(MAX_ROWS).to_f32() * CHOICE_PT
+    a.form.top = std.num.clamp<f32>(a.form.top + dy, 0.0, most)
+}
+
+pub fn App.show_row(mut a: App) {
+    let y = a.form.row.to_f32() * CHOICE_PT
+    if y < a.form.top { a.form.top = y }
+    let least = y - (MAX_ROWS - 1).to_f32() * CHOICE_PT
+    if a.form.top < least { a.form.top = least }
+    a.scroll_rows(0.0)
+}
+
+/// Opens the next field on the pages after this one, or before it.
+priv fn hop(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, forward: bool, turn: u64) needs { std.sys.Fs, std.sys.Env } {
+    let page = if a.form.is_open() { a.form.page } else { a.layout.current() }
+    a.leave_field()
+    a.form.refocus = true
+    loop {
+        if forward { page += 1 } else { if page == 0 { return }; page -= 1 }
+        if page >= a.layout.page_count() { return }
+        let fields = (try doc.fields(data, page)).ok() ?? []
+        let .Some(i) = viewer.layout.next_field(fields.view_of(), 0, forward) else { continue }
+        let _ = need_words(mut a, mut doc, data, mut fonts, page, turn)
+        a.open_field(page, i, false)
+        return
+    }
+}
+
+/// Puts the waiting values in the document and draws again what they changed.
+priv fn fill_in(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    let names: Vec<str> = []
+    for w in std.mem.take(mut a.form.answers) {
+        try { doc.set_field(data, w.id, w.value)? } catch { e => { a.form.note = "This field can't be changed: ${pdf.format_pdf_error(e)}"; continue } }
+        a.form.unsaved = true
+        // Only the last of many key strokes counts.
+        if !names.contains(w.name) { names.push(w.name.clone()) }
+    }
+    if names.is_empty() { return }
+    // The boxes that look different now. A field shows on every page that has one of its name.
+    let areas: Vec<(u64, viewer.layout.Area)> = []
+    for i in 0..a.words.len() {
+        let page = a.words[i].page
+        let hit = false
+        for f in a.words[i].fields { if names.contains(f.name) { hit = true; areas.push((page, layout_area(f.area))) } }
+        if !hit { continue }
+        a.words[i].fields = (try doc.fields(data, page)).ok() ?? []
+        a.words[i].stale = true
+        a.plain[page] = .None
+    }
+    for page in 0..a.plain.len() { if a.find_words(page) is .None { a.plain[page] = .None } }
+    let shown = a.layout.tiles()
+    let kept: Vec<Loaded> = []
+    for t in std.mem.take(mut a.tiles) {
+        let s = a.layout.tile_spot(t.key)
+        let hit = a.find_words(t.key.page) is .None
+        for r in areas {
+            if r.0 != t.key.page { continue }
+            // A thick border can stick out of its box a little.
+            let b = a.layout.area_spot(r.0, r.1)
+            if b.x - 4.0 < s.x + s.w && b.x + b.w + 4.0 > s.x && b.y - 4.0 < s.y + s.h && b.y + b.h + 4.0 > s.y { hit = true }
+        }
+        if !hit { kept.push(t); continue }
+        // Drawn at once where it shows, so that the old value is not seen again.
+        if shown.contains(t.key) {
+            if paint_tile(mut a, mut doc, data, mut fonts, mut sh, t.key) is .Some(image) { kept.push(Loaded { key: t.key, image, used: turn }) }
+        }
+        sh.release_image(t.image)
+    }
+    a.tiles = move kept
+}
+
+/// Writes the filled-in document next to the file it came from, under a name that nothing has yet. Saving again from the same
+/// window replaces that copy.
+priv fn save_copy(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts) needs { std.sys.Fs, std.sys.Env } {
+    if !doc.is_changed() { a.form.note = "Nothing is filled in yet, so there is nothing to save."; return }
+    try {
+        let bytes = doc.save(data)?
+        while fonts.supply(mut doc) { bytes = doc.save(data)? }
+        let to = a.form.copy.clone()
+        let n: u64 = 1
+        while to == "" {
+            let name = viewer.layout.copy_path(a.form.path, n)
+            if (try std.sys.Fs.stat(name)).ok() is .None { to = move name }
+            n += 1
+        }
+        std.sys.Fs.write_atomic(to, bytes.view_of())?
+        let parts = to.split("/")
+        a.form.note = "Saved as ${parts[parts.len() - 1]}"
+        a.form.copy = move to
+        a.form.unsaved = false
+    } catch {
+        std.sys.IoError { .. } => a.form.note = "Can't save next to the original file. Is its folder read-only?",
+        e => a.form.note = "Can't save: ${pdf.format_pdf_error(e)}",
+    }
+}
+
+/// The open field's own boxes, over the page.
+priv fn draw_field(a: App, mut v: ui.View<Msg>) {
+    if !a.form.is_open() { return }
+    let k = a.layout.backing
+    let ink = ui.Color.from_rgb(0x18181b, 1.0)
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    let blue = ui.Color.from_rgb(0x2563eb, 1.0)
+    if a.form.has_entry() {
+        let s = a.entry_spot()
+        if a.layout.shows(s) {
+            let size = if a.form.field.multiline { 13.0 } else { std.num.clamp<f64>((s.h / k) * 0.62, 9.0, std.num.max<f64>(12.0 * a.layout.zoom, 12.0)) }
+            let style = v.style(ui.Style { bg: .Some(white), color: .Some(ink), border_w: 1.0, border: .Some(blue), pressed_border: .Some(blue), radius: 2.0, pad: ui.Insets.xy(3.0, 0.0) })
+            let z = size_of(s, k)
+            v.col("entry", at_spot(s, k)) { mut v =>
+                // An empty field shows this, so not the name, which is seldom meant for readers.
+                v.text_field("text", if a.form.field.label == "" { " " } else { a.form.field.label }, a.form.entry,
+                    ui.FieldSpec { w: .Fixed { pt: z.w }, h: .Fixed { pt: z.h }, font: .Some(ui.Font.sized(size.to_f32(), ui.FACE_REGULAR)), style }) { move change => Msg.EditField { change } }
+            }
+        }
+    }
+    if !a.form.has_rows() { return }
+    let s = a.rows_spot()
+    if !a.layout.shows(s) { return }
+    let z = size_of(s, k)
+    let first = (a.form.top / CHOICE_PT).to_u64()
+    let end = std.num.min<u64>(first + MAX_ROWS, a.form.field.options.len())
+    v.col("offer", at_spot(s, k)) { mut v =>
+        v.col("rows", ui.Box { w: .Fixed { pt: z.w }, h: .Fixed { pt: z.h }, style: v.style(ui.Style { bg: .Some(white), border_w: 1.0, border: .Some(blue), clip_children: true }) }) { mut v =>
+            for i in first..end {
+                let picked = a.form.field.picked.contains(i)
+                let bg = if i == a.form.row { ui.Color.from_rgb(0xbfdbfe, 1.0) } else if picked { ui.Color.from_rgb(0xdbeafe, 1.0) } else { white }
+                let row = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.from_rgb(0xe4e4e7, 1.0)) })
+                v.row_ix(i, ui.Box { h: .Fixed { pt: CHOICE_PT }, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0), style: row }) { mut v =>
+                    v.on_click(.PickRow { row: i })
+                    let face = if picked { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+                    v.text_box("name", a.form.field.options[i], .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(13.0, face) }))
+                }
+            }
+        }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { ui.Reply.Send(Msg.ScrollRows { dy }) } else { .Pass } }
+    }
+}

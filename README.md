@@ -10,7 +10,7 @@ selection and search. Encrypted files open with their password. Scans open in ev
 | --- | --- | --- |
 | `font/` | `font` | Pure-Blood font engine: TrueType, CFF and Type1 outlines |
 | `render/` | `pdfrender` | Pages to pixels and a text layer, with a C ABI (`pdfr_*`) |
-| `viewer/` | `viewer` | The standalone viewer: a `pkg/ui` window with search, text selection, links, an outline and a password prompt |
+| `viewer/` | `viewer` | The standalone viewer: a `pkg/ui` window with search, text selection, links, form filling, an outline and a password prompt |
 | `cli/` | `cli` | Draws one page to a PPM file or prints its text; needs no display |
 | `hostfonts/` | `hostfonts` | Finds system fonts for text whose font a PDF does not carry |
 | `rust/` | `blood-pdf` crate | Safe Rust API that links `pdfrender` as a static library |
@@ -21,7 +21,7 @@ Needs Blood 0.0.22 (`blood --version`), Clang 16+, and Rust for `rust/`.
 
 ```sh
 blood pkg lock && blood check && blood test
-blood build cli.main -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|outline|info
+blood build cli.main -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|fields|outline|info | FILE 0 fill OUT.pdf NAME=VALUE ...
 python3 tools/make_test_pdfs.py /tmp/pdfs   # test PDFs are generated, never committed
 python3 tools/check_fonts.py /usr/share/fonts   # every glyph against FreeType
 cd rust && cargo run --release --example render -- /tmp/pdfs/vector.pdf
@@ -50,9 +50,14 @@ wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
 | Ctrl with `F`, then Enter or Shift Enter | Find, next match, previous match |
 | Ctrl with `B` | Show or hide the document's outline |
 | Click a link; Ctrl with `[` | Follow it; go back |
-| Escape | Leave the search, or drop the selection |
+| Click a field, Tab, Shift Tab | Fill in a form: open a field, the next one, the one before |
+| Enter, Space, arrows up and down in a field | End a line or finish the field; change a check box; pick from a list |
+| Ctrl with `S` | Save a filled-in copy |
+| Escape | Leave a field as it was, leave the search, or drop the selection |
 
 Web and mail links open in the system's own programs, and the window shows an address before you click it.
+What you fill in is saved to a new file next to the original, such as `form (filled).pdf`; the original is never changed.
+Closing the window with its own button saves that copy too, if there is something new in it. Closing with Ctrl and `W` warns first.
 Click the page number to type another, or a label such as `iv` when the document has its own. An encrypted file asks for its password; `BLOOD_PDF_PASSWORD` in
 the environment answers for you.
 

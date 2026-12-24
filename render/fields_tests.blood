@@ -1,0 +1,123 @@
+namespace pdfrender
+
+/// A page with the form fields `annots`, objects 5 and on, and `root` in the catalog. Object 4 draws the letters of `FORM_ROOT`.
+priv fn form_file(root: str, annots: [str]) -> Vec<u8> {
+    let list = ""
+    let objects: Vec<str> = [stream("", "1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f")]
+    for i in 0..annots.len() { list.push("${i + 5} 0 R "); objects.push(annots[i].clone()) }
+    nav_file(root, ["/Annots[$list]"], objects.view_of())
+}
+
+priv fn box_at(y: u64, entries: str) -> str { "<</Subtype/Widget/Rect[10 $y 90 ${y + 40}]$entries>>" }
+
+priv fn page_of_form(mut d: Document, file: [u8]) -> svg.Canvas fails { pdf.Error } { d.render(file, 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })? }
+
+priv fn states(name: str) -> str { "/AP<</N<</$name 9 0 R/Off 10 0 R>>>>" }
+
+test "fields say what they are" {
+    let file = form_file("", [
+        box_at(150, "/FT/Tx/T(a)/Parent<</T(top)>>/TU(Your name)/V(x\\ry)/Ff 4099/MaxLen 7"),
+        box_at(100, "/FT/Ch/Ff 131072/T(b)/Opt[[(1)(One)][(2)(Two)]]/V(2)"),
+        box_at(50, "/FT/Btn/T(c)/AS/Yes${states("Yes")}"),
+        box_at(0, "/FT/Sig/T(d)"),
+    ])
+    let d = Document.open(file.view_of())?
+    let f = d.fields(file.view_of(), 0)?
+    assert f.len() == 4
+    assert f[0].name == "top.a" && f[0].label == "Your name" && f[0].value == "x\ny" && f[0].read_only && f[0].required && f[0].multiline && f[0].limit == 7
+    assert f[0].area == Area { x0: 10.0, y0: 10.0, x1: 90.0, y1: 50.0 }
+    assert f[1].kind is .Combo && f[1].value == "Two" && f[1].picked == [1u64] && f[1].options == ["One", "Two"]
+    assert f[2].kind is .Check && f[2].on && f[2].options == ["Yes"]
+    assert f[3].kind is .Signature && f[3].id == 0
+}
+
+test "text shows as soon as it is filled in, and is in the saved file" {
+    let file = form_file(FORM_ROOT, [box_at(100, "/FT/Tx/T(a)/V(B)/RV(rich)/AP<</N 6 0 R>>"), stream("/BBox[0 0 80 40]", "0 0 1 rg 0 0 80 40 re f")])
+    let data = file.view_of()
+    let d = Document.open(data)?
+    assert at(page_of_form(mut d, data)?, 80, 80) == 0x0000ff && !d.is_changed()
+    assert std.bytes.eq(d.save(data)?.view_of(), data)
+    d.set_field(data, 5, .Text("AA"))?
+    let c = page_of_form(mut d, data)?
+    assert at(c, 14, 78) == 0xff0000 && at(c, 32, 78) == 0xff0000 && at(c, 80, 80) == 0xffffff
+    let saved = d.save(data)?
+    assert std.bytes.starts_with(saved.view_of(), data)
+    let again = Document.open(saved.view_of())?
+    assert again.fields(saved.view_of(), 0)?.view_of()[0].value == "AA"
+    let c2 = page_of_form(mut again, saved.view_of())?
+    assert std.bytes.eq(c.pixels.view_of(), c2.pixels.view_of())
+    // Filled in twice, only the last counts, and a saved file can be saved again.
+    again.set_field(saved.view_of(), 5, .Text("\u{41}\u{17c}"))?
+    again.set_field(saved.view_of(), 5, .Text("\u{17c}\n"))?
+    assert again.fields(saved.view_of(), 0)?.view_of()[0].value == "\u{17c} "
+}
+
+test "a value a field cannot take is refused" {
+    let file = form_file(FORM_ROOT, [box_at(100, "/FT/Tx/T(a)/Ff 1"), box_at(50, "/FT/Ch/T(b)/Opt[(A)(B)]"), box_at(0, "/FT/Btn/T(c)")])
+    let data = file.view_of()
+    let d = Document.open(data)?
+    assert (try d.set_field(data, 5, .Text("A"))).is_err()
+    assert (try d.set_field(data, 6, .Text("A"))).is_err()
+    assert (try d.set_field(data, 6, .Picked([2]))).is_err()
+    assert (try d.set_field(data, 6, .Picked([0, 1]))).is_err()
+    assert (try d.set_field(data, 7, .Text("A"))).is_err()
+    assert (try d.set_field(data, 99, .On(true))).is_err()
+    assert (try d.set_field(data, 0, .On(true))).is_err()
+    assert !d.is_changed()
+}
+
+test "one radio button of a group is on" {
+    let file = nav_file("", ["/Annots[5 0 R 6 0 R]"], [
+        "<</FT/Btn/Ff 32768/T(g)/V/x/Kids[5 0 R 6 0 R]>>",
+        box_at(150, "/Parent 4 0 R/AS/x/AP<</N<</x 7 0 R>>>>"), box_at(100, "/Parent 4 0 R/AS/Off/AP<</N<</y#20z 7 0 R>>>>"),
+        stream("/BBox[0 0 80 40]", "0 0 80 40 re f"),
+    ])
+    let data = file.view_of()
+    let d = Document.open(data)?
+    let c = page_of_form(mut d, data)?
+    assert at(c, 50, 30) == 0 && at(c, 50, 80) == 0xffffff
+    d.set_field(data, 6, .On(true))?
+    c = page_of_form(mut d, data)?
+    assert at(c, 50, 30) == 0xffffff && at(c, 50, 80) == 0
+    let saved = d.save(data)?
+    let again = Document.open(saved.view_of())?
+    let f = again.fields(saved.view_of(), 0)?
+    assert !f[0].on && f[1].on && f[1].value == "y z"
+    d.set_field(data, 6, .On(false))?
+    assert at(page_of_form(mut d, data)?, 50, 80) == 0xffffff
+}
+
+test "rows of a list are picked, and fields of one name change together" {
+    let file = form_file(FORM_ROOT, [box_at(150, "/FT/Ch/T(l)/Ff 2097152/Opt[[(1)(A)][(2)(B)][(3)(A)]]"), box_at(100, "/FT/Tx/T(t)"), box_at(50, "/FT/Tx/T(t)")])
+    let data = file.view_of()
+    let d = Document.open(data)?
+    d.set_field(data, 5, .Picked([2, 0]))?
+    d.set_field(data, 7, .Text("A"))?
+    assert at(page_of_form(mut d, data)?, 14, 78) == 0xff0000
+    let saved = d.save(data)?
+    let again = Document.open(saved.view_of())?
+    let f = again.fields(saved.view_of(), 0)?
+    assert f[0].picked == [0u64, 2] && f[1].value == "A" && f[2].value == "A"
+}
+
+test "the saved form asks for redrawing when a font of ours stands in, and drops its copy in XML" {
+    let root = FORM_ROOT.replace("/AcroForm<<", "/Perms<</UR3 1 0 R>>/AcroForm<</XFA(old)")
+    let file = form_file(root, [box_at(100, "/FT/Tx/T(a)")])
+    let data = file.view_of()
+    let d = Document.open(data)?
+    d.set_field(data, 5, .Text("\u{17c}"))?
+    let saved = d.save(data)?
+    while d.font_wanted() is .Some(slot) { d.add_font(slot, []); saved = d.save(data)? }
+    let end = saved.view_of()[data.len()..saved.len()]
+    assert find_text(end, 0, "/NeedAppearances true") < end.len() && find_text(end, 0, "/XFA") == end.len() && find_text(end, 0, "/Perms") == end.len()
+    let again = Document.open(saved.view_of())?
+    assert again.fields(saved.view_of(), 0)?.view_of()[0].value == "\u{17c}"
+}
+
+test "what AES seals it opens" {
+    for n in [0u64, 1, 15, 16, 17] {
+        let text: Vec<u8> = []
+        for i in 0..n { text.push(i.to_u8()) }
+        assert std.bytes.eq(aes_unseal(b"0123456789abcdef", aes_seal(b"0123456789abcdef", 7, text.view_of()).view_of()).view_of(), text.view_of())
+    }
+}

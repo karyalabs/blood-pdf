@@ -22,6 +22,8 @@ priv enum Typing {
     Nothing
     Page
     Query
+    /// A field of the document's form.
+    Form
 }
 
 pub enum Msg {
@@ -57,6 +59,18 @@ pub enum Msg {
     Entry { i: u64 }
     /// Goes back to before the last link or outline entry.
     Back
+    /// Goes to the next field of the form, or the one before.
+    NextField { forward: bool }
+    EditField { change: ui.FieldChange }
+    /// Enter in a field.
+    Enter
+    /// Moves up or down the rows a field offers.
+    MoveRow { by: i64 }
+    PickRow { row: u64 }
+    ScrollRows { dy: f32 }
+    /// Puts the keyboard where the open field needs it.
+    Refocus
+    Save
     /// Leaves a text field, closes the search or drops the selection, whichever there is.
     Escape
     Close
@@ -69,6 +83,8 @@ pub enum Over {
     Text
     /// Link `i` of a page.
     Link { page: u64, i: u64 }
+    /// Field `i` of a page, one the reader can fill in.
+    Field { page: u64, i: u64 }
 }
 
 @derive(Copy)
@@ -83,6 +99,9 @@ priv struct PageWords {
     priv page: u64,
     priv words: viewer.layout.Words,
     priv links: Vec<pdfrender.Link>,
+    priv fields: Vec<pdfrender.Field>,
+    /// Something was filled in since the characters were read.
+    priv stale: bool,
     priv used: u64,
 }
 
@@ -128,6 +147,7 @@ pub struct App {
     priv outline_y: f32,
     priv back: Vec<viewer.layout.Mark>,
     priv copying: bool,
+    priv form: Filling,
 }
 
 priv fn page_of(t: pdfrender.Target) -> Option<u64> { if t is .Page(d) { .Some(d.page) } else { .None } }
@@ -141,7 +161,7 @@ priv fn App.new(move title: str, move sizes: Vec<(f64, f64)>, move items: Vec<pd
         layout: viewer.layout.Layout.new(move sizes), title: move title, labels: move labels, tiles: [], failed: [], words: [], plain: move plain,
         typing: .Nothing, page_field: ui.TextField {}, finding: false, query: ui.TextField {}, finder: viewer.layout.Finder.new(),
         reveal: false, selection: .None, drag: .None, over: .Nothing, pressed: .None, address: .None, copying: false,
-        outline: viewer.layout.Outline { entries: move entries }, items: move items, outline_open: false, outline_y: 0.0, back: [],
+        outline: viewer.layout.Outline { entries: move entries }, items: move items, outline_open: false, outline_y: 0.0, back: [], form: Filling.new(),
     }
 }
 
@@ -163,6 +183,10 @@ pub fn App.find_words(a: App, page: u64) -> Option<u64> {
 pub fn App.under(a: App, x: f32, y: f32) -> Over {
     let m = a.mark_at(x, y)
     let .Some(at) = a.find_words(m.page) else { return .Nothing }
+    for i in 0..a.words[at].fields.len() {
+        let r = a.words[at].fields[i].area
+        if viewer.layout.can_fill(a.words[at].fields[i]) && m.x >= r.x0 && m.x <= r.x1 && m.y >= r.y0 && m.y <= r.y1 { return .Field { page: m.page, i } }
+    }
     let n = a.words[at].links.len()
     for k in 0..n {
         let i = n - 1 - k
@@ -178,9 +202,9 @@ pub fn App.page_name(a: App, i: u64) -> str {
     if i < a.labels.len() && a.labels[i] != "" { a.labels[i].clone() } else { "${i + 1}" }
 }
 
-/// Where the link under the pointer leads, in words.
+/// What to tell the reader at the bottom of the window: where the link under the pointer leads, or how saving went.
 pub fn App.hint(a: App) -> str {
-    let .Link { page, i } = a.over else { return "" }
+    let .Link { page, i } = a.over else { return a.form.note.clone() }
     let .Some(at) = a.find_words(page) else { return "" }
     if i >= a.words[at].links.len() { return "" }
     match a.words[at].links[i].target {
@@ -258,6 +282,15 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             cmds.focus(ui.Id.none())
         },
         .Press { x, y, clicks, extend } => {
+            if a.in_field_box(x, y) { return move cmds }
+            a.form.note = ""
+            if a.under(x, y) is .Field { page: on, i } {
+                a.selection = .None
+                a.open_field(on, i, true)
+                a.focus_field(mut cmds)
+                return move cmds
+            }
+            if a.form.is_open() { a.leave_field(); a.focus_field(mut cmds) }
             let m = a.mark_at(x, y)
             a.drag = .Some((x, y))
             let under = a.under(x, y)
@@ -302,14 +335,28 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         },
         .EditQuery { change } => if a.query.apply_change(change) is .Changed { a.search() },
         .NextHit { forward } => { a.finder.step(forward); a.reveal = true },
-        .Escape => {
+        .NextField { forward } => { a.next_field(forward); a.focus_field(mut cmds) },
+        .EditField { change } => a.edit_field(change),
+        .Enter => { a.enter(); a.focus_field(mut cmds) },
+        .MoveRow { by } => a.move_row(by),
+        .PickRow { row } => { a.pick_row(row); a.focus_field(mut cmds) },
+        .ScrollRows { dy } => a.scroll_rows(dy),
+        .Refocus => a.focus_field(mut cmds),
+        .Save => { a.leave_field(); a.focus_field(mut cmds); a.form.saving = true },
+        .Escape => if a.form.is_open() { a.drop_field(); a.focus_field(mut cmds) } else {
             if a.typing is .Page { cmds.focus(ui.Id.none()) } else if a.finding {
                 a.finding = false
                 a.typing = .Nothing
                 cmds.focus(ui.Id.none())
             } else { a.selection = .None }
         },
-        .Close => cmds.quit(),
+        .Close => {
+            a.leave_field()
+            if (a.form.unsaved || a.form.answers.len() > 0) && !a.form.warned {
+                a.form.warned = true
+                a.form.note = "What you filled in is not saved. Save it first, or close again to leave without it."
+            } else { a.form.unsaved = false; a.form.answers.clear(); cmds.quit() }
+        },
     }
     move cmds
 }
@@ -367,6 +414,12 @@ priv fn make_room(mut a: App, mut sh: ui.Window, turn: u64) -> bool needs { ui.W
 priv fn load_one(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let .Some(key) = next_tile(mut a, turn) else { return false }
     if !make_room(mut a, mut sh, turn) { return false }
+    if paint_tile(mut a, mut doc, data, mut fonts, mut sh, key) is .Some(image) { a.tiles.push(Loaded { key, image, used: turn }) }
+    true
+}
+
+/// Draws a tile. Notes the reason when that fails.
+priv fn paint_tile(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, key: viewer.layout.TileKey) -> Option<ui.ImageId> needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     // Cut at the page's edge, where the box that shows the tile ends too.
     let spot = a.layout.tile_spot(key)
     let tile = pdfrender.Tile { x: key.col * viewer.layout.TILE, y: key.row * viewer.layout.TILE, w: spot.w.to_u64(), h: spot.h.to_u64() }
@@ -374,18 +427,21 @@ priv fn load_one(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts:
         let canvas = doc.render(data, key.page, key.scale, tile)?
         while fonts.supply(mut doc) { canvas = doc.render(data, key.page, key.scale, tile)? }
         let image = sh.upload_image(canvas.pixels.view_of(), tile.w, tile.h)
-        if image.is_none() { a.failed.push((key.page, "the window is out of image memory")) } else {
-            a.tiles.push(Loaded { key, image, used: turn })
-        }
+        if !image.is_none() { return .Some(image) }
+        a.failed.push((key.page, "the window is out of image memory"))
     } catch { e => a.failed.push((key.page, pdf.format_pdf_error(e))) }
-    true
+    .None
 }
 
 /// Reads the text of a page. `boxes` keeps its characters too, for the pointer and the highlights.
 priv fn read_page(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, page: u64, boxes: bool, turn: u64) needs { std.sys.Fs, std.sys.Env } {
     let words = viewer.layout.Words.of("", [])
     let links: Vec<pdfrender.Link> = []
-    if boxes { links = (try doc.links(data, page)).ok() ?? [] }
+    let fields: Vec<pdfrender.Field> = []
+    if boxes {
+        links = (try doc.links(data, page)).ok() ?? []
+        fields = (try doc.fields(data, page)).ok() ?? []
+    }
     let text = try {
         let t = doc.page_text(data, page)?
         while fonts.supply(mut doc) { t = doc.page_text(data, page)? }
@@ -394,18 +450,23 @@ priv fn read_page(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts
         s
     } catch { _ => "" }
     a.plain[page] = .Some(move text)
-    if !boxes || a.find_words(page) is .Some(_) { return }
+    if !boxes { return }
+    if a.find_words(page) is .Some(i) { a.words[i] = PageWords { page, words: move words, links: move links, fields: move fields, stale: false, used: turn }; return }
     if a.words.len() >= MAX_WORDS {
         let oldest: u64 = 0
         for i in 0..a.words.len() { if a.words[i].used < a.words[oldest].used { oldest = i } }
         a.words.remove(oldest) catch { std.NotFound { .. } => return }
     }
-    a.words.push(PageWords { page, words: move words, links: move links, used: turn })
+    a.words.push(PageWords { page, words: move words, links: move links, fields: move fields, stale: false, used: turn })
 }
 
 /// Reads a page's characters unless they are there. Returns whether it had to.
 priv fn need_words(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, page: u64, turn: u64) -> bool needs { std.sys.Fs, std.sys.Env } {
-    if a.find_words(page) is .Some(i) { a.words[i].used = turn; return false }
+    if a.find_words(page) is .Some(i) {
+        a.words[i].used = turn
+        // The characters of a field can wait until the reader has left it.
+        if !a.words[i].stale || a.form.is_open() { return false }
+    }
     read_page(mut a, mut doc, data, mut fonts, page, true, turn)
     true
 }
@@ -457,9 +518,12 @@ priv enum Did {
     Shown
 }
 
-/// Does the most pressing piece of work: a copy, the hit to scroll to, a missing tile, the text of the pages
+/// Does the most pressing piece of work: what was filled in, a copy, the hit to scroll to, a missing tile, the text of the pages
 /// in the window, then the next page of the search.
 priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) -> Did needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if a.form.answers.len() > 0 { fill_in(mut a, mut doc, data, mut fonts, mut sh, turn); return .Shown }
+    if a.form.saving { a.form.saving = false; save_copy(mut a, mut doc, data, mut fonts); return .Shown }
+    if a.form.hop is .Some(forward) { a.form.hop = .None; hop(mut a, mut doc, data, mut fonts, forward, turn); return .Shown }
     if a.copying {
         a.copying = false
         let text = selected_text(mut a, mut doc, data, mut fonts, turn)
@@ -494,8 +558,8 @@ priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hos
 }
 
 /// Shows a file until its window closes, asking for its password first if it needs one that `password`
-/// is not. Returns 2 when no window can open.
-pub fn show(title: str, data: [u8], password: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } fails { pdf.Error } {
+/// is not. A filled-in form is saved next to `path`. Returns 2 when no window can open.
+pub fn show(title: str, path: str, data: [u8], password: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } fails { pdf.Error } {
     let opened: Option<pdfrender.Document> = .None
     try { opened = .Some(pdfrender.Document.open_with(data, std.bytes.of_str(password).view_of())?) } catch { e => if !pdfrender.needs_password(e) { fail e } }
     let sh = ui.Window.open(WINDOW_W, WINDOW_H, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
@@ -504,11 +568,11 @@ pub fn show(title: str, data: [u8], password: str) -> u8 needs { ui.WindowHost, 
     let _ = sh.set_min_size(720.0, 320.0)
     if opened is .None { opened = ask_password(title, data, mut sh, password != "")? }
     let .Some(doc) = move opened else { return 0 }
-    read(title, data, mut doc, mut sh)?
+    read(title, path, data, mut doc, mut sh)?
     0
 }
 
-priv fn read(title: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } fails { pdf.Error } {
+priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } fails { pdf.Error } {
     let sizes: Vec<(f64, f64)> = []
     for i in 0..doc.page_count() { sizes.push(doc.page_size(data, i)?) }
     // The document's own title, when it has one, says more than the file's name. Some programs write this one
@@ -517,6 +581,7 @@ priv fn read(title: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Win
     let shown = if own == "" || std.text.eq_fold(own, "untitled") { title.clone() } else { move own }
     let _ = sh.set_title(shown)
     let a = App.new(move shown, move sizes, (try doc.outline(data)).ok() ?? [], (try doc.page_labels(data)).ok() ?? [])
+    a.form.path = path.clone()
     let w = ui.Scene.open<Msg>(256, WINDOW_W, WINDOW_H)
     let ev = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let fonts = hostfonts.HostFonts.new()
@@ -528,8 +593,10 @@ priv fn read(title: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Win
         let vh = std.num.max<f64>((vp.h - BAR_PT * (if a.finding { 2.0 } else { 1.0 })).to_f64(), 1.0)
         let vw = std.num.max<f64>((vp.w - (if a.outline_open { SIDE_PT } else { 0.0 })).to_f64(), 1.0)
         if a.layout.resize(std.f64.round(vw * backing), std.f64.round(vh * backing), backing) { a.scroll_outline(0.0); w.invalidate() }
-        let typing: Typing = if w.focused() == query_id() { .Query } else if w.focused() == page_id() { .Page } else { .Nothing }
+        let typing: Typing = if w.focused() == query_id() { .Query } else if w.focused() == page_id() { .Page } else if w.focused() == entry_id() { .Form } else { .Nothing }
         if typing != a.typing {
+            // The keyboard went elsewhere, or the field was scrolled out of the window.
+            if a.form.is_open() && (typing is .Page | .Query || (a.typing is .Form && a.form.has_entry())) { a.leave_field() }
             a.typing = typing
             if typing is .Page { a.page_field.select_all() }
             w.invalidate()
@@ -541,13 +608,18 @@ priv fn read(title: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Win
         let scrolled = a.drag_scroll()
         let did = work(mut a, mut doc, data, mut fonts, mut sh, turn)
         if scrolled || did is .Shown { w.invalidate() }
+        if a.form.refocus { a.form.refocus = false; ui.dispatch_with(mut w, mut a, Msg.Refocus, draw, update) }
         let kind = w.step_host_with(a, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
-        let shape: ui.PointerCursor = if a.over is .Link { .. } { .Pointer } else if a.over is .Text || a.drag.is_some() { .Text } else { .Default }
+        let shape: ui.PointerCursor = if a.over is .Link { .. } || a.over_button() { .Pointer } else if a.over is .Text | .Field { .. } || a.drag.is_some() { .Text } else { .Default }
         let _ = sh.set_cursor(shape)
         let into = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
         // Nothing changes without input, so only work left or an animation cuts the wait short.
         let wait: u64 = if !(did is .Nothing) { 0 } else if scrolled || w.wants_frame() { 16 } else { 1000 }
         if !sh.poll_inputs_with(wait, mut into, mut w, mut a, ui.OutlineText {}, draw, update) { break }
     }
+    // The window's own close button does not wait for an answer, so what was filled in goes to a copy.
+    a.leave_field()
+    if a.form.answers.len() > 0 { fill_in(mut a, mut doc, data, mut fonts, mut sh, turn) }
+    if a.form.unsaved { save_copy(mut a, mut doc, data, mut fonts) }
 }
