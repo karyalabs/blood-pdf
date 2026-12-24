@@ -1,0 +1,193 @@
+/// The text of a page as the reader handles it: finding what is under the pointer, whole words and
+/// lines, the boxes to highlight, and search. Positions count characters, not bytes.
+namespace viewer.layout
+
+pub struct Words {
+    pub scalars: Vec<u32>,
+    pub chars: Vec<pdfrender.TextChar>,
+}
+
+/// `chars` holds the box of each character of `text`.
+pub fn Words.of(text: str, move chars: Vec<pdfrender.TextChar>) -> Words {
+    let scalars: Vec<u32> = Vec.with_capacity<u32>(chars.len())
+    for c in text.chars() { let scalar: u32 = c; scalars.push(scalar) }
+    Words { scalars: move scalars, chars: move chars }
+}
+
+/// How much a click takes: one selects from letter to letter, two whole words, three whole lines.
+@derive(Copy, Eq)
+pub enum Unit {
+    Letter
+    Word
+    Line
+}
+
+/// A box in points on the page as shown, from its top left corner.
+@derive(Copy)
+pub struct Area {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+/// A run of characters: the first, and one past the last.
+@derive(Copy, Eq, Show)
+pub struct Run {
+    pub from: u64,
+    pub to: u64,
+}
+
+priv fn away(v: f64, lo: f64, hi: f64) -> f64 { std.num.max<f64>(std.num.max<f64>(lo - v, v - hi), 0.0) }
+
+/// The drawn character nearest to a point, and how far off it is in points.
+pub fn Words.nearest(t: Words, x: f64, y: f64) -> Option<(u64, f64)> {
+    let best: Option<(u64, f64)> = .None
+    let least = 1.0e18
+    for i in 0..t.chars.len() {
+        let c = t.chars[i]
+        if !(c.x1 > c.x0) || !(c.y1 > c.y0) { continue }
+        let dx = away(x, c.x0.to_f64(), c.x1.to_f64())
+        let dy = away(y, c.y0.to_f64(), c.y1.to_f64())
+        // Lines first: a point beside a line belongs to it, however close another line's text is.
+        let far = dy * 4.0 + dx
+        if far < least { least = far; best = .Some((i, std.num.max<f64>(dx, dy))) }
+    }
+    best
+}
+
+priv fn is_space(c: u32) -> bool { c == '\n' || c == '\r' || c == '\t' || c == ' ' || c == 0xa0 || (c >= 0x2000 && c <= 0x200b) || c == 0x3000 }
+
+/// 0 for a line end, 1 for other space, 2 for what words are made of, 3 for the rest.
+priv fn kind(c: u32) -> u64 {
+    if c == '\n' { 0 } else if is_space(c) { 1 } else if c == '_' || std.text.is_alphanumeric(std.text.Char.check(c) ?? std.text.Char(' ')) || (c >= 0x300 && c < 0x370) { 2 } else { 3 }
+}
+
+/// The word or line that character `i` is in.
+pub fn Words.around(t: Words, i: u64, unit: Unit) -> Run {
+    let n = t.scalars.len()
+    if i >= n { return Run { from: n, to: n } }
+    let from = i
+    let to = i + 1
+    match unit {
+        .Letter => {},
+        .Word => {
+            let k = kind(t.scalars[i])
+            if k == 1 || k == 2 {
+                while from > 0 && kind(t.scalars[from - 1]) == k { from -= 1 }
+                while to < n && kind(t.scalars[to]) == k { to += 1 }
+            }
+        },
+        .Line => {
+            while from > 0 && t.scalars[from - 1] != '\n' { from -= 1 }
+            while to < n && t.scalars[to - 1] != '\n' { to += 1 }
+        },
+    }
+    Run { from, to }
+}
+
+/// What a press at a point takes: an empty run between two characters, or the word or line there.
+pub fn Words.pick(t: Words, x: f64, y: f64, unit: Unit) -> Run {
+    let .Some(at) = t.nearest(x, y) else { return Run { from: 0, to: 0 } }
+    let i = at.0
+    if !(unit is .Letter) { return t.around(i, unit) }
+    let c = t.chars[i]
+    let after = if c.x1 - c.x0 >= (c.y1 - c.y0) * 0.1 { x > (c.x0 + c.x1).to_f64() / 2.0 } else { y > (c.y0 + c.y1).to_f64() / 2.0 }
+    let p = if after { i + 1 } else { i }
+    Run { from: p, to: p }
+}
+
+/// Boxes to highlight for a run: one for each stretch of text on a line.
+pub fn Words.areas(t: Words, r: Run) -> Vec<Area> {
+    let out: Vec<Area> = []
+    for i in r.from..std.num.min<u64>(r.to, t.chars.len()) {
+        let c = t.chars[i]
+        if !(c.x1 > c.x0) || !(c.y1 > c.y0) { continue }
+        let b = Area { x0: c.x0.to_f64(), y0: c.y0.to_f64(), x1: c.x1.to_f64(), y1: c.y1.to_f64() }
+        if out.len() > 0 {
+            let l = out[out.len() - 1]
+            // The same line when most of the shorter one's height, or width for text that runs down the
+            // page, is shared, and the two are next to each other.
+            let shared_y = std.num.min<f64>(l.y1, b.y1) - std.num.max<f64>(l.y0, b.y0)
+            let shared_x = std.num.min<f64>(l.x1, b.x1) - std.num.max<f64>(l.x0, b.x0)
+            let height = std.num.min<f64>(l.y1 - l.y0, b.y1 - b.y0)
+            let width = std.num.min<f64>(l.x1 - l.x0, b.x1 - b.x0)
+            let near = std.num.max<f64>(height, width) * 1.5
+            if (shared_y > height * 0.5 && shared_x > 0.0 - near) || (shared_x > width * 0.5 && shared_y > near * -0.1) {
+                out[out.len() - 1] = Area {
+                    x0: std.num.min<f64>(l.x0, b.x0), y0: std.num.min<f64>(l.y0, b.y0),
+                    x1: std.num.max<f64>(l.x1, b.x1), y1: std.num.max<f64>(l.y1, b.y1),
+                }
+                continue
+            }
+        }
+        out.push(b)
+    }
+    out
+}
+
+/// Text with case, kinds of space and quotes, and ligatures evened out, and the character each piece came from.
+priv struct Folded {
+    priv scalars: Vec<u32>,
+    priv from: Vec<u64>,
+}
+
+priv fn add(mut f: Folded, c: u32, at: u64) { f.scalars.push(c); f.from.push(at) }
+
+priv fn fold(text: str) -> Folded {
+    let f = Folded { scalars: [], from: [] }
+    let at: u64 = 0
+    for c in text.chars() {
+        if is_space(c) {
+            let n = f.scalars.len()
+            if n == 0 || f.scalars[n - 1] != ' ' { add(mut f, ' ', at) }
+        } else if c >= 0xfb00 && c <= 0xfb04 {
+            add(mut f, 'f', at)
+            if c == 0xfb00 || c >= 0xfb03 { add(mut f, 'f', at) }
+            if c == 0xfb01 || c == 0xfb03 { add(mut f, 'i', at) }
+            if c == 0xfb02 || c == 0xfb04 { add(mut f, 'l', at) }
+        } else if c == 0x2018 || c == 0x2019 {
+            add(mut f, '\'', at)
+        } else if c == 0x201c || c == 0x201d {
+            add(mut f, '"', at)
+        } else if c != 0xad {
+            add(mut f, std.text.fold_char(c), at)
+        }
+        at += 1
+    }
+    f
+}
+
+/// What the reader typed, ready for `find`. Empty when there is nothing to look for.
+pub fn needle(typed: str) -> Vec<u32> { fold(typed.trim()).scalars }
+
+/// Where `want`, made by `needle`, occurs in a page's text, whatever the case. Any run of white space
+/// matches any other, so a phrase is found across a line end.
+pub fn find(text: str, want: [u32]) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let m = want.len()
+    if m == 0 { return out }
+    let hay = fold(text)
+    let i: u64 = 0
+    while i + m <= hay.scalars.len() {
+        let same: u64 = 0
+        while same < m && hay.scalars[i + same] == want[same] { same += 1 }
+        if same == m {
+            out.push(Run { from: hay.from[i], to: hay.from[i + m - 1] + 1 })
+            i += m
+        } else { i += 1 }
+    }
+    out
+}
+
+/// The characters `r` of `text`.
+pub fn cut(text: str, r: Run) -> str {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    for c in text.chars() {
+        if at >= r.to { break }
+        if at >= r.from { let _ = out.push_scalar(c) }
+        at += 1
+    }
+    out.to_str() ?? ""
+}

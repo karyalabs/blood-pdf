@@ -1,15 +1,14 @@
 namespace viewer
 
-/// blood-pdf-viewer FILE  (the password of an encrypted file comes from BLOOD_PDF_PASSWORD)
+/// blood-pdf-viewer FILE  (an encrypted file asks for its password, unless BLOOD_PDF_PASSWORD has it)
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let a = std.os.args()
     if a.len() < 1 { std.sys.Stdio.eprintln("usage: blood-pdf-viewer FILE"); return 2 }
     let data = std.sys.Fs.read(a[0]) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot read ${a[0]}"); return 1 } }
     let bytes = data.view_of()
+    let name = a[0].split("/")
     let code = try {
-        let doc = pdfrender.Document.open_with(bytes, std.bytes.of_str(std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? "").view_of())?
-        let name = a[0].split("/")
-        provide { ui.WindowHost } { viewer.show(name[name.len() - 1].clone(), bytes, mut doc)? }
+        provide { ui.WindowHost } { viewer.show(name[name.len() - 1], bytes, std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? "")? }
     } catch { e => { std.sys.Stdio.eprintln("${a[0]}: ${pdf.format_pdf_error(e)}"); return 1 } }
     if code == 2 { std.sys.Stdio.eprintln("cannot open a window") }
     code
