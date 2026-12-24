@@ -19,7 +19,7 @@ by Poppler as reference, pixel difference and text match per file.
    (`/TR`) of the graphics state, pattern colors, shading types 1 to 7, and encrypted files (RC4 and
    AES) with or without a password. See "Transparency" and "Encryption" below for what is left out.
 5. **Long tail.** JPX, JBIG2 (done), CCITT (done), damaged JPEGs, CJK CMaps, right-to-left text order, hidden layers (done),
-   form fields without an appearance, repair of broken xref tables (done), the gamma and matrix of CalRGB.
+   form fields without an appearance, repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed.** A sparse-strip or SIMD rasterizer, multi-threaded tiles. Gate: dense vector
    page at 2x at or under hayro's 26 ms.
@@ -51,9 +51,11 @@ Shrinking averages every source pixel. Enlarging blends up to 4 times and shows 
 that, as Poppler does. An image grows to whole pixels so that strips of one picture leave no gaps
 between them; a one-bit mask keeps its exact edges.
 
-`render/color.blood` numbers the color spaces of a document. ICC profiles are not read: the number of
-channels picks gray, RGB or CMYK. CMYK blends the 16 full mixes of ink, measured from Poppler's
-output. `pkg/image` returns CMYK JPEGs with the black already mixed in, so those are decoded twice
+`render/color.blood` numbers the color spaces of a document. `render/icc.blood` turns
+ICC profiles, CalRGB and CalGray into sRGB: relative to the white of the paper, with black kept black. A profile within two
+levels of sRGB counts as sRGB. Profiles without color tables for the channels they name are left out, and the number of
+channels then picks gray, RGB or CMYK. DefaultGray, DefaultRGB and DefaultCMYK are followed. CMYK without a profile blends the
+16 full mixes of ink, measured from Poppler's output. `pkg/image` returns CMYK JPEGs with the black already mixed in, so those are decoded twice
 to get the four inks apart.
 
 An image that cannot be decoded is left out, and `Stats.skipped_images` counts it.

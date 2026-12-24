@@ -253,6 +253,13 @@ priv fn set_space(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame, mut s
     paint = Paint { color: space_initial(r.spaces, space) }
 }
 
+/// The operators for plain gray, RGB and CMYK, which are `kind` 0, 1 and 2.
+priv fn plain_color(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame, kind: u64, mut space: u64, mut paint: Paint) {
+    space = default_spaces(mut r.spaces, data, mut doc, f.resources)[kind]
+    let k = r.nums.len()
+    paint = Paint { color: space_color(r.spaces, space, r.nums.view_of()[(k - [1u64, 3, 4][kind])..k]) }
+}
+
 /// `sc` and `scn`: the color of the operands in `space`, or the pattern a name picks.
 priv fn operand_paint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, space: u64, now: Paint, f: Frame) -> Paint {
     if !r.name.is_empty() { return if r.collect { now } else { pattern_paint(mut r, data, mut doc, space, f) } }
@@ -370,10 +377,10 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canva
             else if o0 == 'J' && k >= 1 { gs.cap = cap_of(r.nums[k - 1]) }
             else if o0 == 'j' && k >= 1 { gs.join = join_of(r.nums[k - 1]) }
             else if o0 == 'M' && k >= 1 { gs.miter = r.nums[k - 1] }
-            else if o0 == 'g' && k >= 1 { gs.fill_space = GRAY; gs.fill = Paint { color: pack_rgb(r.nums[k - 1], r.nums[k - 1], r.nums[k - 1]) } }
-            else if o0 == 'G' && k >= 1 { gs.stroke_space = GRAY; gs.stroke = Paint { color: pack_rgb(r.nums[k - 1], r.nums[k - 1], r.nums[k - 1]) } }
-            else if o0 == 'k' && k >= 4 { gs.fill_space = CMYK; gs.fill = Paint { color: cmyk_rgb(r.nums[k - 4], r.nums[k - 3], r.nums[k - 2], r.nums[k - 1]) } }
-            else if o0 == 'K' && k >= 4 { gs.stroke_space = CMYK; gs.stroke = Paint { color: cmyk_rgb(r.nums[k - 4], r.nums[k - 3], r.nums[k - 2], r.nums[k - 1]) } }
+            else if o0 == 'g' && k >= 1 { plain_color(mut r, data, mut doc, f, 0, mut gs.fill_space, mut gs.fill) }
+            else if o0 == 'G' && k >= 1 { plain_color(mut r, data, mut doc, f, 0, mut gs.stroke_space, mut gs.stroke) }
+            else if o0 == 'k' && k >= 4 { plain_color(mut r, data, mut doc, f, 2, mut gs.fill_space, mut gs.fill) }
+            else if o0 == 'K' && k >= 4 { plain_color(mut r, data, mut doc, f, 2, mut gs.stroke_space, mut gs.stroke) }
             else if o0 == 'd' && k >= 1 {
                 let given: Vec<f64> = []
                 for it in r.items { if it is .Shift(v) { given.push(v) } }
@@ -391,8 +398,8 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canva
                 let m = svg.Transform { a: r.nums[k - 6], b: r.nums[k - 5], c: r.nums[k - 4], d: r.nums[k - 3], e: r.nums[k - 2], f: r.nums[k - 1] }
                 gs.ctm = svg.tf_mul(gs.ctm, m)
             }
-            else if o0 == 'r' && o1 == 'g' && k >= 3 { gs.fill_space = RGB; gs.fill = Paint { color: pack_rgb(r.nums[k - 3], r.nums[k - 2], r.nums[k - 1]) } }
-            else if o0 == 'R' && o1 == 'G' && k >= 3 { gs.stroke_space = RGB; gs.stroke = Paint { color: pack_rgb(r.nums[k - 3], r.nums[k - 2], r.nums[k - 1]) } }
+            else if o0 == 'r' && o1 == 'g' && k >= 3 { plain_color(mut r, data, mut doc, f, 1, mut gs.fill_space, mut gs.fill) }
+            else if o0 == 'R' && o1 == 'G' && k >= 3 { plain_color(mut r, data, mut doc, f, 1, mut gs.stroke_space, mut gs.stroke) }
             else if o0 == 'f' && o1 == '*' { fill_path(mut r, data, mut doc, mut canvas, gs, .EvenOdd, f); end_path(mut r, mut gs) }
             else if o0 == 'B' && o1 == '*' { fill_path(mut r, data, mut doc, mut canvas, gs, .EvenOdd, f); stroke_path(mut r, data, mut doc, mut canvas, gs, f); end_path(mut r, mut gs) }
             else if o0 == 'b' && o1 == '*' { r.path.close(); fill_path(mut r, data, mut doc, mut canvas, gs, .EvenOdd, f); stroke_path(mut r, data, mut doc, mut canvas, gs, f); end_path(mut r, mut gs) }

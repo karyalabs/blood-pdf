@@ -14,6 +14,11 @@ priv enum Space {
     /// `under` is the space for the colors of patterns that have none of their own.
     Pattern { under: Option<u64> },
     Lab { range: [f64; 4] },
+    /// Gray with a tone curve of its own.
+    Toned { tones: Vec<u8> },
+    /// Measured colors, see `icc.blood`.
+    Matrixed(Matrixed),
+    Gridded(Gridded),
     Indexed { colors: Vec<u32> },
     /// Separation and DeviceN: `tint` turns amounts of ink into a color of the space `other`.
     /// When the file has no usable function `tint` is empty, and the strongest ink counts as black.
@@ -25,13 +30,18 @@ priv enum Space {
 priv struct Spaces {
     priv all: Vec<Space>,
     priv by_id: Map<pdf.ObjId, u64>,
+    /// `light_table`, once something needs it.
+    priv light: Vec<u8>,
+    /// What `defaults` answered last, and for which resources.
+    priv stand_in_for: Option<pdf.ObjId>,
+    priv stand_ins: [u64; 3],
 }
 
-priv fn spaces_new() -> Spaces { Spaces { all: [.Gray, .Rgb, .Cmyk, .Pattern { under: .None }], by_id: Map.new() } }
+priv fn spaces_new() -> Spaces { Spaces { all: [.Gray, .Rgb, .Cmyk, .Pattern { under: .None }], by_id: Map.new(), light: [], stand_in_for: .None, stand_ins: [GRAY, RGB, CMYK] } }
 
 priv fn device_space(name: [u8]) -> Option<u64> {
-    if std.bytes.eq(name, "DeviceGray") || std.bytes.eq(name, "G") || std.bytes.eq(name, "CalGray") { return .Some(GRAY) }
-    if std.bytes.eq(name, "DeviceRGB") || std.bytes.eq(name, "RGB") || std.bytes.eq(name, "CalRGB") { return .Some(RGB) }
+    if std.bytes.eq(name, "DeviceGray") || std.bytes.eq(name, "G") { return .Some(GRAY) }
+    if std.bytes.eq(name, "DeviceRGB") || std.bytes.eq(name, "RGB") { return .Some(RGB) }
     if std.bytes.eq(name, "DeviceCMYK") || std.bytes.eq(name, "CMYK") { return .Some(CMYK) }
     if std.bytes.eq(name, "Pattern") { return .Some(PATTERN) }
     .None
@@ -41,9 +51,25 @@ priv fn space_by_count(n: u64) -> Option<u64> { match n { 1 => .Some(GRAY), 3 =>
 
 /// The space a content stream or an image calls `name`.
 priv fn named_space(mut st: Spaces, data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>, name: [u8]) -> Option<u64> {
-    if device_space(name) is .Some(n) { return .Some(n) }
+    if device_space(name) is .Some(n) { return .Some(if n < 3 { default_spaces(mut st, data, mut doc, resources)[n] } else { n }) }
     let id = resource(data, mut doc, resources, "ColorSpace", name)?
     space_number(mut st, data, mut doc, id, 0)
+}
+
+/// The spaces that gray, RGB and CMYK stand for in content with these resources, which may name others in their place.
+priv fn default_spaces(mut st: Spaces, data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>) -> [u64; 3] {
+    let plain = [GRAY, RGB, CMYK]
+    if resources.is_none() { return plain }
+    if st.stand_in_for == resources { return st.stand_ins }
+    let names = ["DefaultGray", "DefaultRGB", "DefaultCMYK"]
+    let out = plain
+    for i in 0..3u64 {
+        let .Some(id) = resource(data, mut doc, resources, "ColorSpace", std.bytes.of_str(names[i]).view_of()) else { continue }
+        if space_number(mut st, data, mut doc, id, 0) is .Some(n) && space_count(st, n) == space_count(st, plain[i]) { out[i] = n }
+    }
+    st.stand_in_for = resources
+    st.stand_ins = out
+    out
 }
 
 /// The number of the space object `id` describes; `None` when it is damaged.
@@ -60,20 +86,23 @@ priv fn load_space(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, 
     let name = name_text(data, doc, kind)
     if name == "Pattern" {
         let .Some(other) = array_item(data, mut doc, id, 1)? else { return .Some(PATTERN) }
-        return .Some(st.add(.Pattern { under: space_number(mut st, data, mut doc, other, depth + 1) }))
+        return .Some(add_space(mut st, .Pattern { under: space_number(mut st, data, mut doc, other, depth + 1) }))
     }
     if device_space(std.bytes.of_str(name).view_of()) is .Some(n) { return .Some(n) }
     let .Some(about) = array_item(data, mut doc, id, 1)? else { return .None }
     if name == "ICCBased" {
-        // The profile itself is not read: its channel count picks the device space it stands for.
+        let measured = (try profile_number(mut st, data, mut doc, about)).ok() ?? .None
+        if measured.is_some() { return measured }
+        // Without a profile of use, the channel count picks the device space it stands for.
         if space_by_count(count_at(data, mut doc, about, "N")?) is .Some(n) { return .Some(n) }
         let .Some(other) = dict_find(data, mut doc, about, "Alternate")? else { return .None }
         return space_number(mut st, data, mut doc, other, depth + 1)
     }
+    if name == "CalRGB" || name == "CalGray" { return cal_space(mut st, data, mut doc, about, name == "CalGray")? }
     if name == "Lab" {
         let given = numbers_at(data, mut doc, about, "Range")?
         let range = if given.len() == 4 { [given[0], given[1], given[2], given[3]] } else { [-100.0f64, 100.0, -100.0, 100.0] }
-        return .Some(st.add(.Lab { range }))
+        return .Some(add_space(mut st, .Lab { range }))
     }
     if name == "Indexed" || name == "I" {
         let .Some(base) = space_number(mut st, data, mut doc, about, depth + 1) else { return .None }
@@ -89,7 +118,7 @@ priv fn load_space(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, 
         let inks = if name == "DeviceN" { array_len(doc, about) } else { 1 }
         if inks == 0 || inks > MAX_COLORANTS { return .None }
         let clear = name == "Separation" && name_text(data, doc, about) == "None"
-        if clear { return .Some(st.add(.Clear { inks })) }
+        if clear { return .Some(add_space(mut st, .Clear { inks })) }
         let other = GRAY
         let tint: Vec<Function> = []
         if array_item(data, mut doc, id, 2)? is .Some(to) && array_item(data, mut doc, id, 3)? is .Some(f) {
@@ -98,9 +127,19 @@ priv fn load_space(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, 
                 tint = (try load_functions(data, mut doc, f)).ok() ?? []
             }
         }
-        return .Some(st.add(.Tint { inks, other, tint: move tint }))
+        return .Some(add_space(mut st, .Tint { inks, other, tint: move tint }))
     }
     .None
+}
+
+/// The space for the profile stream `about`. Many spaces of a file may share one.
+priv fn profile_number(mut st: Spaces, data: [u8], mut doc: pdf.Doc, about: pdf.ObjId) -> Option<u64> fails { pdf.Error } {
+    if st.by_id.get_cloned(about) is .Some(n) { return if n < st.all.len() { .Some(n) } else { .None } }
+    let n = count_at(data, mut doc, about, "N")?
+    let bytes = if n == 1 || n == 3 || n == 4 { stream_bytes(data, mut doc, about)? ?? [] } else { [] }
+    let found = profile_space(mut st, bytes.view_of(), n)
+    st.by_id.insert(about, found ?? std.u64.MAX)
+    found
 }
 
 priv fn string_bytes(data: [u8], doc: pdf.Doc, id: pdf.ObjId) -> Vec<u8> {
@@ -110,7 +149,7 @@ priv fn string_bytes(data: [u8], doc: pdf.Doc, id: pdf.ObjId) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move out)
 }
 
-priv fn Spaces.add(mut st: Spaces, move s: Space) -> u64 { st.all.push(move s); st.all.len() - 1 }
+priv fn add_space(mut st: Spaces, move s: Space) -> u64 { st.all.push(move s); st.all.len() - 1 }
 
 priv fn add_indexed(mut st: Spaces, base: u64, high: i64, table: [u8]) -> Option<u64> {
     let n = space_count(st, base)
@@ -126,14 +165,15 @@ priv fn add_indexed(mut st: Spaces, base: u64, high: i64, table: [u8]) -> Option
         }
         colors.push(space_color(st, base, v.view_of()))
     }
-    .Some(st.add(.Indexed { colors: move colors }))
+    .Some(add_space(mut st, .Indexed { colors: move colors }))
 }
 
 /// How many numbers make a color.
 priv fn space_count(st: Spaces, s: u64) -> u64 {
     match st.all[s] {
-        .Gray | .Indexed { .. } => 1,
-        .Rgb | .Lab { .. } => 3,
+        .Gray | .Indexed { .. } | .Toned { .. } => 1,
+        .Rgb | .Lab { .. } | .Matrixed(_) => 3,
+        .Gridded(g) => g.inks,
         .Cmyk => 4,
         .Pattern { .. } => 0,
         .Tint { inks, .. } | .Clear { inks } => inks,
@@ -157,6 +197,7 @@ priv fn space_initial(st: Spaces, s: u64) -> u32 {
     match st.all[s] {
         .Pattern { .. } => 0,
         .Cmyk => space_color(st, s, [0.0, 0.0, 0.0, 1.0]),
+        .Gridded(g) => space_color(st, s, if g.inks == 4 { [0.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 0.0, 0.0] }),
         .Tint { inks, .. } => { let full = Vec.filled<f64>(inks, 1.0); space_color(st, s, full.view_of()) },
         _ => space_color(st, s, [0.0, 0.0, 0.0]),
     }
@@ -175,6 +216,9 @@ priv fn space_color(st: Spaces, s: u64, v: [f64]) -> u32 {
         .Rgb => pack_rgb(v[0], v[1], v[2]),
         .Cmyk => cmyk_rgb(v[0], v[1], v[2], v[3]),
         .Lab { range } => lab_rgb(v[0], hold(v[1], range[0], range[1]), hold(v[2], range[2], range[3])),
+        .Toned { tones } => { let v8 = tones[(clamp01(v[0]) * 255.0 + 0.5).to_u64()].to_u32(); 0xff00_0000u32 | (v8 << 16) | (v8 << 8) | v8 },
+        .Matrixed(p) => matrixed_rgb(p, st.light.view_of(), v),
+        .Gridded(g) => gridded_rgb(g, v),
         .Indexed { colors } => {
             let i = whole(v[0])
             colors[if i < 0 { 0 } else { std.num.min<u64>(i.to_u64(), colors.len() - 1) }]
