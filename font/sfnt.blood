@@ -123,7 +123,10 @@ priv fn sfnt_parse(d: [u8], index: u64) -> Sfnt fails { Error } {
 priv fn pick_cmaps(d: [u8], cmap: Span, mut s: Sfnt) fails { Error } {
     if cmap.len < 4 { return }
     let best: u64 = 0
-    for i in 0..read_u16(d, cmap.at + 2)? {
+    let count = read_u16(d, cmap.at + 2)?
+    // No font has this many; the table is not where the directory says.
+    if count > 64 { return }
+    for i in 0..count {
         let rec = cmap.at + 4 + i * 8
         let platform = read_u16(d, rec)?
         let encoding = read_u16(d, rec + 2)?
@@ -245,15 +248,20 @@ priv fn post_custom(p: [u8], count: u64, index: u64) -> [u8] fails { Error } {
     span_of(p, Span { at: at + 1, len })
 }
 
+/// Name `index` of the standard Macintosh order, which many fonts keep for their first 258 glyphs.
+pub fn mac_glyph_name(index: u64) -> Option<str> {
+    if index < 258 { .Some(name_str(MAC_ORDER[index].to_u64())) } else { .None }
+}
+
 priv fn post_name(d: [u8], s: Sfnt, gid: u64) -> Option<str> {
     let p = span_of(d, s.post)
     let version = read_u32(p, 0) ?? 0
-    if version == 0x1_0000 { return if gid < 258 { .Some(name_str(MAC_ORDER[gid].to_u64())) } else { .None } }
+    if version == 0x1_0000 { return mac_glyph_name(gid) }
     if version != 0x2_0000 { return .None }
     let count = read_u16(p, 32) ?? 0
     if gid >= count { return .None }
     let index = (try read_u16(p, 34 + gid * 2)).ok()?
-    if index < 258 { return .Some(name_str(MAC_ORDER[index].to_u64())) }
+    if index < 258 { return mac_glyph_name(index) }
     let raw = (try post_custom(p, count, index - 258)).ok()?
     (try std.text.from_utf8_slice(raw)).ok()
 }

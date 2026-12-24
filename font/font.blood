@@ -188,6 +188,11 @@ pub fn Font.glyph_for_cid(f: Font, cid: u32) -> Option<u32> {
     known_glyph(f, .Some(f.cff.cid_to_glyph[c].to_u64()))
 }
 
+/// Whether nothing in a TrueType font says which glyph stands for which character or code.
+pub fn Font.is_unmapped(f: Font) -> bool {
+    f.format is .TrueType && f.sfnt.unicode.is_none() && f.sfnt.symbol.is_none() && f.sfnt.mac.is_none() && f.glyph_name(1).is_none()
+}
+
 /// The glyph's name, where the font has one.
 pub fn Font.glyph_name(f: Font, gid: u32) -> Option<str> {
     let g = gid.to_u64()
