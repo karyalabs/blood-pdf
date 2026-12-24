@@ -22,7 +22,8 @@ priv enum Space {
     Indexed { colors: Vec<u32> },
     /// Separation and DeviceN: `tint` turns amounts of ink into a color of the space `other`.
     /// When the file has no usable function `tint` is empty, and the strongest ink counts as black.
-    Tint { inks: u64, other: u64, tint: Vec<Function> },
+    /// `every` marks the ink called All, which stands for each one there is.
+    Tint { inks: u64, other: u64, tint: Vec<Function>, every: bool },
     /// The ink called None, which leaves no mark.
     Clear { inks: u64 },
 }
@@ -127,7 +128,7 @@ priv fn load_space(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, 
                 tint = (try load_functions(data, mut doc, f)).ok() ?? []
             }
         }
-        return .Some(add_space(mut st, .Tint { inks, other, tint: move tint }))
+        return .Some(add_space(mut st, .Tint { inks, other, tint: move tint, every: name == "Separation" && name_text(data, doc, about) == "All" }))
     }
     .None
 }
@@ -192,6 +193,15 @@ priv fn space_span(st: Spaces, s: u64, k: u64, bits: u64) -> (f64, f64) {
     }
 }
 
+/// Which inks the color `v` of space `s` leaves alone when it is printed over others.
+priv fn space_spares(st: Spaces, s: u64, v: [f64]) -> Spared {
+    match st.all[s] {
+        .Tint { every, .. } => if every { .None } else { .Some },
+        .Cmyk => { for x in v { if x <= 0.0 { return .Zeros } }; .None },
+        _ => .None,
+    }
+}
+
 /// The color a space starts with.
 priv fn space_initial(st: Spaces, s: u64) -> u32 {
     match st.all[s] {
@@ -223,7 +233,7 @@ priv fn space_color(st: Spaces, s: u64, v: [f64]) -> u32 {
             let i = whole(v[0])
             colors[if i < 0 { 0 } else { std.num.min<u64>(i.to_u64(), colors.len() - 1) }]
         },
-        .Tint { inks, other, tint } => {
+        .Tint { inks, other, tint, .. } => {
             if tint.is_empty() {
                 let most = 0.0f64
                 for k in 0..inks { most = std.num.max<f64>(most, v[k]) }

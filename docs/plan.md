@@ -87,7 +87,10 @@ in `render/shading.blood`, meshes in `render/mesh.blood`.
 Where we differ from Poppler on purpose: knockout groups (Poppler ignores them), a soft mask's value
 outside its group, and transfer functions.
 
-Left out for now: overprint, transfer functions on shadings, and text that knocks itself out (`/TK`).
+Overprint shows in files made for print (PDF/X), as in Acrobat: ink that leaves others alone is multiplied with what is
+below, which is exact where the two share no ink. In other files it is ignored, as other viewers do.
+
+Left out for now: transfer functions on shadings, and text that knocks itself out (`/TK`).
 Blending happens in RGB whatever color space the group names.
 
 ## Links and the outline

@@ -13,6 +13,7 @@ priv fn draw_picture(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: 
     r.stats.images += 1
     // The bars of a Type 3 glyph keep their weight, as those of other fonts do.
     let ink = fill_ink(r, gs)
+    if !r.pictures.all[n].stencil { ink.mode = gs.mode }
     if r.pictures.all[n].stencil && ink.tinted && !ready_tint(mut r, data, mut doc, gs, gs.fill, square_box(gs.ctm), 1.0, f) { return }
     // A soft mask of the image's own takes the place of the graphics state's.
     if r.pictures.all[n].soft { ink.mask = 0 }
