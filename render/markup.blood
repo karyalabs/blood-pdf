@@ -1,0 +1,381 @@
+/// Drawings for comments that bring none: highlights, lines, shapes, ink, notes and text boxes, and the
+/// borders of links. Shapes are written in the page's own space.
+namespace pdfrender
+
+priv fn markup_place(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, kind: str) -> Option<Appearance> fails { pdf.Error } {
+    if !"Link Highlight Underline Squiggly StrikeOut Line Square Circle Polygon PolyLine Ink FreeText Text Caret FileAttachment Stamp".split(" ").contains(kind) { return .None }
+    let opacity = clamp01(number_at(data, mut doc, a, "CA")? ?? 1.0)
+    .Some(Appearance {
+        stream: a, place: svg.tf_identity(), unwritten: true, alpha: (opacity * 255.0 + 0.5).to_u8(),
+        mode: if kind == "Highlight" { .Multiply } else { .Normal },
+    })
+}
+
+priv fn markup_content(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId, kind: str) -> Option<Content> fails { pdf.Error } {
+    let rect_id = dict_find(data, mut doc, a, "Rect")?
+    let rect = read_box(data, mut doc, rect_id)?
+    let b = border_of(data, mut doc, a)?
+    let o = ops_new()
+    match kind {
+        "Highlight" | "Underline" | "Squiggly" | "StrikeOut" => text_marks(data, mut doc, a, kind, rect, mut o)?,
+        "Line" => return line_content(mut r, data, mut doc, form, a, b)?,
+        "Polygon" | "PolyLine" => {
+            let .Some(v) = list_at(data, mut doc, a, "Vertices", MAX_POINTS)? else { return .None }
+            if v.len() < 4 { return .None }
+            let closed = kind == "Polygon"
+            shape_colors(data, mut doc, a, b, mut o)?
+            let fill = closed && color_op(data, mut doc, a, "IC", true, mut o)?
+            put_line(mut o, v.view_of())
+            put_op(mut o, [], if closed { paint_name(fill, b.width > 0.0, true) } else { "S" })
+            if !closed {
+                let n = v.len() / 2 * 2
+                line_ends(data, mut doc, a, b, (v[2], v[3], v[0], v[1]), (v[n - 4], v[n - 3], v[n - 2], v[n - 1]), mut o)?
+            }
+        },
+        "Ink" => {
+            let .Some(lists) = dict_find(data, mut doc, a, "InkList")? else { return .None }
+            shape_colors(data, mut doc, a, b, mut o)?
+            put_op(mut o, [1.0], "J")
+            put_op(mut o, [1.0], "j")
+            for i in 0..std.num.min<u64>(array_len(doc, lists), MAX_POINTS) {
+                let .Some(list) = array_item(data, mut doc, lists, i)? else { break }
+                let v = numbers_in(data, mut doc, list, MAX_POINTS)?
+                if v.len() < 2 { continue }
+                put_line(mut o, v.view_of())
+                // A dot is a stroke that goes nowhere.
+                if v.len() < 4 { put_op(mut o, [v[0], v[1]], "l") }
+                put_op(mut o, [], "S")
+            }
+        },
+        "Link" => {
+            let .Some(box) = inset(rect, b.width / 2.0) else { return .None }
+            // By the book a link that says nothing of a border has a thin black one. No program draws it.
+            let asked = dict_find(data, mut doc, a, "BS")?.is_some() || dict_find(data, mut doc, a, "Border")?.is_some()
+            if !asked || !(b.width > 0.0) { return .None }
+            shape_colors(data, mut doc, a, b, mut o)?
+            if b.style == "U" {
+                put_line(mut o, [box.x0, box.y0, box.x1, box.y0])
+            } else { put_op(mut o, [box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0], "re") }
+            put_op(mut o, [], "S")
+        },
+        "FreeText" => return free_text(mut r, data, mut doc, form, a, b, rect)?,
+        "Stamp" => return stamp(mut r, data, mut doc, form, a, rect)?,
+        "Square" | "Circle" => {
+            let .Some(box) = inner_box(data, mut doc, a, rect, b.width / 2.0)? else { return .None }
+            shape_colors(data, mut doc, a, b, mut o)?
+            let fill = color_op(data, mut doc, a, "IC", true, mut o)?
+            if kind == "Square" { put_op(mut o, [box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0], "re") } else { put_circle(mut o, box.x0, box.y0, box.x1, box.y1) }
+            put_op(mut o, [], paint_name(fill, b.width > 0.0, false))
+        },
+        _ => {
+            // Some notes give only the corner their icon hangs from.
+            let at = list_at(data, mut doc, a, "Rect", 4)? ?? []
+            if at.len() == 4 && rect.is_none() && kind == "Text" { rect = .Some(PageBox { x0: at[0], y0: at[3] - NOTE_SIZE, x1: at[0] + NOTE_SIZE, y1: at[3] }) }
+            let .Some(box) = rect else { return .None }
+            icon(data, mut doc, a, kind, box, mut o)?
+        },
+    }
+    .Some(content_new(move o, .None, .None))
+}
+
+priv const NOTE_SIZE: f64 = 20.0
+
+/// Numbers read at most from a list of points.
+priv const MAX_POINTS: u64 = 200_000
+
+/// Pen and stroke color of a shape; black when it names none.
+priv fn shape_colors(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, b: Border, mut o: Ops) fails { pdf.Error } {
+    let _ = color_op(data, mut doc, a, "C", false, mut o)?
+    put_pen(mut o, b)
+}
+
+priv fn paint_name(fill: bool, stroke: bool, close: bool) -> str {
+    if fill && stroke { return if close { "b" } else { "B" } }
+    if fill { return "f" }
+    if !stroke { return "n" }
+    if close { "s" } else { "S" }
+}
+
+/// Starts a path through the points of `v`, x before y.
+priv fn put_line(mut o: Ops, v: [f64]) { for i in 0..(v.len() / 2) { put_op(mut o, [v[i * 2], v[i * 2 + 1]], if i == 0 { "m" } else { "l" }) } }
+
+/// An annotation's box less the margins it names in `RD` and `less` on each side.
+priv fn inner_box(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, rect: Option<PageBox>, less: f64) -> Option<PageBox> fails { pdf.Error } {
+    let .Some(b) = rect else { return .None }
+    let rd = list_at(data, mut doc, a, "RD", 4)? ?? []
+    if rd.len() == 4 { b = PageBox { x0: b.x0 + rd[0], y0: b.y0 + rd[1], x1: b.x1 - rd[2], y1: b.y1 - rd[3] } }
+    inset(.Some(b), less)
+}
+
+/// `rect` less `by` on each side.
+priv fn inset(rect: Option<PageBox>, by: f64) -> Option<PageBox> {
+    let .Some(r) = rect else { return .None }
+    let b = PageBox { x0: r.x0 + by, y0: r.y0 + by, x1: r.x1 - by, y1: r.y1 - by }
+    if b.x1 > b.x0 && b.y1 > b.y0 { .Some(b) } else { .None }
+}
+
+/// A patch over a whole paragraph must not bulge into what is beside it.
+priv const MAX_BULGE: f64 = 4.0
+
+/// Marks on text. Each patch of `QuadPoints` gives its top left, top right, bottom left and bottom right.
+priv fn text_marks(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, kind: str, rect: Option<PageBox>, mut o: Ops) fails { pdf.Error } {
+    let highlight = kind == "Highlight"
+    let v = list_at(data, mut doc, a, "QuadPoints", MAX_POINTS)? ?? []
+    if v.len() < 8 {
+        let .Some(b) = rect else { return }
+        v = [b.x0, b.y1, b.x1, b.y1, b.x0, b.y0, b.x1, b.y0]
+    }
+    if !color_op(data, mut doc, a, "C", highlight, mut o)? && highlight { put_op(mut o, [1.0, 1.0, 0.0], "rg") }
+    for q in 0..(v.len() / 8) {
+        let p = v.view_of()[(q * 8)..(q * 8 + 8)]
+        // Along the bottom edge and up the left one.
+        let (ux, uy) = unit(p[6] - p[4], p[7] - p[5])
+        let (tx, ty) = unit(p[0] - p[4], p[1] - p[5])
+        let height = std.f64.hypot(p[0] - p[4], p[1] - p[5])
+        match kind {
+            "Highlight" => {
+                // The ends bulge, as a marker's do.
+                let bulge = std.num.min<f64>(height / 4.0, MAX_BULGE)
+                put_op(mut o, [p[4], p[5]], "m")
+                put_op(mut o, [p[4] + (tx - ux) * bulge, p[5] + (ty - uy) * bulge, p[0] - (tx + ux) * bulge, p[1] - (ty + uy) * bulge, p[0], p[1]], "c")
+                put_op(mut o, [p[2], p[3]], "l")
+                put_op(mut o, [p[2] + (ux - tx) * bulge, p[3] + (uy - ty) * bulge, p[6] + (ux + tx) * bulge, p[7] + (uy + ty) * bulge, p[6], p[7]], "c")
+                put_op(mut o, [], "h")
+            },
+            "Squiggly" => {
+                let step: f64 = 2.0
+                let length = std.num.min<f64>(std.f64.hypot(p[6] - p[4], p[7] - p[5]), 20000.0)
+                put_op(mut o, [p[4] + tx, p[5] + ty], "m")
+                let at = step
+                let high = true
+                while at < length + step {
+                    let d = std.num.min<f64>(at, length)
+                    let up: f64 = if high { 1.0 + step } else { 1.0 }
+                    put_op(mut o, [p[4] + ux * d + tx * up, p[5] + uy * d + ty * up], "l")
+                    at += step
+                    high = !high
+                }
+            },
+            _ => {
+                let up = if kind == "Underline" { 1.0 } else { height / 2.0 }
+                put_op(mut o, [p[4] + tx * up, p[5] + ty * up], "m")
+                put_op(mut o, [p[6] + tx * up, p[7] + ty * up], "l")
+            },
+        }
+    }
+    put_op(mut o, [], if highlight { "f" } else { "S" })
+}
+
+/// The direction of a vector; to the right when it has no length.
+priv fn unit(x: f64, y: f64) -> (f64, f64) {
+    let n = std.f64.hypot(x, y)
+    if n > 0.0 { (x / n, y / n) } else { (1.0, 0.0) }
+}
+
+/// The shapes in `LE` on the ends of a line. Each segment runs from inside the line to its end.
+priv fn line_ends(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, b: Border, first: (f64, f64, f64, f64), last: (f64, f64, f64, f64), mut o: Ops) fails { pdf.Error } {
+    let .Some(ends) = dict_find(data, mut doc, a, "LE")? else { return }
+    let fill = color_op(data, mut doc, a, "IC", true, mut o)?
+    if array_item(data, mut doc, ends, 0)? is .Some(e) { line_end(name_text(data, doc, e), first, b.width, fill, mut o) }
+    if array_item(data, mut doc, ends, 1)? is .Some(e) { line_end(name_text(data, doc, e), last, b.width, fill, mut o) }
+    // A text box has only one, for the end of its callout.
+    if pdf.arena_get(doc.arena, ends) is .Name(_) { line_end(name_text(data, doc, ends), last, b.width, fill, mut o) }
+}
+
+priv fn line_end(kind: str, at: (f64, f64, f64, f64), width: f64, fill: bool, mut o: Ops) {
+    let (x, y) = (at.2, at.3)
+    let (ux, uy) = unit(x - at.0, y - at.1)
+    let size = 6.0 * std.num.max<f64>(width, 0.5)
+    let half = size / 2.0
+    // `along` the line past its end, and `aside` to the left.
+    let turn = svg.Transform { a: ux, b: uy, c: 0.0 - uy, d: ux, e: x, f: y }
+    let points: [(f64, f64); 4] = match kind {
+        "OpenArrow" | "ClosedArrow" => [(0.0 - size * 0.866, half), (0.0, 0.0), (0.0 - size * 0.866, 0.0 - half), (0.0, 0.0)],
+        "ROpenArrow" | "RClosedArrow" => [(size * 0.866, half), (0.0, 0.0), (size * 0.866, 0.0 - half), (0.0, 0.0)],
+        "Diamond" => [(0.0 - half, 0.0), (0.0, half), (half, 0.0), (0.0, 0.0 - half)],
+        "Square" => [(0.0 - half, 0.0 - half), (0.0 - half, half), (half, half), (half, 0.0 - half)],
+        "Butt" => [(0.0, half), (0.0, 0.0 - half), (0.0, 0.0), (0.0, 0.0)],
+        "Slash" => [(half * 0.577, size * 0.866), (0.0 - half * 0.577, 0.0 - size * 0.866), (0.0, 0.0), (0.0, 0.0)],
+        "Circle" => {
+            put_circle(mut o, x - half, y - half, x + half, y + half)
+            put_op(mut o, [], paint_name(fill, true, false))
+            return
+        },
+        _ => return,
+    }
+    let count: u64 = match kind { "Diamond" | "Square" => 4, "Butt" | "Slash" => 2, _ => 3 }
+    for i in 0..count {
+        let p = turn.apply(points[i].0, points[i].1)
+        put_op(mut o, [p.x, p.y], if i == 0 { "m" } else { "l" })
+    }
+    let closed = count == 4 || kind == "ClosedArrow" || kind == "RClosedArrow"
+    put_op(mut o, [], paint_name(fill && closed, true, closed))
+}
+
+priv fn line_content(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId, b: Border) -> Option<Content> fails { pdf.Error } {
+    let v = list_at(data, mut doc, a, "L", 4)? ?? []
+    if v.len() < 4 { return .None }
+    let o = ops_new()
+    let (ux, uy) = unit(v[2] - v[0], v[3] - v[1])
+    let length = std.f64.hypot(v[2] - v[0], v[3] - v[1])
+    // Along the line from its start, and to its left.
+    let turn = svg.Transform { a: ux, b: uy, c: 0.0 - uy, d: ux, e: v[0], f: v[1] }
+    let lead = number_at(data, mut doc, a, "LL")? ?? 0.0
+    let past = std.f64.abs(number_at(data, mut doc, a, "LLE")? ?? 0.0)
+    let gap = std.f64.abs(number_at(data, mut doc, a, "LLO")? ?? 0.0)
+    if lead < 0.0 { past = 0.0 - past; gap = 0.0 - gap }
+    // A caption on the line leaves a gap in it.
+    let face: Option<Face> = .None
+    let text: Vec<Letter> = []
+    if dict_find(data, mut doc, a, "Cap")? is .Some(c) && pdf.arena_get(doc.arena, c) is .Bool(true) {
+        let words = markup_text(data, mut doc, a)?
+        let f = face_of(mut r, data, mut doc, form, "/Helv 9 Tf 0 g", [])
+        let .Some(set) = letters(mut r, data, mut doc, form, mut f, words.view_of()) else { return .None }
+        text = move set
+        face = .Some(move f)
+    }
+    let wide = letters_width(text.view_of()) * 9.0
+    let above = name_at(data, mut doc, a, "CP")? == "Top"
+    let middle = length / 2.0
+    let offset = list_at(data, mut doc, a, "CO", 2)? ?? []
+    if offset.len() == 2 { middle += offset[0] }
+    let from = turn.apply(0.0, lead)
+    let to = turn.apply(length, lead)
+    shape_colors(data, mut doc, a, b, mut o)?
+    let parts: Vec<(f64, f64)> = if text.is_empty() || above || wide + 4.0 >= length { [(0.0, length)] } else { [(0.0, middle - wide / 2.0 - 2.0), (middle + wide / 2.0 + 2.0, length)] }
+    for (s, e) in parts {
+        let p = turn.apply(s, lead)
+        let q = turn.apply(e, lead)
+        put_line(mut o, [p.x, p.y, q.x, q.y])
+    }
+    if lead != 0.0 {
+        for x in [0.0f64, length] {
+            let p = turn.apply(x, gap)
+            let q = turn.apply(x, lead + past)
+            put_line(mut o, [p.x, p.y, q.x, q.y])
+        }
+    }
+    put_op(mut o, [], "S")
+    line_ends(data, mut doc, a, b, (to.x, to.y, from.x, from.y), (from.x, from.y, to.x, to.y), mut o)?
+    let .Some(f) = face else { return .Some(content_new(move o, .None, .None)) }
+    f.size = 9.0
+    let drop: f64 = if above { b.width + 2.0 } else { -3.0 }
+    if offset.len() == 2 { drop += offset[1] }
+    let at = turn.apply(middle - wide / 2.0, lead + drop)
+    put_op(mut o, [], "q")
+    put_op(mut o, [ux, uy, 0.0 - uy, ux, at.x, at.y], "cm")
+    put_letters(mut o, f, text.view_of(), 0.0, 0.0)
+    put_op(mut o, [], "Q")
+    .Some(content_new(move o, .None, f.resources))
+}
+
+/// What an annotation says, as scalars.
+priv fn markup_text(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Vec<u32> fails { pdf.Error } {
+    let .Some(id) = dict_find(data, mut doc, a, "Contents")? else { return [] }
+    text_scalars(string_bytes(data, doc, id).view_of())
+}
+
+priv fn free_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId, b: Border, rect: Option<PageBox>) -> Option<Content> fails { pdf.Error } {
+    let .Some(box) = inner_box(data, mut doc, a, rect, 0.0)? else { return .None }
+    let da = da_text(data, mut doc, a, form)?
+    let face = face_of(mut r, data, mut doc, form, da, [])
+    if face.size == 0.0 { face.size = 12.0 }
+    let words = markup_text(data, mut doc, a)?
+    let .Some(text) = letters(mut r, data, mut doc, form, mut face, words.view_of()) else { return .None }
+    let o = ops_new()
+    let fill = color_op(data, mut doc, a, "C", true, mut o)?
+    // The border has the color of the text, unless the box has no border.
+    let bordered = b.width > 0.0 && (dict_find(data, mut doc, a, "BS")?.is_some() || dict_find(data, mut doc, a, "Border")?.is_some() || fill)
+    o.out.push_str(face.stroke)
+    put_pen(mut o, b)
+    let half = if bordered { b.width / 2.0 } else { 0.0 }
+    put_op(mut o, [box.x0 + half, box.y0 + half, box.x1 - box.x0 - half * 2.0, box.y1 - box.y0 - half * 2.0], "re")
+    put_op(mut o, [], paint_name(fill, bordered, false))
+    let call = list_at(data, mut doc, a, "CL", 6)? ?? []
+    if call.len() >= 4 {
+        put_line(mut o, call.view_of())
+        put_op(mut o, [], "S")
+        line_ends(data, mut doc, a, b, (0.0, 0.0, 0.0, 0.0), (call[2], call[3], call[0], call[1]), mut o)?
+    }
+    let margin = b.width + 2.0
+    let turned = number_at(data, mut doc, a, "Rotate")? ?? 0.0
+    let (place, w, h) = turned_place(box, turned)
+    put_op(mut o, [], "q")
+    put_op(mut o, [place.a, place.b, place.c, place.d, place.e, place.f], "cm")
+    let lines = broken_lines(text.view_of(), (w - margin * 2.0) / face.size)
+    put_lines(mut o, face, text.view_of(), lines.view_of(), quadding(data, mut doc, a, form)?, margin, h - margin, w - margin)
+    put_op(mut o, [], "Q")
+    .Some(content_new(move o, .None, face.resources))
+}
+
+/// A stamp: its name in a frame.
+priv fn stamp(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId, rect: Option<PageBox>) -> Option<Content> fails { pdf.Error } {
+    let .Some(box) = rect else { return .None }
+    // Names like `NotApproved`, some with a prefix from the program that made them.
+    let words: Vec<u32> = []
+    let name = name_at(data, mut doc, a, "Name")?
+    if name.is_empty() { name = "Draft" }
+    for prefix in ["SB", "SH", "#"] { if name.starts_with(prefix) { name = name[prefix.len()..name.len()].clone() } }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 'A' && c <= 'Z' && i > 0 && !words.is_empty() { words.push(' ') }
+        words.push((if c >= 'a' && c <= 'z' { c - 32 } else { c }).to_u32())
+    }
+    let face = face_of(mut r, data, mut doc, form, "/HeBo 1 Tf 0.75 0.1 0.1 rg", [])
+    let .Some(text) = letters(mut r, data, mut doc, form, mut face, words.view_of()) else { return .None }
+    let w = box.x1 - box.x0
+    let h = box.y1 - box.y0
+    let line = std.num.min<f64>(w, h) / 20.0
+    face.size = std.num.min<f64>(h * 0.6, w * 0.86 / std.num.max<f64>(letters_width(text.view_of()), 0.1))
+    let o = ops_new()
+    if color_op(data, mut doc, a, "C", false, mut o)? { let _ = color_op(data, mut doc, a, "C", true, mut o)?; face.color = "" } else { o.out.push_str(face.stroke) }
+    put_op(mut o, [line], "w")
+    put_op(mut o, [box.x0 + line, box.y0 + line, w - line * 2.0, h - line * 2.0], "re")
+    put_op(mut o, [], "S")
+    put_letters(mut o, face, text.view_of(), (box.x0 + box.x1 - letters_width(text.view_of()) * face.size) / 2.0, (box.y0 + box.y1) / 2.0 - face.size * 0.36)
+    .Some(content_new(move o, .None, face.resources))
+}
+
+/// The marks for notes, insertions and attached files, drawn on a square of 24 units.
+priv fn icon(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, kind: str, box: PageBox, mut o: Ops) fails { pdf.Error } {
+    let w = box.x1 - box.x0
+    let h = box.y1 - box.y0
+    if kind == "Caret" {
+        if !color_op(data, mut doc, a, "C", true, mut o)? { put_op(mut o, [0.0, 0.0, 1.0], "rg") }
+        let mid = (box.x0 + box.x1) / 2.0
+        put_op(mut o, [box.x0, box.y0], "m")
+        put_op(mut o, [box.x0 + w * 0.3, box.y0 + h * 0.1, mid, box.y0 + h * 0.4, mid, box.y1], "c")
+        put_op(mut o, [mid, box.y0 + h * 0.4, box.x1 - w * 0.3, box.y0 + h * 0.1, box.x1, box.y0], "c")
+        put_op(mut o, [], "f")
+        return
+    }
+    let size = std.num.min<f64>(w, h) / 24.0
+    // From the top left corner, where a note's icon stays.
+    put_op(mut o, [size, 0.0, 0.0, size, box.x0, box.y1 - 24.0 * size], "cm")
+    put_op(mut o, [1.0], "j")
+    put_op(mut o, [1.0], "J")
+    if kind == "FileAttachment" {
+        // A paper clip.
+        put_op(mut o, [1.8], "w")
+        if !color_op(data, mut doc, a, "C", false, mut o)? { put_op(mut o, [0.3], "G") }
+        put_op(mut o, [16.0, 17.0], "m")
+        put_op(mut o, [16.0, 7.0], "l")
+        put_op(mut o, [16.0, 1.5, 8.0, 1.5, 8.0, 7.0], "c")
+        put_op(mut o, [8.0, 18.0], "l")
+        put_op(mut o, [8.0, 22.0, 13.5, 22.0, 13.5, 18.0], "c")
+        put_op(mut o, [13.5, 8.0], "l")
+        put_op(mut o, [13.5, 6.0, 10.7, 6.0, 10.7, 8.0], "c")
+        put_op(mut o, [10.7, 16.0], "l")
+        put_op(mut o, [], "S")
+        return
+    }
+    if !color_op(data, mut doc, a, "C", true, mut o)? { put_op(mut o, [1.0, 0.9, 0.4], "rg") }
+    put_op(mut o, [0.2], "G")
+    put_op(mut o, [1.2], "w")
+    // A sheet with a folded corner and lines of writing.
+    put_line(mut o, [3.0, 2.0, 3.0, 22.0, 15.0, 22.0, 21.0, 16.0, 21.0, 2.0])
+    put_op(mut o, [], "b")
+    put_line(mut o, [15.0, 22.0, 15.0, 16.0, 21.0, 16.0])
+    for y in [12.5f64, 9.0, 5.5] { put_line(mut o, [6.5, y, 17.5, y]) }
+    put_op(mut o, [], "S")
+}

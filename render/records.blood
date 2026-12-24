@@ -76,3 +76,18 @@ pub fn outline_record(items: Vec<OutlineItem>) -> Vec<u8> {
     }
     std.bytes.Bytes.into_vec(move out)
 }
+
+/// A count of strings, then the strings.
+pub fn strings_record(list: Vec<str>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(list.len().to_u32())
+    for s in list { put_str(mut out, s) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Title, author, subject, keywords, creator, producer, created and modified, each a string.
+pub fn info_record(move d: DocumentInfo) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for s in [d.title, d.author, d.subject, d.keywords, d.creator, d.producer, d.created, d.modified] { put_str(mut out, s) }
+    std.bytes.Bytes.into_vec(move out)
+}

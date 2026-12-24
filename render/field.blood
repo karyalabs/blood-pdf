@@ -1,0 +1,345 @@
+/// Drawings for form fields that bring none, or whose form asks for new ones.
+namespace pdfrender
+
+priv const MULTILINE: i64 = 1 << 12
+priv const PASSWORD: i64 = 1 << 13
+priv const RADIO: i64 = 1 << 15
+priv const PUSH: i64 = 1 << 16
+priv const COMBO: i64 = 1 << 17
+priv const COMB: i64 = 1 << 24
+
+/// What the fields of a document share.
+priv struct Form {
+    /// Its `DR`: the fonts that fields name.
+    priv resources: Option<pdf.ObjId>,
+    /// `FORM_FONTS` as an object.
+    priv fonts: Option<pdf.ObjId>,
+    /// Text operators and alignment of fields that name none.
+    priv da: str,
+    priv quad: u64,
+    /// The file asks for text fields to be drawn from their values, whatever streams they bring.
+    priv rewrite: bool,
+}
+
+priv fn form_new(data: [u8], mut doc: pdf.Doc) -> Form {
+    let out = Form { resources: .None, fonts: (try made_object(data, mut doc, FORM_FONTS)).ok(), da: "", quad: 0, rewrite: false }
+    let _ = try read_form(data, mut doc, mut out)
+    out
+}
+
+priv fn read_form(data: [u8], mut doc: pdf.Doc, mut out: Form) fails { pdf.Error } {
+    let root = catalog(data, mut doc)?
+    let .Some(all) = dict_find(data, mut doc, root, "AcroForm")? else { return }
+    out.resources = dict_find(data, mut doc, all, "DR")?
+    if dict_find(data, mut doc, all, "NeedAppearances")? is .Some(v) { out.rewrite = pdf.arena_get(doc.arena, v) is .Bool(true) }
+    out.quad = (number_at(data, mut doc, all, "Q")? ?? 0.0).to_u64()
+    if dict_find(data, mut doc, all, "DA")? is .Some(id) { out.da = plain_str(string_bytes(data, doc, id).view_of()) }
+}
+
+/// Entry `key` of field `a`, or of the closest field above it that has one.
+priv fn inherited(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, key: str) -> Option<pdf.ObjId> fails { pdf.Error } {
+    let at = a
+    for _ in 0..32u64 {
+        if dict_find(data, mut doc, at, key)? is .Some(v) { return .Some(v) }
+        let .Some(up) = dict_find(data, mut doc, at, "Parent")? else { return .None }
+        at = up
+    }
+    .None
+}
+
+priv fn inherited_number(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, key: str) -> Option<f64> fails { pdf.Error } {
+    let .Some(id) = inherited(data, mut doc, a, key)? else { return .None }
+    if is_number(doc, id) { .Some(num_of(data, doc, id)) } else { .None }
+}
+
+priv fn field_type(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> str fails { pdf.Error } {
+    if inherited(data, mut doc, a, "FT")? is .Some(id) { name_text(data, doc, id) } else { "" }
+}
+
+priv fn holds_text(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> bool fails { pdf.Error } {
+    let kind = field_type(data, mut doc, a)?
+    kind == "Tx" || kind == "Ch"
+}
+
+priv fn da_text(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, form: Form) -> str fails { pdf.Error } {
+    let .Some(id) = inherited(data, mut doc, a, "DA")? else { return form.da.clone() }
+    plain_str(string_bytes(data, doc, id).view_of())
+}
+
+priv fn quadding(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, form: Form) -> u64 fails { pdf.Error } {
+    let q = inherited_number(data, mut doc, a, "Q")? ?? form.quad.to_f64()
+    if q == 1.0 { 1 } else if q == 2.0 { 2 } else { 0 }
+}
+
+/// The space of a box turned by `degrees`, with its bottom left corner at 0, and its width and height.
+priv fn turned_place(b: PageBox, degrees: f64) -> (svg.Transform, f64, f64) {
+    let w = b.x1 - b.x0
+    let h = b.y1 - b.y0
+    match ((degrees / 90.0).round().to_i64() % 4 + 4) % 4 {
+        1 => (svg.Transform { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: b.x1, f: b.y0 }, h, w),
+        2 => (svg.Transform { a: -1.0, b: 0.0, c: 0.0, d: -1.0, e: b.x1, f: b.y1 }, w, h),
+        3 => (svg.Transform { a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: b.x0, f: b.y1 }, h, w),
+        _ => (svg.tf_translate(b.x0, b.y0), w, h),
+    }
+}
+
+/// Where field `a` is, turned as its `MK` says, and its size.
+priv fn field_place(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Option<(svg.Transform, f64, f64)> fails { pdf.Error } {
+    let rect_id = dict_find(data, mut doc, a, "Rect")?
+    let .Some(rect) = read_box(data, mut doc, rect_id)? else { return .None }
+    let turned: f64 = 0.0
+    if dict_find(data, mut doc, a, "MK")? is .Some(mk) { turned = number_at(data, mut doc, mk, "R")? ?? 0.0 }
+    .Some(turned_place(rect, turned))
+}
+
+priv fn field_content(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId) -> Option<Content> fails { pdf.Error } {
+    let .Some((_, w, h)) = field_place(data, mut doc, a)? else { return .None }
+    let kind = field_type(data, mut doc, a)?
+    let flags = (inherited_number(data, mut doc, a, "Ff")? ?? 0.0).to_i64()
+    let b = border_of(data, mut doc, a)?
+    let o = ops_new()
+    let round = kind == "Btn" && flags & RADIO != 0
+    let framed = field_frame(data, mut doc, a, b, round, w, h, mut o)?
+    // Without a border there is no room to leave for one.
+    let edge = if !framed { 1.0 } else if b.style == "B" || b.style == "I" { b.width * 2.0 } else { b.width }
+    let own: Option<pdf.ObjId> = if own_stream(data, mut doc, a)? is .Some(s) { dict_find(data, mut doc, s, "Resources")? } else { .None }
+    let places = [dict_find(data, mut doc, a, "DR")?, own]
+    let da = da_text(data, mut doc, a, form)?
+    let bounds = Option<PageBox>.Some(PageBox { x0: 0.0, y0: 0.0, x1: w, y1: h })
+    if kind == "Btn" {
+        let .Some((text, dingbat)) = button_text(data, mut doc, a, flags)? else { return .Some(content_new(move o, bounds, .None)) }
+        if dingbat && flags & RADIO != 0 && text.len() == 1 && text[0] == DISC {
+            // Most radio buttons: a dot half as wide as the ring around it.
+            let dot = std.num.min<f64>(w, h) / 2.0 - edge
+            let face = face_of(mut r, data, mut doc, form, da, [])
+            o.out.push_str(face.color)
+            put_circle(mut o, (w - dot) / 2.0, (h - dot) / 2.0, (w + dot) / 2.0, (h + dot) / 2.0)
+            put_op(mut o, [], "f")
+            return .Some(content_new(move o, bounds, .None))
+        }
+        let face = face_of(mut r, data, mut doc, form, if dingbat { "/ZaDb 0 Tf $da" } else { da }, places)
+        if dingbat { face.name = "ZaDb"; face.size = 0.0; let _ = use_font(mut r, data, mut doc, form.fonts, mut face) }
+        let .Some(set) = letters(mut r, data, mut doc, form, mut face, text.view_of()) else { return .None }
+        let wide = letters_width(set.view_of())
+        if face.size == 0.0 {
+            face.size = std.num.min<f64>((h - edge * 2.0) * (if dingbat { 0.95 } else { 0.8 }), (w - edge * 2.0) / std.num.max<f64>(wide, 0.1))
+        }
+        put_letters(mut o, face, set.view_of(), (w - wide * face.size) / 2.0, h / 2.0 - face.size * 0.35)
+        return .Some(content_new(move o, bounds, face.resources))
+    }
+    if kind != "Tx" && kind != "Ch" { return .Some(content_new(move o, bounds, .None)) }
+    let face = face_of(mut r, data, mut doc, form, da, places)
+    let quad = quadding(data, mut doc, a, form)?
+    // Text stays within the border.
+    put_op(mut o, [edge, edge, w - edge * 2.0, h - edge * 2.0], "re")
+    put_op(mut o, [], "W")
+    put_op(mut o, [], "n")
+    if kind == "Ch" && flags & COMBO == 0 {
+        if !list_rows(mut r, data, mut doc, form, a, mut face, quad, edge, w, h, mut o)? { return .None }
+        return .Some(content_new(move o, bounds, face.resources))
+    }
+    let value = if kind == "Ch" { chosen_text(data, mut doc, a)? } else { value_text(data, mut doc, a)? }
+    let many = kind == "Tx" && flags & MULTILINE != 0
+    if flags & PASSWORD != 0 && kind == "Tx" { for c in mut value { c = '*' } }
+    if !many { for c in mut value { if c < ' ' { c = ' ' } } }
+    let .Some(text) = letters(mut r, data, mut doc, form, mut face, value.view_of()) else { return .None }
+    let cells = if kind == "Tx" && flags & COMB != 0 && flags & (MULTILINE | PASSWORD) == 0 { inherited_number(data, mut doc, a, "MaxLen")? ?? 0.0 } else { 0.0 }
+    let left = edge + 2.0
+    if many { put_block(mut o, mut face, text.view_of(), quad, left, w - left, h - edge - BLOCK_MARGIN) }
+    else if cells >= 1.0 {
+        let n = std.num.min<f64>(cells, 10000.0).to_u64()
+        if framed {
+            for i in 1..n { put_line(mut o, [w * i.to_f64() / n.to_f64(), 0.0, w * i.to_f64() / n.to_f64(), h]) }
+            put_op(mut o, [], "S")
+        }
+        put_cells(mut o, mut face, text.view_of(), n, quad, w, h, edge)
+    }
+    else {
+        let wide = letters_width(text.view_of())
+        if face.size == 0.0 { face.size = fitting(h - edge * 2.0, w - left * 2.0, wide) }
+        let lines = [Line { from: 0, to: text.len(), width: wide }]
+        // Capitals sit in the middle.
+        put_lines(mut o, face, text.view_of(), lines, quad, left, h / 2.0 - face.size * 0.36 + face.size * RISE, w - left)
+    }
+    .Some(content_new(move o, bounds, face.resources))
+}
+
+/// The room above the first line of a field with several.
+priv const BLOCK_MARGIN: f64 = 3.0
+
+/// The size at which text `wide` ems long fills a line.
+priv fn fitting(height: f64, room: f64, wide: f64) -> f64 {
+    let size = height / LEADING
+    if wide * size > room { size = room / wide }
+    std.num.max<f64>(size, 1.0)
+}
+
+/// Draws a field's background and border from its `MK`. Tells whether it has a border.
+priv fn field_frame(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, b: Border, round: bool, w: f64, h: f64, mut o: Ops) -> bool fails { pdf.Error } {
+    let .Some(mk) = dict_find(data, mut doc, a, "MK")? else { return false }
+    let small = std.num.min<f64>(w, h)
+    let (x, y) = ((w - small) / 2.0, (h - small) / 2.0)
+    if color_op(data, mut doc, mk, "BG", true, mut o)? {
+        if round { put_circle(mut o, x, y, w - x, h - y) } else { put_op(mut o, [0.0, 0.0, w, h], "re") }
+        put_op(mut o, [], "f")
+    }
+    if !(b.width > 0.0) || !color_op(data, mut doc, mk, "BC", false, mut o)? { return false }
+    let half = b.width / 2.0
+    let raised = b.style == "B"
+    if (raised || b.style == "I") && !round {
+        // Light from the top left: two bent strips inside the border.
+        let i = b.width
+        let j = i * 2.0
+        put_op(mut o, [if raised { 1.0 } else { 0.5 }], "g")
+        put_line(mut o, [i, i, i, h - i, w - i, h - i, w - j, h - j, j, h - j, j, j])
+        put_op(mut o, [], "f")
+        put_op(mut o, [if raised { 0.5 } else { 0.75 }], "g")
+        put_line(mut o, [i, i, w - i, i, w - i, h - i, w - j, h - j, w - j, j, j, j])
+        put_op(mut o, [], "f")
+    }
+    put_pen(mut o, b)
+    if round { put_circle(mut o, x + half, y + half, w - x - half, h - y - half) }
+    else if b.style == "U" { put_line(mut o, [0.0, half, w, half]) }
+    else { put_op(mut o, [half, half, w - b.width, h - b.width], "re") }
+    put_op(mut o, [], "S")
+    true
+}
+
+/// What a button shows, and whether that is a mark from Zapf Dingbats. `None` when it is off.
+priv fn button_text(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, flags: i64) -> Option<(Vec<u32>, bool)> fails { pdf.Error } {
+    let caption: Vec<u32> = []
+    if dict_find(data, mut doc, a, "MK")? is .Some(mk) {
+        if dict_find(data, mut doc, mk, "CA")? is .Some(id) { caption = text_scalars(string_bytes(data, doc, id).view_of()) }
+    }
+    if flags & PUSH != 0 { return if caption.is_empty() { .None } else { .Some((move caption, false)) } }
+    let state = name_at(data, mut doc, a, "AS")?
+    if state.is_empty() && flags & RADIO == 0 {
+        if inherited(data, mut doc, a, "V")? is .Some(v) { state = name_text(data, doc, v) }
+    }
+    if state.is_empty() || state == "Off" { return .None }
+    let code: u32 = if caption.is_empty() { if flags & RADIO != 0 { 'l' } else { '4' } } else { caption[0] }
+    .Some((dingbat_scalar(code), true))
+}
+
+/// What Zapf Dingbats has at `l`.
+priv const DISC: u32 = 0x25cf
+
+/// The character a Zapf Dingbats code stands for.
+priv fn dingbat_scalar(code: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if code < 256 && font.Encoding.ZapfDingbats.name(code.to_u8()) is .Some(name) { font.push_unicode(name, mut out) }
+    if out.is_empty() { out.push(0x2714) }
+    out
+}
+
+priv fn value_text(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Vec<u32> fails { pdf.Error } {
+    let .Some(v) = inherited(data, mut doc, a, "V")? else { return [] }
+    if stream_bytes(data, mut doc, v)? is .Some(s) { return text_scalars(s.view_of()) }
+    text_scalars(string_bytes(data, doc, v).view_of())
+}
+
+/// The options of a choice field, as (what it stores, what it shows).
+priv fn options_of(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Vec<(Vec<u32>, Vec<u32>)> fails { pdf.Error } {
+    let out: Vec<(Vec<u32>, Vec<u32>)> = []
+    let .Some(list) = inherited(data, mut doc, a, "Opt")? else { return out }
+    for i in 0..std.num.min<u64>(array_len(doc, list), 100_000) {
+        let .Some(item) = array_item(data, mut doc, list, i)? else { break }
+        let stored = array_item(data, mut doc, item, 0)? ?? item
+        let shown = array_item(data, mut doc, item, 1)? ?? stored
+        out.push((text_scalars(string_bytes(data, doc, stored).view_of()), text_scalars(string_bytes(data, doc, shown).view_of())))
+    }
+    out
+}
+
+/// The values a choice field holds.
+priv fn chosen_values(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Vec<Vec<u32>> fails { pdf.Error } {
+    let out: Vec<Vec<u32>> = []
+    let .Some(v) = inherited(data, mut doc, a, "V")? else { return out }
+    if !(pdf.arena_get(doc.arena, v) is .Array { .. }) { out.push(text_scalars(string_bytes(data, doc, v).view_of())) }
+    for i in 0..array_len(doc, v) { out.push(text_scalars(string_bytes(data, doc, array_item(data, mut doc, v, i)? ?? v).view_of())) }
+    out
+}
+
+/// Which options a choice field has picked. Options may share a stored value; `I` then tells them apart,
+/// and counts for nothing where it disagrees with the values.
+priv fn picked_rows(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, options: Vec<(Vec<u32>, Vec<u32>)>, values: Vec<Vec<u32>>) -> Vec<u64> fails { pdf.Error } {
+    let out: Vec<u64> = []
+    if inherited(data, mut doc, a, "I")? is .Some(list) {
+        for v in numbers_in(data, mut doc, list, 100_000)? {
+            let row = std.num.max<f64>(v, 0.0).to_u64()
+            if row >= options.len() || !values.contains(options[row].0) { out.clear(); break }
+            out.push(row)
+        }
+        if !out.is_empty() && out.len() == values.len() { return out }
+        out.clear()
+    }
+    for v in values {
+        for i in 0..options.len() { if options[i].0 == v { out.push(i); break } }
+    }
+    out
+}
+
+/// What a drop-down list shows: the option its value picks, or the value itself.
+priv fn chosen_text(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> Vec<u32> fails { pdf.Error } {
+    let values = chosen_values(data, mut doc, a)?
+    if values.is_empty() { return [] }
+    let options = options_of(data, mut doc, a)?
+    let rows = picked_rows(data, mut doc, a, options, values)?
+    if rows.is_empty() { values[0].clone() } else { options[rows[0]].1.clone() }
+}
+
+/// The rows of a list box that fit, from its first visible one. False when it first needs a font.
+priv fn list_rows(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId, mut face: Face, quad: u64, edge: f64, w: f64, h: f64, mut o: Ops) -> bool fails { pdf.Error } {
+    let options = options_of(data, mut doc, a)?
+    let values = chosen_values(data, mut doc, a)?
+    let picked = picked_rows(data, mut doc, a, options, values)?
+    if face.size == 0.0 { face.size = 12.0 }
+    let first = std.num.max<f64>(inherited_number(data, mut doc, a, "TI")? ?? 0.0, 0.0).to_u64()
+    // All rows are set at once, so that they share a font.
+    let all: Vec<u32> = []
+    let marks: Vec<bool> = []
+    let i = first
+    let row = face.size * LEADING
+    while i < options.len() && marks.len().to_f64() * row < h {
+        if i > first { all.push('\n') }
+        for c in options[i].1 { all.push(c) }
+        marks.push(picked.contains(i))
+        i += 1
+    }
+    let .Some(text) = letters(mut r, data, mut doc, form, mut face, all.view_of()) else { return false }
+    let lines = broken_lines(text.view_of(), std.f64.INFINITY)
+    let top = h - edge
+    for k in 0..marks.len() {
+        if !marks[k] { continue }
+        put_op(mut o, [0.6, 0.757, 0.855], "rg")
+        put_op(mut o, [edge, top - row * (k + 1).to_f64(), w - edge * 2.0, row], "re")
+        put_op(mut o, [], "f")
+    }
+    put_lines(mut o, face, text.view_of(), lines.view_of(), quad, edge + 2.0, top, w - edge - 2.0)
+    true
+}
+
+/// Text of several lines, at the largest size that fits when the field leaves that open.
+priv fn put_block(mut o: Ops, mut face: Face, text: [Letter], quad: u64, left: f64, right: f64, top: f64) {
+    let asked = face.size
+    if asked == 0.0 { face.size = 12.0 }
+    let lines = broken_lines(text, (right - left) / face.size)
+    while asked == 0.0 && face.size > 4.0 && lines.len().to_f64() * face.size * LEADING > top {
+        face.size -= 0.5
+        lines = broken_lines(text, (right - left) / face.size)
+    }
+    put_lines(mut o, face, text, lines.view_of(), quad, left, top, right)
+}
+
+/// One character in the middle of each of `cells` equal cells.
+priv fn put_cells(mut o: Ops, mut face: Face, text: [Letter], cells: u64, quad: u64, w: f64, h: f64, edge: f64) {
+    let cell = w / cells.to_f64()
+    if face.size == 0.0 { face.size = std.num.min<f64>(fitting(h - edge * 2.0, w, 0.0), cell) }
+    let shown = std.num.min<u64>(text.len(), cells)
+    let empty = cells - shown
+    let start = if quad == 1 { empty / 2 } else if quad == 2 { empty } else { 0 }
+    for i in 0..shown {
+        let x = cell * ((start + i).to_f64() + 0.5) - text[i].width * face.size / 2.0
+        put_letters(mut o, face, text[i..(i + 1)], x, h / 2.0 - face.size * 0.36)
+    }
+}

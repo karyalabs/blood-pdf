@@ -1,0 +1,147 @@
+/// What a document says about itself: its title and the like, and what it calls its pages.
+namespace pdfrender
+
+/// Each is empty when the document does not say.
+@derive(Eq, Show)
+pub struct DocumentInfo {
+    pub title: str,
+    pub author: str,
+    pub subject: str,
+    pub keywords: str,
+    /// The program the document was written in, and the one that made the PDF.
+    pub creator: str,
+    pub producer: str,
+    /// Dates like `2024-05-31T09:30:00+02:00`, without the offset when it is not known.
+    pub created: str,
+    pub modified: str,
+}
+
+pub fn Document.info(mut d: Document, data: [u8]) -> DocumentInfo fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let out = DocumentInfo { title: "", author: "", subject: "", keywords: "", creator: "", producer: "", created: "", modified: "" }
+    let .Some((num, _)) = d.doc.info_ref else { return out }
+    let .Some(id) = (try pdf.get_obj(bytes, mut d.doc, num)).ok() else { return out }
+    out.title = line_at(bytes, mut d.doc, id, "Title")?
+    out.author = line_at(bytes, mut d.doc, id, "Author")?
+    out.subject = line_at(bytes, mut d.doc, id, "Subject")?
+    out.keywords = line_at(bytes, mut d.doc, id, "Keywords")?
+    out.creator = line_at(bytes, mut d.doc, id, "Creator")?
+    out.producer = line_at(bytes, mut d.doc, id, "Producer")?
+    out.created = iso_date(line_at(bytes, mut d.doc, id, "CreationDate")?)
+    out.modified = iso_date(line_at(bytes, mut d.doc, id, "ModDate")?)
+    out
+}
+
+/// Turns `D:20240531093000+02'00'` into the usual form. Parts after the year may be missing.
+priv fn iso_date(s: str) -> str {
+    let from: u64 = if s.starts_with("D:") { 2 } else { 0 }
+    let n = from
+    while n < s.len() && n < from + 14 && is_digit(s.byte(n)) { n += 1 }
+    if n < from + 4 { return "" }
+    // What a missing part stands for.
+    let digits = "${s[from..n]}${"00000101000000"[(n - from)..14]}"
+    let at = "${digits[0..4]}-${digits[4..6]}-${digits[6..8]}T${digits[8..10]}:${digits[10..12]}:${digits[12..14]}"
+    if n >= s.len() { return at }
+    let sign = s.byte(n)
+    if sign == 'Z' { return "${at}Z" }
+    if (sign != '+' && sign != '-') || n + 3 > s.len() || !is_digit(s.byte(n + 1)) || !is_digit(s.byte(n + 2)) { return at }
+    let minutes = if n + 6 <= s.len() && s.byte(n + 3) == '\'' && is_digit(s.byte(n + 4)) && is_digit(s.byte(n + 5)) { s[(n + 4)..(n + 6)] } else { "00" }
+    "$at${s[n..(n + 3)]}:$minutes"
+}
+
+/// Pages from `first` on are numbered in one way.
+priv struct Numbering {
+    priv first: u64,
+    priv style: str,
+    priv prefix: str,
+    priv start: u64,
+}
+
+/// What the document calls each of its pages, such as `iv` or `A-3`. Empty when it does not say; pages
+/// then go by their number.
+pub fn Document.page_labels(mut d: Document, data: [u8]) -> Vec<str> fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let out: Vec<str> = []
+    let root = catalog(bytes, mut d.doc)?
+    let .Some(top) = dict_find(bytes, mut d.doc, root, "PageLabels")? else { return out }
+    let ranges = numberings(bytes, mut d.doc, top)
+    if ranges.is_empty() { return out }
+    let r: u64 = 0
+    for i in 0..d.pages.len() {
+        while r + 1 < ranges.len() && ranges[r + 1].first <= i { r += 1 }
+        let g = ranges[r]
+        if g.first > i { out.push("${i + 1}"); continue }
+        out.push("${g.prefix}${page_numeral(g.style, g.start.saturating_add(i - g.first))}")
+    }
+    out
+}
+
+/// The ranges in the number tree `top`, in page order.
+priv fn numberings(data: [u8], mut doc: pdf.Doc, top: pdf.ObjId) -> Vec<Numbering> {
+    let out: Vec<Numbering> = []
+    let nodes: Vec<pdf.ObjId> = [top]
+    let at: u64 = 0
+    // As for named places, a tree that contains itself ends at the limit.
+    while at < nodes.len() && nodes.len() < MAX_NODES {
+        let node = nodes[at]
+        at += 1
+        if ((try dict_find(data, mut doc, node, "Kids")).ok() ?? .None) is .Some(kids) {
+            for i in 0..array_len(doc, kids) {
+                if ((try array_item(data, mut doc, kids, i)).ok() ?? .None) is .Some(kid) { nodes.push(kid) }
+            }
+        }
+        let .Some(pairs) = (try dict_find(data, mut doc, node, "Nums")).ok() ?? .None else { continue }
+        for i in 0..(array_len(doc, pairs) / 2) {
+            if move ((try numbering(data, mut doc, pairs, i * 2)).ok() ?? .None) is .Some(n) { out.push(move n) }
+        }
+    }
+    out.sort_by { a, b => a.first.cmp(b.first) }
+    out
+}
+
+priv fn numbering(data: [u8], mut doc: pdf.Doc, pairs: pdf.ObjId, i: u64) -> Option<Numbering> fails { pdf.Error } {
+    let .Some(key) = array_item(data, mut doc, pairs, i)? else { return .None }
+    let .Some(rule) = array_item(data, mut doc, pairs, i + 1)? else { return .None }
+    let first = num_of(data, doc, key)
+    if !(first >= 0.0) { return .None }
+    let start = number_at(data, mut doc, rule, "St")? ?? 1.0
+    .Some(Numbering {
+        first: first.to_u64(),
+        style: name_at(data, mut doc, rule, "S")?,
+        prefix: string_at(data, mut doc, rule, "P")?,
+        start: if start >= 1.0 { start.to_u64() } else { 1 },
+    })
+}
+
+/// Page number `n` in style `D` (1, 2), `R` or `r` (Roman), `A` or `a` (A to Z, then AA to ZZ). Other
+/// styles show only their prefix.
+priv fn page_numeral(style: str, n: u64) -> str {
+    match style {
+        "D" => "$n",
+        "R" => roman(n),
+        "r" => std.text.ascii_lower_str(roman(n)),
+        "A" => lettered(n),
+        "a" => std.text.ascii_lower_str(lettered(n)),
+        _ => "",
+    }
+}
+
+priv fn roman(n: u64) -> str {
+    // Past this, Roman numerals are only a row of Ms.
+    if n >= 10000 { return "$n" }
+    let out = ""
+    let left = n
+    for (value, sign) in [
+        (1000u64, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+    ] { while left >= value { out.push(sign); left -= value } }
+    out
+}
+
+priv fn lettered(n: u64) -> str {
+    let letter = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[((n - 1) % 26)..((n - 1) % 26 + 1)]
+    let count = (n - 1) / 26 + 1
+    if count > 100 { return "$n" }
+    let out = ""
+    for _ in 0..count { out.push(letter) }
+    out
+}

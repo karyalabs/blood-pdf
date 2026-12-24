@@ -52,19 +52,30 @@ priv fn print_outline(mut doc: pdfrender.Document, data: [u8]) needs { std.sys.S
     for it in doc.outline(data)? { print_line("${it.depth} ${it.title} -> ${target_line(it.target)}") }
 }
 
+/// Prints what the document says about itself, then the labels of its pages.
+priv fn print_info(mut doc: pdfrender.Document, data: [u8]) needs { std.sys.Stdio } fails { pdf.Error } {
+    let i = doc.info(data)?
+    for (name, value) in [
+        ("title", i.title), ("author", i.author), ("subject", i.subject), ("keywords", i.keywords),
+        ("creator", i.creator), ("producer", i.producer), ("created", i.created), ("modified", i.modified),
+    ] { print_line("$name: $value") }
+    print_line("labels: ${std.text.join(doc.page_labels(data)?, " | ")}")
+}
+
 priv fn print_line(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") catch { std.sys.IoError { .. } => {} } }
 
 /// blood-pdf FILE PAGE SCALE OUT.ppm  (PAGE is 1-based; 0 renders every page and writes the last)
 /// blood-pdf FILE PAGE text           (0 prints every page)
 /// blood-pdf FILE PAGE links          (0 prints every page)
-/// blood-pdf FILE 0 outline
+/// blood-pdf FILE 0 outline|info
 /// The password of an encrypted file comes from BLOOD_PDF_PASSWORD.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let a = std.os.args()
     let text = a.len() == 3 && a[2] == "text"
     let links = a.len() == 3 && a[2] == "links"
     let outline = a.len() == 3 && a[2] == "outline"
-    if a.len() < 4 && !text && !links && !outline { std.sys.Stdio.eprintln("usage: blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|outline"); return 2 }
+    let info = a.len() == 3 && a[2] == "info"
+    if a.len() < 4 && !text && !links && !outline && !info { std.sys.Stdio.eprintln("usage: blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|outline|info"); return 2 }
     let data = std.sys.Fs.read(a[0]) catch { _ => { std.sys.Stdio.eprintln("read failed"); return 1 } }
     let page = std.num.parse_u64(a[1]) ?? 1
     let scale = std.num.parse_f64(a[2]) ?? 1.0
@@ -77,8 +88,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
         print_text(mut doc, bytes, page) catch { e => { std.sys.Stdio.eprintln("text failed: ${pdf.format_pdf_error(e)}"); return 1 } }
         return 0
     }
-    if links || outline {
-        try { if links { print_links(mut doc, bytes, page)? } else { print_outline(mut doc, bytes)? } } catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
+    if links || outline || info {
+        try { if links { print_links(mut doc, bytes, page)? } else if info { print_info(mut doc, bytes)? } else { print_outline(mut doc, bytes)? } } catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
         return 0
     }
     let fonts = hostfonts.HostFonts.new()

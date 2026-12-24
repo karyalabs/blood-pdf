@@ -1,0 +1,239 @@
+/// Setting text in a box, for the form fields and comments whose drawing is written here.
+namespace pdfrender
+
+/// A font to set text in, and the operators that name it.
+priv struct Face {
+    /// The font's number in the store.
+    priv font: u64,
+    /// Its name in `resources`.
+    priv name: str,
+    priv resources: Option<pdf.ObjId>,
+    /// 0 asks for the size that fits.
+    priv size: f64,
+    /// Operators that set the color of the text, and of lines in the same color.
+    priv color: str,
+    priv stroke: str,
+}
+
+/// One character, its code in the font, and its width in ems.
+@derive(Copy)
+priv struct Letter {
+    priv scalar: u32,
+    priv code: Code,
+    priv width: f64,
+}
+
+/// A range of letters on one line, and its width in ems without the spaces at its end.
+@derive(Copy)
+priv struct Line {
+    priv from: u64,
+    priv to: u64,
+    priv width: f64,
+}
+
+/// Fonts for text whose own cannot be found or lacks a character: the names forms use for the standard
+/// ones, and `Any`, whose codes are UTF-16.
+priv const FORM_FONTS: str = "<</Font<</Helv<</Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>/HeBo<</Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>/TiRo<</Subtype/Type1/BaseFont/Times-Roman/Encoding/WinAnsiEncoding>>/Cour<</Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>/ZaDb<</Subtype/Type1/BaseFont/ZapfDingbats>>/Any<</Subtype/Type0/Encoding/UniGB-UTF16-H/BaseFont/Helvetica/DescendantFonts[<</Subtype/CIDFontType2/BaseFont/Helvetica>>]>>>>>>"
+
+/// Makes the dictionary in `text` an object of the document.
+priv fn made_object(data: [u8], mut doc: pdf.Doc, text: str) -> pdf.ObjId fails { pdf.Error } {
+    let from = doc.objstm_pool.len()
+    doc.objstm_pool.push_str(text)
+    let lex = pdf.Lexer.new(from, doc.objstm_pool.len())
+    pdf.parse_value(data, doc.objstm_pool.view_of(), .ObjStm, mut lex, mut doc.arena, 0)?
+}
+
+/// Reads the operators `da` that a field sets its text with. The font is looked for in `places` in turn,
+/// then in the form's resources.
+priv fn face_of(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, da: str, places: [Option<pdf.ObjId>]) -> Face {
+    let s = std.bytes.of_str(da)
+    let f = Face { font: 0, name: "Helv", resources: form.fonts, size: 0.0, color: "0 g\n", stroke: "0 G\n" }
+    let given: Vec<f64> = []
+    let name: Vec<u8> = []
+    let p: u64 = 0
+    while p < s.len() {
+        let c = s[p]
+        if c == '/' { p = read_name(s.view_of(), p, mut name); continue }
+        if is_ws(c) || is_delim(c) { p += 1; continue }
+        if (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' {
+            let (v, e) = read_num(s.view_of(), p)
+            given.push(v)
+            p = if e == p { p + 1 } else { e }
+            continue
+        }
+        let from = p
+        while p < s.len() && !is_ws(s[p]) && !is_delim(s[p]) { p += 1 }
+        let op = da[from..p]
+        let k = given.len()
+        if op == "Tf" && k >= 1 {
+            f.size = std.f64.abs(given[k - 1])
+            f.name = plain_str(name.view_of())
+        }
+        let parts: u64 = match op { "g" => 1, "rg" => 3, "k" => 4, _ => 0 }
+        if parts > 0 && k >= parts {
+            let o = ops_new()
+            put_op(mut o, given.view_of()[(k - parts)..k], op)
+            f.color = o.out.to_str() catch { std.Malformed { .. } => "" }
+            f.stroke = std.text.ascii_upper_str(f.color)
+        }
+        given.clear()
+    }
+    for place in places { if use_font(mut r, data, mut doc, place, mut f) { return f } }
+    if use_font(mut r, data, mut doc, form.resources, mut f) || use_font(mut r, data, mut doc, form.fonts, mut f) { return f }
+    let slot = standin_slot(f.name, 0)
+    f.name = if slot == DINGBATS_SLOT { "ZaDb" } else if slot >= 8 && slot < SYMBOL_SLOT { "Cour" } else if slot >= 4 && slot < 8 { "TiRo" } else if slot % 2 == 1 { "HeBo" } else { "Helv" }
+    let _ = use_font(mut r, data, mut doc, form.fonts, mut f)
+    f
+}
+
+priv fn use_font(mut r: Renderer, data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>, mut f: Face) -> bool {
+    let .Some(dict) = resource(data, mut doc, resources, "Font", std.bytes.of_str(f.name).view_of()) else { return false }
+    let .Some(n) = font_number(mut r.fonts, data, mut doc, dict) else { return false }
+    f.font = n
+    f.resources = resources
+    true
+}
+
+/// The codes and widths of `text` in `f`, which changes to `Any` when its font lacks a character. `None`
+/// when that takes a font from the host.
+priv fn letters(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, mut f: Face, text: [u32]) -> Option<Vec<Letter>> {
+    let codes = codes_for(r.fonts.fonts[f.font], text)
+    if codes.is_none() {
+        f.name = "Any"
+        let _ = use_font(mut r, data, mut doc, form.fonts, mut f)
+        // Widths come from the font the host finds.
+        r.fonts.fonts[f.font].other_width = .None
+    }
+    let out: Vec<Letter> = []
+    for i in 0..text.len() {
+        let c = text[i]
+        if c == '\r' { if i + 1 < text.len() && text[i + 1] == '\n' { continue } else { c = '\n' } }
+        if c == '\n' || c == 0x2028 || c == 0x2029 { out.push(Letter { scalar: '\n', code: Code { value: 0, size: 0 }, width: 0.0 }); continue }
+        let code = if codes is .Some(list) { list[i] } else { utf16_code(c) }
+        let g = glyph_number(mut r.fonts, f.font, code)?
+        out.push(Letter { scalar: c, code, width: r.fonts.fonts[f.font].glyphs[g].width })
+    }
+    .Some(out)
+}
+
+priv fn utf16_code(c: u32) -> Code {
+    if c < 0x10000 { return Code { value: c, size: 2 } }
+    let v = c - 0x10000
+    Code { value: ((0xd800 + (v >> 10)) << 16) | (0xdc00 + (v & 0x3ff)), size: 4 }
+}
+
+/// The code of each scalar in font `f`; `None` when it lacks one of them. Line ends get any code.
+priv fn codes_for(f: PdfFont, text: [u32]) -> Option<Vec<Code>> {
+    let of: Map<u32, u32> = Map.new()
+    for c in text { if c >= ' ' && c != 0x2028 && c != 0x2029 { of.insert(c, NO_CODE) } }
+    let left = of.len()
+    let two = f.kind is .Composite
+    if two && !(f.codes.kind is .Identity) { return .None }
+    let said: Vec<u32> = []
+    let code: u32 = if two { 1 } else { ' ' }
+    let end: u32 = if two { 0x10000 } else { 256 }
+    while code < end && left > 0 {
+        said.clear()
+        let c = Code { value: code, size: if two { 2 } else { 1 } }
+        code += 1
+        if !code_text(f, c, mut said) || said.len() != 1 { continue }
+        if of.get_cloned(said[0]) is .Some(had) && had == NO_CODE {
+            // A font made for one file may have dropped the glyph.
+            if f.program is .Some(p) && said[0] != ' ' && own_glyph(f, p, c) is .None { continue }
+            of.insert(said[0], c.value)
+            left -= 1
+        }
+    }
+    let out: Vec<Code> = []
+    for c in text {
+        let v = of.get_cloned(c) ?? 0
+        // Any font can do without a tab or a hard space.
+        if v == NO_CODE { return .None }
+        out.push(Code { value: if c == '\t' { ' ' } else { v }, size: if two { 2 } else { 1 } })
+    }
+    .Some(out)
+}
+
+priv const NO_CODE: u32 = 0xffff_ffff
+
+priv fn letters_width(s: [Letter]) -> f64 {
+    let w: f64 = 0.0
+    for l in s { w += l.width }
+    w
+}
+
+/// Breaks text into lines no wider than `room` ems: at its line ends, then at spaces, then anywhere.
+priv fn broken_lines(s: [Letter], room: f64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    let width: f64 = 0.0
+    // Where the last space ended, and the width before it.
+    let after: u64 = 0
+    let before: f64 = 0.0
+    while i < s.len() {
+        let l = s[i]
+        if l.scalar == '\n' {
+            out.push(Line { from, to: i, width })
+            i += 1
+            from = i; after = i; width = 0.0
+            continue
+        }
+        if l.scalar != ' ' && width + l.width > room && i > from {
+            if after > from { out.push(Line { from, to: after, width: before }); i = after } else { out.push(Line { from, to: i, width }) }
+            from = i; after = i; width = 0.0
+            continue
+        }
+        if l.scalar == ' ' && (i == from || s[i - 1].scalar != ' ') { before = width }
+        width += l.width
+        i += 1
+        if l.scalar == ' ' { after = i }
+    }
+    out.push(Line { from, to: s.len(), width })
+    out
+}
+
+/// Shows `s` with its baseline starting at `x`, `y`.
+priv fn put_letters(mut o: Ops, f: Face, s: [Letter], x: f64, y: f64) {
+    if s.len() == 0 { return }
+    put_op(mut o, [], "BT")
+    o.out.push_str(f.color)
+    put_font(mut o, f)
+    put_op(mut o, [x, y], "Td")
+    put_codes(mut o, s)
+    put_op(mut o, [], "ET")
+}
+
+priv fn put_font(mut o: Ops, f: Face) {
+    o.out.push_byte('/')
+    for c in std.bytes.of_str(f.name) {
+        // A name may hold what would end it here.
+        if is_ws(c) || is_delim(c) || c == '#' { o.out.push_byte('#'); put_hex(mut o, c) } else { o.out.push_byte(c) }
+    }
+    o.out.push_byte(' ')
+    put_op(mut o, [f.size], "Tf")
+}
+
+priv fn put_hex(mut o: Ops, b: u8) { for d in [b >> 4, b & 15] { o.out.push_byte(if d < 10 { '0' + d } else { 'a' + (d - 10) }) } }
+
+priv fn put_codes(mut o: Ops, s: [Letter]) {
+    o.out.push_byte('<')
+    for l in s { for i in 0..l.code.size { put_hex(mut o, ((l.code.value >> ((l.code.size - 1 - i) * 8).to_u32()) & 0xff).to_u8()) } }
+    o.out.push_str("> Tj\n")
+}
+
+/// The distance between lines of a font of size 1.
+priv const LEADING: f64 = 1.15
+/// How far the first baseline is below the top of the text.
+priv const RISE: f64 = 0.93
+
+/// Shows `lines` from `top` down between `left` and `right`. `quad` 0 sets them left, 1 centered, 2 right.
+priv fn put_lines(mut o: Ops, f: Face, s: [Letter], lines: [Line], quad: u64, left: f64, top: f64, right: f64) {
+    let y = top - f.size * RISE
+    for l in lines {
+        let spare = right - left - l.width * f.size
+        let x = left + (if quad == 1 { spare / 2.0 } else if quad == 2 { spare } else { 0.0 })
+        put_letters(mut o, f, s[l.from..l.to], x, y)
+        y -= f.size * LEADING
+    }
+}

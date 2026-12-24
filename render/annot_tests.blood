@@ -1,0 +1,92 @@
+namespace pdfrender
+
+/// Page 1 of a 100 by 200 point file, whose catalog and page hold `root` and `annots`.
+priv fn draw_annots(root: str, annots: str) -> svg.Canvas fails { pdf.Error } {
+    let file = nav_file(root, ["/Annots[$annots]"], [])
+    let d = Document.open(file.view_of())?
+    let c = d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })?
+    // No fonts here: text keeps its place and stays blank.
+    while d.font_wanted() is .Some(slot) {
+        d.add_font(slot, [])
+        c = d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })?
+    }
+    c
+}
+
+/// Fonts for forms: `T`, whose `A` fills its em square.
+priv const FORM_ROOT: str = "/AcroForm<</DA(/T 10 Tf 1 0 0 rg)/DR<</Font<</T<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[.001 0 0 .001 0 0]/FirstChar 32/LastChar 66/Widths[500 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1000 1000]/Encoding<</Differences[32/space 65/A/B]>>/CharProcs<</A 4 0 R/B 4 0 R>>>>>>>>>>"
+
+priv fn draw_field(root: str, entries: str) -> svg.Canvas fails { pdf.Error } {
+    let file = nav_file(root, ["/Annots[<</Subtype/Widget/Rect[10 100 90 140]$entries>>]"], [stream("", "1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f")])
+    let d = Document.open(file.view_of())?
+    d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })?
+}
+
+test "shapes without a stream are drawn from their entries" {
+    let c = draw_annots("", "<</Subtype/Square/Rect[10 150 50 190]/C[1 0 0]/IC[0 1 0]/BS<</W 4>>>><</Subtype/Line/Rect[0 0 100 100]/L[10 50 90 50]/C[0 0 1]/BS<</W 4>>>>")?
+    assert at(c, 12, 30) == 0xff0000 && at(c, 30, 30) == 0x00ff00 && at(c, 52, 30) == 0xffffff
+    assert at(c, 50, 150) == 0x0000ff && at(c, 50, 154) == 0xffffff && at(c, 5, 150) == 0xffffff
+}
+
+test "a highlight darkens what it covers, by its opacity" {
+    let quad = "/Rect[10 150 60 170]/QuadPoints[10 170 60 170 10 150 60 150]"
+    let base = "<</Subtype/Square/Rect[10 150 30 170]/C[0 1 1]/IC[0 1 1]>>"
+    assert at(draw_annots("", "$base<</Subtype/Highlight/C[1 1 0]$quad>>")?, 20, 40) == 0x00ff00
+    assert is_near(draw_annots("", "<</Subtype/Highlight/C[1 1 0]/CA 0.5$quad>>")?, 50, 40, 0xffff80)
+}
+
+test "a link shows a border only when it asks for one" {
+    assert at(draw_annots("", "<</Subtype/Link/Rect[10 100 90 140]/C[1 0 0]/Border[0 0 2]>>")?, 11, 80) == 0xff0000
+    assert at(draw_annots("", "<</Subtype/Link/Rect[10 100 90 140]/C[1 0 0]>>")?, 10, 80) == 0xffffff
+    assert at(draw_annots("", "<</Subtype/Link/Rect[10 100 90 140]/C[1 0 0]/Border[0 0 0]>>")?, 10, 80) == 0xffffff
+}
+
+test "a text field is drawn from its value, where its alignment puts it" {
+    // Letters 10 wide, with their middle at the middle of the box; 3 from its edge.
+    let left = draw_field(FORM_ROOT, "/FT/Tx/V(AA)")?
+    assert at(left, 14, 78) == 0xff0000 && at(left, 32, 78) == 0xff0000 && at(left, 34, 78) == 0xffffff
+    let right = draw_field(FORM_ROOT, "/FT/Tx/V(AA)/Q 2")?
+    assert at(right, 85, 78) == 0xff0000 && at(right, 65, 78) == 0xffffff
+    let centered = draw_field(FORM_ROOT, "/Parent<</FT/Tx/V(AA)/Q 1>>")?
+    assert at(centered, 50, 78) == 0xff0000 && at(centered, 38, 78) == 0xffffff
+}
+
+test "lines break at spaces, and cells share the width" {
+    let block = draw_field(FORM_ROOT, "/FT/Tx/Ff 4096/V(AAAA BBBB)")?
+    // The second word starts the second line, 11.5 below the first.
+    assert at(block, 14, 70) == 0xff0000 && at(block, 14, 82) == 0xff0000 && at(block, 60, 70) == 0xffffff
+    let cells = draw_field(FORM_ROOT, "/FT/Tx/Ff 16777216/MaxLen 4/V(AB)")?
+    assert at(cells, 20, 78) == 0xff0000 && at(cells, 30, 78) == 0xffffff && at(cells, 40, 78) == 0xff0000 && at(cells, 60, 78) == 0xffffff
+}
+
+test "a field has the background and border it names" {
+    let c = draw_field(FORM_ROOT, "/FT/Tx/MK<</BG[0 1 0]/BC[0 0 1]>>/BS<</W 4>>")?
+    assert at(c, 12, 80) == 0x0000ff && at(c, 50, 80) == 0x00ff00 && at(c, 8, 80) == 0xffffff
+}
+
+test "a radio button that is on has a dot" {
+    let c = draw_field("", "/FT/Btn/Ff 32768/AS/On")?
+    assert at(c, 50, 80) == 0 && at(c, 50, 95) == 0xffffff
+    assert at(draw_field("", "/FT/Btn/Ff 32768/AS/Off")?, 50, 80) == 0xffffff
+}
+
+test "a list box marks the row that is picked" {
+    let c = draw_field(FORM_ROOT, "/FT/Ch/Opt[[(1)(A)][(2)(B)]]/V(2)")?
+    assert at(c, 14, 67) == 0xff0000 && at(c, 80, 67) == 0xffffff
+    assert is_near(c, 80, 78, 0x99c1da)
+}
+
+test "a form that asks for it has its text drawn again" {
+    let old = "/FT/Tx/V(A)/AP<</N 5 0 R>>"
+    for (wish, want) in [("", 0x0000ffu32), ("/NeedAppearances true", 0xffffff)] {
+        let root = FORM_ROOT.replace("/AcroForm<<", "/AcroForm<<$wish")
+        let file = nav_file(root, ["/Annots[<</Subtype/Widget/Rect[10 100 90 140]$old>>]"], [stream("", "1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f"), stream("/BBox[0 0 80 40]", "0 0 1 rg 0 0 80 40 re f")])
+        let d = Document.open(file.view_of())?
+        assert at(d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })?, 80, 80) == want
+    }
+}
+
+test "what a field holds is text of the page" {
+    let file = nav_file(FORM_ROOT, ["/Annots[<</Subtype/Widget/Rect[10 100 90 140]/FT/Tx/V(AB A)>>]"], [stream("", "1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f")])
+    assert says(text_of(file)?, "AB A")
+}
