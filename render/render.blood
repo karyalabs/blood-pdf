@@ -89,6 +89,8 @@ pub struct Renderer {
     priv pictures: Pictures,
     priv contents: Vec<Content>,
     priv content_ids: Map<pdf.ObjId, u64>,
+    /// Numbers for the contents of Type 3 glyphs, which hold for all pages, as the letters kept do.
+    priv drawn_glyphs: Map<pdf.ObjId, u64>,
     priv patterns: Vec<Pattern>,
     priv tiles: Tiles,
     priv shading_ids: Map<pdf.ObjId, u64>,
@@ -141,6 +143,7 @@ pub fn Renderer.new() -> Renderer {
         pictures: pictures_new(),
         contents: [],
         content_ids: Map.new(),
+        drawn_glyphs: Map.new(),
         patterns: [],
         tiles: tiles_new(),
         shading_ids: Map.new(),

@@ -231,3 +231,18 @@ test "spacing set inside the array of a TJ does not end it" {
     let file = text_page(BLOCKS, "BT /T 10 Tf 10 50 Td [(A) 0 Tc -500 (B) 9 Tw (A)] TJ ET", "", block_glyphs().view_of())
     assert says(text_of(file)?, "A BA")
 }
+
+test "glyphs that are drawings are not taken for those of the page before" {
+    let glyphs = [stream("", "1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f"), stream("", "1000 0 0 0 1000 500 d1 0 0 1000 500 re f")]
+    let file = pdf_of([
+        "<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 100 100]/Resources<<$BLOCKS>>>>",
+        "<</Type/Page/Parent 2 0 R/Contents 7 0 R>>", "<</Type/Page/Parent 2 0 R/Contents 8 0 R>>", glyphs[0].clone(), glyphs[1].clone(),
+        stream("", "BT /T 10 Tf 0 0 Td (A) Tj ET"), stream("", "BT /T 10 Tf 0 0 Td (B) Tj ET"),
+    ])
+    let d = Document.open(file.view_of())?
+    let whole = Tile { x: 0, y: 0, w: 100, h: 100 }
+    assert at(d.render(file.view_of(), 0, 1.0, whole)?, 5, 92) == 0
+    // This one is half as high.
+    let second = d.render(file.view_of(), 1, 1.0, whole)?
+    assert at(second, 5, 92) == 0xffffff && at(second, 5, 97) == 0
+}

@@ -206,3 +206,21 @@ test "an object past the declared size is mended too" {
     let out = edited(file.view_of(), [Pick { page: 0 }])?
     assert has_text(mend(out.view_of())?.view_of(), "/Arial,Unicode")
 }
+
+test "a page keeps the fonts it only has from above" {
+    let glyphs = [stream("", "1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f"), stream("", "1000 0 0 0 1000 500 d1 0 0 1000 500 re f")]
+    let file = pdf_of([
+        "<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]/Resources<<$BLOCKS>>>>",
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</XObject<<>>>>>>", stream("", "BT /T 10 Tf 0 0 Td (A) Tj ET"), glyphs[0].clone(), glyphs[1].clone(),
+    ])
+    let whole = Tile { x: 0, y: 0, w: 100, h: 100 }
+    for smaller in [false, true] {
+        let n = NewFile.new()
+        if smaller { n.make_smaller(0.0, 0) }
+        let d = Document.open(file.view_of())?
+        let _ = n.take(mut d, file.view_of(), [Pick { page: 0 }])?
+        let out = n.finish([0])?
+        let copy = Document.open(out.view_of())?
+        assert at(copy.render(out.view_of(), 0, 1.0, whole)?, 5, 95) == 0
+    }
+}
