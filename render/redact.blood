@@ -573,7 +573,7 @@ priv fn erase_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs) {
                     if marked {
                         hits += 1
                         if t.size != 0.0 { gap -= far / t.size * 1000.0 }
-                        glyph_text(mut r.fonts.fonts[fi], g, c, mut r.scalars)
+                        glyph_text(data, mut doc, mut r.fonts.fonts[fi], g, c, mut r.scalars)
                         let said = r.fonts.fonts[fi].glyphs[g]
                         let em = std.num.max<f64>(std.f64.abs(t.size) * gs.ctm.max_scale(), 0.1)
                         if length_of(svg.Pt { x: begin.x - r.eraser.last.x, y: begin.y - r.eraser.last.y }) > em * 0.18 { r.eraser.words.push(' ') }

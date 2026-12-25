@@ -82,6 +82,8 @@ priv struct PdfFont {
     /// Width of what `widths` leaves out. `None`: ask the font program.
     priv other_width: Option<f64>,
     priv unicode: UnicodeMap,
+    /// The `ToUnicode` stream that `unicode` has yet to be read from.
+    priv to_unicode: Option<pdf.ObjId>,
     /// The PDF says its two-byte codes are UTF-16.
     priv codes_are_text: bool,
     /// Text by glyph, from the embedded font's own character map. Filled for fonts without `ToUnicode`, once text is asked for.
@@ -237,6 +239,7 @@ priv fn load_font(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> PdfFont fail
         codes_are_text: false,
         reverse: Map.new(),
         reversed: false,
+        to_unicode: .None,
         ascent: 0.0,
         descent: 0.0,
         hang: 0.88,
@@ -254,7 +257,7 @@ priv fn load_font(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> PdfFont fail
     // Damaged parts are left out one at a time, so the rest of the font still serves.
     if dict_find(data, mut doc, dict, "ToUnicode")? is .Some(id) {
         if name_text(data, doc, id).starts_with("Identity") { f.codes_are_text = true }
-        if (try stream_bytes(data, mut doc, id)).ok() is .Some(.Some(s)) { f.unicode = unicode_parse(s.view_of()) }
+        f.to_unicode = .Some(id)
     }
     let holder = dict
     let descriptor = dict_find(data, mut doc, dict, "FontDescriptor")?
@@ -269,6 +272,7 @@ priv fn load_font(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> PdfFont fail
         f.widths.push(WidthRun { lo: 814, hi: 908, width: 500.0 })
         f.ascent = 0.88
         f.descent = -0.12
+        read_unicode(data, mut doc, mut f)
         return f
     }
     if f.kind is .Composite {
@@ -309,7 +313,16 @@ priv fn load_font(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> PdfFont fail
         f.procs = dict_find(data, mut doc, dict, "CharProcs")?
         f.resources = dict_find(data, mut doc, dict, "Resources")?
     }
+    // A stand-in font is searched for the characters that the codes stand for.
+    if f.program.is_none() { read_unicode(data, mut doc, mut f) }
     f
+}
+
+/// Reads the font's `ToUnicode`, once.
+priv fn read_unicode(data: [u8], mut doc: pdf.Doc, mut f: PdfFont) {
+    let .Some(id) = f.to_unicode else { return }
+    f.to_unicode = .None
+    if (try stream_bytes(data, mut doc, id)).ok() is .Some(.Some(s)) { f.unicode = unicode_parse(s.view_of()) }
 }
 
 priv fn has_program(data: [u8], mut doc: pdf.Doc, descriptor: Option<pdf.ObjId>) -> bool fails { pdf.Error } {
@@ -507,10 +520,11 @@ priv fn is_made_up(name: str) -> bool {
 
 priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
-/// Fills `reverse`, which only text needs: a page can be drawn without it.
-priv fn read_reverse(mut f: PdfFont) {
+/// Reads what tells the text of a font's codes. A page is drawn without it when the font has a program of its own.
+priv fn read_meanings(data: [u8], mut doc: pdf.Doc, mut f: PdfFont) {
     if f.reversed { return }
     f.reversed = true
+    read_unicode(data, mut doc, mut f)
     let .Some(p) = f.program else { return }
     if f.unicode.at.len() > 0 || !(p.format is .TrueType) { return }
     let ch: u32 = 32
@@ -520,10 +534,10 @@ priv fn read_reverse(mut f: PdfFont) {
 }
 
 /// Finds out what glyph `g` of the font, which code `c` shows, stands for: characters that a reader would type.
-priv fn glyph_text(mut f: PdfFont, g: u64, c: Code, mut scratch: Vec<u32>) {
+priv fn glyph_text(data: [u8], mut doc: pdf.Doc, mut f: PdfFont, g: u64, c: Code, mut scratch: Vec<u32>) {
     if f.glyphs[g].said != NOT_SAID { return }
     scratch.clear()
-    read_reverse(mut f)
+    read_meanings(data, mut doc, mut f)
     if !code_text(f, c, mut scratch) { scratch.push(0xfffd) }
     let from = f.said.len()
     for s in scratch { push_plain(s, mut f.said) }
