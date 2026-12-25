@@ -1,0 +1,19 @@
+[package]
+name = "bench-hayro"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+hayro = "=0.10.0"
+
+[lib]
+crate-type = ["staticlib"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+[workspace]
+

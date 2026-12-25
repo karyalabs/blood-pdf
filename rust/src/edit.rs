@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::navigate::{Reader, Writer};
-use crate::{check, Edit, enter_thread, Document, Error, OutlineItem, Permissions};
+use crate::{check, Edit, enter_thread, Document, Error, OutlineItem, Permissions, Source};
 
 mod ffi {
     extern "C" {
@@ -263,7 +263,7 @@ impl NewFile {
 impl Document {
     /// Opens `bytes` that were written from this document, with the password it was opened with, and shows them the same way: turned, and
     /// with the same layers.
-    pub fn reopen(&self, bytes: impl Into<Arc<[u8]>>) -> Result<Document, Error> {
+    pub fn reopen(&self, bytes: impl Into<Source>) -> Result<Document, Error> {
         let new = Document::open_with_password(bytes, std::str::from_utf8(&self.0.password).map_err(|_| Error::Internal)?)?;
         let edits = self.0.edits.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for edit in edits.iter() { if let Edit::Look(look) = edit { new.0.look(*look); } }

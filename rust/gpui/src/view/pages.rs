@@ -199,7 +199,7 @@ impl PdfView {
         self.start = None;
         let page = page.min(self.page_count().saturating_sub(1));
         self.returning = place.map(|p| if p.page == page { p } else { PdfPlace { page, x: 0.0, y: 0.0, ..p } });
-        self.mark_edited();
+        self.form.set_edited();
         if self.finding { self.search(cx); }
         cx.emit(PdfEvent::PagesChanged);
     }

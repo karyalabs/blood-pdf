@@ -55,6 +55,7 @@ pub struct PdfWords {
     /// A link into another file: `{path}`.
     pub other_file: SharedString,
     pub print: PrintWords,
+    pub marks: MarkWords,
     pub about: AboutWords,
 }
 
@@ -98,6 +99,7 @@ impl Default for PdfWords {
             not_opened: "Not opened from here: {address}".into(),
             other_file: "In another file: {path}".into(),
             print: PrintWords::default(),
+            marks: MarkWords::default(),
             about: AboutWords::default(),
         }
     }
@@ -200,7 +202,7 @@ impl PdfView {
 
     /// Drops a document that has kept a thread for longer than `limit`. Returns whether it did.
     pub(super) fn give_up(&mut self, limit: Duration, cx: &mut Context<Self>) -> bool {
-        if self.is_edited() || self.in_field() || self.workers.longest().is_none_or(|t| t <= limit) { return false; }
+        if self.is_edited() || self.in_field() || self.writing() || self.workers.longest().is_none_or(|t| t <= limit) { return false; }
         self.workers = Workers::new(threads());
         self.opening = Task::ready(());
         self.clear();

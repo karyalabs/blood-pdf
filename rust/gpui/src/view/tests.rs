@@ -608,6 +608,89 @@ fn printing_checks_the_pages_first(cx: &mut TestAppContext) {
     assert_eq!(cx.foreground_executor().block_test(copy).unwrap(), sample());
 }
 
+fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+    cx.simulate_mouse_move(from, None, Modifiers::none());
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn marks(view: &Entity<PdfView>, cx: &mut VisualTestContext, page: usize) -> Vec<blood_pdf::Annotation> {
+    view.read_with(cx, |v, _| v.document().unwrap().annotations(page).unwrap())
+}
+
+#[gpui::test]
+fn text_is_marked_by_dragging_over_it(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(sample(), cx);
+    cx.simulate_keystrokes(command!("e"));
+    assert!(view.read_with(cx, |v, _| v.annotating()));
+    // Without the bar, which would move the pages down.
+    cx.simulate_keystrokes(command!("e"));
+    view.update_in(cx, |v, window, cx| v.set_mark_tool(MarkTool::Highlight, window, cx));
+    cx.run_until_parked();
+    let (from, to) = (on_page(&view, cx, 0, 9.0, 45.0), on_page(&view, cx, 0, 150.0, 75.0));
+    drag(cx, from, to);
+    let made = marks(&view, cx, 0);
+    assert_eq!((made.len(), made[0].kind, made[0].points.len()), (1, blood_pdf::AnnotationKind::Highlight, 2));
+    assert!(events.borrow().contains(&PdfEvent::Edited));
+    view.read_with(cx, |v, _| assert!(v.is_edited() && !v.has_selection() && v.can_undo() == (true, false)));
+    // A click picks it, and the key deletes it. Then that is undone.
+    cx.simulate_keystrokes("escape");
+    let on_it = on_page(&view, cx, 0, 30.0, 45.0);
+    click(cx, on_it);
+    assert!(view.read_with(cx, |v, _| v.picked_annotation().is_some()));
+    cx.simulate_keystrokes("delete");
+    cx.run_until_parked();
+    assert_eq!(marks(&view, cx, 0), vec![]);
+    cx.simulate_keystrokes(command!("z"));
+    cx.run_until_parked();
+    assert_eq!(marks(&view, cx, 0).len(), 1);
+}
+
+#[gpui::test]
+fn shapes_are_drawn_moved_and_resized(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    view.update_in(cx, |v, window, cx| { v.set_mark_tool(MarkTool::Rectangle, window, cx); v.set_mark_color(0xff, cx); });
+    let at = |cx: &mut VisualTestContext, x, y| on_page(&view, cx, 0, x, y);
+    let (a, b) = (at(cx, 100.0, 20.0), at(cx, 140.0, 50.0));
+    drag(cx, a, b);
+    let near = |r: Rect, want: [f32; 4]| assert!([r.x0, r.y0, r.x1, r.y1].iter().zip(want).all(|(a, b)| (a - b).abs() < 1.0), "{r:?}");
+    let made = marks(&view, cx, 0);
+    assert_eq!((made.len(), made[0].color), (1, Some(0xff)));
+    near(made[0].area, [100.0, 20.0, 140.0, 50.0]);
+    cx.simulate_keystrokes("escape");
+    let (from, to) = (at(cx, 120.0, 30.0), at(cx, 130.0, 40.0));
+    drag(cx, from, to);
+    near(marks(&view, cx, 0)[0].area, [110.0, 30.0, 150.0, 60.0]);
+    let (from, to) = (at(cx, 150.0, 60.0), at(cx, 160.0, 80.0));
+    drag(cx, from, to);
+    near(marks(&view, cx, 0)[0].area, [110.0, 30.0, 160.0, 80.0]);
+}
+
+#[gpui::test]
+fn notes_are_written_answered_and_listed(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    view.update_in(cx, |v, window, cx| { v.set_author("Ada"); v.set_mark_tool(MarkTool::Note, window, cx); });
+    cx.run_until_parked();
+    let at = on_page(&view, cx, 0, 150.0, 30.0);
+    click(cx, at);
+    // Keys that do something on the pages type here.
+    cx.simulate_input("Is it so");
+    cx.simulate_keystrokes("space backspace enter");
+    cx.run_until_parked();
+    view.update_in(cx, |v, window, cx| v.write_in_picked(true, window, cx));
+    cx.simulate_input("Yes");
+    // Saving takes in what is still being written.
+    let file = view.update_in(cx, |v, window, cx| v.save(window, cx));
+    cx.run_until_parked();
+    let saved = Document::open(cx.foreground_executor().block_test(file).unwrap()).unwrap().annotations(0).unwrap();
+    assert_eq!(saved.iter().map(|a| (a.text.as_str(), a.author.as_str(), a.reply_to.is_some())).collect::<Vec<_>>(), vec![("Is it so", "Ada", false), ("Yes", "Ada", true)]);
+    let side = cx.update(|_, cx| cx.new(|cx| crate::PdfSidebar::new(view.clone(), cx)));
+    assert!(side.read_with(cx, |s, cx| s.panels(cx)).contains(&crate::Panel::Comments));
+    view.read_with(cx, |v, _| assert_eq!(v.comments().iter().map(|c| (c.0, c.1.text.as_str(), c.2)).collect::<Vec<_>>(), vec![(0, "Is it so", 0), (0, "Yes", 1)]));
+}
+
 #[gpui::test]
 fn the_text_is_read_without_its_pages(cx: &mut TestAppContext) {
     let (view, events, cx) = show(sample(), cx);
@@ -841,4 +924,17 @@ fn attached_files_are_listed_and_handed_over(cx: &mut TestAppContext) {
     cx.update(|window, cx| view.update(cx, |v, cx| v.remove_attachment(0, window, cx)));
     cx.run_until_parked();
     assert!(!side.read_with(cx, |s, cx| s.panels(cx)).contains(&Panel::Files));
+}
+
+#[gpui::test]
+fn annotations_stay_when_pages_change(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(steps(), cx);
+    let doc = view.read_with(cx, |v, _| v.document().unwrap().clone());
+    let note = blood_pdf::Annotation::new(blood_pdf::AnnotationKind::Rectangle, Rect { x0: 10.0, y0: 10.0, x1: 40.0, y1: 40.0 });
+    doc.add_annotation(0, &note).unwrap();
+    cx.update(|window, cx| view.update(cx, |v, cx| v.move_pages(&[0], 4, window, cx)));
+    cx.run_until_parked();
+    let doc = view.read_with(cx, |v, _| v.document().unwrap().clone());
+    assert_eq!(doc.annotations(3).unwrap().iter().map(|a| a.kind).collect::<Vec<_>>(), [blood_pdf::AnnotationKind::Rectangle]);
+    assert!(doc.annotations(0).unwrap().is_empty());
 }

@@ -1,4 +1,4 @@
-//! Safe Rust API over the Blood PDF renderer. All `unsafe` lives in this file.
+//! Safe Rust API over the Blood PDF renderer.
 
 mod annotate;
 mod edit;
@@ -9,6 +9,7 @@ mod navigate;
 mod print;
 #[cfg(feature = "signatures")]
 mod sign;
+mod source;
 mod structure;
 mod text;
 
@@ -20,9 +21,12 @@ pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
 pub use print::Permissions;
 #[cfg(feature = "signatures")]
 pub use sign::{Check, Outcome, Permits, SignError, SignOptions, Signature, Trust, Verdict};
+pub use source::Source;
 pub use structure::{Break, Format, Part, Role, Structure, Style};
 pub use text::{find, find_with, FindOptions, PageText, Rect};
 
+use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 mod ffi {
@@ -167,13 +171,13 @@ enum Edit {
     Undo { redo: bool },
 }
 
-/// A PDF document held in memory. Cheap to clone; safe to share across threads, which render
+/// An open PDF document. Cheap to clone; safe to share across threads, which render
 /// in parallel.
 #[derive(Clone)]
 pub struct Document(Arc<Inner>);
 
 struct Inner {
-    bytes: Arc<[u8]>,
+    bytes: Source,
     /// What opens the file; empty when it needs nothing.
     password: Box<[u8]>,
     pages: usize,
@@ -302,10 +306,11 @@ impl Drop for Inner {
 
 impl Document {
     /// Parses `bytes` and finds its pages. [`Error::Locked`] asks for [`Document::open_with_password`].
-    pub fn open(bytes: impl Into<Arc<[u8]>>) -> Result<Self, Error> { Self::open_with_password(bytes, "") }
+    /// [`Source::file`] opens a file without reading all of it.
+    pub fn open(bytes: impl Into<Source>) -> Result<Self, Error> { Self::open_with_password(bytes, "") }
 
     /// Opens an encrypted file with its user or owner password. Other files open too.
-    pub fn open_with_password(bytes: impl Into<Arc<[u8]>>, password: &str) -> Result<Self, Error> {
+    pub fn open_with_password(bytes: impl Into<Source>, password: &str) -> Result<Self, Error> {
         let bytes = bytes.into();
         let password: Box<[u8]> = password.as_bytes().into();
         let (handle, pages) = open_handle(&bytes, &password)?;
@@ -414,6 +419,34 @@ impl Document {
         })?;
         let chars = offsets.iter().zip(boxes.chunks_exact(4)).map(|(&at, b)| (at, Rect { x0: b[0], y0: b[1], x1: b[2], y1: b[3] }));
         Ok(PageText { chars: chars.collect(), text: String::from_utf8(text).map_err(|_| Error::Internal)? })
+    }
+
+    /// Where `needle` occurs on each of `pages`, looked for on `threads` threads: the pages that have it, in order, with byte ranges into
+    /// their [`Document::text`]. Pages that cannot be read are passed over.
+    pub fn search(&self, pages: Range<usize>, needle: &str, options: FindOptions, threads: usize) -> Vec<(usize, Vec<Range<usize>>)> {
+        let next = AtomicUsize::new(pages.start);
+        let end = pages.end.min(self.page_count());
+        let look = || {
+            let mut out = Vec::new();
+            loop {
+                // A few pages that follow each other, which mostly share their fonts and objects.
+                let from = next.fetch_add(16, Ordering::Relaxed);
+                if from >= end { return out; }
+                for page in from..(from + 16).min(end) {
+                    let Ok(text) = self.text(page) else { continue };
+                    let hits = find_with(&text.text, needle, options);
+                    if !hits.is_empty() { out.push((page, hits)); }
+                }
+            }
+        };
+        let mut out = std::thread::scope(|scope| {
+            let others: Vec<_> = (1..threads.max(1)).map(|_| scope.spawn(look)).collect();
+            let mut out = look();
+            for other in others { out.extend(other.join().unwrap_or_default()); }
+            out
+        });
+        out.sort_by_key(|hit| hit.0);
+        out
     }
 
     /// The parts of `page` in reading order: headings, paragraphs, lists, tables and figures. They are the document's own when it
@@ -568,6 +601,29 @@ pub(crate) mod tests {
         let doc = Document::open(sample()).unwrap();
         assert_eq!(doc.permissions(), Ok(Permissions::ALL));
         assert_eq!(doc.print_copy(), Ok(sample()));
+    }
+
+    #[test]
+    fn a_file_is_read_in_place() {
+        let path = std::env::temp_dir().join(format!("blood-pdf-{}.pdf", std::process::id()));
+        std::fs::write(&path, sample()).unwrap();
+        let (file, memory) = (Document::open(Source::file(&path).unwrap()).unwrap(), Document::open(sample()).unwrap());
+        assert_eq!(file.text(0).unwrap().text, memory.text(0).unwrap().text);
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(Source::file(&path).unwrap().len(), 0);
+        std::fs::remove_file(&path).unwrap();
+        assert!(Source::file(&path).is_err());
+    }
+
+    #[test]
+    fn threads_find_the_same_as_one() {
+        let doc = Document::open(one_page("BT /F 12 Tf 10 50 Td (Letters and letters) Tj ET")).unwrap();
+        let text = doc.text(0).unwrap().text;
+        let word = text.split_whitespace().next().unwrap();
+        let one = doc.search(0..usize::MAX, word, FindOptions::default(), 1);
+        assert_eq!(one[0], (0, find(&text, word)));
+        for threads in [0, 2, 5] { assert_eq!(doc.search(0..usize::MAX, word, FindOptions::default(), threads), one); }
+        assert!(doc.search(1..1, word, FindOptions::default(), 2).is_empty());
     }
 
     #[test]

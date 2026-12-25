@@ -1,4 +1,5 @@
-//! A list beside the pages: small pictures of them, the document's bookmarks, its layers, the files it carries, or what a search found.
+//! A list beside the pages: small pictures of them, the document's bookmarks, its layers, the comments on them, the files it carries, or what a
+//! search found.
 
 use std::collections::HashSet;
 
@@ -10,7 +11,7 @@ use gpui::{
 use crate::view::{actions, Choose, PdfEvent, PdfTheme, PdfView, PdfWords};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Panel { Pages, Outline, Layers, Files, Hits }
+pub enum Panel { Pages, Outline, Layers, Comments, Files, Hits }
 
 impl Panel {
     fn title(self, words: &PdfWords) -> SharedString {
@@ -19,6 +20,7 @@ impl Panel {
             Panel::Outline => &words.outline,
             Panel::Layers => &words.layers,
             Panel::Files => &words.attachments,
+            Panel::Comments => &words.marks.comments,
             Panel::Hits => &words.results,
         }
         .clone()
@@ -129,7 +131,7 @@ impl PdfSidebar {
     /// The lists that have something in them now.
     pub fn panels(&self, cx: &App) -> Vec<Panel> {
         let pdf = self.pdf.read(cx);
-        let there = [(Panel::Pages, true), (Panel::Outline, !pdf.outline().is_empty()), (Panel::Layers, !pdf.layers().is_empty()), (Panel::Files, !pdf.attachments().is_empty()), (Panel::Hits, pdf.hit_count() > 0)];
+        let there = [(Panel::Pages, true), (Panel::Outline, !pdf.outline().is_empty()), (Panel::Layers, !pdf.layers().is_empty()), (Panel::Comments, pdf.annotating() || self.panel == Panel::Comments || pdf.has_comments()), (Panel::Files, !pdf.attachments().is_empty()), (Panel::Hits, pdf.hit_count() > 0)];
         there.into_iter().filter(|p| p.1).map(|p| p.0).collect()
     }
 
@@ -349,6 +351,37 @@ impl PdfSidebar {
         .collect()
     }
 
+    fn comment_rows(&self, rows: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let pdf = self.pdf.read(cx);
+        let theme = *pdf.theme();
+        let picked = pdf.picked_annotation().map(|(page, a)| (page, a.id));
+        let words = &pdf.words().marks;
+        let comments = pdf.comments();
+        rows.filter_map(|i| {
+            let &(page, a, depth) = comments.get(i)?;
+            let id = a.id?;
+            let what = if depth > 0 { words.answer.to_string() } else { format!("{} · {}", pdf.words().page(&pdf.page_name(page)), words.kind(a.kind)) };
+            let head = if a.author.is_empty() { what } else { format!("{what} · {}", a.author) };
+            let row = div()
+                .id(i)
+                .w_full()
+                .h(px(44.0))
+                .pr_2()
+                .pl(px(8.0 + 12.0 * depth.min(5) as f32))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .cursor_pointer()
+                .when(picked == Some((page, a.id)), |d| d.bg(theme.selection))
+                .hover(|s| s.bg(theme.text.opacity(0.08)))
+                .child(div().text_xs().truncate().text_color(theme.text.opacity(0.7)).child(head))
+                .child(div().truncate().child(a.text.replace('\n', " ")))
+                .on_click(cx.listener(move |side, _, _, cx| side.pdf.update(cx, |pdf, cx| pdf.go_to_annotation(page, id, cx))));
+            Some(row.into_any_element())
+        })
+        .collect()
+    }
+
     /// Keeps the current page or hit in sight as the reader moves on.
     fn keep_up(&mut self, cx: &App) {
         let pdf = self.pdf.read(cx);
@@ -384,15 +417,18 @@ impl Render for PdfSidebar {
         // A search that is over leaves nothing to list.
         if !panels.contains(&self.panel) { self.show(Panel::Pages, cx); }
         self.keep_up(cx);
+        if self.panel == Panel::Comments { self.pdf.update(cx, |pdf, cx| pdf.read_comments(cx)); }
         let pdf = self.pdf.read(cx);
         let theme = *pdf.theme();
         let count = match self.panel {
             Panel::Pages => pdf.page_count(),
             Panel::Outline => self.entries.len(),
             Panel::Layers => pdf.layers().len(),
+            Panel::Comments => pdf.comments().len(),
             Panel::Files => pdf.attachments().len(),
             Panel::Hits => pdf.hit_count(),
         };
+        let none = pdf.words().marks.no_comments.clone();
         let tools = (self.panel == Panel::Pages && pdf.can_change_pages()).then(|| self.page_tools(cx));
         let pdf = self.pdf.read(cx);
         let panel = self.panel;
@@ -422,6 +458,7 @@ impl Render for PdfSidebar {
             .text_sm()
             .child(div().flex().flex_none().border_b_1().border_color(theme.border).children(tabs))
             .children(tools)
+            .when(panel == Panel::Comments && count == 0, |d| d.child(div().flex_none().p_2().text_color(theme.text.opacity(0.7)).child(none)))
             .child(
                 uniform_list(
                     ("list", panel as usize),
@@ -431,6 +468,7 @@ impl Render for PdfSidebar {
                         Panel::Outline => side.outline_rows(rows, cx),
                         Panel::Layers => side.layer_rows(rows, cx),
                         Panel::Files => side.file_rows(rows, cx),
+                        Panel::Comments => side.comment_rows(rows, cx),
                         Panel::Hits => side.hit_rows(rows, cx),
                     }),
                 )
