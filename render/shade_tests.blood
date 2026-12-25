@@ -102,3 +102,24 @@ test "a large picture is scaled once and then copied" {
     for i in 3..40u64 { place_again(mut t, i, 0, src.view_of(), 300, 300, 1, u, at, false, true) }
     assert t.kept.len() == SCALED_COPIES
 }
+
+test "a picture as large as the page is kept from the second time on, within the room there is" {
+    let src: Vec<u8> = []
+    for i in 0..(400u64 * 400) { src.push((i * 7 % 251).to_u8()) }
+    let t = placed_new()
+    let u = Upright { x0: 0.0, x1: 900.0, y0: 900.0, y1: 0.0, turned: false }
+    let at = Px { x0: 0, y0: 0, x1: 900, y1: 900 }
+    place_again(mut t, 1, 0, src.view_of(), 400, 400, 1, u, at, false, true)
+    let first = t.cover.view_of().to_vec()
+    assert t.kept.len() == 0
+    for _ in 0..3u64 {
+        place_again(mut t, 1, 0, src.view_of(), 400, 400, 1, u, at, false, true)
+        assert t.kept.len() == 1 && std.bytes.eq(t.cover.view_of(), first.view_of())
+    }
+    for i in 2..14u64 {
+        for _ in 0..2u64 { place_again(mut t, i, 0, src.view_of(), 400, 400, 1, u, at, false, true) }
+        let bytes: u64 = 0
+        for k in t.kept { bytes += k.px.len() }
+        assert bytes <= SCALED_TOTAL && t.kept.len() <= SCALED_COPIES && t.kept[t.kept.len() - 1].key.mark == i
+    }
+}

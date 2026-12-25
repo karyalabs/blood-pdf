@@ -402,9 +402,10 @@ priv fn next_part(mut out: ScanHead, s: [u8]) -> Option<ScanPart> {
             let n = part[0].to_u64()
             if out.ids.is_empty() || n == 0 || n > out.ids.len() || part.len() != 4 + n * 2 { return .None }
             let it = ScanPart { channels: [], first: part[1 + n * 2].to_u64(), last: part[2 + n * 2].to_u64(), high: (part[3 + n * 2] >> 4).to_u32(), low: (part[3 + n * 2] & 15).to_u32() }
+            // A baseline scan has all 64 values of each block, whatever its header says.
             if out.refines {
                 if it.last > 63 || it.first > it.last || (it.first == 0 && it.last != 0) || (it.first > 0 && n != 1) || it.low > 13 || (it.high != 0 && it.high != it.low + 1) { return .None }
-            } else if it.first != 0 || it.last != 63 || it.high != 0 || it.low != 0 { return .None }
+            } else { it.first = 0; it.last = 63; it.high = 0; it.low = 0 }
             for i in 0..n {
                 let tables = part[2 + i * 2]
                 let c = for k in 0..out.ids.len() { if out.ids[k] == part[1 + i * 2] { break k } } else { return .None }
@@ -427,7 +428,8 @@ priv fn next_part(mut out: ScanHead, s: [u8]) -> Option<ScanPart> {
 
 /// The samples of a JPEG at `need` eighths of its size, four bytes for each pixel, or one when it is gray. None for a
 /// file this cannot read to its end. Lines outside of `show` may be left out.
-priv fn scan_samples(s: [u8], need: u32, show: PictureSlice) -> Option<Samples> {
+/// With `mend`, blocks without detail take the place of what is damaged or missing in a file of one scan.
+priv fn scan_samples(s: [u8], need: u32, show: PictureSlice, mend: bool) -> Option<Samples> {
     let head = scan_head()
     let .Some(part) = next_part(mut head, s) else { return .None }
     let n = head.channels.len()
@@ -467,7 +469,14 @@ priv fn scan_samples(s: [u8], need: u32, show: PictureSlice) -> Option<Samples> 
     // One scan with all the channels in their order needs no coefficients kept.
     let whole = !head.refines && part.channels.len() == n
     for k in 0..part.channels.len() { if part.channels[k] != k { whole = false } }
-    if !(if whole { read_scan(s, head, mut out) } else { read_parts(s, mut head, move part, mut out) }) { return .None }
+    // What makes no sense on the way is damage. Only then is the data read again, with care.
+    if whole && !read_scan(s, head, false, mut out) {
+        if !mend || !out.damaged { return .None }
+        out.done = top
+        if n > 1 { out.bytes.clear() }
+        let _ = read_scan(s, head, true, mut out)
+    }
+    if !whole && !read_parts(s, mut head, move part, mut out) { return .None }
     .Some(Samples { w: out.w, h: end - top, top, full: if partly { .Some(out.h) } else { .None }, n, step: if n == 1 { 1 } else { 4 }, bits: 8, row: if n == 1 { head.channels[0].row } else { out.w * 4 }, bytes: std.mem.take(mut out.bytes) })
 }
 
@@ -494,6 +503,8 @@ priv struct JpegLines {
     /// The rows of units to draw.
     priv first: u64,
     priv last: u64,
+    /// The data stopped making sense before its end.
+    priv damaged: bool = false,
     priv bytes: Vec<u8>,
 }
 
@@ -540,18 +551,23 @@ priv fn join_row(mut j: JpegLines, head: ScanHead, my: u64) {
 
 /// Reads the scan into `j`. False when the data is damaged or ends early.
 @overflow(wrap)
-priv fn read_scan(s: [u8], head: ScanHead, mut j: JpegLines) -> bool {
+priv fn read_scan(s: [u8], head: ScanHead, mend: bool, mut j: JpegLines) -> bool {
     let r = ScanReader { at: head.from, hold: 0, held: 0, extra: 0 }
     let levels: [i32; 4] = [0; 4]
     let block: [i16; 64] = [0; 64]
     let done: u64 = 0
     let short = short_quants(head)
     let gray = head.channels.len() == 1
+    // Whether the data since the last restart marker made sense.
+    let good = true
+    let stretch = ScanStretch { from: head.from, end: if mend { next_marker(s, head.from) } else { 0 }, ahead: true }
+    if mend && head.every > 0 { good = mend_restart(mut r, s, 0, mut stretch) }
     for my in 0..j.down {
         if my > j.last { return true }
         for mx in 0..j.across {
             if head.every > 0 && done > 0 && done % head.every == 0 {
-                if !scan_restart(mut r, s, (done / head.every - 1) & 7) { return false }
+                if mend { good = mend_restart(mut r, s, done / head.every, mut stretch) }
+                else if !scan_restart(mut r, s, (done / head.every - 1) & 7) { j.damaged = true; return false }
                 levels = [0; 4]
             }
             done += 1
@@ -560,8 +576,15 @@ priv fn read_scan(s: [u8], head: ScanHead, mut j: JpegLines) -> bool {
                 let q = head.quants.view_of()[(c.quant * 64)..(c.quant * 64 + 64)]
                 let q16 = short.view_of()[(c.quant * 64)..(c.quant * 64 + 64)]
                 for b in 0..(c.h * c.v) {
-                    let last = read_block(mut r, s, head.dc[c.dc], head.ac[c.ac], mut levels[k], mut block)
-                    if last == 0 { return false }
+                    let level = levels[k]
+                    let last = if good { read_block(mut r, s, head.dc[c.dc], head.ac[c.ac], mut levels[k], mut block) } else { 0 }
+                    if mend && (last == 0 || r.extra > r.held) {
+                        good = false
+                        levels[k] = level
+                        block[0] = level.to_i16()
+                        last = 1
+                    }
+                    if last == 0 { j.damaged = true; return false }
                     let at = (b / c.h * c.row + mx * c.h + b % c.h) * c.size
                     if my < j.first { continue }
                     if gray { draw_block(block[0..64], q, q16, last, c.size, mut j.bytes.slice_mut(0, j.bytes.len()), at + (my - j.first) * c.row * c.size, c.row) }
@@ -569,12 +592,14 @@ priv fn read_scan(s: [u8], head: ScanHead, mut j: JpegLines) -> bool {
                 }
             }
         }
-        if r.extra > r.held { return false }
+        if r.extra > r.held && !mend { j.damaged = true; return false }
         if my >= j.first { join_row(mut j, head, my) }
     }
+    if mend { return true }
     // More data, such as another scan or lines the header does not count, is for the other decoder to judge.
-    while r.at < s.len() && s[r.at] == 0xff && r.at + 1 < s.len() && s[r.at + 1] == 0xff { r.at += 1 }
-    r.at + 1 < s.len() && s[r.at] == 0xff && s[r.at + 1] == 0xd9
+    // Bytes that are no marker mean nothing.
+    let p = next_marker(s, r.at)
+    p + 1 < s.len() && s[p + 1] == 0xd9
 }
 
 /// The quantizers in 16 bits, which is all that counts of them at full size.
@@ -583,6 +608,28 @@ priv fn short_quants(head: ScanHead) -> Vec<i16> {
     let out: Vec<i16> = []
     for v in head.quants { out.push(v.to_i16()) }
     out
+}
+
+/// The data between two markers, in a file to mend.
+priv struct ScanStretch {
+    priv from: u64,
+    /// Where the marker after it is.
+    priv end: u64,
+    /// The marker is a later one than it should be, so what belongs here is missing, and the data belongs further on.
+    priv ahead: bool,
+}
+
+priv fn is_restart(s: [u8], p: u64) -> bool { p + 1 < s.len() && s[p + 1] >= 0xd0 && s[p + 1] <= 0xd7 }
+
+/// Goes on to stretch number `part` of a scan. False when it is missing.
+priv fn mend_restart(mut r: ScanReader, s: [u8], part: u64, mut at: ScanStretch) -> bool {
+    if !at.ahead {
+        if is_restart(s, at.end) { at.from = at.end + 2; at.end = next_marker(s, at.from) } else { at.from = at.end }
+    }
+    let off = if is_restart(s, at.end) { ((s[at.end + 1] - 0xd0).to_u64() + 8 - part % 8) % 8 } else { 0 }
+    at.ahead = off > 0 && off < 4
+    r = ScanReader { at: at.from, hold: 0, held: 0, extra: 0 }
+    !at.ahead
 }
 
 /// Moves past a restart marker, which must be number `which`.
