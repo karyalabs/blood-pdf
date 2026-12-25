@@ -82,3 +82,16 @@ test "a field shows its value by its format, before and after it is filled in" {
     d.set_field(data, 5, .Text("BA"))?
     assert at(page_of_form(mut d, data)?, 32, 78) == 0xff0000 && text_in(mut d, data, "a")? == "BA"
 }
+
+test "the data of a form in each format" {
+    let file = form_file(WORK_ROOT, [box_at(100, "/FT/Tx/T(x)/V(a & b)/Parent<</T(top)>>"), box_at(50, "/FT/Btn/T(c)/V/Yes/AS/Yes"), box_at(0, "/FT/Tx/T(empty)")])
+    let data = file.view_of()
+    let d = Document.open(data)?
+    let names = ["top.x", "c", "empty"]
+    let html = d.submission(data, "https://example.com", "HTML", names, false)?
+    assert std.bytes.eq(html.body.view_of(), b"top.x=a+%26+b&c=Yes") && html.filled == 2
+    let xml = d.submission(data, "", "XFDF", names, true)?
+    assert find_text(xml.body.view_of(), 0, "<field name=\"top\"><field name=\"x\"><value>a &amp; b</value></field></field><field name=\"c\"><value>Yes</value></field><field name=\"empty\">") < xml.body.len()
+    let fdf = d.submission(data, "", "FDF", names, false)?
+    assert find_text(fdf.body.view_of(), 0, "<</T<746F70>/Kids[<</T<78>/V<612026") < fdf.body.len() || find_text(fdf.body.view_of(), 0, "<</T<746f70>/Kids[<</T<78>/V<612026") < fdf.body.len()
+}

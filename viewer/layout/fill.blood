@@ -4,6 +4,9 @@ namespace viewer.layout
 /// Whether the reader can change a field.
 pub fn can_fill(f: pdfrender.Field) -> bool { f.id != 0 && !f.read_only && !(f.kind is .Button) }
 
+/// Whether a click on a field does something: it can be changed, or is a button.
+pub fn can_click(f: pdfrender.Field) -> bool { f.id != 0 && !f.read_only }
+
 /// The field after the one numbered `id`, or before it; from either end when `id` is not among them.
 pub fn next_field(fields: [pdfrender.Field], id: u64, forward: bool) -> Option<u64> {
     let from: Option<u64> = .None

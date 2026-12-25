@@ -167,6 +167,9 @@ fields in the form's calculation order, and sets the text each field shows. A re
 click on a button asks for: clear the form, hide or show fields, go to a page. Sending the form, printing and opening an address are only
 requests (`take_requests`): the host asks the reader first. `take_changed` names the fields to draw again.
 
+`render/submit.blood` makes the data of a form as HTML, FDF, XFDF or the whole PDF, for a host to send. The Blood viewer has no network: after
+a yes from the reader it opens the address with short HTML data in the browser, and keeps anything else in a file next to the original.
+
 A typed number may have the marks and the currency its field shows, which Acrobat refuses. An empty field counts as 0 in a sum or an average.
 
 Left out for now: rich text styles, cloudy borders, icons on push buttons, signing, and saving a file that was both damaged and encrypted.
@@ -201,7 +204,7 @@ Lists open a list of rows. A value goes into the document when the reader leaves
 fields of that name are drawn again. Tab follows the order the fields have in the file. The copy goes next to the original under
 a name that is free, because `ui` has no save dialog on Linux.
 
-Left out for now: push buttons, signing, sums and formats that a file's scripts would work out, links to other files, and reaching links without a pointer.
+Left out for now: signing, links to other files, and reaching links without a pointer.
 
 ## GPUI view
 
