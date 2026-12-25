@@ -44,9 +44,9 @@ priv fn at(c: svg.Canvas, x: u64, y: u64) -> u32 {
 priv fn decoded(entries: str, body: [u8]) -> Vec<u8> fails { pdf.Error } {
     let file = one_page(BOX20, entries, body)
     let doc = pdf.parse_doc(file.view_of())?
-    let pages = pdf.collect_pages(file.view_of(), mut doc)?
+    let pages = pdf.Pages.open(file.view_of(), mut doc)?
     let out: Vec<u8> = []
-    page_contents(file.view_of(), mut doc, pages[0], mut out)?
+    page_contents(file.view_of(), mut doc, pages.list()[0], mut out)?
     // page_contents ends each stream with a newline.
     out.truncate(out.len() - 1)
     out

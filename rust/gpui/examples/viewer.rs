@@ -37,6 +37,7 @@ impl Viewer {
                     if !title.is_empty() && !title.eq_ignore_ascii_case("untitled") { window.set_window_title(&title); }
                     viewer.beside = pdf.read(cx).outline().iter().any(|i| i.depth > 0);
                 }
+                PdfEvent::Printed => viewer.note = "Sent to the printer".into(),
                 PdfEvent::Edited => viewer.note = "".into(),
                 PdfEvent::NotFilled(e) => viewer.note = format!("The field did not take that: {e}").into(),
                 PdfEvent::Failed(e) => eprintln!("{}: {e}", viewer.file),
@@ -137,6 +138,7 @@ impl Render for Viewer {
                         });
                     }))
                     .child(self.button("present", "Present", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.present(window, cx))))
+                    .child(self.button("print", "Print", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_print(window, cx))))
                     .child(self.button("find", "Find", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_search(window, cx))))
                     .child(self.button("theme", "Light or dark", cx, |v, _, cx| {
                         v.dark = !v.dark;

@@ -152,7 +152,7 @@ fn search_finds_steps_and_closes(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(command!("f"));
     cx.simulate_input("hello ");
     cx.run_until_parked();
-    let state = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| (v.finder.summary(), v.current_page(), v.highlights(v.current_page()).len()));
+    let state = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| (v.search_summary(), v.current_page(), v.highlights(v.current_page()).len()));
     // A space typed here is part of the query, not a key that scrolls.
     assert_eq!(state(cx), ("1 of 2".into(), 0, 1));
     cx.simulate_keystrokes("enter");
@@ -389,6 +389,91 @@ fn a_presentation_turns_pages_and_ends(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_that_takes_too_long_is_given_up(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(sample(), cx);
+    let limit = Duration::from_millis(20);
+    view.update(cx, |v, _| v.workers.pretend_stuck());
+    view.update(cx, |v, cx| v.set_time_limit(Some(Duration::from_secs(3600)), cx));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    assert!(view.read_with(cx, |v, _| v.document().is_some()), "there is time left");
+    std::thread::sleep(limit * 2);
+    view.update(cx, |v, cx| v.set_time_limit(Some(limit), cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.document().is_none() && v.page_count() == 0 && !v.workers.busy()));
+    assert_eq!(view.read_with(cx, |v, _| v.notice()), Some(PdfWords::default().too_slow));
+    assert_eq!(events.borrow().iter().filter(|e| **e == PdfEvent::TooSlow).count(), 1);
+    // Another file opens as usual.
+    view.update(cx, |v, cx| v.open(sample(), cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| (v.page_count(), v.notice())), (3, None));
+}
+
+#[gpui::test]
+fn a_filled_in_form_is_never_given_up(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(a_form(), cx);
+    let at = on_page(&view, cx, 0, 50.0, 40.0);
+    click(cx, at);
+    cx.simulate_input("typed");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    view.update(cx, |v, cx| {
+        assert!(v.is_edited());
+        v.workers.pretend_stuck();
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(!v.give_up(Duration::from_millis(1), cx) && v.document().is_some());
+        v.mark_saved(cx);
+        assert!(v.give_up(Duration::from_millis(1), cx) && v.document().is_none());
+    });
+}
+
+#[gpui::test]
+fn the_host_can_bring_its_own_words_and_boxes(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    let words = PdfWords { matches: "{count} Treffer, hier {at}".into(), too_slow: "Zu langsam".into(), ..PdfWords::default() };
+    view.update(cx, |v, cx| {
+        v.set_words(words, cx);
+        v.set_host_controls(true, cx);
+    });
+    cx.update(|window, cx| view.update(cx, |v, cx| v.search_for("hello", window, cx)));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.search_summary()), "2 Treffer, hier 1");
+    // The keyboard stayed where the host had it.
+    assert!(cx.update(|window, cx| view.read(cx).focus.is_focused(window)));
+}
+
+#[gpui::test]
+fn keys_the_view_has_no_use_for_reach_the_host(cx: &mut TestAppContext) {
+    struct Host(Entity<PdfView>, Rc<RefCell<Vec<&'static str>>>);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (a, b) = (self.1.clone(), self.1.clone());
+            div()
+                .size_full()
+                .on_action(move |_: &actions::Dismiss, _, _| a.borrow_mut().push("dismiss"))
+                .on_action(move |_: &actions::Find, _, _| b.borrow_mut().push("find"))
+                .child(self.0.clone())
+        }
+    }
+    cx.update(crate::init);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let told = heard.clone();
+    let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| PdfView::new(sample(), window, cx)), told));
+    let view = host.read_with(cx, |h, _| h.0.clone());
+    cx.update(|window, cx| window.focus(&view.focus_handle(cx), cx));
+    cx.run_until_parked();
+    let find = if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" };
+    // The view's own search takes both keys.
+    cx.simulate_keystrokes(find);
+    cx.simulate_keystrokes("escape");
+    assert!(heard.borrow().is_empty());
+    cx.simulate_keystrokes("escape");
+    view.update(cx, |v, cx| v.set_host_controls(true, cx));
+    cx.simulate_keystrokes(find);
+    assert_eq!(*heard.borrow(), ["dismiss", "find"]);
+}
+
+#[gpui::test]
 fn a_search_can_be_strict_and_lists_its_hits(cx: &mut TestAppContext) {
     let (view, _, cx) = show(sample(), cx);
     view.update_in(cx, |v, window, cx| v.search_for("hello", window, cx));
@@ -420,4 +505,23 @@ fn the_sidebar_leads_around(cx: &mut TestAppContext) {
     side.update(cx, |s, cx| s.show(Panel::Outline, cx));
     cx.run_until_parked();
     assert_eq!(side.read_with(cx, |s, cx| s.panels(cx)), vec![Panel::Pages, Panel::Outline]);
+}
+
+#[gpui::test]
+fn printing_checks_the_pages_first(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" });
+    cx.run_until_parked();
+    view.update(cx, |v, cx| {
+        assert!(v.may_print());
+        v.pretend_printer("Desk", cx);
+    });
+    cx.simulate_input("2-9");
+    cx.simulate_keystrokes("enter");
+    assert!(view.update(cx, |v, _| v.print_trouble()).is_some_and(|t| t.contains("1 to 3")));
+    cx.simulate_keystrokes("escape");
+    assert!(view.update(cx, |v, _| v.print_trouble()).is_none());
+    let copy = cx.update(|window, cx| view.update(cx, |v, cx| v.print_copy(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(cx.foreground_executor().block_test(copy).unwrap(), sample());
 }

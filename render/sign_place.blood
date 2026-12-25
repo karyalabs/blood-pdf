@@ -1,0 +1,235 @@
+/// Makes room for a signature by adding to the file, so that signatures already there stay good. `sign/` fills it in.
+namespace pdfrender
+
+/// A signature to make room for.
+pub struct SignaturePlace {
+    /// The field to sign. One of this name that is not signed yet is used; without one it is added. Empty takes a new name.
+    pub field: str,
+    /// Where a new field shows, in points from the top left corner of the page as the file has it; `None` for one that does not show.
+    pub page: u64 = 0,
+    pub area: Option<Area> = .None,
+    /// What the field shows, a line each.
+    pub lines: Vec<str>,
+    /// How it is written, as `SignatureField.format`.
+    pub format: str,
+    pub signer: str,
+    pub reason: str,
+    pub location: str,
+    /// Such as `D:20240531093000Z`.
+    pub time: str,
+    /// Certifies the document with what may still be done, as `SignatureField.permits`; 0 only signs.
+    pub permits: u64 = 0,
+    /// The most bytes the signature may take.
+    pub room: u64 = 16384,
+}
+
+/// A file with room for a signature: its digits go to `from..to`, and everything but them and the brackets around is signed.
+pub struct Prepared {
+    pub file: Vec<u8>,
+    pub from: u64,
+    pub to: u64,
+}
+
+priv fn cannot_sign(what: str) -> pdf.Error { .Unsupported { what: what.clone() } }
+
+/// `data` with room for a signature. What was filled in or changed but not saved is not in it, so save first.
+pub fn Document.place_signature(mut d: Document, data: [u8], w: SignaturePlace) -> Prepared fails { pdf.Error } {
+    if d.mended && d.locked { fail cannot_sign("signing a damaged file that is encrypted") }
+    if !d.form.answers.is_empty() { fail cannot_sign("signing before what was filled in is saved") }
+    let before = d.signatures(data)?
+    for s in before { if s.permits == 1 { fail cannot_sign("signing a document that was certified as final") } }
+    if w.permits > 0 && !before.is_empty() { fail cannot_sign("certifying a document that is already signed") }
+    if w.page >= d.pages.len() { fail .InvalidPageRange { msg: "no such page" } }
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let original = if d.mended { bytes } else { data }
+    let root = catalog(bytes, mut d.doc)?
+    let seal = no_lock(root)
+    if d.lock is .Some(l) { seal = Lock { key: l.key.clone(), strings: l.strings, streams: l.streams, dict: root, sealing: true } }
+    let t = tail_new(d.doc, original)
+    let value = new_number(mut t, bytes, mut d.doc)
+    let all: Vec<Rewrite> = []
+    let fields = signature_fields(bytes, mut d.doc)?
+    let own: Option<(u32, u16)> = .None
+    for (id, name, num, gen) in fields {
+        if w.field.is_empty() || name != w.field { continue }
+        if dict_find(bytes, mut d.doc, id, "V")?.is_some() || num == 0 { fail cannot_sign("signing a field that is already signed") }
+        own = .Some((num, gen))
+    }
+    if own is .Some((num, gen)) {
+        let i = rewrite_of(mut all, num, gen)
+        all[i].drop.push("V")
+        all[i].add.push_str("/V $value 0 R")
+        let widget = pdf.get_obj(bytes, mut d.doc, num)?
+        let where_at = dict_find(bytes, mut d.doc, widget, "Rect")?
+        if read_box(bytes, mut d.doc, where_at)? is .Some(b) && !w.lines.is_empty() {
+            let n = new_number(mut t, bytes, mut d.doc)
+            put_shown(mut t, seal, n, b.x1 - b.x0, b.y1 - b.y0, 0, w.lines)
+            all[i].drop.push("AP")
+            all[i].add.push_str("/AP<</N $n 0 R>>")
+        }
+    } else {
+        let name = w.field.clone()
+        let count: u64 = 1
+        while name.is_empty() || w.field.is_empty() && taken_name(fields, name) { name = "Signature$count"; count += 1 }
+        let n = new_number(mut t, bytes, mut d.doc)
+        let info = d.pages.at(bytes, mut d.doc, w.page)?
+        let page = pdf.get_obj(bytes, mut d.doc, info.obj_num)?
+        let page_num = info.obj_num
+        let page_gen = info.gen
+        let rect = "0 0 0 0"
+        let shows: Option<u64> = .None
+        if w.area is .Some(a) {
+            let v = page_view(bytes, mut d.doc, info)?
+            let .Some(back) = v.transform(1.0).invert() else { fail .InvalidPageTree { msg: "page size" } }
+            let b = turned_box(back, a.x0, a.y0, a.x1, a.y1)
+            let o = ops_new()
+            put_op(mut o, [b.min_x, b.min_y, b.max_x, b.max_y], "")
+            rect = o.out.to_str() catch { std.Malformed { .. } => fail .InvalidTrailer }
+            let k = new_number(mut t, bytes, mut d.doc)
+            put_shown(mut t, seal, k, a.x1 - a.x0, a.y1 - a.y0, v.turns, w.lines)
+            shows = .Some(k)
+        }
+        begin_object(mut t, n, 0)
+        t.out.push_str("<</Type/Annot/Subtype/Widget/FT/Sig/F 132/Rect[$rect]/P $page_num $page_gen R/V $value 0 R/T")
+        put_text(mut t.out, seal, n.to_u32(), 0, scalars_of(name).view_of())
+        if shows is .Some(k) { t.out.push_str("/AP<</N $k 0 R>>") }
+        t.out.push_str(">>\nendobj\n")
+        let i = rewrite_of(mut all, page_num, page_gen)
+        all[i].drop.push("Annots")
+        all[i].add.push_str("/Annots")
+        let notes = dict_find(bytes, mut d.doc, page, "Annots")?
+        put_list_with(mut all[i].add, bytes, mut d.doc, seal, notes, page_num, page_gen, n)
+        add_to_form(mut all, bytes, mut d.doc, seal, root, n)?
+    }
+    let .Some((root_num, root_gen)) = d.doc.root_ref else { fail .InvalidTrailer }
+    if dict_find(bytes, mut d.doc, root, "Perms")?.is_some() || w.permits > 0 {
+        // Rights that Adobe's programs added to the file end with a change to it.
+        let certified = dict_find(bytes, mut d.doc, root, "Perms")? is .Some(p) && dict_find(bytes, mut d.doc, p, "DocMDP")?.is_some()
+        if !certified {
+            let i = rewrite_of(mut all, root_num, root_gen)
+            all[i].drop.push("Perms")
+            if w.permits > 0 { all[i].add.push_str("/Perms<</DocMDP $value 0 R>>") }
+        }
+    }
+    all.sort_by { a, b => a.num.cmp(b.num) }
+    for one in all {
+        let id = pdf.get_obj(bytes, mut d.doc, one.num)?
+        begin_object(mut t, one.num.to_u64(), one.gen.to_u64())
+        write_dict_with(mut t.out, bytes, mut d.doc, seal, id, one.num.to_u64(), one.gen.to_u64(), one.drop.view_of(), one.add.view_of())
+        t.out.push_str("\nendobj\n")
+    }
+    begin_object(mut t, value, 0)
+    t.out.push_str("<</Type/Sig/Filter/Adobe.PPKLite/SubFilter/${w.format}")
+    for (key, text) in [("Name", w.signer.clone()), ("Reason", w.reason.clone()), ("Location", w.location.clone()), ("M", w.time.clone())] {
+        if text.is_empty() { continue }
+        t.out.push_str("/$key")
+        put_text(mut t.out, seal, value.to_u32(), 0, scalars_of(text).view_of())
+    }
+    if w.permits > 0 { t.out.push_str("/Reference[<</Type/SigRef/TransformMethod/DocMDP/TransformParams<</Type/TransformParams/V/1.2/P ${std.num.min<u64>(w.permits, 3)}>>>>]") }
+    t.out.push_str("/ByteRange[0 ")
+    let numbers = t.out.len()
+    for _ in 0..NUMBERS { t.out.push_byte(' ') }
+    t.out.push_str("]/Contents<")
+    let from = t.base + t.out.len()
+    for _ in 0..(w.room * 2) { t.out.push_byte('0') }
+    let to = t.base + t.out.len()
+    t.out.push_str(">>>\nendobj\n")
+    let base = t.base
+    finish(mut t, bytes, mut d.doc, original, d.lock.is_some())?
+    let file = Vec.with_capacity<u8>(original.len() + t.out.len())
+    file.push_bytes(original)
+    file.push_bytes(t.out.view_of())
+    let range = std.bytes.of_str("${from - 1} ${to + 1} ${file.len() - to - 1}")
+    if range.len() > NUMBERS { fail too_large() }
+    for i in 0..range.len() { file[base + numbers + i] = range[i] }
+    Prepared { file: move file, from, to }
+}
+
+/// Room for three numbers.
+priv const NUMBERS: u64 = 40
+
+priv fn scalars_of(s: str) -> Vec<u32> { let out: Vec<u32> = []; for c: u32 in s.chars() { out.push(c) }; out }
+
+priv fn taken_name(all: Vec<(pdf.ObjId, str, u32, u16)>, name: str) -> bool { for (_, n, _, _) in all { if n == name { return true } }; false }
+
+/// `list` with a reference to object `n` at its end.
+priv fn put_list_with(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, seal: Lock, list: Option<pdf.ObjId>, num: u32, gen: u16, n: u64) {
+    out.push_byte('[')
+    if list is .Some(l) {
+        for i in 0..array_len(doc, l) {
+            if raw_item(doc, l, i) is .Some(raw) { write_open(mut out, data, mut doc, seal, raw, num.to_u64(), gen.to_u64()); out.push_byte(' ') }
+        }
+    }
+    out.push_str("$n 0 R]")
+}
+
+/// Adds field `n` to the form, and a form to a document without one.
+priv fn add_to_form(mut all: Vec<Rewrite>, data: [u8], mut doc: pdf.Doc, seal: Lock, root: pdf.ObjId, n: u64) fails { pdf.Error } {
+    let .Some((root_num, root_gen)) = doc.root_ref else { fail .InvalidTrailer }
+    let .Some(form) = dict_find(data, mut doc, root, "AcroForm")? else {
+        let i = rewrite_of(mut all, root_num, root_gen)
+        all[i].drop.push("AcroForm")
+        all[i].add.push_str("/AcroForm<</SigFlags 3/Fields[$n 0 R]>>")
+        return
+    }
+    let (num, gen) = if raw_entry(data, doc, root, "AcroForm") is .Some(raw) { reference_of(doc, raw) } else { (0u32, 0u16) }
+    let to = if num != 0 { num } else { root_num }
+    let to_gen = if num != 0 { gen } else { root_gen }
+    let add = std.bytes.Bytes.new()
+    add.push_str("/SigFlags 3/Fields")
+    let fields = dict_find(data, mut doc, form, "Fields")?
+    put_list_with(mut add, data, mut doc, seal, fields, to, to_gen, n)
+    let i = rewrite_of(mut all, to, to_gen)
+    if num != 0 {
+        all[i].drop.push("SigFlags")
+        all[i].drop.push("Fields")
+        all[i].add.push_bytes(add.view_of())
+        return
+    }
+    all[i].drop.push("AcroForm")
+    all[i].add.push_str("/AcroForm")
+    write_dict_with(mut all[i].add, data, mut doc, seal, form, to.to_u64(), to_gen.to_u64(), ["SigFlags", "Fields"], add.view_of())
+}
+
+/// Writes what the field shows as object `n`: a thin frame and the lines, as large as they fit.
+priv fn put_shown(mut t: Tail, seal: Lock, n: u64, w: f64, h: f64, turns: u64, lines: Vec<str>) {
+    let longest: u64 = 1
+    for l in lines { longest = std.num.max<u64>(longest, scalars_of(l).len()) }
+    let rows = std.num.max<u64>(lines.len(), 1).to_f64()
+    // Letters of Helvetica are about half as wide as they are high.
+    let size = std.num.clamp<f64>(std.num.min<f64>((h - 6.0) / (rows * 1.2), (w - 8.0) / (longest.to_f64() * 0.52)), 2.0, 14.0)
+    let o = ops_new()
+    o.out.push_str("q 0.35 0.45 0.65 RG 0.75 w ")
+    put_op(mut o, [0.5, 0.5, w - 1.0, h - 1.0], "re S Q BT 0.1 0.1 0.15 rg /Helv ")
+    put_op(mut o, [size], "Tf ")
+    let y = h / 2.0 + rows * size * 0.6 - size * 0.95
+    put_op(mut o, [4.0, y], "Td ")
+    put_op(mut o, [size * 1.2], "TL ")
+    for l in lines {
+        o.out.push_byte('<')
+        for c in scalars_of(l) { push_hex(mut o.out, if c < 256 { c.to_u8() } else { '?' }) }
+        o.out.push_str("> Tj T* ")
+    }
+    o.out.push_str("ET")
+    let body = crypt(seal, seal.streams, n, 0, o.out.view_of())
+    let matrix = match turns { 1 => "0 1 -1 0 0 0", 2 => "-1 0 0 -1 0 0", 3 => "0 -1 1 0 0 0", _ => "1 0 0 1 0 0" }
+    let b = ops_new()
+    put_op(mut b, [w, h], "")
+    begin_object(mut t, n, 0)
+    t.out.push_str("<</Type/XObject/Subtype/Form/BBox[0 0 ")
+    t.out.push_bytes(b.out.view_of())
+    t.out.push_str("]/Matrix[$matrix]/Resources<</Font<</Helv<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>>>>>/Length ${body.len()}>>\nstream\n")
+    t.out.push_bytes(body.view_of())
+    t.out.push_str("\nendstream\nendobj\n")
+}
+
+/// Opens an AES-CBC message, for keys that are kept under a password. False padding gives `None`.
+pub fn open_aes(key: [u8], start: [u8], data: [u8]) -> Option<Vec<u8>> {
+    if key.len() != 16 && key.len() != 32 || start.len() != 16 || data.is_empty() || data.len() % 16 != 0 { return .None }
+    let out = cbc_decrypt(key, load_block(start, 0), data)
+    let pad = out[out.len() - 1].to_u64()
+    if pad < 1 || pad > 16 { return .None }
+    for i in (out.len() - pad)..out.len() { if out[i].to_u64() != pad { return .None } }
+    out.truncate(out.len() - pad)
+    .Some(move out)
+}
