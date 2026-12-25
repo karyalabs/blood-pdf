@@ -327,8 +327,16 @@ All 1,274 files give the same pixels as before, also in a buffer full of other b
 
 ## Size
 
-`python3 tools/size.py` measures what the engine adds to a stripped Rust program that uses all of it, on Linux x86-64. No fonts are in it:
-the engine asks its host for those a PDF does not carry.
+`python3 tools/size.py` measures what the engine adds to a stripped Rust program, on Linux x86-64. No fonts are in it:
+the engine asks its host for those a PDF does not carry. The linker leaves out what a program does not call, so there are three programs:
+
+| 25 December, main after PR 116 and after this | Before | Now | Now, without the optional parts |
+| --- | --- | --- | --- |
+| Every function of the engine | 3.33 MB | 3.25 MB | 2.74 MB |
+| A reader: draws, reads text, links and the outline, fills in forms, saves | 3.10 MB | 2.64 MB | 2.13 MB |
+| Opens and draws | 2.85 MB | 2.35 MB | 1.85 MB |
+
+Nothing of the first is left out, such as editing annotations and pages. How the reader came to its size:
 
 | Step | Rust crate | Shared library |
 | --- | --- | --- |
@@ -341,11 +349,13 @@ the engine asks its host for those a PDF does not carry.
 | Editing annotations and a lazy file reader landed (without the optional parts: 2.20 MB) | 2.48 MB | 2.47 MB |
 | Tags, export, form scripts, page editing and more landed | 2.91 MB | 3.10 MB |
 | Rarely run functions built for size (without the optional parts: 2.44 MB) | 2.71 MB | not done |
+| Running form scripts and more landed | 3.10 MB | 3.53 MB |
+| Jump tables split up, so that code no one calls is left out (without the optional parts: 2.13 MB) | 2.64 MB | |
 
 Page 1 of all 1,274 corpus files draws the same pixels and reads the same text as before each step. Built for size throughout (`--opt s`)
 the engine would be another 0.42 MB smaller, but draws up to 26% slower.
 
-So on x86-64 Linux the Rust crate takes 434 functions that hardly ever run from a build for size, and the rest from one for speed.
+So on x86-64 Linux the Rust crate takes the functions that hardly ever run (434 then, 567 now) from a build for size, and the rest from one for speed.
 `tools/cold.py` finds them by counting how often each block of code runs over the corpus. Compared with everything built for speed, page 1 of
 all 1,274 files gives the same pixels at 1x and 2x, the same text, and the same file after filling in its form. Times for the 1,252 files that
 open, one after the other, best of two runs:
@@ -356,6 +366,10 @@ open, one after the other, best of two runs:
 | Draw the first time | 7,248 ms | 7,238 ms | 0.1% slower |
 | Draw again | 3,863 ms | 3,862 ms | 0.4% faster |
 | Read the text | 210 ms | 211 ms | 2.3% slower |
+
+The compiler puts the jump tables of all functions of an object file in one section. That names all of them, so a linker had to keep them all for the
+sake of one. `rust/mix.rs` gives each table a section of its own. Pixels, text and saved files are again the same on all 1,274 files, and the
+times are within 1.5% of those before.
 
 The command line tool, the shared library and other systems do not have this yet.
 
