@@ -5,7 +5,8 @@
 > - In a new process we now open a file and draw page 1 faster than every engine here on average, and in 28 of the 67 files that we draw right someone is still faster.
 >   PDFium and hayro are the closest. In the run before, at bf7d6e9, both were ahead of us.
 > - Opening alone is slower than in PDFium, MuPDF, Poppler's Splash backend, hayro and pdfboss.
-> - Our program is the smallest as each engine ships. Without the fonts it carries, pdfboss is smaller than ours, which carries none.
+> - Our program is the smallest here, also beside the others without the fonts they carry, where pdfboss comes close. Ours carries none. The sizes are from
+>   commit 7f0dadd and newer than the times.
 > - The machine was about a quarter slower for all the others than in the run before, and the rounds lie further apart. Each of the three rounds alone gives
 >   the same order, with PDFium between 1.24 and 1.34 and hayro at 1.29 for the first draw, all files.
 
@@ -98,11 +99,11 @@ Does the limit matter? With pictures allowed to differ in 2.5%, 5% or 10% of the
 
 ## Memory and size
 
-Memory is the most a process holds after opening a file and drawing page 1, the file included, in the middle file and in the largest. Size is what the engine adds to a stripped program, plus the shared libraries it brings.
+Memory is the most a process holds after opening a file and drawing page 1, the file included, in the middle file and in the largest. Size is what the engine adds to a stripped program that only opens and draws, plus the shared libraries it brings. Where an engine links statically, code that this program does not call is left out; a shared library is whole.
 
 | Engine | Memory, middle | Memory, most | Program | Libraries | Sum |
 | --- | --- | --- | --- | --- | --- |
-| **blood-pdf** | 14 MB | 207 MB | 3.14 MB | none | 3.14 MB |
+| **blood-pdf** | 14 MB | 207 MB | 2.59 MB | none | 2.59 MB |
 | PDFium | 13 MB | 155 MB | 0.00 MB | 7.14 MB | 7.14 MB |
 | MuPDF | 16 MB | 221 MB | 40.93 MB | none | 40.93 MB |
 | Poppler (Splash) | 26 MB | 190 MB | 0.01 MB | 72.73 MB (4.80 MB its own) | 72.74 MB |
@@ -110,6 +111,8 @@ Memory is the most a process holds after opening a file and drawing page 1, the 
 | hayro | 16 MB | 195 MB | 6.39 MB | none | 6.39 MB |
 | pdfboss | 14 MB | 156 MB | 9.10 MB | none | 9.10 MB |
 | pdf.js | not measured | not measured | 1.75 MB | 3.37 MB | 5.12 MB |
+
+PDFium comes as a whole shared library. Ours, built as one with every function in it, is 3.35 MB.
 
 Ours carries no fonts and takes them from the system. Without the fonts and character maps they carry, the others weigh: MuPDF 4.76 MB, hayro 5.63 MB, pdfboss 2.73 MB. MuPDF is then also without its other formats and JavaScript.
 

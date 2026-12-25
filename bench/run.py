@@ -149,6 +149,8 @@ def build(args):
         list(pool.map(lambda e: sh(["cargo", "build", "-q", "--release", "--locked", "--manifest-path", HERE / f"rust/{e}/Cargo.toml", "--target-dir", work / f"rust-{e}"], env=rust_env), rust))
     # hayro and pdfboss once more without the fonts and character maps they carry, only to weigh them.
     small = [e for e in ("hayro", "pdfboss") if e in args.engines]
+    # Ours as a shared library, which holds every function, to weigh against PDFium's.
+    sh(["blood", "build", "pdfrender", "--emit", "cdylib", "--strip-blame", "-o", out / "blood-shared"], cwd=REPO, stdout=subprocess.DEVNULL)
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         list(pool.map(lambda e: sh(["cargo", "build", "-q", "--release", "--locked", "--no-default-features", "--manifest-path", HERE / f"rust/{e}/Cargo.toml", "--target-dir", work / f"rust-{e}-small"], env=rust_env), small))
     cc = ["clang", "-O3", "-I", HERE / "engines"]
@@ -437,7 +439,7 @@ def stripped(path, whole=True):
 
 def sizes(args):
     base = stripped(args.work / "bin/none")
-    out = {}
+    out = {"blood-shared": {"program": 0, "libraries": stripped(args.work / "bin/blood-shared", False), "names": []}}
     for e in [*args.engines, *[f"{e}-small" for e in ("mupdf", "hayro", "pdfboss") if e in args.engines]]:
         if e == "pdfjs":
             root = HERE / "pdfjs/node_modules/pdfjs-dist"
@@ -628,7 +630,8 @@ def report(args, results):
 
     say("\n## Memory and size\n")
     say("Memory is the most a process holds after opening a file and drawing page 1, the file included, in the middle file and in the largest. Size is what the engine "
-        "adds to a stripped program, plus the shared libraries it brings.\n")
+        "adds to a stripped program that only opens and draws, plus the shared libraries it brings. Where an engine links statically, code that this program "
+        "does not call is left out; a shared library is whole.\n")
     say("| Engine | Memory, middle | Memory, most | Program | Libraries | Sum |")
     say("| --- | --- | --- | --- | --- | --- |")
     common = [n for n in vals if all("memory" in vals[n][e] for e in engines if e != "pdfjs")]
@@ -642,6 +645,8 @@ def report(args, results):
             own = f" ({mb(size['own'])} its own)" if size.get("own", 0) < size["libraries"] and size.get("own") else ""
             cells += [mb(size["program"]), mb(size["libraries"]) + own if size["libraries"] else "none", mb(size["program"] + size["libraries"])]
         say(f"| {NAMES[e]} | " + " | ".join(cells) + " |")
+    if "blood-shared" in results["sizes"]:
+        say(f"\nPDFium comes as a whole shared library. Ours, built as one with every function in it, is {mb(results['sizes']['blood-shared']['libraries'])}.")
     light = [(NAMES[e], results["sizes"][f"{e}-small"]["program"]) for e in engines if f"{e}-small" in results["sizes"]]
     if light:
         say("\nOurs carries no fonts and takes them from the system. Without the fonts and character maps they carry, the others weigh: "

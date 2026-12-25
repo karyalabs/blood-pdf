@@ -91,7 +91,9 @@ by a program to test one rule, and hayro's own suite.
 
 ## Sizes
 
-What the engine adds to a small stripped C program that already reads files and prints, unused code dropped where it links statically, plus the shared libraries it needs that the system does not have. The engines don't do the same: MuPDF also opens EPUB
+What the engine adds to a small stripped C program that already reads files and prints, plus the shared libraries it needs that the system does not have. The program only opens
+and draws, and where an engine links statically (ours, MuPDF, hayro, pdfboss) the linker leaves out what the program does not call. A program that also reads text and fills in forms
+gets more; `tools/size.py` shows how much for ours. PDFium comes as a finished shared library with everything in it, so the report also gives the size of ours built that way. The engines don't do the same: MuPDF also opens EPUB
 and other formats and carries fonts for many scripts, PDFium edits, pdf.js needs a browser that is not counted, and ours takes fonts for text without one from the system.
 So MuPDF, hayro and pdfboss are also weighed without the fonts and character maps they carry, and MuPDF then without its other formats and JavaScript. conda-forge's Poppler is linked with a network and a certificate library; the report says how much of the sum is Poppler itself.
 
