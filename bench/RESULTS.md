@@ -5,8 +5,9 @@
 > - In a new process we now open a file and draw page 1 faster than every engine here on average, and in 28 of the 67 files that we draw right someone is still faster.
 >   PDFium and hayro are the closest. In the run before, at bf7d6e9, both were ahead of us.
 > - Opening alone is slower than in PDFium, MuPDF, Poppler's Splash backend, hayro and pdfboss.
-> - Our program is the smallest here, also beside the others without the fonts they carry, where pdfboss comes close. Ours carries none. The sizes are from
->   commit 7f0dadd and newer than the times.
+> - On Linux x86-64 our program is the smallest here, also beside the others without the fonts they carry, where pdfboss comes close. Ours carries none.
+>   On a Mac with Apple silicon that is not so: there pdfboss without its fonts is smaller, 2.01 MB against our 2.59. The sizes below are from commit
+>   7f0dadd and newer than the times.
 > - The machine was about a quarter slower for all the others than in the run before, and the rounds lie further apart. Each of the three rounds alone gives
 >   the same order, with PDFium between 1.24 and 1.34 and hayro at 1.29 for the first draw, all files.
 
