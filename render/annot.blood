@@ -32,7 +32,7 @@ priv fn page_appearances(data: [u8], mut doc: pdf.Doc, form: Form, p: pdf.PageIn
 }
 
 priv fn appearance_of(data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId) -> Option<Appearance> fails { pdf.Error } {
-    let flags = (number_at(data, mut doc, a, "F")? ?? 0.0).to_i64()
+    let flags = annot_flags(data, mut doc, form, a)?
     let kind = name_at(data, mut doc, a, "Subtype")?
     if flags & (HIDDEN | NO_VIEW) != 0 || kind == "Popup" { return .None }
     let is_field = kind == "Widget"
