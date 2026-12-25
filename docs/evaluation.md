@@ -255,10 +255,10 @@ how alike the sequence of words is to each of the others', on average.
 
 | Reader | Words | Order | Files with 99% of the words | Files with order above 95% |
 | --- | --- | --- | --- | --- |
-| MuPDF | 95.2% | 82.5% | 352 | 203 |
-| Blood PDF | 93.9% | 81.7% | 358 | 201 |
-| pdftotext | 91.1% | 78.9% | 302 | 186 |
-| PDFium | 85.6% | 78.3% | 277 | 199 |
+| MuPDF | 95.6% | 82.7% | 351 | 204 |
+| Blood PDF | 94.5% | 82.1% | 360 | 202 |
+| pdftotext | 91.1% | 78.9% | 301 | 187 |
+| PDFium | 86.0% | 78.5% | 279 | 200 |
 
-Read with care: the files are test cases for odd fonts and damage, not a sample of real documents; PDFium's text comes through
+Read with care: the files are test cases for odd fonts and damage, not a sample of real documents; in some, the two readers that agree share the same wrong text; one paper is there several times over; PDFium's text comes through
 `get_text_bounded` of pypdfium2, and separators differ between readers. All four export formats were run on every page of every file without a crash.

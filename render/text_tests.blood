@@ -212,3 +212,22 @@ test "text between a path and its painting leaves the path alone" {
     let c = draw_text(BLOCKS, "1 0 0 rg 10 10 20 20 re BT /T 10 Tf 60 60 Td (A) Tj ET f", block_glyphs().view_of())?
     assert at(c, 20, 80) == 0xff0000 && at(c, 65, 35) == 0xff0000
 }
+
+/// `BLOCKS` with the letters named `a` and `b` in place of `A` and `B`.
+priv fn named(a: str, b: str) -> str { BLOCKS.replace("65/A/B", "65/$a/$b").replace("/CharProcs<</A 5 0 R/B 6 0 R", "/CharProcs<</$a 5 0 R/$b 6 0 R") }
+
+test "an accent drawn over a letter becomes part of it" {
+    // Before its letter and after it, then beside it, where it stays what it is.
+    let over = text_page(named("dieresis", "dotlessi"), "BT /T 10 Tf 10 50 Td [(A) 1000 (B)] TJ ET", "", block_glyphs().view_of())
+    let t = text_of(over)?
+    assert says(t, "ï") && t.chars.len() == 1 && t.chars[0].len == 2 && t.chars[0].x0 == 10.0
+    let after = text_page(named("e", "acute"), "BT /T 10 Tf 10 50 Td [(AA) 1000 (BA)] TJ ET", "", block_glyphs().view_of())
+    assert says(text_of(after)?, "eée")
+    let beside = text_page(named("e", "acute"), "BT /T 10 Tf 10 50 Td (AB) Tj ET", "", block_glyphs().view_of())
+    assert says(text_of(beside)?, "e´")
+}
+
+test "spacing set inside the array of a TJ does not end it" {
+    let file = text_page(BLOCKS, "BT /T 10 Tf 10 50 Td [(A) 0 Tc -500 (B) 9 Tw (A)] TJ ET", "", block_glyphs().view_of())
+    assert says(text_of(file)?, "A BA")
+}
