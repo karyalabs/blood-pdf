@@ -92,9 +92,25 @@ priv fn print_fields(mut doc: pdfrender.Document, data: [u8], page: u64) needs {
     }
 }
 
-/// Fills in each `NAME=VALUE` of `given` and writes the file to `out`. A check box takes `on` or `off`, a radio button the state
+priv fn request_text(r: script.Request) -> str {
+    match r {
+        .Alert(s) => "to say $s", .Beep => "to beep", .Page(n) => "for page ${n + 1}", .Print => "to be printed", .Open(s) => "to open $s", .Reset(_) => "to be cleared", .Focus(s) => "for the field $s",
+        .Submit { url, format, names, .. } => "to send ${names.len()} fields as $format to $url",
+    }
+}
+
+/// Milliseconds since 1970 on this computer's clock and in its time zone, for the scripts of a form.
+priv fn local_now() -> f64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    let zone = std.sys.Clock.zone_offset(t) catch { std.sys.IoError { .. } => 0 }
+    (t.ns / 1_000_000 + zone * 1000).to_f64()
+}
+
+/// Fills in each `NAME=VALUE` of `given` and writes the file to `out`. A check box takes `on` or `off`, a push button anything, a radio button the state
 /// that `fields` lists for it, a list one of its rows.
-priv fn fill(mut doc: pdfrender.Document, data: [u8], out: str, given: [str]) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { pdf.Error } {
+priv fn fill(mut doc: pdfrender.Document, data: [u8], out: str, given: [str]) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { pdf.Error } {
+    doc.set_clock(local_now())
+    doc.start_with(data, script.run_all)
     let all: Vec<pdfrender.Field> = []
     for i in 0..doc.page_count() { for f in doc.fields(data, i)? { all.push(f.clone()) } }
     for one in given {
@@ -104,15 +120,18 @@ priv fn fill(mut doc: pdfrender.Document, data: [u8], out: str, given: [str]) ->
         for f in all {
             if f.name != one[0..cut] || f.id == 0 || (f.kind is .Radio && value != "off" && f.options[0] != value) { continue }
             found = true
-            doc.set_field(data, f.id, match f.kind {
+            if !(f.kind is .Button) { doc.set_field_with(data, f.id, match f.kind {
                 .Check | .Radio => .On(value != "off"),
                 .List => { let rows: Vec<u64> = []; for i in 0..f.options.len() { if f.options[i] == value { rows.push(i); break } }; .Picked(move rows) },
                 _ => .Text(value.clone()),
-            })?
+            }, script.run_all)? }
+            if f.kind is .Button { doc.press_with(data, f.id, script.run_all)? }
             break
         }
         if !found { std.sys.Stdio.eprintln("no field to fill in: ${one[0..cut]}"); return false }
     }
+    for s in doc.take_messages() { std.sys.Stdio.eprintln(s) }
+    for r in doc.take_requests() { print_line("asks: ${request_text(r)}") }
     let fonts = hostfonts.HostFonts.new()
     let bytes = doc.save(data)?
     while fonts.supply(mut doc) { bytes = doc.save(data)? }
@@ -192,7 +211,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
     code
 }
 
-priv fn run(a: [str], bytes: [u8]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+priv fn run(a: [str], bytes: [u8]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     let text = a.len() == 3 && a[2] == "text"
     let links = a.len() == 3 && a[2] == "links"
     let outline = a.len() == 3 && a[2] == "outline"

@@ -18,7 +18,7 @@ pages, reads their text, fills in forms, and runs on desktops, phones and the we
 - **Marks them up:** adds, changes and undoes highlights, notes, ink and shapes (in the engine and the Blood viewer; not in the GPUI view yet).
 - **Edits files** from the command line: reorders, turns, merges and takes out pages.
 - **Copes with bad files:** encrypted files open with their password, and damaged ones are mended where that is possible.
-- **Checks and adds signatures** from the command line.
+- **Checks and adds signatures** from Rust and the command line.
 
 What is missing is listed just as openly: [`docs/features.md`](docs/features.md) compares with Acrobat Reader, PDF-XChange, Foxit,
 Okular, pdf.js, PDFium and MuPDF, row by row.
@@ -112,6 +112,9 @@ blood-pdf = { git = "https://github.com/karyalabs/blood-pdf", default-features =
 Without the crate, set the same parts to `false` in `render/parts.blood`. Functions of the crate that an app does not call, such as filling in forms,
 are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.
 
+Checking signatures and signing is the other way round: the feature `signatures` puts it in. From C, build `pdfrender.cabi` in place of
+`pdfrender` for a library that has both.
+
 ## Platforms
 
 | | |
@@ -124,9 +127,18 @@ are left out by the linker. `python3 tools/size.py` shows the size, and `--featu
 
 ## How good is it?
 
-**Accuracy.** Page 1 of 1,250 test files from pdf.js and PDFBox was drawn and compared with PDFium, MuPDF, Poppler and pdf.js. On 1,198 of
-them (96%), at most 1% of the picture differs from the engine nearest to ours. [`docs/accuracy.md`](docs/accuracy.md) says how that is
-counted, which is kinder than a comparison with a single engine, and lists the pages that are still wrong.
+**Accuracy.** Page 1 of each file is compared with PDFium, MuPDF, Poppler and pdf.js, and counts as close when at most 1% of the picture
+differs from the engine nearest to ours.
+
+| Files | Compared | Close |
+| --- | --- | --- |
+| From 23 projects it was not tuned on, first run | 1,905 | 1,887 (99%) |
+| The test files of pdf.js and PDFBox, which it is developed with | 1,250 | 1,198 (96%) |
+
+[`docs/accuracy.md`](docs/accuracy.md) says how that is counted, which is kinder than a comparison with a single engine, and lists the pages
+that are still wrong.
+
+**Damaged files.** 127,505 damaged copies of the test files were drawn without a crash or a hang, with limits of 8 seconds and 3 GB each.
 
 ## Limits to know about
 
@@ -141,7 +153,7 @@ counted, which is kinder than a comparison with a single engine, and lists the p
 | `pdf/` | Reads the file: objects, cross-reference tables, encryption |
 | `font/` | Font engine: TrueType, CFF and Type 1 outlines, East Asian encodings |
 | `render/` | Pages to pixels and text, and the C interface (`pdfr_*`) |
-| `script/` | What forms work out: number and date formats, checks and totals |
+| `script/` | What forms work out: number and date formats, checks, totals, and a small JavaScript interpreter that a program can leave out |
 | `sign/`, `hosttrust/` | Signatures, and the certificates a system trusts |
 | `hostfonts/` | Finds system fonts |
 | `cli/` | The command line tool; needs no display |

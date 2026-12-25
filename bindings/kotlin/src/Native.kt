@@ -10,28 +10,12 @@ internal object Native {
     @JvmStatic external fun addAnnotation(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long, record: ByteBuffer?, recordLen: Long): Long
     @JvmStatic external fun addFont(handle: Long, data: ByteBuffer?, dataLen: Long, slot: Long, font: ByteBuffer?, fontLen: Long): Long
     @JvmStatic external fun annotations(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
-    @JvmStatic external fun attachment(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
-    @JvmStatic external fun attachments(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun canUndo(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun changeAnnotation(handle: Long, data: ByteBuffer?, dataLen: Long, record: ByteBuffer?, recordLen: Long): Long
     @JvmStatic external fun close(handle: Long): Long
     @JvmStatic external fun copy(handle: Long, data: ByteBuffer?, dataLen: Long, out: ByteBuffer?, outLen: Long): Long
     @JvmStatic external fun deleteAnnotation(handle: Long, data: ByteBuffer?, dataLen: Long, id: Long): Long
-    @JvmStatic external fun editAttach(handle: Long, name: ByteBuffer?, nameLen: Long, mime: ByteBuffer?, mimeLen: Long, description: ByteBuffer?, descriptionLen: Long, body: ByteBuffer?, bodyLen: Long): Long
-    @JvmStatic external fun editBlank(handle: Long, width: Double, height: Double): Long
-    @JvmStatic external fun editClose(handle: Long): Long
-    @JvmStatic external fun editCopy(handle: Long, out: ByteBuffer?, outLen: Long): Long
-    @JvmStatic external fun editDetail(handle: Long, which: Int, text: ByteBuffer?, textLen: Long): Long
-    @JvmStatic external fun editFinish(handle: Long): Long
-    @JvmStatic external fun editLeaveOut(handle: Long, index: Long): Long
-    @JvmStatic external fun editLock(handle: Long, user: ByteBuffer?, userLen: Long, owner: ByteBuffer?, ownerLen: Long, rights: Int, random: ByteBuffer?, randomLen: Long): Long
-    @JvmStatic external fun editNew(handle: ByteBuffer): Long
-    @JvmStatic external fun editOrder(handle: Long, order: ByteBuffer?, orderLen: Long): Long
-    @JvmStatic external fun editOutline(handle: Long, record: ByteBuffer?, recordLen: Long): Long
-    @JvmStatic external fun editSmaller(handle: Long, dots: Double, quality: Int): Long
-    @JvmStatic external fun editTake(handle: Long, doc: Long, data: ByteBuffer?, dataLen: Long, picks: ByteBuffer?, picksLen: Long): Long
-    @JvmStatic external fun editUnlock(handle: Long): Long
-    @JvmStatic external fun export(handle: Long, data: ByteBuffer?, dataLen: Long, from_: Long, to: Long, format: Int): Long
+    @JvmStatic external fun export(handle: Long, data: ByteBuffer?, dataLen: Long, fromValue: Long, to: Long, format: Int): Long
     @JvmStatic external fun fields(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
     @JvmStatic external fun fontFiles(slot: Long, out: ByteBuffer?, outLen: Long): Long
     @JvmStatic external fun fontWanted(handle: Long, data: ByteBuffer?, dataLen: Long): Long

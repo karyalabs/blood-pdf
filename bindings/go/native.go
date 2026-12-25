@@ -41,18 +41,6 @@ func nativeAnnotations(handle uint64, data []byte, index uint64) int64 {
 	})
 }
 
-func nativeAttachment(handle uint64, data []byte, index uint64) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_attachment(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index))
-	})
-}
-
-func nativeAttachments(handle uint64, data []byte) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_attachments(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)))
-	})
-}
-
 func nativeCanUndo(handle uint64, data []byte) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_can_undo(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)))
@@ -83,93 +71,9 @@ func nativeDeleteAnnotation(handle uint64, data []byte, id uint64) int64 {
 	})
 }
 
-func nativeEditAttach(handle uint64, name []byte, mime []byte, description []byte, body []byte) int64 {
+func nativeExport(handle uint64, data []byte, fromValue uint64, to uint64, format uint32) int64 {
 	return native(func() C.int64_t {
-		return C.pdfr_edit_attach(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(name)), C.size_t(len(name)), (*C.uint8_t)(unsafe.SliceData(mime)), C.size_t(len(mime)), (*C.uint8_t)(unsafe.SliceData(description)), C.size_t(len(description)), (*C.uint8_t)(unsafe.SliceData(body)), C.size_t(len(body)))
-	})
-}
-
-func nativeEditBlank(handle uint64, width float64, height float64) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_edit_blank(C.uint64_t(handle), C.double(width), C.double(height))
-	})
-}
-
-func nativeEditClose(handle uint64) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_edit_close(C.uint64_t(handle))
-	})
-}
-
-func nativeEditCopy(handle uint64, out []byte) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_edit_copy(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(out)), C.size_t(len(out)))
-	})
-}
-
-func nativeEditDetail(handle uint64, which uint32, text []byte) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_edit_detail(C.uint64_t(handle), C.uint32_t(which), (*C.uint8_t)(unsafe.SliceData(text)), C.size_t(len(text)))
-	})
-}
-
-func nativeEditFinish(handle uint64) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_edit_finish(C.uint64_t(handle))
-	})
-}
-
-func nativeEditLeaveOut(handle uint64, index uint64) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_edit_leave_out(C.uint64_t(handle), C.uint64_t(index))
-	})
-}
-
-func nativeEditLock(handle uint64, user []byte, owner []byte, rights uint32, random []byte) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_edit_lock(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(user)), C.size_t(len(user)), (*C.uint8_t)(unsafe.SliceData(owner)), C.size_t(len(owner)), C.uint32_t(rights), (*C.uint8_t)(unsafe.SliceData(random)), C.size_t(len(random)))
-	})
-}
-
-func nativeEditNew(handle *uint64) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_edit_new((*C.uint64_t)(handle))
-	})
-}
-
-func nativeEditOrder(handle uint64, order []uint32) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_edit_order(C.uint64_t(handle), (*C.uint32_t)(unsafe.SliceData(order)), C.size_t(len(order)))
-	})
-}
-
-func nativeEditOutline(handle uint64, record []byte) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_edit_outline(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(record)), C.size_t(len(record)))
-	})
-}
-
-func nativeEditSmaller(handle uint64, dots float64, quality uint32) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_edit_smaller(C.uint64_t(handle), C.double(dots), C.uint32_t(quality))
-	})
-}
-
-func nativeEditTake(handle uint64, doc uint64, data []byte, picks []uint32) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_edit_take(C.uint64_t(handle), C.uint64_t(doc), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), (*C.uint32_t)(unsafe.SliceData(picks)), C.size_t(len(picks)))
-	})
-}
-
-func nativeEditUnlock(handle uint64) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_edit_unlock(C.uint64_t(handle))
-	})
-}
-
-func nativeExport(handle uint64, data []byte, from_ uint64, to uint64, format uint32) int64 {
-	return native(func() C.int64_t {
-		return C.pdfr_export(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(from_), C.uint64_t(to), C.uint32_t(format))
+		return C.pdfr_export(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(fromValue), C.uint64_t(to), C.uint32_t(format))
 	})
 }
 

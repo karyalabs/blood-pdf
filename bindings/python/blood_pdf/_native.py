@@ -7,27 +7,11 @@ SIGNATURES = {
     "add_annotation": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
     "add_font": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
     "annotations": [c_uint64, c_void_p, c_size_t, c_uint64],
-    "attachment": [c_uint64, c_void_p, c_size_t, c_uint64],
-    "attachments": [c_uint64, c_void_p, c_size_t],
     "can_undo": [c_uint64, c_void_p, c_size_t],
     "change_annotation": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t],
     "close": [c_uint64],
     "copy": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t],
     "delete_annotation": [c_uint64, c_void_p, c_size_t, c_uint64],
-    "edit_attach": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t, c_void_p, c_size_t, c_void_p, c_size_t],
-    "edit_blank": [c_uint64, c_double, c_double],
-    "edit_close": [c_uint64],
-    "edit_copy": [c_uint64, c_void_p, c_size_t],
-    "edit_detail": [c_uint64, c_uint32, c_void_p, c_size_t],
-    "edit_finish": [c_uint64],
-    "edit_leave_out": [c_uint64, c_uint64],
-    "edit_lock": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t, c_uint32, c_void_p, c_size_t],
-    "edit_new": [c_void_p],
-    "edit_order": [c_uint64, c_void_p, c_size_t],
-    "edit_outline": [c_uint64, c_void_p, c_size_t],
-    "edit_smaller": [c_uint64, c_double, c_uint32],
-    "edit_take": [c_uint64, c_uint64, c_void_p, c_size_t, c_void_p, c_size_t],
-    "edit_unlock": [c_uint64],
     "export": [c_uint64, c_void_p, c_size_t, c_uint64, c_uint64, c_uint32],
     "fields": [c_uint64, c_void_p, c_size_t, c_uint64],
     "font_files": [c_uint64, c_void_p, c_size_t],
@@ -78,12 +62,6 @@ class Native:
     def annotations(self, handle, data, index):
         return self.checked(self.lib.pdfr_annotations(handle, data, len(data), index))
 
-    def attachment(self, handle, data, index):
-        return self.checked(self.lib.pdfr_attachment(handle, data, len(data), index))
-
-    def attachments(self, handle, data):
-        return self.checked(self.lib.pdfr_attachments(handle, data, len(data)))
-
     def can_undo(self, handle, data):
         return self.checked(self.lib.pdfr_can_undo(handle, data, len(data)))
 
@@ -99,50 +77,8 @@ class Native:
     def delete_annotation(self, handle, data, id):
         return self.checked(self.lib.pdfr_delete_annotation(handle, data, len(data), id))
 
-    def edit_attach(self, handle, name, mime, description, body):
-        return self.checked(self.lib.pdfr_edit_attach(handle, name, len(name), mime, len(mime), description, len(description), body, len(body)))
-
-    def edit_blank(self, handle, width, height):
-        return self.checked(self.lib.pdfr_edit_blank(handle, width, height))
-
-    def edit_close(self, handle):
-        return self.checked(self.lib.pdfr_edit_close(handle))
-
-    def edit_copy(self, handle, out):
-        return self.checked(self.lib.pdfr_edit_copy(handle, out, len(out)))
-
-    def edit_detail(self, handle, which, text):
-        return self.checked(self.lib.pdfr_edit_detail(handle, which, text, len(text)))
-
-    def edit_finish(self, handle):
-        return self.checked(self.lib.pdfr_edit_finish(handle))
-
-    def edit_leave_out(self, handle, index):
-        return self.checked(self.lib.pdfr_edit_leave_out(handle, index))
-
-    def edit_lock(self, handle, user, owner, rights, random):
-        return self.checked(self.lib.pdfr_edit_lock(handle, user, len(user), owner, len(owner), rights, random, len(random)))
-
-    def edit_new(self, handle):
-        return self.checked(self.lib.pdfr_edit_new(handle))
-
-    def edit_order(self, handle, order):
-        return self.checked(self.lib.pdfr_edit_order(handle, order, len(order)))
-
-    def edit_outline(self, handle, record):
-        return self.checked(self.lib.pdfr_edit_outline(handle, record, len(record)))
-
-    def edit_smaller(self, handle, dots, quality):
-        return self.checked(self.lib.pdfr_edit_smaller(handle, dots, quality))
-
-    def edit_take(self, handle, doc, data, picks):
-        return self.checked(self.lib.pdfr_edit_take(handle, doc, data, len(data), picks, len(picks)))
-
-    def edit_unlock(self, handle):
-        return self.checked(self.lib.pdfr_edit_unlock(handle))
-
-    def export(self, handle, data, from_, to, format):
-        return self.checked(self.lib.pdfr_export(handle, data, len(data), from_, to, format))
+    def export(self, handle, data, from_value, to, format):
+        return self.checked(self.lib.pdfr_export(handle, data, len(data), from_value, to, format))
 
     def fields(self, handle, data, index):
         return self.checked(self.lib.pdfr_fields(handle, data, len(data), index))

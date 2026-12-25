@@ -11,19 +11,13 @@ import pathlib, re, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 TRAPPED = -100
+# Words that some of the languages keep for themselves.
+RESERVED = {"from", "in", "is", "type", "range", "func", "fun", "map", "var", "val", "class", "import", "default", "select", "with"}
 NOTE = "Written by bindings/generate.py from the C header. Do not edit."
 CTYPES = {"int64_t": "c_int64", "int32_t": "c_int32", "float": "c_float", "uint64_t": "c_uint64", "uint32_t": "c_uint32", "double": "c_double"}
 GO = {"int64_t": "int64", "int32_t": "int32", "uint64_t": "uint64", "uint32_t": "uint32", "uint8_t": "byte", "double": "float64", "float": "float32"}
 JNI = {"int64_t": "jlong", "int32_t": "jint", "float": "jfloat", "uint64_t": "jlong", "uint32_t": "jint", "double": "jdouble"}
 KOTLIN = {"int64_t": "Long", "int32_t": "Int", "float": "Float", "uint64_t": "Long", "uint32_t": "Int", "double": "Double"}
-
-# Words of Python, JavaScript, Go or Kotlin that a C name may be, and that would not parse there. They get a "_" at the end.
-RESERVED = {"as", "case", "class", "default", "del", "delete", "export", "from", "func", "fun", "go", "import", "in", "is", "map", "new", "object",
-            "package", "pass", "range", "return", "select", "type", "val", "var", "when", "with"}
-
-
-def free(name):
-    return name + "_" if name in RESERVED else name
 
 
 def parse(header):
@@ -33,12 +27,14 @@ def parse(header):
         args = []
         for param in params.split(", "):
             kind, star, arg = re.fullmatch(r"(?:const )?(\w+) (\*?)(\w+)", param).groups()
+            if arg in RESERVED:
+                arg += "_value"
             if arg.endswith("_len"):
-                assert args[-1][:2] == ("slice", free(arg[:-4])), param
+                assert args[-1][:2] == ("slice", arg[:-4]), param
             elif arg.endswith("_ptr"):
-                args.append(("slice", free(arg[:-4]), kind))
+                args.append(("slice", arg[:-4], kind))
             else:
-                args.append(("out" if star else "value", free(arg), kind))
+                args.append(("out" if star else "value", arg, kind))
         functions.append((name, args))
     declared = len(re.findall(r"\bpdfr_\w+\(", header))
     assert functions and len(functions) == declared, f"read {len(functions)} of {declared} functions"
@@ -47,7 +43,7 @@ def parse(header):
 
 def camel(name, first_upper=False):
     head, *rest = name.split("_")
-    return (head.title() if first_upper else head) + "".join(part.title() for part in rest) + "_" * name.endswith("_")
+    return (head.title() if first_upper else head) + "".join(part.title() for part in rest)
 
 
 def python(functions):
@@ -73,7 +69,7 @@ def node(functions):
         passed = []
         for kind, arg, ctype in args:
             passed.append(f"{arg}.ptr, {arg}.len" if kind == "slice" else f"{arg}.ptr" if kind == "out" else f"BigInt({arg})" if ctype.endswith("int64_t") else arg)
-        lines.append(f"export const {free(camel(name))} = (e, {', '.join(a for _, a, _ in args)}) => Number(e.pdfr_{name}({', '.join(passed)}));")
+        lines.append(f"export const {'exportPages' if name == 'export' else camel(name)} = (e, {', '.join(a for _, a, _ in args)}) => Number(e.pdfr_{name}({', '.join(passed)}));")
     return "\n".join(lines) + "\n"
 
 
