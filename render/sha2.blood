@@ -35,9 +35,11 @@ priv const SHA2_START: [u64; 16] = [
 ]
 
 @inline
+@overflow(wrap)
 priv fn turn32(v: u32, n: u32) -> u32 { (v >> n) | (v << (32 - n)) }
 
 @inline
+@overflow(wrap)
 priv fn turn64(v: u64, n: u64) -> u64 { (v >> n) | (v << (64 - n)) }
 
 /// `data` with the end mark, zeros and its length in bits in the last eight bytes.

@@ -161,6 +161,7 @@ priv fn image_bytes(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, i: ImageInfo) -
     if i.stages[n - 1].shared is .Some(g) && pdf.arena_get(doc.arena, g) is .Stream { dict, data_src: .Main, data_start, data_len, .. } {
         shared = decode_stream(data, mut doc, dict, data[data_start..(data_start + data_len)])?
     }
+    if !has_jbig2() { fail .Unsupported { what: "JBIG2" } }
     jbig2_decode(raw.view_of(), shared.view_of(), i.w, i.h)?
 }
 
@@ -286,6 +287,7 @@ priv fn samples_of(i: ImageInfo, n: u64, move bytes: Vec<u8>, need: u32) -> (Sam
         return jpeg_samples(bytes.view_of(), i.stages[i.stages.len() - 1].transform, need)?
     }
     if !i.stages.is_empty() && i.stages[i.stages.len() - 1].filter == .Jpx {
+        if !has_jpeg2000() { fail .Unsupported { what: "JPEG 2000" } }
         let j = jpx_decode(bytes.view_of(), need, false)?
         return (Samples { w: j.w, h: j.h, n: 1, step: j.step, bits: 8, row: j.w * j.step, bytes: std.mem.take(mut j.px) }, j.eighths)
     }
@@ -336,6 +338,7 @@ priv fn make_picture(st: Spaces, i: ImageInfo, move bytes: Vec<u8>, need: u32) -
 priv fn jpx_picture(st: Spaces, i: ImageInfo, raw: [u8], need: u32) -> Picture fails { pdf.Error } {
     let palette = i.space is .Some(g) && st.all[g] is .Indexed { .. }
     // Numbers of palette entries cannot be averaged, as smaller sizes are.
+    if !has_jpeg2000() { fail .Unsupported { what: "JPEG 2000" } }
     let j = jpx_decode(raw, if palette { 8 } else { need }, palette)?
     if j.w * j.h > image.MAX_RASTER_PIXELS { fail bad_image() }
     let p = Picture { w: j.w, h: j.h, stencil: false, px: [], alpha: .None, soft: false, matte: .None, smooth: i.smooth, eighths: j.eighths }

@@ -149,7 +149,10 @@ priv fn apply_stage(st: Stage, raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Err
         .Ascii85 => ascii85_decode(raw, limit)?,
         .AsciiHex => asciihex_decode(raw, limit)?,
         .RunLength => runlength_decode(raw, limit)?,
-        .Brotli => unpredict(st, brotli.decompress(raw, limit) catch { _ => fail .BadDecompress { msg: "invalid Brotli stream" } })?,
+        .Brotli => {
+            if !has_brotli() { fail .Unsupported { what: "Brotli" } }
+            unpredict(st, brotli_decode(raw, limit)?)?
+        },
         .Fax => fax_decode(raw, st.fax, limit)?,
         .Jpeg | .Jbig2 | .Jpx => fail .Unsupported { what: "image data outside an image" },
     }

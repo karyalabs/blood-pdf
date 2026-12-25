@@ -6,8 +6,15 @@ rust-version = "1.100"
 description = "A GPUI view that shows PDFs, drawn by blood-pdf."
 license = "MIT"
 
+[features]
+default = ["jpeg2000", "jbig2", "brotli", "east-asian"]
+jpeg2000 = ["blood-pdf/jpeg2000"]
+jbig2 = ["blood-pdf/jbig2"]
+brotli = ["blood-pdf/brotli"]
+east-asian = ["blood-pdf/east-asian"]
+
 [dependencies]
-blood-pdf = { path = ".." }
+blood-pdf = { path = "..", default-features = false }
 futures-channel = "0.3"
 gpui = { version = "0.3.0", default-features = false }
 image = { version = "0.25", default-features = false }
