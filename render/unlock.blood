@@ -13,13 +13,10 @@ priv const PADDING: [u8; 32] = [
     0x2e, 0x2e, 0x00, 0xb6, 0xd0, 0x68, 0x3e, 0x80, 0x2f, 0x0c, 0xa9, 0xfe, 0x64, 0x53, 0x69, 0x7a,
 ]
 
-@derive(Copy, Eq)
-priv enum Cipher { Plain, Rc4, Aes128, Aes256 }
-
 priv struct Lock {
     priv key: Vec<u8>,
-    priv strings: Cipher,
-    priv streams: Cipher,
+    priv strings: pdf.Cipher,
+    priv streams: pdf.Cipher,
     /// The encryption dictionary.
     priv dict: pdf.ObjId,
     /// The first half of the file's identifier, which older keys depend on.
@@ -31,6 +28,9 @@ priv struct Lock {
     /// What the password gives a right to.
     priv rights: u32 = MAY_ALL,
 }
+
+/// The same lock for another reading of the file, where the encryption dictionary is `dict`.
+priv fn same_lock(l: Lock, dict: pdf.ObjId) -> Lock { Lock { key: l.key.clone(), strings: l.strings, streams: l.streams, dict, id: l.id.clone(), text: l.text.clone(), rights: l.rights } }
 
 /// For files that are not encrypted.
 priv fn no_lock(any: pdf.ObjId) -> Lock { Lock { key: [], strings: .Plain, streams: .Plain, dict: any } }
@@ -80,15 +80,11 @@ priv fn narrow(password: [u8]) -> Vec<u8> {
     out
 }
 
-/// A copy of `data` without encryption, and what encrypts it. `password` is UTF-8 and may be the user's or the owner's; many files need none.
-priv fn unlock(data: [u8], password: [u8]) -> (Vec<u8>, Lock) fails { pdf.Error } {
-    let (out, lock, seals) = unlock_most(data, password)?
-    break_seals(mut out, seals.view_of(), lock)
-    (move out, move lock)
-}
+/// A copy of `data` without encryption, and what encrypts it, for damaged files: others are decrypted as they are read. `password` is UTF-8 and may be the user's or the owner's; many files need none.
+priv fn unlock(data: [u8], password: [u8]) -> (Vec<u8>, Lock) fails { pdf.Error } { unlock_with(data, password, .None)? }
 
-/// Like `unlock`, with the streams that are still encrypted.
-priv fn unlock_most(data: [u8], password: [u8]) -> (Vec<u8>, Lock, Vec<pdf.Seal>) fails { pdf.Error } {
+/// Like `unlock`; `known` is what opened the file before.
+priv fn unlock_with(data: [u8], password: [u8], known: Option<Lock>) -> (Vec<u8>, Lock) fails { pdf.Error } {
     // With room for what is added, so that the copy need not move.
     let out = Vec.with_capacity<u8>(data.len() + data.len() / 8 + 65536)
     out.push_bytes(data)
@@ -111,14 +107,15 @@ priv fn unlock_most(data: [u8], password: [u8]) -> (Vec<u8>, Lock, Vec<pdf.Seal>
     for at in trailers {
         let .Some(trailer) = trailer_around(old, mut doc, at) else { continue }
         let .Some(dict) = (try dict_find(old, mut doc, trailer, "Xncrypt")).ok() ?? .None else { continue }
+        if known is .Some(k) { found = .Some(same_lock(k, dict)); break }
         match try make_lock(old, mut doc, dict, trailer, password) {
             .Ok(l) => { found = .Some(move l); break },
             .Err(e) => failure = move e,
         }
     }
     let .Some(lock) = found else { fail failure }
-    let seals = add_decrypted(mut out, mut doc, lock)?
-    (move out, move lock, move seals)
+    add_decrypted(mut out, mut doc, lock)?
+    (move out, move lock)
 }
 
 /// The dictionary that holds the name at `at`: a trailer's, or an xref stream's.
@@ -159,8 +156,8 @@ priv fn make_lock(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, trailer: pdf.Ob
     }
     if dict_find(data, mut doc, trailer, "ID")? is .Some(ids) && array_item(data, mut doc, ids, 0)? is .Some(first) { info.id = string_bytes(data, doc, first) }
     if dict_find(data, mut doc, dict, "EncryptMetadata")?.is_some() { info.metadata = flag_at(data, mut doc, dict, "EncryptMetadata")? }
-    let strings = Cipher.Rc4
-    let streams = Cipher.Rc4
+    let strings = pdf.Cipher.Rc4
+    let streams = pdf.Cipher.Rc4
     if version == 4 || version == 5 {
         strings = filter_cipher(data, mut doc, dict, dict, "StrF")?
         streams = filter_cipher(data, mut doc, dict, dict, "StmF")?
@@ -211,7 +208,7 @@ priv fn write_whole(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, id: 
 }
 
 /// The cipher of the crypt filter that `key` in the dictionary `user` names. `dict` is the encryption dictionary.
-priv fn filter_cipher(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, user: pdf.ObjId, key: str) -> Cipher fails { pdf.Error } {
+priv fn filter_cipher(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, user: pdf.ObjId, key: str) -> pdf.Cipher fails { pdf.Error } {
     let name = name_at(data, mut doc, user, key)?
     if name == "" || name == "Identity" { return .Plain }
     let .Some(all) = dict_find(data, mut doc, dict, "CF")? else { fail bad_lock() }
@@ -234,13 +231,13 @@ priv fn padded(password: [u8]) -> Vec<u8> {
 
 /// RC4 once, or for later revisions twenty times with the key changed each time, `down` from 19 or up to it.
 priv fn rc4_rounds(key: [u8], data: [u8], revision: u64, down: bool) -> Vec<u8> {
-    if revision < 3 { return rc4(key, data) }
+    if revision < 3 { return pdf.rc4(key, data) }
     let cur = data.to_vec()
     for i in 0..20u64 {
         let with = (if down { 19 - i } else { i }).to_u8()
         let k: Vec<u8> = []
         for b in key { k.push(b ^ with) }
-        cur = rc4(k.view_of(), cur.view_of())
+        cur = pdf.rc4(k.view_of(), cur.view_of())
     }
     cur
 }
@@ -268,7 +265,7 @@ priv fn user_key(i: LockInfo, password: [u8]) -> Option<Vec<u8>> {
     if i.revision >= 3 { for _ in 0..50 { hash = std.crypto.md5(hash[0..i.size]) } }
     let key = hash[0..i.size].to_vec()
     let good = if i.revision < 3 {
-        i.user.len() >= 32 && std.bytes.eq(rc4(key.view_of(), PADDING).view_of(), i.user.view_of()[0..32])
+        i.user.len() >= 32 && std.bytes.eq(pdf.rc4(key.view_of(), PADDING).view_of(), i.user.view_of()[0..32])
     } else {
         let t = PADDING.to_vec()
         t.push_bytes(i.id.view_of())
@@ -292,10 +289,10 @@ priv fn new_key(i: LockInfo, password: [u8]) -> Option<Vec<u8>> {
     let owner = i.owner.view_of()[0..48]
     let none: [u8; 4] = [0; 4]
     if std.bytes.eq(new_hash(i.revision, pw, user[32..40], none[0..0]).view_of(), user[0..32]) {
-        return .Some(cbc_decrypt(new_hash(i.revision, pw, user[40..48], none[0..0]).view_of(), [0, 0, 0, 0], i.user_key.view_of()[0..32]))
+        return .Some(pdf.cbc_decrypt(new_hash(i.revision, pw, user[40..48], none[0..0]).view_of(), [0, 0, 0, 0], i.user_key.view_of()[0..32]))
     }
     if std.bytes.eq(new_hash(i.revision, pw, owner[32..40], user).view_of(), owner[0..32]) {
-        return .Some(cbc_decrypt(new_hash(i.revision, pw, owner[40..48], user).view_of(), [0, 0, 0, 0], i.owner_key.view_of()[0..32]))
+        return .Some(pdf.cbc_decrypt(new_hash(i.revision, pw, owner[40..48], user).view_of(), [0, 0, 0, 0], i.owner_key.view_of()[0..32]))
     }
     .None
 }
@@ -312,7 +309,7 @@ priv fn new_hash(revision: u64, password: [u8], salt: [u8], user: [u8]) -> Vec<u
     while round < 64 || last + 32 > round {
         let text: Vec<u8> = []
         for _ in 0..64 { text.push_bytes(password); text.push_bytes(k.view_of()); text.push_bytes(user) }
-        let e = cbc_encrypt(k.view_of()[0..16], load_block(k.view_of(), 16), text.view_of())
+        let e = pdf.cbc_encrypt(k.view_of()[0..16], pdf.load_block(k.view_of(), 16), text.view_of())
         let sum: u64 = 0
         for j in 0..16u64 { sum += e[j].to_u64() }
         k = match sum % 3 {
@@ -328,20 +325,9 @@ priv fn new_hash(revision: u64, password: [u8], salt: [u8], user: [u8]) -> Vec<u
 }
 
 /// Decrypts, or encrypts when `sealing`, data of object `num`.
-priv fn crypt(l: Lock, cipher: Cipher, num: u64, gen: u64, data: [u8]) -> Vec<u8> { crypt_with(l.key.view_of(), l.sealing, cipher, num, gen, data) }
+priv fn crypt(l: Lock, cipher: pdf.Cipher, num: u64, gen: u64, data: [u8]) -> Vec<u8> { pdf.crypt_with(l.key.view_of(), l.sealing, cipher, num, gen, data) }
 
-priv fn crypt_with(file_key: [u8], sealing: bool, cipher: Cipher, num: u64, gen: u64, data: [u8]) -> Vec<u8> {
-    if cipher == .Plain || file_key.len() == 0 { return data.to_vec() }
-    if cipher == .Aes256 { return if sealing { aes_seal(file_key, num, data) } else { aes_unseal(file_key, data) } }
-    let m = file_key.to_vec()
-    m.push_bytes([(num & 255).to_u8(), ((num >> 8) & 255).to_u8(), ((num >> 16) & 255).to_u8(), (gen & 255).to_u8(), ((gen >> 8) & 255).to_u8()])
-    if cipher == .Aes128 { m.push_bytes([0x73, 0x41, 0x6c, 0x54]) }
-    let key = std.crypto.md5(m.view_of())
-    let used = key[0..std.num.min<u64>(file_key.len() + 5, 16)]
-    if cipher == .Rc4 { rc4(used, data) } else if sealing { aes_seal(used, num, data) } else { aes_unseal(used, data) }
-}
-
-/// Streams of at least this many bytes stay in their place when they can.
+/// Streams of at least this many bytes are decrypted in place when they can be.
 priv const LARGE_STREAM: u64 = 4096
 
 /// A large stream that can be decrypted where it is: nothing else in its object is encrypted, and its length is written
@@ -404,40 +390,19 @@ priv fn take_place(mut taken: Vec<(u64, u64)>, s: InPlace) -> bool {
     (try taken.insert(i, (s.digits, s.from + s.len))).is_ok()
 }
 
-priv fn cipher_code(c: Cipher) -> u8 { match c { .Plain => 0, .Rc4 => 1, .Aes128 => 2, .Aes256 => 3 } }
-
-priv fn cipher_of(code: u8) -> Cipher { match code { 1 => .Rc4, 2 => .Aes128, 3 => .Aes256, _ => .Plain } }
-
-/// Decrypts a stream where it is.
-priv fn break_seal(mut out: Vec<u8>, lock: Lock, s: pdf.Seal) {
-    let body = crypt(lock, cipher_of(s.cipher), s.num, s.gen, out[s.from..(s.from + s.len)])
-    let size = "${body.len()}"
-    let _ = std.slice.copy_bytes(mut out.slice_mut(s.from, s.from + body.len()), body.view_of())
-    // Spaces stand for the digits that are too many, and for the bytes after the shorter data.
-    for k in s.digits..s.digits_end { out[k] = if k - s.digits < size.len() { size.byte(k - s.digits) } else { ' ' } }
-    for k in (s.from + body.len())..(s.from + s.len) { out[k] = ' ' }
+/// The data of the stream that starts at `from`, in the clear, and whether it was encrypted at all. Everything that reads a stream asks here first.
+priv fn unsealed(data: [u8], mut doc: pdf.Doc, from: u64, len: u64) -> (bool, Vec<u8>) {
+    let .Some(s) = doc.seals.get_cloned(from) else { return (false, []) }
+    let .Some(g) = doc.guard else { return (false, []) }
+    let (usual, dict) = (g.streams, g.dict)
+    let cipher = (try stream_cipher(data, mut doc, usual, dict, s.dict)).ok() ?? usual
+    let .Some(g) = doc.guard else { return (false, []) }
+    (true, pdf.crypt_with(g.key.view_of(), false, cipher, s.num, s.gen, data[from..(from + len)]))
 }
 
-/// The data of the stream that starts at `from`, when it is still encrypted, or nothing. Everything that reads a stream asks here first.
-priv fn unsealed(data: [u8], doc: pdf.Doc, from: u64) -> Vec<u8> {
-    let lo: u64 = 0
-    let hi = doc.seals.len()
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        if doc.seals[mid].from < from { lo = mid + 1 } else { hi = mid }
-    }
-    if lo == doc.seals.len() || doc.seals[lo].from != from { return [] }
-    let s = doc.seals[lo]
-    crypt_with(doc.seal_key.view_of(), false, cipher_of(s.cipher), s.num, s.gen, data[s.from..(s.from + s.len)])
-}
-
-/// Makes `out` hold what encrypted data it still has in the clear, for what reads it without a `Doc`.
-priv fn break_seals(mut out: Vec<u8>, seals: [pdf.Seal], lock: Lock) { for s in seals { break_seal(mut out, lock, s) } }
-
-/// Decrypts what `out` holds of encrypted data, but for the large streams it returns. Those are decrypted when they are read. Other
-/// objects go to the end, with a table that points to them.
-priv fn add_decrypted(mut out: Vec<u8>, mut doc: pdf.Doc, lock: Lock) -> Vec<pdf.Seal> fails { pdf.Error } {
-    let seals: Vec<pdf.Seal> = []
+/// Decrypts what `out` holds of encrypted data. Large streams stay in their place, and other objects go to its end, with
+/// a table that points to them.
+priv fn add_decrypted(mut out: Vec<u8>, mut doc: pdf.Doc, lock: Lock) fails { pdf.Error } {
     let more = std.bytes.Bytes.new()
     let table = std.bytes.Bytes.new()
     let old_len = out.len()
@@ -455,11 +420,14 @@ priv fn add_decrypted(mut out: Vec<u8>, mut doc: pdf.Doc, lock: Lock) -> Vec<pdf
         let gen = if place.at < data.len() { generation_before(data, place.at) } else { 0 }
         if in_place(data, doc, id, place.at) is .Some(s) && take_place(mut taken, s) {
             let .Stream { dict, .. } = pdf.arena_get(doc.arena, id) else { continue }
-            let cipher = (try stream_cipher(data, mut doc, lock, dict)).ok() ?? lock.streams
+            let cipher = (try stream_cipher(data, mut doc, lock.streams, lock.dict, dict)).ok() ?? lock.streams
             if cipher == .Plain { continue }
-            let seal = pdf.Seal { from: s.from, len: s.len, num: n, gen, cipher: cipher_code(cipher), digits: s.digits, digits_end: s.digits_end }
-            // Objects are read from it by code that knows nothing of encryption, and one of them is needed right away.
-            if (try name_at(data, mut doc, dict, "Type")).ok() == .Some("ObjStm") { break_seal(mut out, lock, seal) } else { seals.push(seal) }
+            let body = crypt(lock, cipher, n, gen, data[s.from..(s.from + s.len)])
+            let size = "${body.len()}"
+            let _ = std.slice.copy_bytes(mut out.slice_mut(s.from, s.from + body.len()), body.view_of())
+            // Spaces stand for the digits that are too many, and for the bytes after the shorter data.
+            for k in s.digits..s.digits_end { out[k] = if k - s.digits < size.len() { size.byte(k - s.digits) } else { ' ' } }
+            for k in (s.from + body.len())..(s.from + s.len) { out[k] = ' ' }
             continue
         }
         let digits = "${old_len + more.len()}"
@@ -487,8 +455,6 @@ priv fn add_decrypted(mut out: Vec<u8>, mut doc: pdf.Doc, lock: Lock) -> Vec<pdf
     let about = if doc.info_ref is .Some((info, info_gen)) { "/Info $info $info_gen R" } else { "" }
     more.push_str("trailer\n<</Size ${doc.declared_size}/Root $root $root_gen R$about/Prev ${whole(before)}>>\nstartxref\n$at\n%%EOF\n")
     out.push_bytes(more.view_of())
-    std.sort.sort_by_key(mut seals) { s => s.from }
-    seals
 }
 
 /// Whether an object holds strings or a stream, whether it came out of an object stream, and where in the file it
@@ -565,9 +531,9 @@ priv fn write_open(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, lock:
         },
         .Dict { .. } => write_dict(mut out, data, mut doc, lock, id, num, gen, .None),
         .Stream { dict, data_start, data_len, .. } => {
-            let open = unsealed(data, doc, data_start)
-            let raw = if open.is_empty() { data[data_start..(data_start + data_len)] } else { open.view_of() }
-            let cipher = (try stream_cipher(data, mut doc, lock, dict)).ok() ?? lock.streams
+            let (sealed, open) = unsealed(data, mut doc, data_start, data_len)
+            let raw = if sealed { open.view_of() } else { data[data_start..(data_start + data_len)] }
+            let cipher = (try stream_cipher(data, mut doc, lock.streams, lock.dict, dict)).ok() ?? lock.streams
             let body = crypt(lock, cipher, num, gen, raw)
             write_dict(mut out, data, mut doc, lock, dict, num, gen, .Some(body.len()))
             out.push_str("\nstream\n")
@@ -578,17 +544,17 @@ priv fn write_open(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, lock:
 }
 
 /// The cipher of one stream: its own, when its first filter is `Crypt`, or the file's.
-priv fn stream_cipher(data: [u8], mut doc: pdf.Doc, lock: Lock, dict: pdf.ObjId) -> Cipher fails { pdf.Error } {
-    let .Some(f) = dict_find(data, mut doc, dict, "Filter")? else { return lock.streams }
+priv fn stream_cipher(data: [u8], mut doc: pdf.Doc, usual: pdf.Cipher, about: pdf.ObjId, dict: pdf.ObjId) -> pdf.Cipher fails { pdf.Error } {
+    let .Some(f) = dict_find(data, mut doc, dict, "Filter")? else { return usual }
     let parms = dict_find(data, mut doc, dict, "DecodeParms")?
     let first = f
     if pdf.arena_get(doc.arena, f) is .Array { .. } {
         first = array_item(data, mut doc, f, 0)? ?? f
         if parms is .Some(p) { parms = array_item(data, mut doc, p, 0)? }
     }
-    if name_text(data, doc, first) != "Crypt" { return lock.streams }
+    if name_text(data, doc, first) != "Crypt" { return usual }
     let .Some(p) = parms else { return .Plain }
-    filter_cipher(data, mut doc, lock.dict, p, "Name")?
+    filter_cipher(data, mut doc, about, p, "Name")?
 }
 
 /// `length` takes the place of a stream's own.

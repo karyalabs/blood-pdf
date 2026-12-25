@@ -95,11 +95,12 @@ pub fn Document.open(data: [u8]) -> Document fails { pdf.Error } { Document.open
 pub fn Document.open_with(data: [u8], password: [u8]) -> Document fails { pdf.Error } {
     let refusal = try { return open_fixed(data, .None, false)? } catch { e => e }
     if is_encrypted(refusal) {
+        refusal = try { return open_locked(data, password, .None)? } catch { e => e }
+        if needs_password(refusal) { fail refusal }
+        // The first trailer may not have what opens the file.
         refusal = try {
-            let (copy, lock, seals) = unlock_most(data, password)?
+            let (copy, lock) = unlock(data, password)?
             let d = open_fixed(data, .Some(move copy), false)?
-            d.doc.seals = move seals
-            d.doc.seal_key = lock.key.clone()
             d.rights = lock.rights
             d.lock = .Some(move lock)
             d.locked = true
@@ -122,9 +123,27 @@ priv fn mended_copy(data: [u8], password: [u8]) -> (Vec<u8>, Option<u32>) fails 
     (mend(open.view_of())?, .Some(lock.rights))
 }
 
+/// Opens an encrypted file where it is. `known` is what opened it before, and stands for the password.
+priv fn open_locked(data: [u8], password: [u8], known: Option<Lock>) -> Document fails { pdf.Error } {
+    let doc = pdf.parse_locked(data)?
+    let .Some((entry, trailer)) = doc.encrypt else { fail .InvalidTrailer }
+    let dict = pdf.resolve_obj(data, mut doc, entry)?
+    let lock = if known is .Some(k) { same_lock(k, dict) } else { make_lock(data, mut doc, dict, trailer, password)? }
+    doc.unlock(pdf.Guard { key: lock.key.clone(), strings: lock.strings, streams: lock.streams, dict })
+    let d = open_doc(data, .None, false, move doc)?
+    d.rights = lock.rights
+    d.lock = .Some(move lock)
+    d.locked = true
+    d
+}
+
 priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>, mended: bool) -> Document fails { pdf.Error } {
+    let doc = pdf.parse_doc(if fixed is .Some(f) { f.view_of() } else { data })?
+    open_doc(data, move fixed, mended, move doc)?
+}
+
+priv fn open_doc(data: [u8], move fixed: Option<Vec<u8>>, mended: bool, move doc: pdf.Doc) -> Document fails { pdf.Error } {
     let bytes = if fixed is .Some(f) { f.view_of() } else { data }
-    let doc = pdf.parse_doc(bytes)?
     let pages = pdf.Pages.open(bytes, mut doc)?
     let r = Renderer.new()
     r.layers = (try load_layers(bytes, mut doc)).ok() ?? layers_none()
@@ -148,13 +167,18 @@ priv fn Document.repair(mut d: Document, data: [u8]) {
     if d.mended { return }
     d.mended = true
     // Mending copies streams as they are.
-    if !d.doc.seals.is_empty() && d.lock is .Some(lock) {
-        let open = std.mem.take(mut d.fixed) ?? []
-        break_seals(mut open, d.doc.seals.view_of(), lock)
-        d.fixed = .Some(move open)
-        d.doc.seals.clear()
+    if d.fixed.is_none() && d.lock is .Some(lock) {
+        let .Some((open, _)) = move (try unlock_with(data, [], .Some(same_lock(lock, lock.dict)))).ok() else { return }
+        let .Some(copy) = (try mend(open.view_of())).ok() else { return }
+        d.take_copy(data, move copy)
+        return
     }
     let .Some(copy) = (try mend(if d.fixed is .Some(f) { f.view_of() } else { data })).ok() else { return }
+    d.take_copy(data, move copy)
+}
+
+/// Reads `copy`, a mended one, from here on.
+priv fn Document.take_copy(mut d: Document, data: [u8], move copy: Vec<u8>) {
     let .Some(new) = (try open_fixed(data, .Some(move copy), true)).ok() else { return }
     if new.pages.len() != d.pages.len() { return }
     if !d.marks.pages.is_empty() {
@@ -201,12 +225,14 @@ priv fn measure_page(mut d: Document, data: [u8], index: u64, mut nothing: svg.C
 priv fn Document.slim(mut d: Document, data: [u8]) {
     // What the reader has filled in or drawn is tied to objects held here.
     if d.doc.bytes_held() < MAX_HELD || d.r.measuring || !d.form.answers.is_empty() || !d.marks.pages.is_empty() { return }
-    let fixed = std.mem.take(mut d.fixed)
-    let new = (try open_fixed(data, move fixed, d.mended)).ok()
+    let known: Option<Lock> = if d.lock is .Some(l) { .Some(same_lock(l, l.dict)) } else { .None }
+    let new = if d.fixed.is_none() && known.is_some() { (try open_locked(data, [], known)).ok() } else {
+        let fixed = std.mem.take(mut d.fixed)
+        (try open_fixed(data, move fixed, d.mended)).ok()
+    }
     let .Some(new) = move new else { return }
     d.fixed = std.mem.take(mut new.fixed)
-    new.doc.seals = std.mem.take(mut d.doc.seals)
-    new.doc.seal_key = std.mem.take(mut d.doc.seal_key)
+    if new.lock.is_some() { std.mem.swap(mut d.lock, mut new.lock) }
     std.mem.swap(mut d.doc, mut new.doc)
     std.mem.swap(mut d.pages, mut new.pages)
     d.pages.turned = d.turned

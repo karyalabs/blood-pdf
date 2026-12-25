@@ -39,17 +39,12 @@ priv struct ObjStmCache {
     pub slots_len: u64,
 }
 
-/// A stream whose data is still encrypted, and what decrypts it. `pdf` itself does not read those.
+/// The object of an encrypted stream, which its key depends on.
 @derive(Copy)
 pub struct Seal {
-    pub from: u64,
-    pub len: u64,
     pub num: u64,
     pub gen: u64,
-    pub cipher: u8,
-    /// Where the file has the digits of the length.
-    pub digits: u64,
-    pub digits_end: u64,
+    pub dict: ObjId,
 }
 
 pub struct Doc {
@@ -75,9 +70,13 @@ pub struct Doc {
     priv objstm_map: Vec<u32>,
     priv objstms: Vec<ObjStmCache>,
     priv in_flight_objstm: Vec<u32>,
-    /// The encrypted streams in the order of the file, and the file's key.
-    pub seals: Vec<Seal>,
-    pub seal_key: Vec<u8>,
+    /// The entry for the encryption, and the trailer it is in.
+    pub encrypt: Option<(ObjId, ObjId)>,
+    /// Whether an encrypted file is wanted. `guard` follows then.
+    priv takes_locked: bool,
+    pub guard: Option<Guard>,
+    /// The encrypted streams met so far, by where their data starts.
+    pub seals: Map<u64, Seal>,
     priv inf_scratch: std.compress.deflate.InflateScratch,
     priv dec_buf: Vec<u8>,
     priv dec_buf_hi: u64,
@@ -103,8 +102,10 @@ priv fn empty_doc(file_size: u64) -> Doc {
         objstm_map: [],
         objstms: [],
         in_flight_objstm: [],
-        seals: [],
-        seal_key: [],
+        encrypt: .None,
+        takes_locked: false,
+        guard: .None,
+        seals: Map.new(),
         inf_scratch: std.compress.deflate.InflateScratch.new(),
         dec_buf: [],
         dec_buf_hi: 0u64,
@@ -131,7 +132,20 @@ priv fn return_decode_scratch(mut doc: Doc, move scratch: std.compress.deflate.I
     } else if doc.dec_buf_hi > DEC_BUF_RETAIN_LEN { doc.dec_buf = []; doc.dec_buf_hi = 0u64 }
 }
 
-pub fn parse_doc(data: [u8]) -> Doc fails { Error } {
+/// Refuses encrypted files.
+pub fn parse_doc(data: [u8]) -> Doc fails { Error } { parse_file(data, false)? }
+
+/// Like `parse_doc`, for an encrypted file. `encrypt` says how to make what `Doc.unlock` needs before any other object is read.
+pub fn parse_locked(data: [u8]) -> Doc fails { Error } { parse_file(data, true)? }
+
+/// From here on strings are in the clear, object streams too, and `seals` has the other streams.
+pub fn Doc.unlock(mut doc: Doc, move guard: Guard) {
+    doc.guard = .Some(move guard)
+    // What was read for the encryption has its strings as they are in the file.
+    doc.obj_cache = Vec.filled(doc.numbers, 0u32)
+}
+
+priv fn parse_file(data: [u8], takes_locked: bool) -> Doc fails { Error } {
     if data.len() > MAX_FILE_SIZE {
         fail .LimitExceeded { what: "file size" }
     }
@@ -143,6 +157,7 @@ pub fn parse_doc(data: [u8]) -> Doc fails { Error } {
 
     let doc = empty_doc(data.len())
     doc.version = version
+    doc.takes_locked = takes_locked
 
     let seen: Vec<u64> = Vec.with_capacity(4)
     let cur: Option<u64> = .Some(start_off)
@@ -438,7 +453,9 @@ priv fn parse_indirect_at(
     }
     let dlen = data.len()
     let lex = read_indirect_header(data, off, expected_num, expected_gen, true)?
+    let first = doc.arena.objs.len()
     let val_id = parse_value(data, doc.objstm_pool.view_of(), .Main, mut lex, mut doc.arena, 0)?
+    if doc.guard.is_some() { open_strings(data, mut doc, first, expected_num.to_u64(), expected_gen.to_u64()) }
     let ap = lex.pos
     if dlen - ap >= 7u64 && data[ap] == '\n' && std.bytes.eq(data[ap + 1u64..ap + 7u64], b"endobj") && (dlen - ap == 7u64 || !is_pdf_regular(data[ap + 7u64])) {
         return val_id
@@ -461,6 +478,11 @@ priv fn parse_indirect_at(
             if !(et.kind is .Kw && tok_eq(data, et, "endobj")) {
                 fail .InvalidObject { obj_num: expected_num.to_u64(), at: after_es }
             }
+        }
+        if doc.guard.is_some() {
+            let kind = dict_get(data, doc.arena, doc.objstm_pool.view_of(), val_id, "Type")
+            let plain = if kind is .Some(k) { obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), k, "XRef") } else { false }
+            if !plain { let _ = doc.seals.insert(st_start, Seal { num: expected_num.to_u64(), gen: expected_gen.to_u64(), dict: val_id }) }
         }
         return arena_push(mut doc.arena, .Stream { dict: val_id, data_src: .Main, data_start: st_start, data_len: slen })?
     }
@@ -623,12 +645,15 @@ priv fn ensure_objstm_loaded(data: [u8], mut doc: Doc, stm_num: u32, depth: u64)
     if data_len > data.len() || data_start > data.len() - data_len {
         fail .InvalidStream { obj_num: stm_num.to_u64() }
     }
-    let raw = data[data_start..(data_start + data_len)]
+    let open: Vec<u8> = []
+    let sealed = false
+    if doc.guard is .Some(g) && doc.seals.get_cloned(data_start) is .Some(seal) { sealed = true; open = crypt_with(g.key.view_of(), false, g.streams, seal.num, seal.gen, data[data_start..(data_start + data_len)]) }
+    let raw = if sealed { open.view_of() } else { data[data_start..(data_start + data_len)] }
     let (scratch, dec_buf, dec_hi) = take_dec_buf(mut doc)
     defer return_decode_scratch(mut doc, move scratch, move dec_buf, dec_hi)
     errdefer dec_hi = std.u64.MAX
     let dkind = decode_stream_fast(data, doc.arena, os, dict, raw, MAX_OBJSTM_SIZE, mut scratch, mut dec_buf)?
-    let is_raw = dkind == 1u8; let dlen = if is_raw { data_len } else { dec_buf.len() }; dec_hi = note_dec_hi(dec_hi, dkind, dlen)
+    let is_raw = dkind == 1u8; let dlen = if is_raw { raw.len() } else { dec_buf.len() }; dec_hi = note_dec_hi(dec_hi, dkind, dlen)
     if first > dlen {
         fail .InvalidStream { obj_num: stm_num.to_u64() }
     }

@@ -2,7 +2,7 @@
 /// be small: the faster ones of `std.crypto` take 60 KB. Its SHA-256 is here anyway, for comparing streams.
 namespace pdfrender
 
-/// The round constants of SHA-512. Those of SHA-256 are the upper halves of the first 64.
+/// The round constants of SHA-512.
 priv const SHA2_ROUNDS: [u64; 80] = [
     0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
     0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
@@ -26,7 +26,7 @@ priv const SHA2_ROUNDS: [u64; 80] = [
     0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
 ]
 
-/// SHA-256 starts from the upper halves of the first eight.
+/// What SHA-512 starts from, and then SHA-384.
 priv const SHA2_START: [u64; 16] = [
     0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
     0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
@@ -36,19 +36,14 @@ priv const SHA2_START: [u64; 16] = [
 
 @inline
 @overflow(wrap)
-priv fn turn32(v: u32, n: u32) -> u32 { (v >> n) | (v << (32 - n)) }
-
-@inline
-@overflow(wrap)
 priv fn turn64(v: u64, n: u64) -> u64 { (v >> n) | (v << (64 - n)) }
 
 /// `data` with the end mark, zeros and its length in bits in the last eight bytes.
-priv fn sha2_padded(data: [u8], block: u64) -> Vec<u8> {
+priv fn sha2_padded(data: [u8]) -> Vec<u8> {
     let m = data.to_vec()
     m.push(0x80)
-    // The length takes an eighth of a block, of which only the last eight bytes can be other than 0 here.
-    while m.len() % block != block - block / 8 { m.push(0) }
-    for _ in 8..block / 8 { m.push(0) }
+    // The length takes 16 bytes, of which only the last eight can be other than 0 here.
+    while m.len() % 128 != 120 { m.push(0) }
     for i in 0..8u64 { m.push((((data.len() * 8) >> (56 - i * 8)) & 0xff).to_u8()) }
     m
 }
@@ -56,7 +51,7 @@ priv fn sha2_padded(data: [u8], block: u64) -> Vec<u8> {
 /// The first `size` bytes of SHA-512 from the start values at `from`: 8 and 48 give SHA-384.
 @overflow(wrap)
 priv fn sha512(data: [u8], from: u64, size: u64) -> Vec<u8> {
-    let m = sha2_padded(data, 128)
+    let m = sha2_padded(data)
     let h: [u64; 8] = [0; 8]
     for i in 0..8u64 { h[i] = SHA2_START[from + i] }
     let w: [u64; 80] = [0; 80]

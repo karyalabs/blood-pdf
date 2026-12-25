@@ -296,7 +296,9 @@ priv fn finish(mut t: Tail, data: [u8], mut doc: pdf.Doc, original: [u8], locked
     entries.push_str("/Root $root $root_gen R/Prev $before")
     if doc.info_ref is .Some((info, info_gen)) { entries.push_str("/Info $info $info_gen R") }
     if locked {
-        let .Some(e) = raw_entry(data, doc, old, "Xncrypt") else { fail .InvalidTrailer }
+        // A copy without encryption has it under the other name.
+        let key = if raw_entry(data, doc, old, "Encrypt").is_some() { "Encrypt" } else { "Xncrypt" }
+        let .Some(e) = raw_entry(data, doc, old, key) else { fail .InvalidTrailer }
         entries.push_str("/Encrypt ")
         write_open(mut entries, data, mut doc, plain, e, 0, 0)
     }

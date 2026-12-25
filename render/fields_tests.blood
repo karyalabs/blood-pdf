@@ -118,6 +118,6 @@ test "what AES seals it opens" {
     for n in [0u64, 1, 15, 16, 17] {
         let text: Vec<u8> = []
         for i in 0..n { text.push(i.to_u8()) }
-        assert std.bytes.eq(aes_unseal(b"0123456789abcdef", aes_seal(b"0123456789abcdef", 7, text.view_of()).view_of()).view_of(), text.view_of())
+        assert std.bytes.eq(pdf.aes_unseal(b"0123456789abcdef", pdf.aes_seal(b"0123456789abcdef", 7, text.view_of()).view_of()).view_of(), text.view_of())
     }
 }

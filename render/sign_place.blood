@@ -226,7 +226,7 @@ priv fn put_shown(mut t: Tail, seal: Lock, n: u64, w: f64, h: f64, turns: u64, l
 /// Opens an AES-CBC message, for keys that are kept under a password. False padding gives `None`.
 pub fn open_aes(key: [u8], start: [u8], data: [u8]) -> Option<Vec<u8>> {
     if key.len() != 16 && key.len() != 32 || start.len() != 16 || data.is_empty() || data.len() % 16 != 0 { return .None }
-    let out = cbc_decrypt(key, load_block(start, 0), data)
+    let out = pdf.cbc_decrypt(key, pdf.load_block(start, 0), data)
     let pad = out[out.len() - 1].to_u64()
     if pad < 1 || pad > 16 { return .None }
     for i in (out.len() - pad)..out.len() { if out[i].to_u64() != pad { return .None } }
