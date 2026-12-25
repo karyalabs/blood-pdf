@@ -361,7 +361,10 @@ What it does not do:
 On 2026-12-25 with Tesseract 5.3.4 on Linux, on 12 English pages of the pdf.js files: 87.6% of 5,479 words
 found, 98.6% of those in their place, 2 to 6 seconds for a page. Two pages account for most of what is missing: a festival's timetable with colored letters on colored boxes (26%), and one whose text partly
 lies outside of the page (80%). The other ten have 98.4%, and 98.7% and 98.2% when the page lies on its side or is tilted by 1.5 degrees. These are clean pictures of
-printed pages, not real scans. The code for Vision and for Windows compiles but has not been run.
+printed pages, not real scans. 
+With Vision on macOS 27.3 (M4 Max), on five of these pages: 99.0% of 2,306 words found, 99.5% of those in their place; 99.5% lying on their side, 98.8% tilted. A page takes 0.3 to 0.4
+seconds. Two drawn lines of Hindi came back whole. The first time a Mac uses Vision, reads failed until the system had its model ready, about 40 seconds later, so
+`SystemReader` tries again for up to 70 seconds until its first success; that waiting has not been tried on a Mac. The code for Windows compiles but has not been run.
 
 ### Taking content out for good
 
