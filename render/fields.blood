@@ -186,7 +186,7 @@ priv fn field_new(data: [u8], mut doc: pdf.Doc, form: Form, w: Widget, view: Pag
     let fixed = w.num == 0 || w.owner == 0 || kind is .Signature
     let f = Field {
         id: if fixed { 0 } else { w.num.to_u64() }, name: w.name.clone(), label: "", kind, area: area_on_page(view, r.x0, r.y0, r.x1, r.y1), value: "", on: false,
-        options: [], picked: [], read_only: flags & READ_ONLY != 0, required: flags & REQUIRED != 0,
+        options: [], picked: [], read_only: form.locks.get_cloned(a) ?? (flags & READ_ONLY != 0), required: flags & REQUIRED != 0,
         multiline: kind is .Text && flags & MULTILINE != 0, password: kind is .Text && flags & PASSWORD != 0,
         several: kind is .List && flags & SEVERAL != 0, editable: kind is .Combo && flags & EDITABLE != 0, limit: 0,
     }
@@ -251,7 +251,12 @@ pub fn Document.set_field_with(mut d: Document, data: [u8], id: u64, value: Fiel
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     need_work(mut d.form, bytes, mut d.doc, mut d.pages)
     let w = std.mem.replace(mut d.form.work, work_blank())
+    // A box takes its value from a click, which may do more.
+    let box: Option<(pdf.ObjId, u64)> = .None
+    if value is .On(_) && d.form.widgets is .Some(all) { for k in 0..all.len() { if id != 0 && all[k].num.to_u64() == id { box = .Some((all[k].id, w.item_of[k])); break } } }
+    if box is .Some(b) { click(bytes, mut d, mut w, b.0, b.1, true, run) }
     let done = try fill_field(bytes, mut d.doc, mut d.form, mut w, id, value, run)
+    if box is .Some(b) && done.is_ok() { click(bytes, mut d, mut w, b.0, b.1, false, run) }
     d.form.work = move w
     done?
     d.loaded = .None
@@ -271,7 +276,7 @@ priv fn answer_new(data: [u8], mut doc: pdf.Doc, form: Form, id: u64, value: Fie
     let a = all[n].id
     let flags = flags_of(data, mut doc, a)?
     let .Some(kind) = kind_of(data, mut doc, a, flags)? else { fail refused() }
-    if (flags & READ_ONLY != 0 && !own) || all[n].owner == 0 { fail refused() }
+    if (!own && (form.locks.get_cloned(a) ?? (flags & READ_ONLY != 0))) || all[n].owner == 0 { fail refused() }
     let places: Vec<u64> = []
     for i in 0..all.len() {
         // Fields of one name are one field, even where the file has them apart.
