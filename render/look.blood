@@ -1,0 +1,150 @@
+/// How a reader looks at a document, without changing it: pages turned, in other colors, and the way the file asks to be opened.
+namespace pdfrender
+
+/// Turns every page clockwise by quarter turns, or back when `quarters` is negative, on top of what the file says and of turns
+/// before. Page sizes, text, links, fields and destinations turn along, so a host has only to ask for them again.
+pub fn Document.turn_view(mut d: Document, quarters: i64) {
+    d.turned = (d.turned + quarters % 4 + 4) % 4
+    turn_pages(mut d.pages, quarters % 4)
+    d.loaded = .None
+}
+
+/// Quarter turns clockwise that `turn_view` has added, 0 to 3. Not part of the file: `save` leaves it out.
+pub fn Document.view_turns(d: Document) -> u64 { d.turned.to_u64() }
+
+priv fn turn_pages(mut pages: Vec<pdf.PageInfo>, quarters: i64) {
+    // Whatever the file has there may be any number, and only what is left of a full turn counts.
+    for i in 0..pages.len() { pages[i].inh_rotate = .Some((pages[i].inh_rotate ?? 0) % 360 + quarters * 90) }
+}
+
+/// Puts opaque RGBA pixels on paper of color `paper`, with `ink` for black, both 0xRRGGBB. When the paper is the darker of the two,
+/// light and dark trade places while red stays red.
+pub fn recolor(mut pixels: [u8], paper: u32, ink: u32) {
+    let night = brightness(paper) < brightness(ink)
+    let (dark, light) = if night { (paper, ink) } else { (ink, paper) }
+    let low: [u32; 3] = [dark >> 16 & 255, dark >> 8 & 255, dark & 255]
+    let high: [u32; 3] = [light >> 16 & 255, light >> 8 & 255, light & 255]
+    // Most pixels are like the one before.
+    let before: u32 = 0
+    let after: u32 = 0
+    let known = false
+    for i in 0..(pixels.len() / 4) {
+        let px = std.bytes.load_u32_le(pixels, i * 4)
+        if !known || px != before {
+            let c: [u32; 3] = [px & 255, px >> 8 & 255, px >> 16 & 255]
+            if night {
+                let most = std.num.max<u32>(std.num.max<u32>(c[0], c[1]), c[2])
+                let least = std.num.min<u32>(std.num.min<u32>(c[0], c[1]), c[2])
+                for k in 0..3u64 { c[k] = 255 - most + c[k] - least }
+            }
+            after = px & 0xff00_0000
+            for k in 0..3u64 { after |= ((low[k] * (255 - c[k]) + high[k] * c[k] + 127) / 255) << (k * 8).to_u32() }
+            before = px
+            known = true
+        }
+        std.bytes.store_u32_le_slice(mut pixels, i * 4, after)
+    }
+}
+
+priv fn brightness(c: u32) -> u32 { (c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255) }
+
+/// How pages lie next to each other.
+@derive(Copy, Eq, Show)
+pub enum PageLayout {
+    /// The file does not say.
+    Any,
+    OnePage,
+    Column,
+    /// Two pages side by side, in a column. In a book, odd pages are on the right, so the first is alone.
+    TwoColumns,
+    BookColumns,
+    TwoPages,
+    BookPages,
+}
+
+@derive(Copy, Eq, Show)
+pub enum SidePanel { Any, Closed, Outline, Thumbnails, Layers, Attachments }
+
+/// The way a document asks to be opened. A host is free to do otherwise.
+@derive(Eq, Show)
+pub struct Opening {
+    pub layout: PageLayout,
+    pub panel: SidePanel,
+    pub full_screen: bool,
+    /// Show the title in the window, not the name of the file.
+    pub show_title: bool,
+    /// Pages of a pair run from right to left.
+    pub right_to_left: bool,
+    /// Where to start; `.Nothing` when the file does not say.
+    pub start: Target,
+}
+
+pub fn Document.opening(mut d: Document, data: [u8]) -> Opening fails { pdf.Error } {
+    find_places(mut d, data)
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let out = Opening { layout: .Any, panel: .Any, full_screen: false, show_title: false, right_to_left: false, start: .Nothing }
+    let root = catalog(bytes, mut d.doc)?
+    out.layout = match name_at(bytes, mut d.doc, root, "PageLayout")? {
+        "SinglePage" => .OnePage,
+        "OneColumn" => .Column,
+        "TwoColumnLeft" => .TwoColumns,
+        "TwoColumnRight" => .BookColumns,
+        "TwoPageLeft" => .TwoPages,
+        "TwoPageRight" => .BookPages,
+        _ => .Any,
+    }
+    let mode = name_at(bytes, mut d.doc, root, "PageMode")?
+    out.full_screen = mode == "FullScreen"
+    let wish = dict_find(bytes, mut d.doc, root, "ViewerPreferences")?
+    if wish is .Some(w) {
+        out.show_title = flag_at(bytes, mut d.doc, w, "DisplayDocTitle")?
+        out.right_to_left = name_at(bytes, mut d.doc, w, "Direction")? == "R2L"
+        // What to show once full screen is left.
+        if out.full_screen { mode = name_at(bytes, mut d.doc, w, "NonFullScreenPageMode")? }
+    }
+    out.panel = match mode {
+        "UseNone" => .Closed,
+        "UseOutlines" => .Outline,
+        "UseThumbs" => .Thumbnails,
+        "UseOC" => .Layers,
+        "UseAttachments" => .Attachments,
+        _ => .Any,
+    }
+    let .Some(places) = d.places else { return out }
+    let .Some(start) = dict_find(bytes, mut d.doc, root, "OpenAction")? else { return out }
+    // An action, or just a place.
+    let to = if pdf.arena_get(d.doc.arena, start) is .Dict { .. } {
+        try action_target(bytes, mut d.doc, places, d.pages, start, .None)
+    } else {
+        try place_target(bytes, mut d.doc, places, d.pages, start)
+    }
+    // A start that is broken does not cost the rest.
+    out.start = (move to).ok() ?? .Nothing
+    out
+}
+
+priv fn place_target(data: [u8], mut doc: pdf.Doc, p: Places, pages: Vec<pdf.PageInfo>, at: pdf.ObjId) -> Target fails { pdf.Error } {
+    if destination(data, mut doc, p, pages, at)? is .Some(to) { .Page(to) } else { .Nothing }
+}
+
+/// A byte for the layout and one for the panel, in the order of `PageLayout` and `SidePanel`, a byte of flags (1 full screen, 2 title,
+/// 4 right to left), and the target as `put_target` writes it.
+pub fn opening_record(o: Opening) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(match o.layout { .Any => 0, .OnePage => 1, .Column => 2, .TwoColumns => 3, .BookColumns => 4, .TwoPages => 5, .BookPages => 6 })
+    out.push_byte(match o.panel { .Any => 0, .Closed => 1, .Outline => 2, .Thumbnails => 3, .Layers => 4, .Attachments => 5 })
+    out.push_byte((if o.full_screen { 1u8 } else { 0 }) | (if o.show_title { 2u8 } else { 0 }) | (if o.right_to_left { 4u8 } else { 0 }))
+    put_target(mut out, o.start)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A count of layers; for each a byte that is 1 when it shows, and its name, a string.
+pub fn layers_record(layers: Vec<LayerInfo>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(layers.len().to_u32())
+    for l in layers {
+        out.push_byte(if l.shown { 1 } else { 0 })
+        put_str(mut out, scalars_str(text_scalars(l.name.view_of()).view_of()))
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
