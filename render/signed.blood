@@ -1,0 +1,365 @@
+/// The signatures in a file as `sign/` needs them to check: what each covers, and what was done to the document after it. Nothing here
+/// knows about keys. Also makes room for a new signature.
+namespace pdfrender
+
+/// What was added to a file after a signature, the gravest of it.
+@derive(Copy, Eq, Ord, Show)
+pub enum Later {
+    Nothing,
+    /// Data that helps check signatures later, and nothing that shows.
+    Proofs,
+    /// More signatures.
+    Signatures,
+    /// Form fields were filled in.
+    Fields,
+    /// Notes and other marks on pages.
+    Notes,
+    /// Anything else, such as what is on a page.
+    Content,
+    /// It could not be compared.
+    Unknown,
+}
+
+/// A signature field that is signed.
+@derive(Eq, Show)
+pub struct SignatureField {
+    pub name: str,
+    /// How the signature is written: the `SubFilter`.
+    pub format: str,
+    /// The two parts of the file that are signed, each as its start and end.
+    pub first: (u64, u64),
+    pub second: (u64, u64),
+    /// Whether these are all of the file up to where `second` ends, apart from the signature itself.
+    pub covers: bool,
+    pub contents: Vec<u8>,
+    /// The signer's certificate, in the oldest format only.
+    pub cert: Vec<u8>,
+    /// What the file says about it. The signature covers this too, but it is only what the signer says.
+    pub signer: str,
+    pub reason: str,
+    pub location: str,
+    /// As a PDF writes it, such as `D:20240531093000+02'00'`.
+    pub time: str,
+    /// Whether it certifies the document, and then what may still be done: 1 nothing, 2 filling in forms, 3 also notes. Otherwise 0.
+    pub permits: u64,
+    /// Whether it locks some fields of the form.
+    pub locks: bool,
+    pub later: Later,
+}
+
+/// What a file brings along so that its signatures can be checked: certificates, lists of revoked ones, and answers about single ones.
+pub struct Proofs {
+    pub certs: Vec<Vec<u8>>,
+    pub lists: Vec<Vec<u8>>,
+    pub answers: Vec<Vec<u8>>,
+}
+
+priv const MAX_FIELDS: u64 = 100_000
+
+/// The signature fields under `AcroForm`: the field, its full name, and its object number.
+priv fn signature_fields(data: [u8], mut doc: pdf.Doc) -> Vec<(pdf.ObjId, str, u32, u16)> fails { pdf.Error } {
+    let out: Vec<(pdf.ObjId, str, u32, u16)> = []
+    let root = catalog(data, mut doc)?
+    let .Some(form) = dict_find(data, mut doc, root, "AcroForm")? else { return out }
+    let .Some(top) = dict_find(data, mut doc, form, "Fields")? else { return out }
+    let left: Vec<(pdf.ObjId, str, bool)> = []
+    for i in 0..array_len(doc, top) { if raw_item(doc, top, array_len(doc, top) - 1 - i) is .Some(raw) { left.push((raw, "", false)) } }
+    let seen: Set<pdf.ObjId> = Set.new()
+    while (try left.pop()).ok() is .Some(next) {
+        let (raw, above, signs) = next
+        let .Some(id) = (try pdf.resolve_obj(data, mut doc, raw)).ok() else { continue }
+        if !seen.insert(id) || seen.len() > MAX_FIELDS { continue }
+        let kind = (try name_at(data, mut doc, id, "FT")).ok() ?? ""
+        let sig = if kind.is_empty() { signs } else { kind == "Sig" }
+        let part = (try line_at(data, mut doc, id, "T")).ok() ?? ""
+        let name = if above.is_empty() { part } else if part.is_empty() { above.clone() } else { "$above.$part" }
+        let kids = (try dict_find(data, mut doc, id, "Kids")).ok() ?? .None
+        let (num, gen) = reference_of(doc, raw)
+        if sig && ((try dict_find(data, mut doc, id, "V")).ok() ?? .None).is_some() || sig && kids.is_none() { out.push((id, name.clone(), num, gen)) }
+        if kids is .Some(k) { for i in 0..array_len(doc, k) { if raw_item(doc, k, array_len(doc, k) - 1 - i) is .Some(r) { left.push((r, name.clone(), sig)) } } }
+    }
+    out
+}
+
+/// The signatures of the document, in the order they were made.
+pub fn Document.signatures(mut d: Document, data: [u8]) -> Vec<SignatureField> fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let out: Vec<SignatureField> = []
+    let done: Set<pdf.ObjId> = Set.new()
+    for (id, name, _, _) in signature_fields(bytes, mut d.doc)? {
+        let .Some(v) = (try dict_find(bytes, mut d.doc, id, "V")).ok() ?? .None else { continue }
+        // Two fields may share one signature.
+        if !done.insert(v) { continue }
+        if move (try signature_new(bytes, mut d.doc, data, d.lock, v, name)).ok() is .Some(s) { out.push(move s) }
+    }
+    out.sort_by { a, b => a.second.1.cmp(b.second.1) }
+    for s in mut out { s.later = if s.covers { later_than(data, mut d, s.second.1) } else { .Unknown } }
+    out
+}
+
+priv fn signature_new(data: [u8], mut doc: pdf.Doc, original: [u8], lock: Option<Lock>, v: pdf.ObjId, name: str) -> SignatureField fails { pdf.Error } {
+    let s = SignatureField {
+        name: name.clone(), format: name_at(data, mut doc, v, "SubFilter")?, first: (0, 0), second: (0, 0), covers: false, contents: bytes_at(data, mut doc, v, "Contents")?,
+        cert: [], signer: line_at(data, mut doc, v, "Name")?, reason: line_at(data, mut doc, v, "Reason")?, location: line_at(data, mut doc, v, "Location")?, time: line_at(data, mut doc, v, "M")?,
+        permits: 0, locks: false, later: .Unknown,
+    }
+    if dict_find(data, mut doc, v, "Cert")? is .Some(c) { s.cert = string_bytes(data, doc, if array_item(data, mut doc, c, 0)? is .Some(one) { one } else { c }) }
+    if dict_find(data, mut doc, v, "Reference")? is .Some(all) {
+        for i in 0..array_len(doc, all) {
+            let .Some(one) = array_item(data, mut doc, all, i)? else { continue }
+            let method = name_at(data, mut doc, one, "TransformMethod")?
+            if method == "FieldMDP" { s.locks = true }
+            if method != "DocMDP" { continue }
+            s.permits = 2
+            if dict_find(data, mut doc, one, "TransformParams")? is .Some(p) { let n = count_at(data, mut doc, p, "P")?; if n >= 1 && n <= 3 { s.permits = n } }
+        }
+    }
+    let .Some(r) = dict_find(data, mut doc, v, "ByteRange")? else { return s }
+    let at: Vec<u64> = []
+    for i in 0..array_len(doc, r) {
+        let .Some(n) = array_item(data, mut doc, r, i)? else { return s }
+        let .Int(k) = pdf.arena_get(doc.arena, n) else { return s }
+        if k < 0 { return s }
+        at.push(k.to_u64())
+    }
+    let size = original.len()
+    if at.len() != 4 || at[0] > size || at[1] > size - at[0] || at[2] > size || at[3] > size - at[2] { return s }
+    s.first = (at[0], at[0] + at[1])
+    s.second = (at[2], at[2] + at[3])
+    // What is left out must be the signature and nothing more, or something could be put there that nobody signed.
+    if at[0] != 0 || at[1] == 0 || at[2] < at[1] + 2 || at[3] == 0 { return s }
+    let hole_from = at[1] + 1
+    let hole_to = at[2] - 1
+    // Some leave the brackets in the signed part, which does no harm.
+    if original[at[1] - 1] == '<' && original[at[2]] == '>' { hole_from = at[1]; hole_to = at[2] }
+    if original[hole_from - 1] != '<' || original[hole_to] != '>' { return s }
+    let .Some(hole) = hex_only(original[hole_from..hole_to]) else { return s }
+    if !std.bytes.eq(hole.view_of(), s.contents.view_of()) {
+        // In an encrypted file it is not encrypted, but was decrypted along with the rest.
+        if lock.is_none() || !ends_with_name(original[0..(hole_from - 1)], "/Contents") { return s }
+        s.contents = move hole
+    }
+    s.covers = true
+    s
+}
+
+priv fn ends_with_name(s: [u8], name: str) -> bool {
+    let n = s.len()
+    while n > 0 && is_ws(s[n - 1]) { n -= 1 }
+    n >= name.len() && op_is(s, n - name.len(), n, name)
+}
+
+/// The bytes that hexadecimal digits stand for; `None` if there is anything but digits and white space.
+priv fn hex_only(s: [u8]) -> Option<Vec<u8>> {
+    let out = Vec.with_capacity<u8>(s.len() / 2 + 1)
+    let half: Option<u8> = .None
+    for c in s {
+        if is_ws(c) { continue }
+        let v = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        if half is .Some(h) { out.push((h << 4) | v); half = .None } else { half = .Some(v) }
+    }
+    if half is .Some(h) { out.push(h << 4) }
+    .Some(move out)
+}
+
+/// The certificates and answers that the file keeps for its signatures (`DSS`).
+pub fn Document.proofs(mut d: Document, data: [u8]) -> Proofs fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let out = Proofs { certs: [], lists: [], answers: [] }
+    let root = catalog(bytes, mut d.doc)?
+    let .Some(all) = dict_find(bytes, mut d.doc, root, "DSS")? else { return out }
+    for (key, which) in [("Certs", 0u64), ("CRLs", 1u64), ("OCSPs", 2u64)] {
+        let .Some(list) = dict_find(bytes, mut d.doc, all, key)? else { continue }
+        for i in 0..std.num.min<u64>(array_len(d.doc, list), 1000) {
+            let .Some(one) = (try array_item(bytes, mut d.doc, list, i)).ok() ?? .None else { continue }
+            let .Some(body) = move (try stream_bytes(bytes, mut d.doc, one)).ok() ?? .None else { continue }
+            if which == 0 { out.certs.push(move body) } else if which == 1 { out.lists.push(move body) } else { out.answers.push(move body) }
+        }
+    }
+    out
+}
+
+/// What was added after `end`, where a signature's part of the file ends.
+priv fn later_than(data: [u8], mut d: Document, end: u64) -> Later {
+    let blank = for i in end..data.len() { if !is_ws(data[i]) { break false } } else { true }
+    if blank { return .Nothing }
+    // A repaired copy and a decrypted one are put together in another way than the file.
+    if d.fixed.is_some() || d.locked { return .Unknown }
+    let old = data[0..end]
+    let .Some(doc) = move (try pdf.parse_doc(old)).ok() else { return .Unknown }
+    (try changes(old, mut doc, data, mut d.doc)).ok() ?? .Unknown
+}
+
+/// How to take a difference in part of a document.
+priv struct Pair { priv a: pdf.ObjId, priv b: pdf.ObjId, priv as_: Later }
+
+priv struct Compared {
+    priv left: Vec<Pair>,
+    priv seen: Set<(u32, u32, u8)>,
+    priv worst: Later,
+}
+
+priv fn Compared.found(mut c: Compared, how: Later) { if how.cmp(c.worst) is .Greater { c.worst = how } }
+
+priv const MAX_COMPARED: u64 = 4_000_000
+
+/// Compares the document at `a` with what it became. Goes through all that can be reached, since a changed object takes the place of
+/// the old one wherever that is used.
+priv fn changes(a: [u8], mut da: pdf.Doc, b: [u8], mut db: pdf.Doc) -> Later fails { pdf.Error } {
+    let c = Compared { left: [], seen: Set.new(), worst: .Proofs }
+    let ra = catalog(a, mut da)?
+    let rb = catalog(b, mut db)?
+    for key in keys_of(a, da, b, db, ra, rb) {
+        match key {
+            // The first is for checking signatures; the others say things about the file that do not show.
+            "DSS" | "Extensions" | "Version" | "Metadata" => {},
+            "Perms" => pair_up(mut c, a, mut da, b, mut db, ra, rb, key, .Signatures),
+            "AcroForm" => compare_forms(mut c, a, mut da, b, mut db, ra, rb)?,
+            _ => pair_up(mut c, a, mut da, b, mut db, ra, rb, key, .Content),
+        }
+    }
+    let steps: u64 = 0
+    while c.worst != .Content && (try c.left.pop()).ok() is .Some(p) {
+        steps += 1
+        if steps > MAX_COMPARED { return .Unknown }
+        compare(mut c, a, mut da, b, mut db, p)?
+    }
+    c.worst
+}
+
+/// The keys of either dictionary.
+priv fn keys_of(a: [u8], da: pdf.Doc, b: [u8], db: pdf.Doc, x: pdf.ObjId, y: pdf.ObjId) -> Vec<str> {
+    let out: Vec<str> = []
+    let have: Set<str> = Set.new()
+    if pdf.arena_get(da.arena, x) is .Dict { start, len } {
+        for i in 0..len.to_u64() {
+            let k = pdf.span_to_str_lossy(a, da.arena.pool(), da.objstm_pool.view_of(), da.arena.entries()[start.to_u64() + i].key)
+            if have.insert(k.clone()) { out.push(k) }
+        }
+    }
+    if pdf.arena_get(db.arena, y) is .Dict { start, len } {
+        for i in 0..len.to_u64() {
+            let k = pdf.span_to_str_lossy(b, db.arena.pool(), db.objstm_pool.view_of(), db.arena.entries()[start.to_u64() + i].key)
+            if have.insert(k.clone()) { out.push(k) }
+        }
+    }
+    out
+}
+
+/// Notes that entry `key` of both is to be compared, and what a difference there means.
+priv fn pair_up(mut c: Compared, a: [u8], mut da: pdf.Doc, b: [u8], mut db: pdf.Doc, x: pdf.ObjId, y: pdf.ObjId, key: str, as_: Later) {
+    match (raw_entry(a, da, x, key), raw_entry(b, db, y, key)) {
+        (.Some(p), .Some(q)) => c.left.push(Pair { a: p, b: q, as_ }),
+        (.None, .None) => {},
+        _ => c.found(as_),
+    }
+}
+
+/// The form of the whole document. New signature fields may join it.
+priv fn compare_forms(mut c: Compared, a: [u8], mut da: pdf.Doc, b: [u8], mut db: pdf.Doc, ra: pdf.ObjId, rb: pdf.ObjId) fails { pdf.Error } {
+    let .Some(y) = dict_find(b, mut db, rb, "AcroForm")? else { c.found(.Content); return }
+    let was = dict_find(a, mut da, ra, "AcroForm")?
+    let old: Vec<pdf.ObjId> = []
+    if was is .Some(x) {
+        for key in keys_of(a, da, b, db, x, y) {
+            match key {
+                "Fields" => {},
+                "SigFlags" => pair_up(mut c, a, mut da, b, mut db, x, y, key, .Signatures),
+                // What programs that fill in forms change besides the fields.
+                "DR" | "DA" | "NeedAppearances" | "XFA" => pair_up(mut c, a, mut da, b, mut db, x, y, key, .Fields),
+                _ => pair_up(mut c, a, mut da, b, mut db, x, y, key, .Content),
+            }
+        }
+        if dict_find(a, mut da, x, "Fields")? is .Some(list) { for i in 0..array_len(da, list) { if raw_item(da, list, i) is .Some(r) { old.push(r) } } }
+    }
+    let new: Vec<pdf.ObjId> = []
+    if dict_find(b, mut db, y, "Fields")? is .Some(list) { for i in 0..array_len(db, list) { if raw_item(db, list, i) is .Some(r) { new.push(r) } } }
+    match_items(mut c, a, mut da, b, mut db, old, new, true)?
+}
+
+/// Matches the fields or annotations `old` with `new` by their object numbers. What is gone counts as a change to the content, and so does
+/// what is new, except signature fields and, where `fields` is false, notes.
+priv fn match_items(mut c: Compared, a: [u8], mut da: pdf.Doc, b: [u8], mut db: pdf.Doc, old: Vec<pdf.ObjId>, new: Vec<pdf.ObjId>, fields: bool) fails { pdf.Error } {
+    let by_number: Map<u32, pdf.ObjId> = Map.new()
+    for q in new { let (n, _) = reference_of(db, q); if n != 0 { by_number.insert(n, q) } }
+    let kept: Set<u32> = Set.new()
+    for i in 0..old.len() {
+        let (n, _) = reference_of(da, old[i])
+        if n == 0 {
+            // One that is not an object of its own stays in its place.
+            if i < new.len() && reference_of(db, new[i]).0 == 0 { c.left.push(Pair { a: old[i], b: new[i], as_: .Content }) } else { c.found(.Content) }
+            continue
+        }
+        kept.insert(n)
+        if by_number.get_cloned(n) is .Some(q) { c.left.push(Pair { a: old[i], b: q, as_: .Content }); continue }
+        let one = pdf.resolve_obj(a, mut da, old[i])?
+        c.found(if fields || name_at(a, mut da, one, "Subtype")? == "Widget" { .Content } else { .Notes })
+    }
+    for i in 0..new.len() {
+        let (n, _) = reference_of(db, new[i])
+        if n == 0 { if i >= old.len() { c.found(.Content) }; continue }
+        if kept.contains(n) { continue }
+        let one = pdf.resolve_obj(b, mut db, new[i])?
+        let widget = fields || name_at(b, mut db, one, "Subtype")? == "Widget"
+        c.found(if !widget { .Notes } else if field_type(b, mut db, one)? == "Sig" { .Signatures } else { .Content })
+    }
+}
+
+priv fn compare(mut c: Compared, a: [u8], mut da: pdf.Doc, b: [u8], mut db: pdf.Doc, p: Pair) fails { pdf.Error } {
+    let (na, _) = reference_of(da, p.a)
+    let (nb, _) = reference_of(db, p.b)
+    if na != 0 && nb != 0 && !c.seen.insert((na, nb, p.as_.rank())) { return }
+    let x = pdf.resolve_obj(a, mut da, p.a)?
+    let y = pdf.resolve_obj(b, mut db, p.b)?
+    match (pdf.arena_get(da.arena, x), pdf.arena_get(db.arena, y)) {
+        (.Null, .Null) => {},
+        (.Bool(u), .Bool(v)) => if u != v { c.found(p.as_) },
+        (.Int(u), .Int(v)) => if u != v { c.found(p.as_) },
+        (.Real(_), _) | (_, .Real(_)) => if !is_number(da, x) || !is_number(db, y) || num_of(a, da, x) != num_of(b, db, y) { c.found(p.as_) },
+        (.Name(_), .Name(_)) => if !std.bytes.eq(name_bytes(a, da, x).view_of(), name_bytes(b, db, y).view_of()) { c.found(p.as_) },
+        (.Str(_), .Str(_)) => if !std.bytes.eq(string_bytes(a, da, x).view_of(), string_bytes(b, db, y).view_of()) { c.found(p.as_) },
+        (.Array { len, .. }, .Array { len: other, .. }) => {
+            if len != other { c.found(p.as_); return }
+            for i in 0..len.to_u64() { if raw_item(da, x, i) is .Some(u) && raw_item(db, y, i) is .Some(v) { c.left.push(Pair { a: u, b: v, as_: p.as_ }) } }
+        },
+        (.Dict { .. }, .Dict { .. }) => compare_dicts(mut c, a, mut da, b, mut db, x, y, p.as_)?,
+        (.Stream { dict: u, data_src, data_start, data_len }, .Stream { dict: v, data_src: src, data_start: start, data_len: len }) => {
+            let same = data_src == .Main && src == .Main && data_len == len && std.bytes.eq(a[data_start..(data_start + data_len)], b[start..(start + len)])
+            if !same { c.found(p.as_); return }
+            for key in keys_of(a, da, b, db, u, v) { if key != "Length" { pair_up(mut c, a, mut da, b, mut db, u, v, key, p.as_) } }
+        },
+        _ => c.found(p.as_),
+    }
+}
+
+priv fn Later.rank(l: Later) -> u8 { match l { .Nothing => 0, .Proofs => 1, .Signatures => 2, .Fields => 3, .Notes => 4, .Content => 5, .Unknown => 6 } }
+
+priv fn compare_dicts(mut c: Compared, a: [u8], mut da: pdf.Doc, b: [u8], mut db: pdf.Doc, x: pdf.ObjId, y: pdf.ObjId, as_: Later) fails { pdf.Error } {
+    let keys = keys_of(a, da, b, db, x, y)
+    let kind = name_at(a, mut da, x, "Type")?
+    let sub = name_at(a, mut da, x, "Subtype")?
+    if kind == "Page" && name_at(b, mut db, y, "Type")? == "Page" {
+        for key in keys {
+            if key != "Annots" { pair_up(mut c, a, mut da, b, mut db, x, y, key, .Content); continue }
+            let old: Vec<pdf.ObjId> = []
+            let new: Vec<pdf.ObjId> = []
+            if dict_find(a, mut da, x, key)? is .Some(list) { for i in 0..array_len(da, list) { if raw_item(da, list, i) is .Some(r) { old.push(r) } } }
+            if dict_find(b, mut db, y, key)? is .Some(list) { for i in 0..array_len(db, list) { if raw_item(db, list, i) is .Some(r) { new.push(r) } } }
+            match_items(mut c, a, mut da, b, mut db, old, new, false)?
+        }
+        return
+    }
+    let is_field = sub == "Widget" || sub.is_empty() && raw_entry(a, da, x, "T").is_some() && (raw_entry(a, da, x, "FT").is_some() || raw_entry(a, da, x, "Kids").is_some())
+    if is_field {
+        let as_filled: Later = if field_type(a, mut da, x)? == "Sig" { .Signatures } else { .Fields }
+        // Another value in a field that was signed before is no new signature.
+        if as_filled == .Signatures && dict_find(a, mut da, x, "V")?.is_some() { as_filled = .Content }
+        for key in keys {
+            let shows = key == "V" || key == "AP" || key == "AS" || key == "I" || key == "RV" || key == "M"
+            pair_up(mut c, a, mut da, b, mut db, x, y, key, if shows { as_filled } else { .Content })
+        }
+        return
+    }
+    let note = kind == "Annot" || !sub.is_empty() && raw_entry(a, da, x, "Rect").is_some()
+    for key in keys { pair_up(mut c, a, mut da, b, mut db, x, y, key, if note { .Notes } else { as_ }) }
+}

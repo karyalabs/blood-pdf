@@ -2,14 +2,16 @@
 
 mod fonts;
 mod form;
+mod look;
 mod navigate;
 mod structure;
 mod text;
 
 pub use form::{Field, FieldId, FieldKind, FieldValue};
+pub use look::{Layer, Opening, PageLayout, SidePanel};
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
 pub use structure::{Break, Format, Part, Role, Structure, Style};
-pub use text::{find, PageText, Rect};
+pub use text::{find, find_with, FindOptions, PageText, Rect};
 
 use std::sync::{Arc, Mutex};
 
@@ -44,6 +46,11 @@ mod ffi {
         pub fn pdfr_set_picked(handle: u64, p: *const u8, n: usize, id: u64, rows: *const u32, rows_len: usize) -> i64;
         pub fn pdfr_save(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_copy(handle: u64, p: *const u8, n: usize, out: *mut u8, out_len: usize) -> i64;
+        pub fn pdfr_layers(handle: u64, p: *const u8, n: usize) -> i64;
+        pub fn pdfr_show_layer(handle: u64, p: *const u8, n: usize, i: u64, shown: u32) -> i64;
+        pub fn pdfr_turn_view(handle: u64, p: *const u8, n: usize, quarters: i32) -> i64;
+        pub fn pdfr_opening(handle: u64, p: *const u8, n: usize) -> i64;
+        pub fn pdfr_recolor(pixels: *mut u8, len: usize, paper: u32, ink: u32) -> i64;
         pub fn blood_thread_enter() -> i32;
         pub fn blood_last_trap_code() -> i32;
     }
@@ -100,6 +107,16 @@ pub struct Bitmap {
     pub rgba: Vec<u8>,
 }
 
+impl Bitmap {
+    /// Puts a drawn page on paper of color `paper`, with `ink` for black, both 0xRRGGBB. With paper darker than the ink, light and
+    /// dark trade places while red stays red. Pictures on the page change too.
+    pub fn recolor(&mut self, paper: u32, ink: u32) {
+        enter_thread();
+        // SAFETY: the pixels are exclusively borrowed.
+        unsafe { ffi::pdfr_recolor(self.rgba.as_mut_ptr(), self.rgba.len(), paper, ink) };
+    }
+}
+
 /// A pixel rectangle of a page drawn at some scale. Parts past the page's edge come out white.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tile {
@@ -119,11 +136,13 @@ struct Inner {
     /// What opens the file; empty when it needs nothing.
     password: Box<[u8]>,
     pages: usize,
-    /// Open handles no thread is using, with how many of `edits` each has seen. A thread that finds none
+    /// Open handles no thread is using, with how many of `edits` and of `looks` each has seen. A thread that finds none
     /// opens another, so there are as many as threads that ever rendered at once.
-    idle: Mutex<Vec<(u64, usize)>>,
+    idle: Mutex<Vec<(u64, usize, usize)>>,
     /// Everything filled in so far.
     edits: Mutex<Arc<Vec<(FieldId, FieldValue)>>>,
+    /// Every change so far to how the pages are looked at.
+    looks: Mutex<Vec<look::Look>>,
 }
 
 fn enter_thread() {
@@ -183,14 +202,29 @@ impl Inner {
         }
     }
 
+    fn apply(&self, handle: u64, look: look::Look) {
+        let (p, n) = (self.bytes.as_ptr(), self.bytes.len());
+        // SAFETY: the document's bytes are valid for each call and read-only.
+        unsafe {
+            match look {
+                look::Look::Layer(i, shown) => ffi::pdfr_show_layer(handle, p, n, i as u64, u32::from(shown)),
+                look::Look::Turn(quarters) => ffi::pdfr_turn_view(handle, p, n, quarters),
+            }
+        };
+    }
+
+    fn look(&self, look: look::Look) { self.looks.lock().unwrap_or_else(|e| e.into_inner()).push(look); }
+
     /// Like `with_handle`, with a handle that has seen exactly `edits`.
     fn with_handle_at(&self, edits: &[(FieldId, FieldValue)], mut call: impl FnMut(u64) -> i64) -> Result<i64, Error> {
         enter_thread();
         let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
-        let (handle, seen) = match idle {
+        let (handle, seen, looked) = match idle {
             Some(h) => h,
-            None => (open_handle(&self.bytes, &self.password)?.0, 0),
+            None => (open_handle(&self.bytes, &self.password)?.0, 0, 0),
         };
+        let looks = self.looks.lock().unwrap_or_else(|e| e.into_inner())[looked..].to_vec();
+        for look in &looks { self.apply(handle, *look); }
         for edit in edits.get(seen..).unwrap_or(&[]) { self.put(handle, edit); }
         let mut code = call(handle);
         while code == FONT_WANTED {
@@ -202,7 +236,7 @@ impl Inner {
             // The trapped call never gave the document back, so the handle is spent.
             return Err(Error::Internal);
         }
-        self.idle.lock().unwrap_or_else(|e| e.into_inner()).push((handle, edits.len().max(seen)));
+        self.idle.lock().unwrap_or_else(|e| e.into_inner()).push((handle, edits.len().max(seen), looked + looks.len()));
         check(code)
     }
 }
@@ -210,7 +244,7 @@ impl Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         enter_thread();
-        for (h, _) in self.idle.get_mut().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        for (h, ..) in self.idle.get_mut().unwrap_or_else(|e| e.into_inner()).drain(..) {
             // SAFETY: the handle came from `pdfr_open` and nothing uses it any more.
             unsafe { ffi::pdfr_close(h) };
         }
@@ -226,7 +260,7 @@ impl Document {
         let bytes = bytes.into();
         let password: Box<[u8]> = password.as_bytes().into();
         let (handle, pages) = open_handle(&bytes, &password)?;
-        Ok(Self(Arc::new(Inner { bytes, password, pages, idle: Mutex::new(vec![(handle, 0)]), edits: Mutex::default() })))
+        Ok(Self(Arc::new(Inner { bytes, password, pages, idle: Mutex::new(vec![(handle, 0, 0)]), edits: Mutex::default(), looks: Mutex::default() })))
     }
 
     pub fn page_count(&self) -> usize { self.0.pages }
@@ -375,6 +409,27 @@ impl Document {
         // SAFETY: as in `links`.
         let record = self.record(|h, p, n| unsafe { ffi::pdfr_info(h, p, n) })?;
         navigate::Reader(&record).info().ok_or(Error::Internal)
+    }
+
+    /// The layers a reader can switch on and off, in the order of the file.
+    pub fn layers(&self) -> Result<Vec<Layer>, Error> {
+        // SAFETY: as in `links`.
+        let record = self.record(|h, p, n| unsafe { ffi::pdfr_layers(h, p, n) })?;
+        navigate::Reader(&record).layers().ok_or(Error::Internal)
+    }
+
+    /// Shows or hides layer `i` of [`Document::layers`], in this document and every clone. The file does not change.
+    pub fn show_layer(&self, i: usize, shown: bool) { self.0.look(look::Look::Layer(i, shown)); }
+
+    /// Turns every page clockwise by quarter turns, or back when `quarters` is negative, in this document and every clone. Sizes, text,
+    /// links and fields turn along, so ask for them again. The file does not change.
+    pub fn turn_view(&self, quarters: i32) { self.0.look(look::Look::Turn(quarters % 4)); }
+
+    /// How the document asks to be opened.
+    pub fn opening(&self) -> Result<Opening, Error> {
+        // SAFETY: as in `links`.
+        let record = self.record(|h, p, n| unsafe { ffi::pdfr_opening(h, p, n) })?;
+        navigate::Reader(&record).opening().ok_or(Error::Internal)
     }
 
     /// The form fields of `page`, in drawing order.
@@ -540,6 +595,30 @@ mod tests {
         assert_eq!(doc.page_labels(), Ok(vec!["iv".to_string()]));
         assert_eq!(doc.info(), Ok(Info::default()));
         assert_eq!(Document::open(sample()).unwrap().outline(), Ok(vec![]));
+    }
+
+    #[test]
+    fn looks_reach_every_thread() {
+        let doc = Document::open(file_of(&[
+            "<</Type/Catalog/Pages 2 0 R/PageLayout/TwoPageRight/OCProperties<</OCGs[5 0 R]/D<<>>>>>>".to_string(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 50]/Contents 4 0 R/Resources<</Properties<</A 5 0 R>>>>>>".to_string(),
+            "<</Length 42>>stream\n/OC /A BDC 1 0 0 rg 0 0 100 50 re f EMC   \nendstream".to_string(),
+            "<</Type/OCG/Name(Red)>>".to_string(),
+        ])).unwrap();
+        assert_eq!(doc.opening().unwrap().layout, PageLayout::BookPages);
+        assert_eq!(doc.layers(), Ok(vec![Layer { name: "Red".into(), shown: true }]));
+        let is = |color: [u8; 4]| doc.render(0, 1.0).unwrap().rgba.chunks(4).all(|p| p == color);
+        assert!(is([255, 0, 0, 255]));
+        std::thread::scope(|s| { for _ in 0..3 { s.spawn(|| assert!(is([255, 0, 0, 255]))); } });
+        doc.show_layer(0, false);
+        doc.turn_view(-1);
+        std::thread::scope(|s| {
+            for _ in 0..3 { s.spawn(|| { assert!(is([255; 4])); assert_eq!(doc.page_size(0), Ok((50.0, 100.0))); }); }
+        });
+        let mut page = doc.render(0, 1.0).unwrap();
+        page.recolor(0x202124, 0xe8eaed);
+        assert_eq!(page.rgba[..4], [0x20, 0x21, 0x24, 255]);
     }
 
     #[test]

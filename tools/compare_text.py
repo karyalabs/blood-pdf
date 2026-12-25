@@ -46,8 +46,14 @@ def read(reader, binary, pdf, page, timeout):
     return words(r.stdout.decode("utf-8", "replace")) if r.returncode == 0 else None
 
 
-def compare(binary, pdf, page, timeout):
-    got = {r: read(r, binary, str(pdf), page, timeout) for r in READERS}
+def compare(binary, pdf, page, timeout, known):
+    # The other readers do not change between runs.
+    others = known or {r: read(r, binary, str(pdf), page, timeout) for r in READERS[1:]}
+    got = {"ours": read("ours", binary, str(pdf), page, timeout), **others}
+    return others, scores(got)
+
+
+def scores(got):
     if any(v is None for v in got.values()) or sum(len(v) >= 5 for v in got.values()) < 2:
         return None
     bags = {r: collections.Counter(v) for r, v in got.items()}
@@ -71,12 +77,17 @@ def main():
     p.add_argument("--page", type=int, default=1)
     p.add_argument("--timeout", type=float, default=20)
     p.add_argument("--out")
+    p.add_argument("--cache", type=pathlib.Path, help="keeps what the other readers read, for the next run")
     a = p.parse_args()
     binary = str(pathlib.Path(a.bin).resolve())
     files = sorted(a.root.rglob("*.pdf"))
+    known = json.loads(a.cache.read_text()) if a.cache and a.cache.exists() else {}
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-        jobs = {str(f.relative_to(a.root)): pool.submit(compare, binary, f, a.page, a.timeout) for f in files}
-        results = {n: r for n, j in jobs.items() if (r := j.result())}
+        jobs = {str(f.relative_to(a.root)): pool.submit(compare, binary, f, a.page, a.timeout, known.get(str(f.relative_to(a.root)))) for f in files}
+        done = {n: j.result() for n, j in jobs.items()}
+    results = {n: r for n, (_, r) in done.items() if r}
+    if a.cache:
+        a.cache.write_text(json.dumps({n: o for n, (o, _) in done.items()}))
     if a.out:
         pathlib.Path(a.out).write_text(json.dumps(results, indent=1) + "\n")
     print(f"{len(results)} of {len(files)} files compared, page {a.page}")

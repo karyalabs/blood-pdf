@@ -311,3 +311,113 @@ fn a_form_is_filled_in_with_the_pointer(cx: &mut TestAppContext) {
     click(cx, blank);
     assert_eq!(state(cx).0, "yes");
 }
+
+#[gpui::test]
+fn pages_go_side_by_side_and_one_at_a_time(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    cx.simulate_keystrokes(command!("5"));
+    view.read_with(cx, |v, _| {
+        assert_eq!((v.flow().across, v.current_page(), v.is_current(1), v.is_current(2)), (Across::Two, 0, true, false));
+        assert_eq!(v.layout.page_spot(0).y, v.layout.page_spot(1).y);
+        assert!(v.layout.tiles(0.0).iter().all(|k| v.tiles.contains_key(k)));
+    });
+    cx.simulate_keystrokes(command!("4"));
+    cx.simulate_keystrokes(command!("7"));
+    cx.simulate_keystrokes(command!("2"));
+    assert_eq!(view.read_with(cx, |v, _| (v.current_page(), v.layout.visible_pages())), (0, 0..1));
+    // Past the end of a page comes the next one.
+    cx.simulate_keystrokes("down down");
+    assert_eq!(view.read_with(cx, |v, _| v.current_page()), 2);
+    cx.simulate_keystrokes("up");
+    assert_eq!(view.read_with(cx, |v, _| v.current_page()), 1);
+}
+
+#[gpui::test]
+fn turned_pages_are_read_again(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    let before = view.read_with(cx, |v, _| v.pages[&0].links[0].areas[0]);
+    cx.simulate_keystrokes(command!("r"));
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        // Left of the page is up now.
+        let after = v.pages[&0].links[0].areas[0];
+        assert_eq!((after.x0, after.y0), (200.0 - before.y1, before.x0));
+        assert!(!v.turning && v.layout.tiles(0.0).iter().all(|k| v.tiles.contains_key(k)));
+    });
+    cx.simulate_keystrokes(command!("shift-r"));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.pages[&0].links[0].areas[0]), before);
+}
+
+#[gpui::test]
+fn paper_layers_and_thumbnails(cx: &mut TestAppContext) {
+    let layers = "/OCProperties<</OCGs[9 0 R]/D<<>>>>/PageLayout/TwoColumnLeft/OpenAction[5 0 R/Fit]";
+    let page = ("0 0 1 rg 0 0 200 200 re f", "");
+    let (view, _, cx) = show(pdf_of(&[page, page, page], layers, &["<</Type/OCG/Name(Notes)>>"], ""), cx);
+    view.read_with(cx, |v, _| {
+        assert_eq!((v.flow().across, v.current_page(), v.fit()), (Across::Two, 2, Fit::Width));
+        assert_eq!((v.layers()[0].name.as_str(), v.layers()[0].shown), ("Notes", true));
+    });
+    let corner = |view: &Entity<PdfView>, cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.thumbnail(2).unwrap().as_bytes(0).unwrap()[..4].to_vec());
+    view.update(cx, |v, cx| v.want_thumbnails(1..3, 40.0, 50.0, cx));
+    cx.run_until_parked();
+    assert_eq!(corner(&view, cx), [255, 0, 0, 255]);
+    view.read_with(cx, |v, _| assert!(v.thumbnail(0).is_none() && v.thumbnail(1).is_some()));
+    // Night turns blue light, and keeps it blue.
+    view.update(cx, |v, cx| v.set_paper(Paper::Night, cx));
+    cx.run_until_parked();
+    assert_eq!(corner(&view, cx), [0xe8, 0x2d, 0x2b, 255]);
+    view.update(cx, |v, cx| v.show_layer(0, false, cx));
+    assert!(!view.read_with(cx, |v, _| v.layers()[0].shown));
+}
+
+#[gpui::test]
+fn a_presentation_turns_pages_and_ends(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(sample(), cx);
+    let before = view.read_with(cx, |v, _| (v.fit(), v.flow()));
+    cx.simulate_keystrokes("f5");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.presenting() && v.fit() == Fit::Page && v.layout.visible_pages() == (0..1)));
+    let at = on_page(&view, cx, 0, 180.0, 20.0);
+    click(cx, at);
+    assert_eq!(view.read_with(cx, |v, _| v.current_page()), 1);
+    cx.simulate_keystrokes("right");
+    assert_eq!(view.read_with(cx, |v, _| v.current_page()), 2);
+    cx.simulate_keystrokes("left escape");
+    assert_eq!(view.read_with(cx, |v, _| (v.presenting(), v.current_page(), (v.fit(), v.flow()))), (false, 1, before));
+    assert!(events.borrow().contains(&PdfEvent::Presenting(false)));
+}
+
+#[gpui::test]
+fn a_search_can_be_strict_and_lists_its_hits(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    view.update_in(cx, |v, window, cx| v.search_for("hello", window, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert_eq!((v.hit_count(), v.current_hit()), (2, Some(0)));
+        let hit = FoundText { page: 0, before: "".into(), found: "Hello".into(), after: " big World".into() };
+        assert_eq!(v.hit(0), Some(hit));
+    });
+    cx.simulate_keystrokes("alt-c");
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| (v.hit_count(), v.hit(0).unwrap().page)), (1, 2));
+    cx.simulate_keystrokes("alt-c");
+    cx.run_until_parked();
+    view.update(cx, |v, cx| v.go_to_hit(1, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| (v.current_hit(), v.current_page())), (Some(1), 2));
+}
+
+#[gpui::test]
+fn the_sidebar_leads_around(cx: &mut TestAppContext) {
+    use crate::{Panel, PdfSidebar};
+    let (view, _, cx) = show(sample(), cx);
+    let (side, cx) = cx.add_window_view(|_, cx| PdfSidebar::new(view.clone(), cx));
+    cx.run_until_parked();
+    // The document has bookmarks, but only one, so the pages show first.
+    assert_eq!(side.read_with(cx, |s, _| s.panel()), Panel::Pages);
+    assert!(view.read_with(cx, |v, _| v.thumbnail(0).is_some()));
+    side.update(cx, |s, cx| s.show(Panel::Outline, cx));
+    cx.run_until_parked();
+    assert_eq!(side.read_with(cx, |s, cx| s.panels(cx)), vec![Panel::Pages, Panel::Outline]);
+}

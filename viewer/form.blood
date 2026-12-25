@@ -12,6 +12,8 @@ priv struct Filled {
     priv id: u64,
     priv name: str,
     priv value: pdfrender.FieldValue,
+    /// A click on a button, which has no value.
+    priv press: bool = false,
 }
 
 pub struct Filling {
@@ -39,6 +41,9 @@ pub struct Filling {
     priv path: str,
     priv copy: str,
     priv note: str,
+    /// A question the form has for the reader, and one they said yes to.
+    priv asking: Option<Asking> = .None,
+    priv agreed: Option<Asking> = .None,
 }
 
 priv fn no_field() -> pdfrender.Field {
@@ -126,6 +131,10 @@ pub fn App.open_field(mut a: App, page: u64, i: u64, click: bool) {
     let .Some(at) = a.find_words(page) else { return }
     if i >= a.words[at].fields.len() { return }
     let f = a.words[at].fields[i].clone()
+    if f.kind is .Button {
+        a.form.answers.push(Filled { id: f.id, name: f.name.clone(), value: .On(true), press: true })
+        return
+    }
     // What was just left may be the same field, and the page has not heard of it yet.
     for w in a.form.answers {
         if w.id != f.id { continue }
@@ -285,11 +294,21 @@ priv fn hop(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: host
 priv fn fill_in(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let names: Vec<str> = []
     for w in std.mem.take(mut a.form.answers) {
-        try { doc.set_field(data, w.id, w.value)? } catch { e => { a.form.note = "This field can't be changed: ${pdf.format_pdf_error(e)}"; continue } }
-        a.form.unsaved = true
+        try {
+            if !w.press { doc.set_field(data, w.id, w.value)? }
+            // A box may have more to do on a click than change.
+            if w.press || w.value is .On(_) { doc.press(data, w.id)? }
+        } catch {
+            pdf.Error.Unsupported { what } => { a.form.note = if what.ends_with("this field") { "This field can't be changed: $what" } else { what }; names.push(w.name.clone()); continue },
+            e => { a.form.note = "This field can't be changed: ${pdf.format_pdf_error(e)}"; continue },
+        }
+        if !w.press { a.form.unsaved = true }
         // Only the last of many key strokes counts.
         if !names.contains(w.name) { names.push(w.name.clone()) }
     }
+    // Fields that the form works out from others.
+    for name in doc.take_changed() { a.form.unsaved = true; if !names.contains(name) { names.push(name.clone()) } }
+    hear(mut a, mut doc, data)
     if names.is_empty() { return }
     // The boxes that look different now. A field shows on every page that has one of its name.
     let areas: Vec<(u64, viewer.layout.Area)> = []
