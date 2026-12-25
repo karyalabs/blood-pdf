@@ -71,7 +71,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, MagnifyTool, RedactTool, EditTextTool, EditPictureTool, Properties, EndPresentation, NextPaper, Annotate, NextDifference, PreviousDifference, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow, ReadAloud, ReadScans,
+            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, MagnifyTool, RedactTool, EditTextTool, EditPictureTool, Properties, EndPresentation, NextPaper, Annotate, NextDifference, PreviousDifference, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow, ReadAloud, ReadScans, NextTab, PreviousTab, CloseTab,
             DeletePages, UndoPages, RedoPages, ChooseAllPages,
         ]
     );
@@ -115,6 +115,9 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("pageup", ScreenUp, view),
         KeyBinding::new("f8", NextDifference, Some("PdfCompare")),
         KeyBinding::new("shift-f8", PreviousDifference, Some("PdfCompare")),
+        KeyBinding::new("ctrl-tab", NextTab, Some("PdfTabs")),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("PdfTabs")),
+        KeyBinding::new(command!("w"), CloseTab, Some("PdfTabs")),
         KeyBinding::new("delete", DeletePages, side),
         KeyBinding::new("backspace", DeletePages, side),
         KeyBinding::new(command!("z"), UndoPages, side),

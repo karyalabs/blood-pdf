@@ -1,12 +1,12 @@
 //! cargo run --release --example viewer -- FILE.pdf
 //!
-//! With a second file, the two are compared: OLD.pdf NEW.pdf.
+//! With a second file, the two are compared: OLD.pdf NEW.pdf. With `--tabs` in front, each file gets a tab.
 //!
 //! A window with a toolbar and a sidebar around a `PdfView`. What was changed is saved next to the file, as "FILE (edited).pdf".
 
 use std::path::PathBuf;
 
-use blood_pdf_gpui::{blood_pdf::{Request, Source}, actions, Across, Flow, Paper, CompareWords, PdfCompare, PdfEvent, PdfSidebar, PdfTheme, PdfView, Tool};
+use blood_pdf_gpui::{blood_pdf::{Request, Source}, actions, Across, Flow, Paper, CompareWords, PdfCompare, PdfEvent, PdfSidebar, PdfTabs, PdfTheme, PdfView, TabsEvent, Tool};
 use gpui::{
     div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyBinding, SharedString, Subscription, Task,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -235,6 +235,29 @@ impl Render for Viewer {
     }
 }
 
+/// A tab for each file, with a toolbar and a sidebar of its own.
+fn tabbed(files: Vec<(Source, PathBuf)>, window: &mut Window, cx: &mut Context<PdfTabs>) -> PdfTabs {
+    let mut tabs = PdfTabs::new(cx);
+    for (bytes, path) in files {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let viewer = cx.new(|cx| Viewer::new(bytes, path, window, cx));
+        let pdf = viewer.read(cx).pdf.clone();
+        tabs.add_within(name, pdf, viewer.into(), window, cx);
+    }
+    let first = tabs.documents().next().map(|d| d.entity_id());
+    if let Some(first) = first { tabs.show(first, window, cx); }
+    cx.subscribe_in(&cx.entity(), window, |_, _, event, window, cx| {
+        let &TabsEvent::CloseAsked(id) = event else { return };
+        let answer = window.prompt(gpui::PromptLevel::Warning, "Close without saving the changes?", None, &["Close", "Keep open"], cx);
+        cx.spawn_in(window, async move |tabs, cx| {
+            if answer.await == Ok(0) { let _ = tabs.update_in(cx, |tabs, window, cx| tabs.close(id, window, cx)); }
+        })
+        .detach();
+    })
+    .detach();
+    tabs
+}
+
 /// Two files side by side.
 fn compared(old: (Source, SharedString), new: (Source, SharedString), window: &mut Window, cx: &mut Context<PdfCompare>) -> PdfCompare {
     let words = CompareWords { old: old.1, new: new.1, ..CompareWords::default() };
@@ -246,7 +269,9 @@ fn compared(old: (Source, SharedString), new: (Source, SharedString), window: &m
 }
 
 fn main() {
-    let mut files = std::env::args().skip(1).map(|path| match Source::file(&path) {
+    let mut args = std::env::args().skip(1).peekable();
+    let in_tabs = args.next_if(|a| a == "--tabs").is_some();
+    let mut files = args.map(|path| match Source::file(&path) {
         Ok(bytes) => (bytes, PathBuf::from(path)),
         Err(e) => {
             eprintln!("{path}: {e}");
@@ -254,10 +279,11 @@ fn main() {
         }
     });
     let Some((bytes, path)) = files.next() else {
-        eprintln!("usage: viewer FILE.pdf [NEW.pdf]");
+        eprintln!("usage: viewer FILE.pdf [NEW.pdf], or viewer --tabs FILES");
         std::process::exit(2);
     };
-    let other = files.next();
+    let other = if in_tabs { None } else { files.next() };
+    let more: Vec<_> = if in_tabs { files.collect() } else { Vec::new() };
     let name = |path: &PathBuf| SharedString::from(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
     let file = name(&path);
     gpui_platform::application().run(move |cx: &mut App| {
@@ -274,6 +300,11 @@ fn main() {
             Some((other, new)) => {
                 let new = (other, name(&new));
                 let window = cx.open_window(options, |window, cx| cx.new(|cx| compared((bytes, file), new, window, cx)));
+                cx.spawn(async move |_| window.await.map(|_| ()).map_err(|e| e.to_string()))
+            }
+            None if in_tabs => {
+                let files = std::iter::once((bytes, path)).chain(more).collect();
+                let window = cx.open_window(options, |window, cx| cx.new(|cx| tabbed(files, window, cx)));
                 cx.spawn(async move |_| window.await.map(|_| ()).map_err(|e| e.to_string()))
             }
             None => {

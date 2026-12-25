@@ -211,6 +211,12 @@ feature of the crate leaves the interpreter out.
 
 Left out for now: rich text styles, cloudy borders, icons on push buttons, and signing.
 
+### Tabs
+
+`PdfTabs` in `rust/gpui/src/tabs.rs` holds several `PdfView`s, or what a host puts around each, and shows one. Hidden ones are not drawn, but keep their document, place, search and changes, and the
+pictures of the pages last seen. Reading aloud stops when its document is hidden. A document with changes is not closed by the reader's button or key: the host hears `TabsEvent::CloseAsked` and decides.
+Ctrl+Tab and Ctrl+W work within the tabs alone. Tabs cannot be dragged, and the window cannot be split. The example viewer shows it with `--tabs`.
+
 ## Changing annotations
 
 `Document.annotations` lists the comments of a page, and `add_annotation`, `change_annotation`, `delete_annotation` and `undo_annotation`
