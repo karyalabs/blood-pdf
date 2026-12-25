@@ -122,7 +122,8 @@ Pages with transparency or patterns, whole process at 1x, best of 3:
 | Stacked groups (`perf_transparency_group_stacks`) | 0.10 s | 0.25 s |
 | Axial and radial shadings (`perf_shadings_axial_radial`) | 0.15 s | 0.07 s |
 
-An encrypted file of 40 MB opens and draws in 0.27 s (AES-128) or 0.36 s (AES-256).
+An encrypted file of 40 MB opens and draws in 0.24 s (AES-128) or 0.29 s (AES-256), and the process takes 91 MB. It took 201 MB
+before large streams were decrypted in place. 405 test files, encrypted in three ways, draw the same as they did before.
 Transparency, patterns and encryption add 0.20 MB to the command line tool (1.22 to 1.42 MB).
 
 Damage: 17,184 broken copies of the test files, each drawn and read, gave no trap and no hang. Another

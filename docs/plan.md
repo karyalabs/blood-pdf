@@ -159,8 +159,8 @@ follow what is filled in), signing, and saving a file that was both damaged and 
 ## Encryption
 
 `pkg/pdf` refuses encrypted files. `render/unlock.blood` makes a decrypted copy that it accepts: the
-original, with every encrypted object added again behind it, the way an edited PDF gets its changes.
-So such a file takes at least twice its size in memory. Revisions 2 to 6 of the standard method
+original, with its large streams decrypted where they are, and every other encrypted object added again behind it, the way an
+edited PDF gets its changes. So such a file takes about twice its size in memory: the host's bytes and the copy. Revisions 2 to 6 of the standard method
 work, with the user's or the owner's password, and streams may name a crypt filter of their own.
 
 `Document.open_with`, `Document::open_with_password` in Rust and `BLOOD_PDF_PASSWORD` for the tools take

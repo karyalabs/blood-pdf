@@ -1,5 +1,6 @@
-/// Encrypted files. `pkg/pdf` refuses them, so one is opened from a copy: the original with its objects added again,
-/// decrypted, behind it, the way an edited PDF gets its changes. Everything after that reads an ordinary file.
+/// Encrypted files. `pkg/pdf` refuses them, so one is opened from a copy: the original with its large streams decrypted
+/// where they are, and all else that was encrypted added again behind it, the way an edited PDF gets its changes.
+/// Everything after that reads an ordinary file.
 namespace pdfrender
 
 /// What `Document.open` says about a file that needs a password, or another one.
@@ -75,7 +76,9 @@ priv fn narrow(password: [u8]) -> Vec<u8> {
 
 /// A copy of `data` without encryption, and what encrypts it. `password` is UTF-8 and may be the user's or the owner's; many files need none.
 priv fn unlock(data: [u8], password: [u8]) -> (Vec<u8>, Lock) fails { pdf.Error } {
-    let out = data.to_vec()
+    // With room for what is added, so that the copy need not move.
+    let out = Vec.with_capacity<u8>(data.len() + data.len() / 8 + 65536)
+    out.push_bytes(data)
     // Under another name of the same length the entry goes unnoticed, and every offset stays right.
     let trailers: Vec<u64> = []
     let p: u64 = 0
@@ -290,15 +293,80 @@ priv fn crypt(l: Lock, cipher: Cipher, num: u64, gen: u64, data: [u8]) -> Vec<u8
     if cipher == .Rc4 { rc4(used, data) } else if l.sealing { aes_seal(used, num, data) } else { aes_unseal(used, data) }
 }
 
-/// Adds every object that holds encrypted data to the end of `out`, decrypted, and a table that points to them.
+/// Streams of at least this many bytes are decrypted in place when they can be.
+priv const LARGE_STREAM: u64 = 4096
+
+/// A large stream that can be decrypted where it is: nothing else in its object is encrypted, and its length is written
+/// out right there. Decrypted data is never longer.
+@derive(Copy)
+priv struct InPlace {
+    priv from: u64,
+    priv len: u64,
+    /// The digits of the length.
+    priv digits: u64,
+    priv digits_end: u64,
+}
+
+priv fn in_place(data: [u8], doc: pdf.Doc, id: pdf.ObjId, at: u64) -> Option<InPlace> {
+    let .Stream { dict, data_start, data_len, .. } = pdf.arena_get(doc.arena, id) else { return .None }
+    let from = data_start
+    let len = data_len
+    if len < LARGE_STREAM || at >= from || from - at > 65536 || holds_string(doc, dict) { return .None }
+    let head = data[0..from]
+    let p = find_text(head, at.saturating_sub(1), "/Length")
+    let digits: u64 = 0
+    let end: u64 = 0
+    while p < from {
+        p += 7
+        // Other names start with Length too. A second one of these may belong to something inside.
+        if p < from && is_ws(data[p]) {
+            if digits > 0 { return .None }
+            while p < from && is_ws(data[p]) { p += 1 }
+            digits = p
+            while p < from && data[p] >= '0' && data[p] <= '9' { p += 1 }
+            end = p
+        }
+        p = find_text(head, p, "/Length")
+    }
+    // The number of an object that has the length would not be the length.
+    if digits == 0 || end == digits || end - digits > 10 || read_num(data, digits).0 != len.to_f64() { return .None }
+    .Some(InPlace { from, len, digits, digits_end: end })
+}
+
+priv fn holds_string(doc: pdf.Doc, id: pdf.ObjId) -> bool {
+    let left: Vec<pdf.ObjId> = [id]
+    while !left.is_empty() {
+        match pdf.arena_get(doc.arena, left.pop() ?? id) {
+            .Str(_) => return true,
+            .Array { start, len } => { for i in 0..len.to_u64() { left.push(doc.arena.items()[start.to_u64() + i]) } },
+            .Dict { start, len } => { for i in 0..len.to_u64() { left.push(doc.arena.entries()[start.to_u64() + i].val) } },
+            _ => {},
+        }
+    }
+    false
+}
+
+/// Notes that `s` is taken. False when part of it is already, as in files where objects share their data.
+priv fn take_place(mut taken: Vec<(u64, u64)>, s: InPlace) -> bool {
+    let i = taken.len()
+    // Objects mostly come in the order of the file.
+    while i > 0 && taken[i - 1].0 > s.from { i -= 1 }
+    if i > 0 && taken[i - 1].1 > s.digits || i < taken.len() && taken[i].0 < s.from + s.len { return false }
+    // From the length on, so that no other stream's data reaches into this one's dictionary.
+    (try taken.insert(i, (s.digits, s.from + s.len))).is_ok()
+}
+
+/// Decrypts what `out` holds of encrypted data. Large streams stay in their place, and other objects go to its end, with
+/// a table that points to them.
 priv fn add_decrypted(mut out: Vec<u8>, mut doc: pdf.Doc, lock: Lock) fails { pdf.Error } {
     let more = std.bytes.Bytes.new()
     let table = std.bytes.Bytes.new()
     let old_len = out.len()
-    let data = out.view_of()
+    let taken: Vec<(u64, u64)> = []
     more.push_str("\n")
     // An object takes at least a byte, so a larger size is not to be believed.
-    for n in 1..std.num.min<u64>(doc.declared_size, data.len()) {
+    for n in 1..std.num.min<u64>(doc.declared_size, old_len) {
+        let data = out.view_of()
         // Objects inside an encrypted object stream fail here. They come with their stream.
         let .Some(id) = (try pdf.get_obj(data, mut doc, n.to_u32())).ok() else { continue }
         if lock.dict == id { continue }
@@ -306,6 +374,18 @@ priv fn add_decrypted(mut out: Vec<u8>, mut doc: pdf.Doc, lock: Lock) fails { pd
         let place = locate(data, doc, id)
         if !place.sealed || place.packed { continue }
         let gen = if place.at < data.len() { generation_before(data, place.at) } else { 0 }
+        if in_place(data, doc, id, place.at) is .Some(s) && take_place(mut taken, s) {
+            let .Stream { dict, .. } = pdf.arena_get(doc.arena, id) else { continue }
+            let cipher = (try stream_cipher(data, mut doc, lock, dict)).ok() ?? lock.streams
+            if cipher == .Plain { continue }
+            let body = crypt(lock, cipher, n, gen, data[s.from..(s.from + s.len)])
+            let size = "${body.len()}"
+            let _ = std.slice.copy_bytes(mut out.slice_mut(s.from, s.from + body.len()), body.view_of())
+            // Spaces stand for the digits that are too many, and for the bytes after the shorter data.
+            for k in s.digits..s.digits_end { out[k] = if k - s.digits < size.len() { size.byte(k - s.digits) } else { ' ' } }
+            for k in (s.from + body.len())..(s.from + s.len) { out[k] = ' ' }
+            continue
+        }
         let digits = "${old_len + more.len()}"
         table.push_str("$n 1\n")
         for _ in digits.len()..10 { table.push_byte('0') }
@@ -318,6 +398,7 @@ priv fn add_decrypted(mut out: Vec<u8>, mut doc: pdf.Doc, lock: Lock) fails { pd
         more.push_str("\nendobj\n")
         if old_len + more.len() > pdf.MAX_FILE_SIZE { fail too_large() }
     }
+    let data = out.view_of()
     let .Some((root, root_gen)) = doc.root_ref else { fail .InvalidTrailer }
     let tail = if data.len() > 4096 { data.len() - 4096 } else { 0 }
     let .Some(rel) = std.bytes.rfind(data[tail..data.len()], "startxref") else { fail .MissingStartXref }

@@ -388,7 +388,8 @@ priv fn abort_edges(mut sc: Raster, h: u64) {
 /// contour closed, like a stroke that reaches `MAX_STROKE_POINTS`.
 priv fn build_edges(path: svg.PathBuf, tf: svg.Transform, w: u64, h: u64, mut sc: Raster) {
     clear_edges(mut sc, h)
-    if !tf.is_finite() { return }
+    // Edges of a shape without columns would never be taken out, and be found by the next one.
+    if !tf.is_finite() || w == 0 || h == 0 { return }
     sc.fit(w, h)
     let hf = h.to_i32().to_f64()
     let hff = hf.to_f32()
