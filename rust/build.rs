@@ -34,6 +34,13 @@ fn link(dir: &Path, target: &str) {
     }
 }
 
+/// The Android NDK's clang, which has llvm-ar beside it.
+fn ndk_clang(name: &str) -> Option<std::ffi::OsString> {
+    let ndk = PathBuf::from(env::var_os("ANDROID_NDK_HOME").filter(|_| name == "android-arm64")?);
+    let host = ndk.join("toolchains/llvm/prebuilt").read_dir().ok()?.next()?.ok()?.path();
+    Some(host.join("bin/clang").into())
+}
+
 /// Builds `engine` from `source`, the workspace or a copy of it, for `target`. The scripts are in `root`.
 fn build(out: &Path, root: &Path, source: &Path, target: &str, engine: &str) {
     let name = blood_target(target);
@@ -44,8 +51,12 @@ fn build(out: &Path, root: &Path, source: &Path, target: &str, engine: &str) {
     let archive = shared_only && !cfg!(windows);
     if archive {
         let scripts = root.join("tools/platforms");
-        let clang = if name == "macos-x64" { scripts.join("macos-x64-cc.sh").into() } else { env::var_os("BLOOD_CC").unwrap_or("clang".into()) };
-        blood.env("ARCHIVE_CC", clang).env("BLOOD_CC", scripts.join("archive-cc.sh"));
+        if name == "macos-x64" {
+            blood.env("BLOOD_CC", scripts.join("macos-x64-archive-clang")).env("BLOOD_DIRECT_LD", "0");
+        } else {
+            let clang = env::var_os("BLOOD_CC").or_else(|| ndk_clang(name)).unwrap_or("clang".into());
+            blood.env("ARCHIVE_CC", clang).env("BLOOD_CC", scripts.join("archive-cc.sh"));
+        }
     }
     let file = match () {
         _ if name.starts_with("windows") && archive => "pdfrender.lib",
@@ -122,7 +133,7 @@ fn copy_without(root: &Path, to: &Path, packages: &[String], left_out: &[&str]) 
 
 fn main() {
     let target = env::var("TARGET").unwrap();
-    for name in ["BLOOD_PDF_LIB_DIR", "BLOOD", "BLOOD_CC", "BLOOD_CPU", "MACOSX_DEPLOYMENT_TARGET"] { println!("cargo:rerun-if-env-changed={name}"); }
+    for name in ["BLOOD_PDF_LIB_DIR", "BLOOD", "BLOOD_CC", "BLOOD_CPU", "ANDROID_NDK_HOME", "MACOSX_DEPLOYMENT_TARGET"] { println!("cargo:rerun-if-env-changed={name}"); }
     if let Some(dir) = env::var_os("BLOOD_PDF_LIB_DIR") {
         let dir = PathBuf::from(dir);
         let own = dir.join(blood_target(&target));

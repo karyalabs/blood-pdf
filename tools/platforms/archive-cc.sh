@@ -4,7 +4,8 @@
 # It compiles as usual with ARCHIVE_CC (clang), and where Blood asks it to link, puts the objects in an archive instead.
 set -eu
 clang=${ARCHIVE_CC:-clang}
-case " $* " in *" -shared "* | *" -dynamiclib "*) ;; *) exec "$clang" "$@" ;; esac
+apple=
+case " $* " in *" -dynamiclib "*) apple=yes ;; *" -shared "*) ;; *) exec "$clang" "$@" ;; esac
 out=
 list=$(mktemp)
 trap 'rm -f "$list"' EXIT
@@ -22,5 +23,6 @@ rm -f "$out"
 for ar in ${ARCHIVE_AR:-} "$(dirname "$clang")/llvm-ar" "llvm-ar${clang##*clang}" llvm-ar llvm-ar-19 llvm-ar-18; do
     if command -v "$ar" >/dev/null 2>&1; then "$ar" rcs "$out" "@$list"; exit; fi
 done
-[ "$(uname)" = Darwin ] || { echo "archive-cc.sh: llvm-ar not found; set ARCHIVE_AR" >&2; exit 1; }
+# Apple's libtool leaves out objects for other systems with only a warning.
+[ -n "$apple" ] && [ "$(uname)" = Darwin ] || { echo "archive-cc.sh: llvm-ar not found; set ARCHIVE_AR" >&2; exit 1; }
 libtool -static -o "$out" -filelist "$list" # Xcode has no llvm-ar
