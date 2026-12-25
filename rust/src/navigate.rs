@@ -105,7 +105,7 @@ impl Reader<'_> {
         (0..count).map(|_| item(self)).collect()
     }
 
-    fn page(&mut self) -> Option<Option<usize>> {
+    pub fn page(&mut self) -> Option<Option<usize>> {
         let page = self.u32()?;
         Some((page != u32::MAX).then_some(page as usize))
     }
@@ -165,5 +165,60 @@ impl Reader<'_> {
             created: self.string()?,
             modified: self.string()?,
         })
+    }
+}
+
+/// Writes records as `render/records.blood` reads them.
+pub(crate) struct Writer(pub Vec<u8>);
+
+impl Writer {
+    fn u32(&mut self, v: usize) { self.0.extend(u32::try_from(v).unwrap_or(u32::MAX).to_le_bytes()); }
+
+    fn f32s(&mut self, all: &[f32]) { for v in all { self.0.extend(v.to_le_bytes()); } }
+
+    fn string(&mut self, s: &str) {
+        self.u32(s.len());
+        self.0.extend(s.as_bytes());
+    }
+
+    fn target(&mut self, t: &Target) {
+        match t {
+            Target::Nothing => self.0.push(0),
+            Target::Page(to) => {
+                self.0.push(1);
+                self.u32(to.page);
+                self.f32s(&[to.x.unwrap_or(f32::NAN), to.y.unwrap_or(f32::NAN)]);
+                let (kind, a, b) = match to.fit {
+                    Fit::Keep => (0, 0.0, 0.0),
+                    Fit::Zoom(z) => (1, z, 0.0),
+                    Fit::Page => (2, 0.0, 0.0),
+                    Fit::Width => (3, 0.0, 0.0),
+                    Fit::Height => (4, 0.0, 0.0),
+                    Fit::Area(r) => (5, r.x1, r.y1),
+                };
+                self.0.push(kind);
+                self.f32s(&[a, b]);
+            }
+            Target::Uri(s) => {
+                self.0.push(2);
+                self.string(s);
+            }
+            Target::File { path, page } => {
+                self.0.push(3);
+                self.string(path);
+                self.u32(page.unwrap_or(usize::MAX));
+            }
+        }
+    }
+
+    pub fn outline(&mut self, items: &[OutlineItem]) {
+        self.u32(items.len());
+        for it in items {
+            self.u32(it.depth);
+            self.0.push(u8::from(it.open) | u8::from(it.bold) << 1 | u8::from(it.italic) << 2);
+            self.0.extend(it.color.to_le_bytes());
+            self.string(&it.title);
+            self.target(&it.target);
+        }
     }
 }

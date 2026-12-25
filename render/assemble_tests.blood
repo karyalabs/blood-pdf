@@ -180,3 +180,13 @@ test "an image finer than asked for is brought down" {
     let out = n.finish([0])?
     assert has_text(out.view_of(), "/Width 50/Height 50") && has_text(out.view_of(), "DCTDecode")
 }
+
+test "an encryption dictionary is kept with its parts in place" {
+    let file = nav_file("", ["/CF 4 0 R/R 6"], ["<</StdCF 5 0 R>>", "<</CFM/AESV3>>"])
+    let d = Document.open(file.view_of())?
+    let page = pdf.get_obj(file.view_of(), mut d.doc, 3)?
+    let out = std.bytes.Bytes.new()
+    let part = dict_find(file.view_of(), mut d.doc, page, "CF")? ?? page
+    write_whole(mut out, file.view_of(), mut d.doc, part, 0)
+    assert std.bytes.eq(out.view_of(), b"<</StdCF <</CFM /AESV3>>>>")
+}

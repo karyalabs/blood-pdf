@@ -1,11 +1,13 @@
 //! Safe Rust API over the Blood PDF renderer. All `unsafe` lives in this file.
 
+mod edit;
 mod fonts;
 mod form;
 mod look;
 mod navigate;
 mod text;
 
+pub use edit::{Attachment, Detail, Edit, Pick, Rights};
 pub use form::{Field, FieldId, FieldKind, FieldValue};
 pub use look::{Layer, Opening, PageLayout, SidePanel};
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
@@ -453,7 +455,7 @@ impl Document {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -486,7 +488,7 @@ mod tests {
         file_of(&objects)
     }
 
-    fn file_of(objects: &[String]) -> Vec<u8> {
+    pub(crate) fn file_of(objects: &[String]) -> Vec<u8> {
         let mut out = String::from("%PDF-1.4\n");
         let mut offsets = Vec::new();
         for (i, o) in objects.iter().enumerate() {

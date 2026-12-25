@@ -31,7 +31,13 @@ def draw(pdfium, mupdf, data, password, pages):
     d = pdfium.PdfDocument(data, password=password or None)
     d.init_forms()
     counts.append(len(d))
-    out.append([d[p].render(scale=0.5, may_draw_forms=True).to_numpy().copy() for p in pages(len(d))])
+    shots = []
+    for p in pages(len(d)):
+        # Opened again for each, since PDFium draws some pages differently the second time.
+        d = pdfium.PdfDocument(data, password=password or None)
+        d.init_forms()
+        shots.append(d[p].render(scale=0.5, may_draw_forms=True).to_numpy().copy())
+    out.append(shots)
     m = mupdf.open(stream=data, filetype="pdf")
     if m.needs_pass:
         assert m.authenticate(password), "MuPDF: password"
@@ -49,15 +55,17 @@ def complaints(path, password):
 
 
 def check(binary, path):
-    import fitz, pypdfium2
-    fitz.TOOLS.mupdf_display_errors(False)
-    fitz.TOOLS.mupdf_display_warnings(False)
+    import pymupdf, pypdfium2
+    pymupdf.TOOLS.mupdf_display_errors(False)
+    pymupdf.TOOLS.mupdf_display_warnings(False)
     data = path.read_bytes()
     found = []
     try:
-        _, (count, other), _ = draw(pypdfium2, fitz, data, "", lambda n: [])
+        # Each has to open and draw it to be asked about the new file.
+        _, (count, other), _ = draw(pypdfium2, pymupdf, data, "", lambda n: range(min(n, MOST_PAGES)))
+        assert count == other > 0
     except Exception:
-        return [(str(path), "all", "skipped", "the original does not open elsewhere")]
+        return [(str(path), "all", "skipped", "PDFium and MuPDF do not both open the original, or count its pages differently")]
     before = complaints(path, "")
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "out.pdf")
@@ -75,8 +83,8 @@ def check(binary, path):
                 continue
             try:
                 new = pathlib.Path(out).read_bytes()
-                shots, counts, mended = draw(pypdfium2, fitz, new, password, lambda n: range(min(n, MOST_PAGES)))
-                old, _, _ = draw(pypdfium2, fitz, data, "", lambda n: wanted[:MOST_PAGES])
+                shots, counts, mended = draw(pypdfium2, pymupdf, new, password, lambda n: range(min(n, MOST_PAGES)))
+                old, _, _ = draw(pypdfium2, pymupdf, data, "", lambda n: wanted[:MOST_PAGES])
                 if counts != [len(wanted)] * 2:
                     found.append((str(path), name, "failed", f"{counts} pages, not {len(wanted)}"))
                     continue
@@ -93,6 +101,9 @@ def check(binary, path):
                 after = complaints(out, password)
                 if not bad and (after[0] > before[0] or after[1] > before[1]):
                     bad = f"Poppler: {after}, was {before}"
+                # Without its value MuPDF marks the field as one to sign.
+                if bad.startswith("MuPDF") and b"/ByteRange" in data:
+                    bad = "signed, " + bad
                 found.append((str(path), name, "differs" if bad else "good", bad or str(len(new) / len(data))))
             except Exception as e:
                 found.append((str(path), name, "failed", f"{type(e).__name__} {e}"[:160]))
