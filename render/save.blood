@@ -21,6 +21,12 @@ priv struct Tail {
     priv next: u64,
 }
 
+priv fn tail_new(doc: pdf.Doc, original: [u8]) -> Tail {
+    let t = Tail { out: std.bytes.Bytes.new(), base: original.len(), table: [], next: std.num.max<u64>(doc.declared_size, 1) }
+    t.out.push_str("\n")
+    t
+}
+
 priv fn begin_object(mut t: Tail, num: u64, gen: u64) {
     t.table.push((num, gen, t.base + t.out.len()))
     t.out.push_str("$num $gen obj\n")
@@ -82,8 +88,7 @@ priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, mar
     let root = catalog(data, mut doc)?
     let seal = no_lock(root)
     if lock is .Some(l) { seal = Lock { key: l.key.clone(), strings: l.strings, streams: l.streams, dict: root, sealing: true } }
-    let t = Tail { out: std.bytes.Bytes.new(), base: original.len(), table: [], next: std.num.max<u64>(doc.declared_size, 1) }
-    t.out.push_str("\n")
+    let t = tail_new(doc, original)
     let all: Vec<Rewrite> = []
     let redraw = false
     save_marks(mut t, mut all, mut r, data, mut doc, form, seal, marks, pages)?
