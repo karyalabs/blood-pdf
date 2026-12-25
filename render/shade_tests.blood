@@ -94,11 +94,11 @@ test "a large picture is scaled once and then copied" {
     // The same picture further down the page.
     let lower = Px { x0: 13, y0: 105, x1: 33, y1: 140 }
     place_again(mut t, 1, 0, src.view_of(), 300, 300, 1, Upright { x0: 13.0, x1: 33.0, y0: 140.0, y1: 105.0, turned: false }, lower, false, true)
-    assert t.kept.len() == 1 && std.slice.eql<u8>(t.cover.view_of(), first.view_of())
+    assert t.kept.len() == 1 && std.slice.eq<u8>(t.cover.view_of(), first.view_of())
     // Another picture, and the same one the other way up.
     place_again(mut t, 2, 0, src.view_of(), 300, 300, 1, u, at, false, true)
     place_again(mut t, 1, 0, src.view_of(), 300, 300, 1, Upright { x0: 3.0, x1: 23.0, y0: 5.0, y1: 40.0, turned: false }, at, false, true)
-    assert t.kept.len() == 3 && !std.slice.eql<u8>(t.cover.view_of(), first.view_of())
+    assert t.kept.len() == 3 && !std.slice.eq<u8>(t.cover.view_of(), first.view_of())
     for i in 3..40u64 { place_again(mut t, i, 0, src.view_of(), 300, 300, 1, u, at, false, true) }
     assert t.kept.len() == SCALED_COPIES
 }
