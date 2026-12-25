@@ -814,6 +814,33 @@ fn properties_name_what_there_is(cx: &mut TestAppContext) {
     assert!(!view.read_with(cx, |v, _| v.about));
 }
 
+#[cfg(feature = "signatures")]
+#[gpui::test]
+fn signatures_are_checked_when_a_file_opens(cx: &mut TestAppContext) {
+    use blood_pdf::{SignOptions, Trust, Verdict};
+    let out = std::process::Command::new("openssl")
+        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "2", "-keyout", "-", "-subj", "/CN=Asha"])
+        .output()
+        .expect("this test needs the openssl command");
+    let signed = Document::open(sample()).unwrap().sign(&out.stdout, "", &SignOptions::default()).unwrap();
+    let (view, _, cx) = show(sample(), cx);
+    let (line, cx) = cx.add_window_view(|_, cx| crate::PdfSignatures::with_trust(view.clone(), Trust::nobody(), cx));
+    cx.run_until_parked();
+    assert_eq!(line.read_with(cx, |l, _| l.summary()), None);
+    view.update(cx, |v, cx| v.open(signed, cx));
+    cx.run_until_parked();
+    line.update(cx, |l, cx| l.show_details(true, cx));
+    cx.run_until_parked();
+    line.read_with(cx, |l, _| {
+        assert_eq!((l.signatures().len(), l.signatures()[0].verdict), (1, Verdict::Unsure));
+        assert!(l.summary().unwrap().contains("Asha"));
+    });
+    // The pages are of another file from here on, which nobody signed.
+    cx.update(|window, cx| view.update(cx, |v, cx| v.insert_blank_page(0, window, cx)));
+    cx.run_until_parked();
+    line.read_with(cx, |l, _| assert!(l.signatures().iter().all(|s| s.verdict == Verdict::Invalid)));
+}
+
 fn widths(view: &Entity<PdfView>, cx: &mut VisualTestContext) -> Vec<f64> {
     view.read_with(cx, |v, _| (0..v.page_count()).map(|i| v.layout.size_of(i).0).collect())
 }

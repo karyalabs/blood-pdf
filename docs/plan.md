@@ -285,10 +285,15 @@ The viewer checks once the first pages are drawn, and shows the result under its
 (`viewer/signed.blood`). The document's line is that of its worst signature. The C interface for it is a package of its own, `signlib/`. Its name begins with that of the
 other part, so `blood build pdfrender.cabi --emit staticlib` puts both in one library, and `blood build pdfrender` has none of it. The Rust
 crate does the first with its feature `signatures`; a caller of C says whom it trusts and what time it is.
+In the GPUI view it is an element of its own, `PdfSignatures`, which the host puts above the pages.
 
 `tools/check_signatures.py` makes throwaway certificates and compares both directions with pyHanko and pdfsig: 28 files that pyHanko
 signed, changed and tampered with, and 20 that blood-pdf signed, among them encrypted, turned, compressed and already signed ones. Poppler 24.02 cannot check
 Ed25519, and pyHanko calls a note added later a forbidden change where we say "unsure".
+
+6,000 randomly altered copies of signed files and key files crashed nothing, and no signature whose signed part had changed came out as
+valid. Those still valid had changes only after the signed part, or in parts of the signature that nobody signs; pyHanko accepts these too
+where it can read the file.
 
 Left out: other curves such as P-521 and Brainpool, limits on names in certificates, changes to encrypted files after signing (reported
 as not known), and several signers in one signature.
