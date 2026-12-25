@@ -584,6 +584,9 @@ priv fn locate_objstm_slot(
         fail .InvalidObject { obj_num: expected_obj_num.to_u64(), at: 0 }
     }
     let slot = doc.objstm_slots[cache.slots_start + slot_idx]
+    // Some writers keep only the last two bytes of a place past 65535.
+    let at = slot_idx + 65536
+    while slot.obj_num != expected_obj_num && at < cache.slots_len { slot = doc.objstm_slots[cache.slots_start + at]; at += 65536 }
     if slot.obj_num != expected_obj_num {
         fail .InvalidObject { obj_num: expected_obj_num.to_u64(), at: 0 }
     }

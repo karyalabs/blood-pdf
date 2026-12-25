@@ -1,0 +1,25 @@
+namespace pdf
+
+test "a place past 65535 in an object stream may have lost its upper bytes" {
+    let file = std.bytes.Bytes.new()
+    file.push_str("%PDF-1.7\n")
+    let pages = file.len()
+    file.push_str("2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 9 9]>>\nendobj\n")
+    let page = file.len()
+    file.push_str("3 0 obj\n<</Type/Page/Parent 2 0 R>>\nendobj\n")
+    let packed = file.len()
+    let catalog = "<</Type/Catalog/Pages 2 0 R>>"
+    file.push_str("4 0 obj\n<</Type/ObjStm/N 65537/First 262148/Length ${262148 + catalog.len()}>>\nstream\n")
+    for _ in 0..65536u64 { file.push_str("9 0 ") }
+    file.push_str("1 0 $catalog\nendstream\nendobj\n")
+    let table = file.len()
+    file.push_str("5 0 obj\n<</Type/XRef/Size 6/W[1 4 2]/Root 1 0 R/Length 42>>\nstream\n")
+    // The catalog is at place 65536, of which two bytes say 0.
+    for (kind, at) in [(0u64, 0u64), (2, 4), (1, pages), (1, page), (1, packed), (1, table)] {
+        for b in [kind, at >> 24, at >> 16, at >> 8, at, 0, 0] { file.push_bytes([(b & 255).to_u8()]) }
+    }
+    file.push_str("\nendstream\nendobj\nstartxref\n$table\n%%EOF\n")
+    let doc = parse_doc(file.view_of())?
+    let root = get_obj(file.view_of(), mut doc, 1)?
+    assert arena_get(doc.arena, root) is .Dict { .. }
+}
