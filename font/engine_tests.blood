@@ -94,6 +94,13 @@ test "a TrueType font: metrics, cmap and outlines" {
     assert missing is .Err(e) && e == .NoGlyph
 }
 
+test "looking for the next character with a glyph passes over gaps" {
+    let f = Font.parse(tiny_truetype())?
+    assert f.mapped_from(0) == 0x41 && f.mapped_from(0x41) == 0x41 && f.mapped_from(0x42) == 0x42
+    // The last segment of every table is 0xffff alone.
+    assert f.mapped_from(0x43) == 0xffff && f.mapped_from(0x1_0000) == 0x1_0000
+}
+
 test "a copy of a font keeps what drawing needs and nothing else" {
     let file = truetype_with(5000)
     let (a, b) = (Font.parse(tiny_truetype())?, Font.parse_copy(file.view_of())?)

@@ -18,7 +18,7 @@
 - A feature that many apps can do without (a codec, a big table) becomes an optional part: add a function to
   `render/parts.blood`, start the code's one entrance with `if !has_part() { fail ... }`, and add the feature to `PARTS` in
   `rust/build.rs`, both `Cargo.toml` files under `rust/`, and the table in the README. It stays on by default.
-- On x86-64 Linux the Rust crate takes the functions listed in `rust/cold.txt` from a second build, for size (`rust/mix.rs`). Code that is not listed is built for
-  speed, so nothing needs doing for new code; `python3 tools/cold.py` writes the list anew. If a page is slow only through the crate, try
+- On x86-64 Linux and Apple Silicon the Rust crate takes the functions listed in `rust/cold.txt` from a second build, for size (`rust/mix.rs`). Code that is not listed is built for
+  speed, so nothing needs doing for new code; `python3 tools/cold.py` writes the list anew, and `python3 tools/mixed.py` compares results and speed with a plain build. If a page is slow only through the crate, try
   `BLOOD_PDF_MIX=0`, and keep the function out with `ALWAYS_FAST` in `tools/cold.py`.
 - Sort with `pdf.arrange`, not `Vec.sort_by`: Blood compiles its sort anew for every call, at 7 KB each.
