@@ -45,6 +45,8 @@ pub struct Document {
     priv lock: Option<Lock>,
     /// The original is encrypted.
     priv locked: bool,
+    /// Quarter turns that `turn_view` added to every page, 0 to 3.
+    priv turned: i64,
 }
 
 /// Keeps `bytes` for `copy_held`, and answers how many there are.
@@ -119,7 +121,7 @@ priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>, mended: bool) -> Doc
     r.layers = (try load_layers(bytes, mut doc)).ok() ?? layers_none()
     r.overprints = (try made_for_print(bytes, mut doc)).ok() ?? false
     if pages.len() == 0 && !mended { fail .InvalidPageTree { msg: "no pages" } }
-    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None, form: form_blank(), lock: .None, locked: false }
+    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None, form: form_blank(), lock: .None, locked: false, turned: 0 }
 }
 
 /// Whether the file is PDF/X. Other viewers show overprint only in those, and many other files ask for it by mistake.
@@ -138,11 +140,16 @@ priv fn Document.repair(mut d: Document, data: [u8]) {
     d.mended = true
     let .Some(copy) = (try mend(if d.fixed is .Some(f) { f.view_of() } else { data })).ok() else { return }
     let .Some(new) = (try open_fixed(data, .Some(move copy), true)).ok() else { return }
-    if new.pages.len() != d.pages.len() { return }
+    if new.pages.len() == d.pages.len() { d.adopt(data, move new) }
+}
+
+/// Reads on with what `new` has of the same file. What the reader has chosen and filled in stays.
+priv fn Document.adopt(mut d: Document, data: [u8], move new: Document) {
     d.fixed = std.mem.take(mut new.fixed)
     std.mem.swap(mut d.doc, mut new.doc)
     std.mem.swap(mut d.pages, mut new.pages)
     std.mem.swap(mut d.r, mut new.r)
+    d.pages.turned = d.turned
     // The reader may have switched some already.
     for i in 0..std.num.min<u64>(d.r.layers.all.len(), new.r.layers.all.len()) { d.r.layers.all[i].shown = new.r.layers.all[i].shown }
     d.loaded = .None
@@ -151,6 +158,29 @@ priv fn Document.repair(mut d: Document, data: [u8]) {
     // Objects keep their numbers, so what was filled in can be filled in again.
     for a in old.answers { let _ = try d.set_field(data, a.id, a.value) }
 }
+
+/// Objects and fonts are kept once read, so going through a long document would end up with all of it in memory. This starts over
+/// when there is much of it; the host is asked for its fonts again.
+priv fn Document.slim(mut d: Document, data: [u8]) {
+    if d.doc.bytes_held() < MAX_HELD { return }
+    let fixed = std.mem.take(mut d.fixed)
+    let new = (try open_fixed(data, move fixed, d.mended)).ok()
+    if move new is .Some(n) { d.adopt(data, move n) }
+}
+
+/// What is needed to draw or read page `index`. A page that cannot be found has the file mended.
+priv fn sound_page(mut d: Document, data: [u8], index: u64) -> pdf.PageInfo fails { pdf.Error } {
+    if !d.mended {
+        let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+        if (try d.pages.at(bytes, mut d.doc, index)).ok() is .Some(p) { return p }
+        d.repair(data)
+    }
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    d.pages.at(bytes, mut d.doc, index)?
+}
+
+/// Memory for what was read of the file, past which `slim` starts over.
+priv const MAX_HELD: u64 = 64 * 1024 * 1024
 
 /// How many objects of a page `page_damaged` looks at.
 priv const MAX_CHECKED: u64 = 4096
@@ -242,13 +272,10 @@ priv fn blends_alone(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo) -> bool fail
 priv fn Document.load(mut d: Document, data: [u8], index: u64) fails { pdf.Error } {
     let ready = if d.loaded is .Some(l) { l.index == index } else { false }
     if !ready {
-        if !d.mended {
-            let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
-            let found = (try d.pages.at(bytes, mut d.doc, index)).ok()
-            if if found is .Some(info) { page_damaged(bytes, mut d.doc, info) } else { true } { d.repair(data) }
-        }
+        d.slim(data)
+        let info = sound_page(mut d, data, index)?
+        if !d.mended && page_damaged(if d.fixed is .Some(f) { f.view_of() } else { data }, mut d.doc, info) { d.repair(data); info = sound_page(mut d, data, index)? }
         let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
-        let info = d.pages.at(bytes, mut d.doc, index)?
         let content: Vec<u8> = []
         let view = page_view(bytes, mut d.doc, info)?
         page_contents(bytes, mut d.doc, info, mut content)?

@@ -263,6 +263,10 @@ priv fn target_of(data: [u8], mut doc: pdf.Doc, p: Places, mut pages: pdf.Pages,
         return if destination(data, mut doc, p, mut pages, d)? is .Some(to) { .Page(to) } else { .Nothing }
     }
     let .Some(action) = dict_find(data, mut doc, owner, "A")? else { return .Nothing }
+    action_target(data, mut doc, p, mut pages, action, here)?
+}
+
+priv fn action_target(data: [u8], mut doc: pdf.Doc, p: Places, mut pages: pdf.Pages, action: pdf.ObjId, here: Option<u64>) -> Target fails { pdf.Error } {
     let to = dict_find(data, mut doc, action, "D")?
     match name_at(data, mut doc, action, "S")? {
         "GoTo" => {
@@ -347,11 +351,11 @@ priv fn link_of(data: [u8], mut doc: pdf.Doc, p: Places, mut pages: pdf.Pages, i
 /// The links of page `index`, which must be below `page_count`. Where two overlap, the later one is on
 /// top. Links that lead nowhere are left out.
 pub fn Document.links(mut d: Document, data: [u8], index: u64) -> Vec<Link> fails { pdf.Error } {
-    d.find_places(data)
+    let info = sound_page(mut d, data, index)?
+    find_places(mut d, data)
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let out: Vec<Link> = []
     let .Some(places) = d.places else { return out }
-    let info = d.pages.at(bytes, mut d.doc, index)?
     let view = page_view(bytes, mut d.doc, info)?
     let page = pdf.get_obj(bytes, mut d.doc, info.obj_num)?
     let .Some(list) = dict_find(bytes, mut d.doc, page, "Annots")? else { return out }
@@ -364,7 +368,7 @@ pub fn Document.links(mut d: Document, data: [u8], index: u64) -> Vec<Link> fail
 
 /// The document's outline (its bookmarks), each item followed by its children. Empty when it has none.
 pub fn Document.outline(mut d: Document, data: [u8]) -> Vec<OutlineItem> fails { pdf.Error } {
-    d.find_places(data)
+    find_places(mut d, data)
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let out: Vec<OutlineItem> = []
     let .Some(places) = d.places else { return out }
@@ -404,7 +408,7 @@ priv fn outline_item(data: [u8], mut doc: pdf.Doc, p: Places, mut pages: pdf.Pag
     }
 }
 
-priv fn Document.find_places(mut d: Document, data: [u8]) {
+priv fn find_places(mut d: Document, data: [u8]) {
     if d.places.is_some() { return }
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let found = places_new(bytes, mut d.doc, mut d.pages)

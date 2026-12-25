@@ -49,6 +49,8 @@ priv struct Level {
 }
 
 pub struct Pages {
+    /// Quarter turns clockwise added to every page.
+    pub turned: i64,
     priv count: u64,
     /// The whole tree was walked, and `all` has its pages.
     priv walked: bool,
@@ -182,10 +184,10 @@ priv fn page_info(num: u32, gen: u16, n: Node) -> PageInfo {
 /// Finds out how many pages there are.
 pub fn Pages.open(data: [u8], mut doc: Doc) -> Pages fails { Error } {
     if doc.numbers >= LAZY_PAGES {
-        if move (try count_pages(data, mut doc)).ok() is .Some(count) { return Pages { count, walked: false, all: [], last: .None } }
+        if move (try count_pages(data, mut doc)).ok() is .Some(count) { return Pages { turned: 0, count, walked: false, all: [], last: .None } }
     }
     let all = collect_pages(data, mut doc)?
-    Pages { count: all.len(), walked: true, all: move all, last: .None }
+    Pages { turned: 0, count: all.len(), walked: true, all: move all, last: .None }
 }
 
 /// The number of pages by the counts at the top of the tree, checked against each other.
@@ -207,6 +209,13 @@ pub fn Pages.len(p: Pages) -> u64 { p.count }
 
 /// Page `i`, which must be below `len`. Should the counts turn out wrong here, all pages are found first, and `len` may change.
 pub fn Pages.at(mut p: Pages, data: [u8], mut doc: Doc, i: u64) -> PageInfo fails { Error } {
+    let found = p.look_up(data, mut doc, i)?
+    // Whatever the file has there may be any number, and only what is left of a full turn counts.
+    if p.turned != 0 { found.inh_rotate = .Some((found.inh_rotate ?? 0) % 360 + p.turned * 90) }
+    found
+}
+
+priv fn Pages.look_up(mut p: Pages, data: [u8], mut doc: Doc, i: u64) -> PageInfo fails { Error } {
     if !p.walked {
         if (try p.find(data, mut doc, i)).ok() is .Some(found) { return found }
         p.walk(data, mut doc)?
@@ -224,7 +233,7 @@ pub fn Pages.walk(mut p: Pages, data: [u8], mut doc: Doc) fails { Error } {
     p.walked = true
 }
 
-/// All pages. Empty before `walk`.
+/// All pages, not turned. Empty before `walk`.
 pub fn Pages.list(p: Pages) -> [PageInfo] from { p } { p.all.view_of() }
 
 priv fn Pages.find(mut p: Pages, data: [u8], mut doc: Doc, i: u64) -> PageInfo fails { Error } {

@@ -27,6 +27,19 @@ by Poppler as reference, pixel difference and text match per file.
    page at 2x at or under hayro on the same machine: met with two threads, and about level with one (36 ms
    against 36 on the Linux VM; not yet timed again on a Mac). See "Speed" in `docs/evaluation.md`.
 
+## Opening files
+
+`pdf/` is a changed copy of the reading half of Blood's `pkg/pdf`. A part of the cross-reference table with 1,024 rows or more stays
+where it is, and a row is read when its object is asked for (`pdf/xref.blood`). In a file with 4,096 objects or more, a page is found through the
+`/Count`s of the tree, which are checked at the top when the file is opened; when they turn out wrong the whole tree is walked
+(`pdf/pages.blood`). So a file with damage in a page nobody looks at opens, and the damage is mended when that page is asked for.
+Links, the outline and form fields still walk the whole tree the first time.
+
+The command line tool maps the file, so only what a page needs is read from the disk. Files may be larger than 512 MB; copies made to mend or
+decrypt one may not. Once 64 MB of objects are held, the next page starts over with an empty store (`Document.slim`).
+
+`tools/make_big_pdfs.py` writes the large files that the numbers in `docs/evaluation.md` come from.
+
 ## Text
 
 `render/pdffont.blood` finds the glyph, width and text of each character code. Glyphs are paths,
@@ -208,6 +221,11 @@ In tests, jobs run at once on the test's thread, because GPUI's test scheduler r
 bar, choices from a list of rows, Tab to the next field on any page. Edits queue up and go into the document in order; saving first puts in
 what still waits. The view hands the host the bytes of the new file, and the host stores them.
 
+Pages sit in rows of one or two, and `layout.rs` places the rows. Shown one at a time, each row gets a stretch of the scrolling column of
+its own, at least as high as the view, so the same code scrolls, draws and hits both. Going on past the end of a page turns it.
+`view/look.rs` has what changes the looks and not the file: rows, turned pages, paper colors, layers, presentation, and small pictures of pages for a
+list. A file's own wish for a layout and a first page is followed, but not its zoom.
+
 Left out for now: reaching links without a pointer, screen readers, and what the Blood viewer leaves out of forms.
 
 ## Damaged files
@@ -224,8 +242,16 @@ read the document goes over to a clean copy, once.
 
 `render/layers.blood` reads which layers (optional content) the document switches on, and skips marked content, forms, images and
 annotations of the ones that are off, in the text layer too. Membership dictionaries and visibility expressions work.
-`Document.layers` lists the layers and `Document.show_layer` switches one. The C interface, the Rust crate and the viewer do not
-offer that yet.
+`Document.layers` lists the layers and `Document.show_layer` switches one, by the same names in Rust.
+
+## Ways to look at a document
+
+`render/look.blood` holds what changes how pages look but not the file. `Document.turn_view` turns all pages by quarter turns; sizes,
+text, links, fields and destinations follow, so a viewer only asks again and drops its tiles. `recolor` puts drawn pixels on paper
+of another color; with dark paper, light and dark trade places and hues stay. `Document.opening` says how the file asks to be opened:
+layout, side panel, full screen, reading direction, and where to start. In Rust these are `turn_view`, `Bitmap::recolor` and `opening`.
+
+What other viewers can do and we can't yet is listed in `docs/features.md`.
 
 ## Font engine
 

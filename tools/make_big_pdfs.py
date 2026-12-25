@@ -4,13 +4,13 @@
 book.pdf     5,000 pages of text, a classic table and a balanced page tree
 packed.pdf   the same pages in object streams, with a compressed table
 flat.pdf     50,000 short pages under a single node
-scans.pdf    1,500 pages of one JPEG each, about 300 MB
-mixed.pdf    real pages: the files of CORPUS (tools/corpus.py fetch) joined, up to 6,000 pages
+scans.pdf    1,500 pages of one JPEG each, about 700 MB
+mixed.pdf    real pages: the files of CORPUS (tools/corpus.py fetch) joined, about 2,300 pages
 
-They come from MuPDF's and our own writer, so no reader measured here made them, and none is known to any code in render/.
+MuPDF writes book, packed and mixed, and this script the others. No code in render/ knows any of them.
 Needs pymupdf, numpy and Pillow.
 """
-import io, pathlib, random, sys, zlib
+import concurrent.futures, io, multiprocessing, pathlib, queue, random, sys, zlib
 
 
 def write(path, objects, root):
@@ -84,22 +84,42 @@ def book(out, pages):
     doc.save(out / "packed.pdf", garbage=1, deflate=True, use_objstms=1)
 
 
+def cleaned(f, out):
+    import pymupdf
+    pymupdf.TOOLS.mupdf_display_errors(False)
+    try:
+        with pymupdf.open(f) as one:
+            if not one.needs_pass and 0 < len(one) <= 400:
+                doc = pymupdf.open()
+                doc.insert_pdf(one, annots=False, widgets=False)
+                out.put(doc.tobytes(garbage=1, deflate=True))
+    except Exception:
+        pass
+
+
+def clean_in_time(f):
+    # MuPDF never comes back from a few of them.
+    out = multiprocessing.Queue()
+    work = multiprocessing.Process(target=cleaned, args=(f, out))
+    work.start()
+    try:
+        return out.get(timeout=4)
+    except queue.Empty:
+        return None
+    finally:
+        work.kill()
+        work.join()
+
+
 def mixed(path, corpus, most):
     import pymupdf
     pymupdf.TOOLS.mupdf_display_errors(False)
     doc = pymupdf.open()
-    for f in sorted(pathlib.Path(corpus).rglob("*.pdf")):
-        if f.stat().st_size > 3_000_000:
-            continue
-        try:
-            with pymupdf.open(f) as one:
-                if one.needs_pass or not 0 < len(one) <= 400:
-                    continue
-                doc.insert_pdf(one, annots=False, widgets=False)
-        except Exception:
-            continue
-        if len(doc) >= most:
-            break
+    files = [f for f in sorted(pathlib.Path(corpus).rglob("*.pdf")) if f.stat().st_size < 3_000_000]
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for data in pool.map(clean_in_time, files):
+            if data and len(doc) < most:
+                doc.insert_pdf(pymupdf.open("pdf", data))
     doc.save(path, garbage=1, deflate=True, use_objstms=1)
 
 
@@ -111,7 +131,6 @@ if __name__ == "__main__":
     jobs = {"flat": lambda: flat(out / "flat.pdf", 50_000), "scans": lambda: scans(out / "scans.pdf", 1_500), "book": lambda: book(out, 5_000)}
     if len(sys.argv) > 2:
         jobs["mixed"] = lambda: mixed(out / "mixed.pdf", sys.argv[2], 6_000)
-    import multiprocessing
     made = [multiprocessing.get_context("fork").Process(target=j) for j in jobs.values()]
     [p.start() for p in made]
     [p.join() for p in made]

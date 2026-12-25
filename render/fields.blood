@@ -227,10 +227,10 @@ priv fn even_lines(s: [u32]) -> Vec<u32> {
 
 /// The form fields on page `index`, which must be below `page_count`, in drawing order.
 pub fn Document.fields(mut d: Document, data: [u8], index: u64) -> Vec<Field> fails { pdf.Error } {
+    let info = sound_page(mut d, data, index)?
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let out: Vec<Field> = []
     need_form(mut d.form, bytes, mut d.doc)
-    let info = d.pages.at(bytes, mut d.doc, index)?
     let view = page_view(bytes, mut d.doc, info)?
     find_widgets(mut d.form, bytes, mut d.doc, mut d.pages)
     if d.form.widgets is .Some(all) {

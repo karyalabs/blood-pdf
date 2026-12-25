@@ -667,3 +667,6 @@ priv fn read_objstm_uint(src: [u8], mut lex: Lexer, stm_num: u64) -> u64 fails {
     if v < 0i64 { fail .InvalidStream { obj_num: stm_num } }
     v.to_u64()
 }
+
+/// Bytes that the objects read so far take up, about.
+pub fn Doc.bytes_held(d: Doc) -> u64 { d.objstm_pool.len() + d.arena.pool.len() + d.arena.objs.len() * 40 + (d.arena.items.len() + d.arena.entries.len() + d.objstm_slots.len()) * 24 }

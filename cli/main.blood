@@ -12,13 +12,14 @@ priv fn write_ppm(canvas: svg.Canvas, path: str) needs { std.sys.Fs } fails { st
     std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move out))?
 }
 
-/// Prints the text of page `page`, or of every page when it is 0.
+/// Prints the text of page `page`, or of every page when it is 0. Then a page that cannot be read costs only itself.
 priv fn print_text(mut doc: pdfrender.Document, data: [u8], page: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { pdf.Error } {
     let fonts = hostfonts.HostFonts.new()
     for i in 0..doc.page_count() {
         if page != 0 && i + 1 != page { continue }
-        let t = doc.page_text(data, i)?
-        while fonts.supply(mut doc) { t = doc.page_text(data, i)? }
+        let read = try doc.page_text(data, i)
+        while fonts.supply(mut doc) { read = try doc.page_text(data, i) }
+        let t = match move read { .Ok(t) => move t, .Err(e) => { if page != 0 { fail e }; std.sys.Stdio.eprintln("page ${i + 1}: ${pdf.format_pdf_error(e)}"); continue } }
         t.text.push_str("\n")
         std.sys.Stdio.write_out(t.text.view_of()) catch { std.sys.IoError { .. } => return }
     }
