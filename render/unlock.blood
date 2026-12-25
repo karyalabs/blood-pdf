@@ -240,7 +240,7 @@ priv fn rc4_rounds(key: [u8], data: [u8], revision: u64, down: bool) -> Vec<u8> 
 
 /// The file key of revisions 2 to 4; `None` when the password is wrong.
 priv fn old_key(i: LockInfo, password: [u8]) -> Option<Vec<u8>> {
-    if i.owner.len() < 32 || i.user.len() < 16 || i.size < 5 { return .None }
+    if i.owner.len() < 32 || i.size < 5 { return .None }
     if user_key(i, password) is .Some(k) { return .Some(move k) }
     // As the owner's password it opens the user's.
     let hash = std.crypto.md5(padded(password).view_of())
@@ -249,7 +249,9 @@ priv fn old_key(i: LockInfo, password: [u8]) -> Option<Vec<u8>> {
     user_key(i, user.view_of())
 }
 
+/// The file key when `password` is the user's.
 priv fn user_key(i: LockInfo, password: [u8]) -> Option<Vec<u8>> {
+    if i.owner.len() < 32 || i.user.len() < 16 || i.size < 5 { return .None }
     let m = padded(password)
     m.push_bytes(i.owner.view_of()[0..32])
     m.push_bytes([(i.rights & 255).to_u8(), ((i.rights >> 8) & 255).to_u8(), ((i.rights >> 16) & 255).to_u8(), (i.rights >> 24).to_u8()])

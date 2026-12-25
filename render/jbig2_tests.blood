@@ -64,3 +64,9 @@ test "laying bitmaps at any offset" {
         }
     }
 }
+
+test "a few bytes of JBIG2 cannot ask for endless work" {
+    // A page of 24 by 10 pixels, and on it a region of 65,535 by 32,767 with two bytes of data.
+    let file = hex("0000000030000100000013000000180000000a0000000000000000000000000000012600010000001c0000ffff00007fff0000000000000000000003fffdff02fefefe0000")
+    assert (try jbig2_decode(file.view_of(), [], 24, 10)) is .Err(_)
+}

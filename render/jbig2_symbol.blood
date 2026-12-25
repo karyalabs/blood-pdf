@@ -227,6 +227,8 @@ priv fn symbol_codes(s: [u8], mut bit: u64, n: u64) -> Huff fails { pdf.Error } 
 priv struct JbKept {
     priv pixels: Vec<u32> = [],
     priv changes: Vec<u32> = [],
+    /// Pixels it took to decode.
+    priv work: u64 = 0,
 }
 
 /// Reads a dictionary segment. New shapes are added to `shapes`; the answer numbers the ones it hands on. `symbols` are those
@@ -333,6 +335,7 @@ priv fn jb_dictionary(s: [u8], mut shapes: Vec<Bits>, symbols: [u32], own: [Huff
         i += n.to_u64()
         on = !on
     }
+    kept.work = r.work
     if flags & 512 != 0 { kept.pixels = std.mem.take(mut r.pixels); kept.changes = std.mem.take(mut r.changes) }
     out
 }
