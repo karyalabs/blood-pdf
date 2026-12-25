@@ -7,3 +7,4 @@ corpus/
 /blood-pdf
 bench/work/
 node_modules/
+sign/wycheproof_generated_tests.blood

@@ -36,9 +36,9 @@ priv struct Line {
 priv const FORM_FONTS: str = "<</Font<</Helv<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>/HeBo<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>/TiRo<</Type/Font/Subtype/Type1/BaseFont/Times-Roman/Encoding/WinAnsiEncoding>>/Cour<</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>/ZaDb<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats>>/Any<</Type/Font/Subtype/Type0/Encoding/UniGB-UTF16-H/BaseFont/Helvetica/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Helvetica/CIDSystemInfo<</Registry(Adobe)/Ordering(GB1)/Supplement 4>>>>]>>>>>>"
 
 /// Makes the dictionary in `text` an object of the document.
-priv fn made_object(data: [u8], mut doc: pdf.Doc, text: str) -> pdf.ObjId fails { pdf.Error } {
+priv fn made_object(data: [u8], mut doc: pdf.Doc, text: [u8]) -> pdf.ObjId fails { pdf.Error } {
     let from = doc.objstm_pool.len()
-    doc.objstm_pool.push_str(text)
+    doc.objstm_pool.push_bytes(text)
     let lex = pdf.Lexer.new(from, doc.objstm_pool.len())
     pdf.parse_value(data, doc.objstm_pool.view_of(), .ObjStm, mut lex, mut doc.arena, 0)?
 }

@@ -43,12 +43,23 @@ pub struct Tint {
     priv canvas: svg.Canvas,
     /// How many times in a row it was made for the same pattern.
     priv remade: u64 = 0,
+    /// One past the number of the shading it is, whose colors are worked out row by row; `canvas` is empty then.
+    priv shade: u64 = 0,
+    /// From page pixels to the space of that shading.
+    priv back: svg.Transform = svg.tf_identity(),
 }
 
 /// Times to make a tint of kept tiles for one shape only. After that all that can show is drawn.
 priv const MAX_REMADE: u64 = 16
 
 priv fn tint_new() -> Tint { Tint { pattern: 0, curve: 0, px: Px { x0: 0, y0: 0, x1: 0, y1: 0 }, canvas: svg.Canvas { width: 0, height: 0, pixels: [] } } }
+
+/// Puts the colors of columns `x0..x1` of row `y` in `p.flat`, if the tint is a shading.
+priv fn shade_tint(mut p: Painter, y: u64, x0: u64, x1: u64) {
+    if p.tint.shade == 0 { return }
+    let s = p.shadings[p.tint.shade - 1]
+    shade_line(s, p.tint.back, s.background, y, x0, x1, mut p.flat)
+}
 
 pub fn Tint.row(t: Tint, y: u64, x0: u64, x1: u64) -> [u8] from { t } {
     let from = (y - t.px.y0) * t.canvas.width
@@ -100,6 +111,11 @@ priv fn load_pattern(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.ObjI
 priv fn ready_tint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, paint: Paint, b: Option<PageBox>, margin: f64, f: Frame) -> bool {
     let .Some(shape) = b else { return false }
     let .Some(at) = shown_area(r.paint, gs.clip, shape, margin) else { return false }
+    if r.patterns[paint.pattern - 1].kind is .Shade { shading } && !(r.paint.shadings[shading].kind is .Mesh) {
+        let .Some(back) = r.patterns[paint.pattern - 1].place.invert() else { return false }
+        r.paint.tint = Tint { pattern: paint.pattern, curve: gs.curve, px: r.paint.full, canvas: svg.Canvas { width: 0, height: 0, pixels: [] }, shade: shading + 1, back }
+        return true
+    }
     let again = r.paint.tint.pattern == paint.pattern && r.paint.tint.curve == gs.curve
     if again && at.within(r.paint.tint.px) { return true }
     // The first shape may be the only one. After that it pays to draw all that can show.
@@ -111,7 +127,7 @@ priv fn ready_tint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, paint:
     let made = clear_canvas(at)
     let p = r.patterns[paint.pattern - 1]
     match p.kind {
-        .Shade { shading } => paint_shading(r.shadings[shading], p.place, mut made, at, true),
+        .Shade { shading } => paint_shading(r.paint.shadings[shading], p.place, mut made, at, true),
         .Tiles { .. } => {
             let kept = set_aside(mut r)
             let holder = gs

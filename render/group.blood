@@ -147,18 +147,18 @@ priv fn run_group(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
 
 /// The pixels of `at` as they look so far, with everything behind the group being drawn.
 priv fn backdrop(m: Mixer, canvas: svg.Canvas, at: Px) -> Vec<u8> {
+    // An object of a knockout group does not see the ones before it.
+    if m.knockout && m.under.is_empty() { return [] }
     let out = Vec.with_capacity<u8>(at.area() * 4)
     let w = (at.x1 - at.x0) * 4
     for y in at.y0..at.y1 {
         let from = ((y - m.view.y0) * canvas.width + at.x0 - m.view.x0) * 4
+        if m.knockout { out.push_bytes(m.under.view_of()[from..(from + w)]); continue }
         let to = out.len()
         out.push_bytes(canvas.pixels.view_of()[from..(from + w)])
         if m.under.is_empty() { continue }
         let row = out.slice_mut(to, to + w)
-        for i in 0..(w / 4) {
-            let px = over_px(std.bytes.load_u32_le(row, i * 4), std.bytes.load_u32_le(m.under.view_of(), from + i * 4))
-            std.bytes.store_u32_le_slice(mut row, i * 4, px)
-        }
+        under_row(mut row, m.under.view_of()[from..(from + w)])
     }
     out
 }
@@ -212,19 +212,40 @@ priv fn mask_number(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, dict:
         let _ = r.stack.pop() ?? holder
         bring_back(mut r, move kept)
     }
-    let cells = Vec.with_capacity<u8>(at.area())
-    for i in 0..at.area() {
-        let px = std.bytes.load_u32_le(layer.pixels.view_of(), i * 4)
-        let a = px >> 24
-        let v = if by_alpha { a } else {
-            lum_of([(px & 255).to_i32(), ((px >> 8) & 255).to_i32(), ((px >> 16) & 255).to_i32()]).to_u32() + ((255 - a) * ground + 127) / 255
-        }
-        cells.push(curve[std.num.min<u32>(v, 255).to_u64()])
-    }
+    let cells = Vec.filled<u8>(at.area(), 0)
+    mask_cells(layer.pixels.view_of(), by_alpha, ground, curve, mut cells.slice_mut(0, at.area()))
     if r.paint.mix.mask_bytes + cells.len() > MAX_MASKS { drop_masks(mut r, gs.mask) }
     r.paint.mix.mask_bytes += cells.len()
     r.paint.mix.masks.push(Mask { px: at, cells: move cells, outside: curve[(if by_alpha { 0u32 } else { ground }).to_u64()], from: dict, ctm: gs.ctm, view })
     r.paint.mix.masks.len()
+}
+
+/// The opacity each of `pixels` stands for: its alpha, or its luminosity on `ground`, through `curve`.
+@overflow(wrap)
+priv fn mask_cells(pixels: [u8], by_alpha: bool, ground: u32, curve: [u8; 256], mut cells: [u8]) {
+    let n = cells.len
+    if pixels.len != n * 4 { return }
+    let byte = std.simd.u32x8.splat(255)
+    let i: u64 = 0
+    while n - i >= 8 {
+        let px = std.simd.u32x8.load(pixels, i * 4)
+        i += 8
+        let a = px >> 24u32
+        let v = if by_alpha { a } else {
+            std.simd.u32x8.min((((px & byte) * std.simd.u32x8.splat(77) + ((px >> 8u32) & byte) * std.simd.u32x8.splat(151) + ((px >> 16u32) & byte) * std.simd.u32x8.splat(28) + std.simd.u32x8.splat(128)) >> 8u32) + part_255((byte - a) * std.simd.u32x8.splat(ground)), byte)
+        }
+        let k = v.to_array()
+        for j in 0..8u64 { cells[i - 8 + j] = curve[(k[j] & 255).to_u64()] }
+    }
+    while i < n {
+        let px = std.bytes.load_u32_le(pixels, i * 4)
+        let a = px >> 24
+        let v = if by_alpha { a } else {
+            lum_of([(px & 255).to_i32(), ((px >> 8) & 255).to_i32(), ((px >> 16) & 255).to_i32()]).to_u32() + ((255 - a) * ground + 127) / 255
+        }
+        cells[i] = curve[std.num.min<u32>(v, 255).to_u64()]
+        i += 1
+    }
 }
 
 /// Empties the masks no graphics state uses. Numbers stay as they are.

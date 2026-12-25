@@ -1,0 +1,194 @@
+/// Signatures as PDFs carry them (CMS, RFC 5652), and the timestamps in them (RFC 3161).
+namespace pdfsign
+
+priv const ID_SIGNED: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 7, 2]
+priv const ID_DATA: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 7, 1]
+priv const ID_STAMP_INFO: [u8; 11] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 16, 1, 4]
+/// Attributes end in these after `1.2.840.113549.1.9`.
+priv const ATTRIBUTES: [u8; 8] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9]
+priv const ID_REVOCATION: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x2f, 1, 1, 8]
+
+/// What a signature holds, read but not checked.
+pub struct Envelope {
+    priv s: Vec<u8>,
+    /// What kind of thing was signed, and that thing if it is inside.
+    priv kind: Vec<u8>,
+    priv content: Option<Vec<u8>>,
+    priv certs: Vec<Cert>,
+    /// Lists of revoked certificates, and answers about single ones.
+    priv lists: Vec<Vec<u8>>,
+    priv answers: Vec<Vec<u8>>,
+    /// The signer's part.
+    priv signer: Node,
+}
+
+priv fn envelope_read(raw: [u8]) -> Envelope fails { Error } {
+    let strict = as_der(raw)?
+    let s = strict.view_of()
+    let outer = kids(s, top(s)?)?
+    if !is_id(s, need(outer, 0, OID)?, ID_SIGNED) { fail .Unsupported { what: "signature that is not CMS" } }
+    let parts = kids(s, need(kids(s, need(outer, 1, 0xa0)?)?, 0, SEQUENCE)?)?
+    let inner = kids(s, need(parts, 2, SEQUENCE)?)?
+    let e = Envelope { s: [], kind: need(inner, 0, OID)?.body(s).to_vec(), content: .None, certs: [], lists: [], answers: [], signer: parts[2] }
+    if inner.len() > 1 {
+        let c = need(kids(s, need(inner, 1, 0xa0)?)?, 0, OCTETS)?
+        e.content = .Some(c.body(s).to_vec())
+    }
+    for i in 3..parts.len() {
+        match parts[i].tag {
+            // One that cannot be read may not matter. If it does, its signer is not found.
+            0xa0 => for n in kids(s, parts[i])? { if move (try cert_read(n.whole(s))).ok() is .Some(c) { e.certs.push(move c) } },
+            0xa1 => for n in kids(s, parts[i])? {
+                if n.tag == SEQUENCE { e.lists.push(n.whole(s).to_vec()) }
+                if n.tag == 0xa1 { let two = kids(s, n)?; if two.len() == 2 { e.answers.push(two[1].whole(s).to_vec()) } }
+            },
+            _ => {},
+        }
+    }
+    let signers = kids(s, need(parts, parts.len() - 1, SET)?)?
+    // PDF allows only one. With more, it would not be clear whose result is shown.
+    if signers.len() != 1 { fail .Unsupported { what: "signature by ${signers.len()} signers at once" } }
+    e.signer = signers[0]
+    e.s = move strict
+    e
+}
+
+/// What checking a signature's own arithmetic says.
+priv struct Finding {
+    /// The digest of the signed data is the one that was signed.
+    priv intact: bool,
+    /// The signature belongs to the certificate's key.
+    priv genuine: bool,
+    /// The signer's certificate; `None` when the signature does not have it.
+    priv signer: Option<Cert>,
+    /// Why the method proves little today.
+    priv weak: str,
+    /// When the signer says it was.
+    priv said: Option<i64>,
+    /// A timestamp's envelope, and what it is over.
+    priv stamp: Option<Vec<u8>>,
+    priv value: Vec<u8>,
+    priv lists: Vec<Vec<u8>>,
+    priv answers: Vec<Vec<u8>>,
+}
+
+/// Checks the signature in `e` over `data`; over what `e` holds itself when that is `None`.
+priv fn check_envelope(e: Envelope, data: Option<[u8]>) -> Finding fails { Error } {
+    let s = e.s.view_of()
+    let p = kids(s, e.signer)?
+    let version = need(p, 0, INTEGER)?
+    let _ = version
+    if p.len() < 5 { fail .Malformed }
+    let hash = hash_named(s, need(p, 2, SEQUENCE)?)?
+    let i: u64 = 3
+    let told: Option<Node> = .None
+    if p[i].tag == 0xa0 { told = .Some(p[i]); i += 1 }
+    let by = scheme_named(s, need(p, i, SEQUENCE)?, .Some(hash))?
+    let value = need(p, i + 1, OCTETS)?.body(s)
+    let out = Finding { intact: false, genuine: false, signer: .None, weak: "", said: .None, stamp: .None, value: value.to_vec(), lists: e.lists.clone(), answers: e.answers.clone() }
+    for c in e.certs { if out.signer.is_none() && is_signer(s, p[1], c) { out.signer = .Some(c.clone()) } }
+    let signed = if data is .Some(d) { d } else if e.content is .Some(c) { c.view_of() } else { fail .Malformed }
+    let message = signed.to_vec()
+    if told is .Some(t) {
+        // They are signed as a set, but written with another tag.
+        message = t.whole(s).to_vec()
+        message[0] = SET
+        let kind_said = false
+        for a in kids(s, t)? {
+            let two = kids(s, a)?
+            let id = need(two, 0, OID)?.body(s)
+            let values = kids(s, need(two, 1, SET)?)?
+            if values.is_empty() { continue }
+            if std.bytes.eq(id, ID_REVOCATION) { adobe_answers(mut out, s, values[0]); continue }
+            if id.len() < 9 || !std.bytes.starts_with(id, ATTRIBUTES) { continue }
+            if id.len() == 9 {
+                if id[8] == 3 { kind_said = std.bytes.eq(values[0].body(s), e.kind.view_of()); if !kind_said { return out } }
+                if id[8] == 4 {
+                    // A second one could say something else.
+                    if values.len() != 1 || out.intact { fail .Malformed }
+                    out.intact = std.bytes.eq(values[0].body(s), digest(hash, signed).view_of())
+                    if !out.intact { break }
+                }
+                if id[8] == 5 { out.said = (try time_of(s, values[0])).ok() }
+            }
+            // The certificate that the signer meant, so that nobody can put another with the same key in its place.
+            if id.len() == 11 && id[8] == 16 && id[9] == 2 && (id[10] == 12 || id[10] == 47) {
+                if out.signer is .Some(c) { if !names_cert(s, values[0], id[10] == 12, c)? { out.signer = .None } }
+            }
+        }
+        if !out.intact { return out }
+        if !kind_said { fail .Malformed }
+    } else { out.intact = true }
+    for k in (i + 2)..p.len() {
+        if p[k].tag != 0xa1 { continue }
+        for a in kids(s, p[k])? {
+            let two = kids(s, a)?
+            let id = need(two, 0, OID)?.body(s)
+            if id.len() == 11 && std.bytes.starts_with(id, ATTRIBUTES) && id[8] == 16 && id[9] == 2 && id[10] == 14 {
+                if move (try kids(s, need(two, 1, SET)?)?.get(0)).ok() is .Some(v) { out.stamp = .Some(v.whole(s).to_vec()) }
+            }
+        }
+    }
+    if out.signer is .Some(c) {
+        out.genuine = c.key.verify(by, message.view_of(), value)?
+        out.weak = weakness(c.key, by)
+        if hash == .Sha1 { out.weak = "SHA-1, which can be forged" }
+        // Without a digest of its own, a change to the data shows here.
+        if told.is_none() && !out.genuine { out.intact = false }
+    }
+    out
+}
+
+/// Whether `sid`, by issuer and number or by the key's name, means `c`.
+priv fn is_signer(s: [u8], sid: Node, c: Cert) -> bool {
+    let d = c.der.view_of()
+    if sid.tag == 0x80 { return !c.key_name.is_empty() && std.bytes.eq(sid.body(s), c.key_name.view_of()) }
+    let .Some(two) = (try kids(s, sid)).ok() else { return false }
+    two.len() == 2 && std.bytes.eq(two[0].whole(s), c.issuer.whole(d)) && std.bytes.eq(number(s, two[1]), number(d, c.serial))
+}
+
+priv fn names_cert(s: [u8], value: Node, old: bool, c: Cert) -> bool fails { Error } {
+    let ids = kids(s, need(kids(s, value)?, 0, SEQUENCE)?)?
+    let parts = kids(s, need(ids, 0, SEQUENCE)?)?
+    let hash: Hash = if old { .Sha1 } else { .Sha256 }
+    let i: u64 = 0
+    if parts.len() > 0 && parts[0].tag == SEQUENCE { hash = hash_named(s, parts[0])?; i = 1 }
+    std.bytes.eq(need(parts, i, OCTETS)?.body(s), digest(hash, c.der.view_of()).view_of())
+}
+
+/// Adobe's own place for what tells whether a certificate was revoked.
+priv fn adobe_answers(mut out: Finding, s: [u8], value: Node) {
+    let .Some(parts) = (try kids(s, value)).ok() else { return }
+    for p in parts {
+        let .Some(list) = (try kids(s, p)).ok() else { continue }
+        for l in list {
+            let .Some(each) = (try kids(s, l)).ok() else { continue }
+            for one in each {
+                if p.tag == 0xa0 { out.lists.push(one.whole(s).to_vec()) }
+                if p.tag == 0xa1 { out.answers.push(one.whole(s).to_vec()) }
+            }
+        }
+    }
+}
+
+/// What a timestamp says: that `over` existed at a time.
+priv struct Stamp {
+    priv time: i64,
+    priv finding: Finding,
+    priv certs: Vec<Cert>,
+}
+
+/// Reads a timestamp and checks that it is over `data`. The one who made it is still to be checked.
+priv fn stamp_read(raw: [u8], data: [u8]) -> Stamp fails { Error } {
+    let e = envelope_read(raw)?
+    if !std.bytes.eq(e.kind.view_of(), ID_STAMP_INFO) { fail .Malformed }
+    let .Some(c) = e.content else { fail .Malformed }
+    let s = c.view_of()
+    let parts = kids(s, top(s)?)?
+    let print = kids(s, need(parts, 2, SEQUENCE)?)?
+    let hash = hash_named(s, need(print, 0, SEQUENCE)?)?
+    let f = check_envelope(e, .None)?
+    if !std.bytes.eq(need(print, 1, OCTETS)?.body(s), digest(hash, data).view_of()) { f.intact = false }
+    if hash == .Sha1 { f.weak = "SHA-1, which can be forged" }
+    Stamp { time: time_of(s, need(parts, 4, 0x18)?)?, finding: move f, certs: e.certs.clone() }
+}
