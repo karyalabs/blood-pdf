@@ -1,10 +1,10 @@
 //! cargo run --release --example viewer -- FILE.pdf
 //!
-//! A window with a toolbar and a sidebar around a `PdfView`. A filled-in form is saved next to the file, as "FILE (filled).pdf".
+//! A window with a toolbar and a sidebar around a `PdfView`. What was changed is saved next to the file, as "FILE (edited).pdf".
 
 use std::path::PathBuf;
 
-use blood_pdf_gpui::{actions, Across, Flow, Paper, PdfEvent, PdfSidebar, PdfTheme, PdfView, Tool};
+use blood_pdf_gpui::{blood_pdf::Source, actions, Across, Flow, Paper, PdfEvent, PdfSidebar, PdfTheme, PdfView, Tool};
 use gpui::{
     div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyBinding, SharedString, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -28,7 +28,7 @@ struct Viewer {
 }
 
 impl Viewer {
-    fn new(bytes: Vec<u8>, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(bytes: Source, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pdf = cx.new(|cx| PdfView::new(bytes, window, cx));
         window.focus(&pdf.focus_handle(cx), cx);
         let events = cx.subscribe_in(&pdf, window, |viewer, pdf, event, window, cx| {
@@ -41,7 +41,17 @@ impl Viewer {
                 }
                 PdfEvent::PictureCopied => viewer.note = "Copied as a picture".into(),
                 PdfEvent::Printed => viewer.note = "Sent to the printer".into(),
+                PdfEvent::PagesTaken(bytes) => viewer.keep(" (pages).pdf", bytes),
+                PdfEvent::AttachmentTaken { name, bytes } => {
+                    // Only the last part of the name, so that a document cannot choose the folder.
+                    let last = name.rsplit(['/', '\\']).next().unwrap_or_default().replace(|c: char| c.is_control() || c == ':', "_");
+                    viewer.keep(&format!(" - {}", if last.is_empty() { "attachment" } else { &last }), bytes);
+                }
+                PdfEvent::PagesNotChanged(e) => viewer.note = format!("The pages did not change: {e}").into(),
+                PdfEvent::AttachmentNotTaken(e) => viewer.note = format!("The attached file cannot be read: {e}").into(),
+                PdfEvent::PagesChanged => viewer.note = "".into(),
                 PdfEvent::Edited => viewer.note = "".into(),
+                PdfEvent::NotAnnotated(e) => viewer.note = format!("The annotation did not change: {e}").into(),
                 PdfEvent::NotFilled(e) => viewer.note = format!("The field did not take that: {e}").into(),
                 PdfEvent::Failed(e) => eprintln!("{}: {e}", viewer.file),
                 PdfEvent::FileLink { path, .. } => eprintln!("a link leads to another file: {path}"),
@@ -80,10 +90,18 @@ impl Viewer {
         None
     }
 
+    /// Stores a file next to the document, under its name with `end`, and never over one that is there.
+    fn keep(&mut self, end: &str, bytes: &[u8]) {
+        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let names = (1..).map(|n| if n == 1 { format!("{stem}{end}") } else { format!("{stem} {n}{end}") });
+        let Some((name, path)) = names.map(|n| (n.clone(), self.path.with_file_name(n))).find(|n| !n.1.exists()) else { return };
+        self.note = match std::fs::write(path, bytes) { Ok(()) => format!("Saved as {name}").into(), Err(e) => format!("Not saved: {e}").into() };
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let file = self.pdf.update(cx, |pdf, cx| pdf.save(window, cx));
         let stem = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let names = (1..).map(|n| if n == 1 { format!("{stem} (filled).pdf") } else { format!("{stem} (filled {n}).pdf") });
+        let names = (1..).map(|n| if n == 1 { format!("{stem} (edited).pdf") } else { format!("{stem} (edited {n}).pdf") });
         // Never over a file that is there.
         let Some((name, path)) = names.map(|n| (n.clone(), self.path.with_file_name(n))).find(|n| !n.1.exists()) else { return };
         cx.spawn(async move |viewer, cx| {
@@ -138,6 +156,7 @@ impl Render for Viewer {
                 div()
                     .flex()
                     .flex_none()
+                    .flex_wrap()
                     .items_center()
                     .gap_1()
                     .p_1()
@@ -176,6 +195,7 @@ impl Render for Viewer {
                     }))
                     .child(self.button("about", "About", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.show_properties(true, cx))))
                     .child(self.button("print", "Print", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_print(window, cx))))
+                    .child(self.button("annotate", "Annotate", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.set_annotating(!p.annotating(), window, cx))))
                     .child(self.button("find", "Find", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_search(window, cx))))
                     .child(self.button("theme", "Light or dark", cx, |v, _, cx| {
                         v.dark = !v.dark;
@@ -203,7 +223,7 @@ fn main() {
         eprintln!("usage: viewer FILE.pdf");
         std::process::exit(2);
     };
-    let bytes = match std::fs::read(&path) {
+    let bytes = match Source::file(&path) {
         Ok(bytes) => bytes,
         Err(e) => {
             eprintln!("{path}: {e}");

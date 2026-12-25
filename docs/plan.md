@@ -223,6 +223,10 @@ In the viewer, `viewer/marking.blood` has the tools, the picked annotation, the 
 comes up, and the tiles under what changed are drawn again. Marking uses the text selection, so it follows words and lines. No author is
 written, since the viewer does not ask for a name.
 
+In the GPUI view, `rust/gpui/src/view/marks.rs` does the same, with a bar of tools that a host can replace by calling the view's methods.
+Edits wait in one queue with those to form fields, and the job that puts them in also reads the changed pages' annotations again, so
+saving never misses one. The sidebar lists the comments, and reads the pages a slice at a time once it does. The host sets the author.
+
 Left out for now: attaching files, pictures as stamps, rich text, callouts, and cloudy borders.
 
 ## Changing pages
@@ -242,7 +246,7 @@ What was filled in or annotated has to be saved first; `NewFile` in Rust does th
 
 `tools/check_edits.py` puts files through eight edits, compares pages with the original as PDFium and MuPDF draw them, and has Poppler read the result.
 
-Left out for now: files both damaged and encrypted keep no password, and fonts are not cut down to the letters used.
+The Blood viewer has no controls for this yet. Left out for now: files both damaged and encrypted keep no password, and fonts are not cut down to the letters used.
 
 ## Encryption
 
@@ -297,12 +301,17 @@ as not known), and several signers in one signature.
 ## Viewer
 
 `viewer/window.blood` holds the state and the loop, `draw.blood` what the window shows, `password.blood` the
-prompt for encrypted files, `form.blood` filling in forms. `viewer/layout` has everything that needs no window, with its tests: where pages
+prompt for encrypted files, `form.blood` filling in forms, `looks.blood` the layouts and the side list. `viewer/layout` has everything that needs no window, with its tests: where pages
 sit, what a click takes, highlight boxes, and the search.
 
 Each turn of the loop does one piece of work: a missing tile first, then the text of the pages in the window,
 then one more page of the search. The search starts at the reader's page, stops at 10,000 matches, and
 keeps each page's text so that the next one is quicker.
+
+`looks.blood` has the ways to look at a document: one or two pages across, one row at a time, turned, dark or sepia paper, layers off, a
+presentation, and the list beside the pages with small pictures of them. `viewer/layout` puts pages in rows for that. A file's own wish
+for layout and side panel is followed when it opens. Blood's `ui` cannot put a window on the whole screen, so a presentation fills the
+window it is in. Changed colors, layers or turns drop every tile and draw them again.
 
 A link in a file can name any program's address, so only `http`, `https` and `mailto` ones open. The address goes
 to the system's opener as one argument, never through a shell.
@@ -319,7 +328,9 @@ Left out for now: signing, links to other files, and reaching links without a po
 
 `rust/gpui` is a crate of its own, `blood-pdf-gpui`, so that `blood-pdf` stays free of GPUI. `PdfView` is a GPUI view that fills the
 element it is put in: scrolling, zoom, selection and copy, search, links, Back, the password box, and filling in forms. `PdfSidebar` is a second view,
-for beside it: small pictures of the pages, the outline, the layers, and what a search found (`sidebar.rs`). The toolbar is up to the host; `examples/viewer.rs` has both. It uses GPUI 0.3 from crates.io and needs Rust 1.100.
+for beside it: small pictures of the pages, the outline, the layers, the attached files, and what a search found (`sidebar.rs`). Pages are chosen in the list, also with Shift and Command or Control, and
+then deleted, turned, dragged to another place or taken out as a file, with undo (`view/pages.rs`). Each change writes a new file in memory that takes the place of the one shown; the host
+stores it with `save`, as it does a filled-in form. The toolbar is up to the host; `examples/viewer.rs` has both. It uses GPUI 0.3 from crates.io and needs Rust 1.100.
 
 The design follows the Blood viewer: `layout.rs`, `finder.rs` and `words.rs` need no window and have their tests, `view.rs` holds the state,
 `paint.rs` paints and listens to the pointer. Pages are drawn and read on up to three threads of the view's own, with 8 MB of stack, since macOS
@@ -391,6 +402,13 @@ read the document goes over to a clean copy, once.
 `render/layers.blood` reads which layers (optional content) the document switches on, and skips marked content, forms, images and
 annotations of the ones that are off, in the text layer too. Membership dictionaries and visibility expressions work.
 `Document.layers` lists the layers and `Document.show_layer` switches one, by the same names in Rust.
+
+## Benchmark
+
+`bench/` compares speed, memory and size with the other engines. `bench/run.py` does all of it with one command. `bench/engines/driver.c`
+times every native engine with the same code, in a new process for each sample, and keeps opening, the first draw, redraws and whole
+documents apart. No engine is the reference for pictures: a page counts as right when two unrelated engines agree with it. Files are
+drawn from pinned test suites by the hash of their path. Numbers from it, and from nowhere else, may be used in public, and only from a real machine.
 
 ## Ways to look at a document
 

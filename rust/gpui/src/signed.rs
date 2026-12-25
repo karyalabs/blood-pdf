@@ -6,7 +6,8 @@ use gpui::{div, prelude::*, px, rgb, Context, Entity, FontWeight, Hsla, Role, Sh
 use crate::view::{PdfEvent, PdfView};
 
 /// A line that says whether the signatures of what a [`PdfView`] shows are valid, with every check behind it. It takes no room for a
-/// document without signatures. Put it above the view. The checks are of the file as it was opened.
+/// document without signatures. Put it above the view. The checks are of the file as it was
+/// opened, and are made again when its pages change, which no signature outlives.
 pub struct PdfSignatures {
     pdf: Entity<PdfView>,
     trust: Option<Trust>,
@@ -48,7 +49,7 @@ impl PdfSignatures {
         let subscriptions = [
             // For the view's colors.
             cx.observe(&pdf, |_, _, cx| cx.notify()),
-            cx.subscribe(&pdf, |me, _, event, cx| if *event == PdfEvent::Opened { me.check(cx) }),
+            cx.subscribe(&pdf, |me, _, event, cx| if matches!(event, PdfEvent::Opened | PdfEvent::PagesChanged) { me.check(cx) }),
         ];
         let mut me = Self { pdf, trust, found: Vec::new(), open: false, checking: Task::ready(()), _subscriptions: subscriptions };
         me.check(cx);

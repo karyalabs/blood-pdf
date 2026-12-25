@@ -45,6 +45,8 @@ impl PdfView {
     /// Chooses what the pointer does from now on. Escape goes back to selecting text.
     pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.tool = tool;
+        // One tool at a time.
+        self.marking.tool = MarkTool::Select;
         self.drag = Drag::None;
         self.over = Over::Nothing;
         cx.notify();
@@ -137,6 +139,7 @@ impl PdfView {
     }
 
     pub(crate) fn cursor(&self) -> CursorStyle {
+        if self.drawing_tool() { return CursorStyle::Crosshair; }
         match (self.drag, self.over, self.tool) {
             (Drag::Pan { .. }, ..) => CursorStyle::ClosedHand,
             (Drag::Box { .. }, ..) => CursorStyle::Crosshair,
