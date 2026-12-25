@@ -16,6 +16,27 @@ engine that is nearest. That is kinder than the score against Poppler alone, so 
 Later pages were compared without pdf.js. On pages 3, 5 and 10, 79 of 81, 44 of 46 and 25 of 26 are
 within 1%.
 
+## Files from elsewhere
+
+To see how it does on files nobody tuned it for, we took every PDF that comes with the source packages of 23 other projects
+(matplotlib, rst2pdf, pyHanko, PyMuPDF, pypdf, pikepdf, oxidize-pdf and more) and is not in the set above: 1,966 files. They found six more
+causes, among them scans whose lines start with a line end, blend modes on pages with shared resources, and masks inside
+hidden layers. Page 1 at 1x, against all four:
+
+| | Compared | Within 0.1% / 1% / 5% of the nearest engine |
+| --- | --- | --- |
+| First run | 1,905 | 1,791 / 1,887 / 1,895 |
+| After | 1,905 | 1,795 / 1,890 / 1,897 |
+
+Of the 60 we refuse, 50 need a password or a key. Of the other ten, MuPDF and pdf.js repair one and pdf.js one more. One has a
+page of 8,400 by 8,400 points, too large to draw in one piece.
+
+## Damaged files
+
+We changed numbers, names, references and bytes in 1,134 of the corpus files, with their streams unpacked so that the damage gets past the
+filters, and drew 81,452 copies with 8 seconds and 3 GB each. We also read text, fields, outlines and links from 27,621.
+None crashed or ran out of time. The slowest took 4 seconds, on a JBIG2 image.
+
 ## Where the engines disagree
 
 These pages do not match some or all of the others, and we looked at each. They are poor tests of who is right.

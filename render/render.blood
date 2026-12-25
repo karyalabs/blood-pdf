@@ -333,7 +333,10 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canva
     r.tag.clear()
     let marks: u64 = 0
     let off_mark: u64 = 0
-    defer r.hidden = false
+    // This may be the content of a mask that is set up inside a hidden layer.
+    let was_hidden = r.hidden
+    r.hidden = false
+    defer r.hidden = was_hidden
     let in_array = false
     let cx: f64 = 0.0
     let cy: f64 = 0.0

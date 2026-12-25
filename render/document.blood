@@ -243,10 +243,17 @@ priv fn put_on_white(mut c: svg.Canvas) {
     for i in 0..(c.width * c.height) { std.bytes.store_u32_le_slice(mut row, i * 4, over_px(std.bytes.load_u32_le(row, i * 4), 0xffff_ffffu32)) }
 }
 
-/// Whether page `p` names itself a transparency group and has something that may blend.
+/// Whether page `p` must be drawn on nothing first and put on white after: it names itself a transparency group and has
+/// something that may blend, or it surely blends.
 priv fn blends_alone(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo) -> bool fails { pdf.Error } {
     let page = pdf.get_obj(data, mut doc, p.obj_num)?
-    group_info(data, mut doc, page)?.is_some() && may_blend(data, mut doc, p.inh_resources)?
+    let .Some(given) = p.inh_resources else { return false }
+    let all = pdf.resolve_obj(data, mut doc, given)?
+    if group_info(data, mut doc, page)?.is_some() { return may_blend(data, mut doc, .Some(all))? }
+    for s in dict_values(data, mut doc, all, "ExtGState")? {
+        if dict_find(data, mut doc, s, "BM")? is .Some(m) && !(name_text(data, doc, m) == "Normal" || name_text(data, doc, m) == "Compatible") { return true }
+    }
+    false
 }
 
 /// The nearest resources above page `p` in the page tree, when it has its own as well.
