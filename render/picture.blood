@@ -275,6 +275,13 @@ priv fn tones_of(move s: Samples, table: [u8; 256]) -> Plane {
     let by: u64 = 1
     while (s.w / by) * (s.h / by) > MAX_MASK { by += 1 }
     if by > 1 { return shrunk_tones(s, table, by) }
+    if s.bits == 8 && s.step == 1 && s.row == s.w {
+        let same = true
+        for k in 0..256u64 { if table[k].to_u64() != k { same = false; break } }
+        s.bytes.truncate(s.w * s.h)
+        if !same { for b in mut s.bytes { b = table[b.to_u64()] } }
+        return Plane { w: s.w, h: s.h, px: std.mem.take(mut s.bytes) }
+    }
     let out = Vec.filled<u8>(s.w * s.h, 0)
     for y in 0..s.h {
         let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
@@ -428,6 +435,25 @@ priv fn jpx_picture(st: Spaces, i: ImageInfo, raw: [u8], need: u32, show: Pictur
     p
 }
 
+/// Pixels of `to` from the first three bytes of every `step` in `line`.
+@overflow(wrap)
+priv fn open_up(line: [u8], step: u64, mut to: [u8]) {
+    let n = to.len / 4
+    if step < 3 || line.len < n * step || n == 0 { return }
+    // The last one may not have a fourth byte to read.
+    for x in 0..(n - 1) { std.bytes.store_u32_le_slice(mut to, x * 4, std.bytes.load_u32_le(line, x * step) | 0xff00_0000) }
+    let at = (n - 1) * step
+    for k in 0..3u64 { to[(n - 1) * 4 + k] = line[at + k] }
+}
+
+/// Pixels of `to` from the colors that `table` has for every `step`-th byte of `line`.
+@overflow(wrap)
+priv fn paint_tones(line: [u8], step: u64, table: [u32; 256], mut to: [u8]) {
+    let n = to.len / 4
+    if step == 1 && line.len >= n { for x in 0..n { std.bytes.store_u32_le_slice(mut to, x * 4, table[line[x].to_u64()]) }; return }
+    for x in 0..n { std.bytes.store_u32_le_slice(mut to, x * 4, table[line[x * step].to_u64()]) }
+}
+
 /// Fills in the pixels of `p`, and its alpha when the image has a color key.
 priv fn color_pixels(st: Spaces, space: u64, i: ImageInfo, move s: Samples, mut p: Picture) {
     let n = s.n
@@ -452,7 +478,7 @@ priv fn color_pixels(st: Spaces, space: u64, i: ImageInfo, move s: Samples, mut 
         for y in 0..s.h {
             let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
             let to = p.px.slice_mut(y * s.w * 4, (y + 1) * s.w * 4)
-            for x in 0..s.w { to[x * 4] = line[x * s.step]; to[x * 4 + 1] = line[x * s.step + 1]; to[x * 4 + 2] = line[x * s.step + 2] }
+            open_up(line, s.step, mut to)
         }
         return
     }
@@ -500,18 +526,38 @@ priv fn color_pixels(st: Spaces, space: u64, i: ImageInfo, move s: Samples, mut 
         for k in 0..256u64 { v[0] = low[0] + std.num.min<f64>(k.to_f64(), top) * gain[0]; colors[k] = space_color(st, space, v.view_of()) }
     }
     if n == 1 && !keyed && s.bits == 8 {
+        let table: [u32; 256] = [0; 256]
+        for k in 0..256u64 { table[k] = colors[k] }
         for y in 0..s.h {
-            let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
             let to = p.px.slice_mut(y * s.w * 4, (y + 1) * s.w * 4)
-            for x in 0..s.w { std.bytes.store_u32_le_slice(mut to, x * 4, colors[line[x * s.step].to_u64()]) }
+            paint_tones(s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)], s.step, table, mut to)
         }
         return
     }
     let raw = Vec.filled<u8>(n, 0)
     for y in 0..s.h {
         let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
+        let easy = n == 3 && !keyed && s.bits == 8
         let to = p.px.slice_mut(y * s.w * 4, (y + 1) * s.w * 4)
+        let same: u64 = std.u64.MAX
+        let color: u32 = 0
         for x in 0..s.w {
+            if easy {
+                let at = x * s.step
+                let three = (line[at].to_u64() << 16) | (line[at + 1].to_u64() << 8) | line[at + 2].to_u64()
+                if three != same {
+                    let slot = three.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 52
+                    if known[slot] != three {
+                        for k in 0..3u64 { v[k] = low[k] + ((three >> (16 - k * 8)) & 255).to_f64() * gain[k] }
+                        known[slot] = three
+                        colors[slot] = space_color(st, space, v.view_of())
+                    }
+                    same = three
+                    color = colors[slot]
+                }
+                std.bytes.store_u32_le_slice(mut to, x * 4, color)
+                continue
+            }
             let id: u64 = 0
             for k in 0..n {
                 raw[k] = sample(line, x * s.step + k, s.bits)
