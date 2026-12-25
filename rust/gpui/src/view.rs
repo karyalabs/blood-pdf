@@ -1,7 +1,10 @@
 //! The view's state, and the work it hands to other threads.
 
+mod about;
 mod host;
 mod look;
+mod print;
+mod tool;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -10,22 +13,27 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blood_pdf::{find_with, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Rect, Target, Tile};
+use blood_pdf::{find_with, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Permissions, Rect, Target, Tile};
 use gpui::{
     div, prelude::*, px, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, Pixels,
-    RenderImage, SharedString, Subscription, Task, Window,
+    RenderImage, Role, SharedString, Subscription, Task, Toggled, Window,
 };
 use image::{Frame, RgbaImage};
 
+pub use about::AboutWords;
 pub use host::PdfWords;
+pub use print::PrintWords;
+pub use tool::{PdfPlace, Tool};
 pub use look::Paper;
 
 use crate::{
+    access::{tell, Said},
     finder::Finder,
     form::{can_fill, Form},
     input::{Input, InputEvent},
     layout::{Across, Fit, Flow, Layout, Mark, Spot, TileKey, TILE},
     paint::pages,
+    stops::Stops,
     words::{may_open, nearest, page_named, pick, Unit},
     workers::Workers,
 };
@@ -38,7 +46,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, EndPresentation, NextPaper, MatchCase, WholeWords,
+            Present, Print, TextTool, HandTool, ZoomTool, PictureTool, Properties, EndPresentation, NextPaper, MatchCase, WholeWords,
         ]
     );
 }
@@ -65,6 +73,8 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("r"), TurnRight, view),
         KeyBinding::new(command!("shift-r"), TurnLeft, view),
         KeyBinding::new(command!("shift-d"), NextPaper, view),
+        KeyBinding::new(command!("p"), Print, view),
+        KeyBinding::new(command!("d"), Properties, view),
         KeyBinding::new("f5", Present, view),
         KeyBinding::new("pagedown", ScreenDown, view),
         KeyBinding::new("pageup", ScreenUp, view),
@@ -103,6 +113,10 @@ pub enum PdfEvent {
     ZoomChanged,
     /// A presentation began or ended. Hide what is around the view while there is one.
     Presenting(bool),
+    /// What the reader drew a box around is on the clipboard, as a picture.
+    PictureCopied,
+    /// The document went to the printer that the reader chose.
+    Printed,
     /// The reader filled in a field. [`PdfView::save`] gives the new file.
     Edited,
     /// A field did not take what the reader put in.
@@ -197,6 +211,7 @@ struct Opened {
     info: Info,
     layers: Vec<Layer>,
     asked: Option<Opening>,
+    rights: Permissions,
 }
 
 impl Opened {
@@ -205,7 +220,8 @@ impl Opened {
         let sizes = (0..doc.page_count()).map(|i| doc.page_size(i).unwrap_or((612.0, 792.0))).collect();
         let (labels, outline, info) = (doc.page_labels().unwrap_or_default(), doc.outline().unwrap_or_default(), doc.info().unwrap_or_default());
         let (layers, asked) = (doc.layers().unwrap_or_default(), doc.opening().ok());
-        Self { doc, sizes, labels, outline, info, layers, asked }
+        let rights = doc.permissions().unwrap_or(Permissions::ALL);
+        Self { doc, sizes, labels, outline, info, layers, asked, rights }
     }
 }
 
@@ -217,8 +233,10 @@ struct Drawn {
 }
 
 pub(crate) struct PageData {
-    text: Arc<PageText>,
-    links: Vec<Link>,
+    pub text: Arc<PageText>,
+    pub links: Vec<Link>,
+    /// What a screen reader says of the page, once one has asked.
+    pub said: Option<Arc<[Said]>>,
     pub fields: Vec<Field>,
     epoch: u64,
     used: u64,
@@ -275,6 +293,10 @@ enum Drag {
     Select { x: f64, y: f64 },
     /// Moving the scroll bar's thumb, held this far below its top.
     Thumb { grip: f64 },
+    /// Moving the pages, with the pointer at this place.
+    Pan { x: f64, y: f64 },
+    /// Drawing a box, `back` with Shift held.
+    Box { from: (f64, f64), to: (f64, f64), back: bool },
 }
 
 type OpenAddress = Box<dyn Fn(&str, &mut Window, &mut App)>;
@@ -308,6 +330,13 @@ pub struct PdfView {
     /// The pages were turned, and their new sizes are still to come.
     turning: bool,
     before: Option<look::Before>,
+    rights: Permissions,
+    print: Option<print::PrintBox>,
+    tool: Tool,
+    /// The box that says what the document is shows.
+    about: bool,
+    /// Where to go once the view has a size.
+    returning: Option<PdfPlace>,
     push: look::Push,
     thumbs: HashMap<usize, Drawn>,
     thumbs_wanted: (Range<usize>, f64, f64),
@@ -344,6 +373,9 @@ pub struct PdfView {
     /// What the host was last told.
     told: (usize, f64),
     pub(crate) form: Form,
+    pub(crate) stops: Stops,
+    /// A screen reader or the like has asked for what is in the window.
+    heard: bool,
     /// The search for the next field.
     pub(crate) hopping: Task<()>,
     opening: Task<()>,
@@ -415,6 +447,11 @@ impl PdfView {
             info: Info::default(),
             layers: Vec::new(),
             asked: None,
+            rights: Permissions::ALL,
+            print: None,
+            tool: Tool::Text,
+            about: false,
+            returning: None,
             start: None,
             flow: Flow::default(),
             paper: Paper::default(),
@@ -450,6 +487,8 @@ impl PdfView {
             open_address: Box::new(|address, _, cx| cx.open_url(address)),
             told: (0, 0.0),
             form: Form::default(),
+            stops: Stops { at: None, focus: cx.focus_handle() },
+            heard: false,
             hopping: Task::ready(()),
             opening: Task::ready(()),
             copying: Task::ready(()),
@@ -490,6 +529,7 @@ impl PdfView {
                 self.clear();
                 self.plain = vec![None; o.sizes.len()];
                 self.layout = Layout::new(o.sizes);
+                self.rights = o.rights;
                 (self.labels, self.outline, self.info, self.layers, self.asked) = (o.labels, o.outline, o.info, o.layers, o.asked);
                 self.begin();
                 self.state = State::Open(o.doc);
@@ -516,6 +556,7 @@ impl PdfView {
         self.epoch += 1;
         self.opened += 1;
         self.form = Form::default();
+        self.stops.at = None;
         self.hopping = Task::ready(());
         self.trash.extend(self.tiles.drain().map(|t| t.1.image));
         self.trash.extend(self.thumbs.drain().map(|t| t.1.image));
@@ -524,6 +565,10 @@ impl PdfView {
         self.start = None;
         self.layers.clear();
         self.asked = None;
+        self.rights = Permissions::ALL;
+        self.print = None;
+        self.returning = None;
+        self.about = false;
         self.drawing.clear();
         self.reading.clear();
         self.failed.clear();
@@ -663,7 +708,7 @@ impl PdfView {
         cx.notify();
     }
 
-    /// The selected text, with a line end between pages. It is gathered on another thread.
+    /// The selected text, with a line end between pages. Paragraphs run on and words split by a line end are whole again. It is gathered on another thread.
     pub fn selected_text(&self, cx: &App) -> Task<String> {
         let (Some(s), Some(doc)) = (self.selection, self.document()) else { return Task::ready(String::new()) };
         let doc = doc.clone();
@@ -671,9 +716,9 @@ impl PdfView {
             let mut out = String::new();
             let pages = s.pages(doc.page_count());
             for page in pages.clone() {
-                let Ok(text) = doc.text(page) else { continue };
-                if page > pages.start && !out.ends_with('\n') { out.push('\n'); }
-                out.push_str(&text.text[s.of(page, &text)]);
+                let (Ok(text), Ok(parts)) = (doc.text(page), doc.structure(page)) else { continue };
+                if page > pages.start && !out.is_empty() && !out.ends_with('\n') { out.push('\n'); }
+                out.push_str(&parts.copied(s.of(page, &text)));
             }
             out
         });
@@ -823,7 +868,7 @@ impl PdfView {
             let visible = visible.start..visible.end.min(visible.start + MAX_PAGES / 2);
             if let Some(k) = self.layout.tiles(0.0).into_iter().find(|k| rested && self.missing(k)) {
                 self.draw_tile(k, cx);
-            } else if let Some(page) = visible.chain(self.wanted_page()).find(|&p| self.unread(p)) {
+            } else if let Some(page) = visible.chain(self.wanted_page()).chain(self.spoken_pages().filter(|_| self.heard)).find(|&p| self.unread(p)) {
                 self.read_page(page, cx);
             } else if let Some(page) = self.wanted_thumb().filter(|_| self.thumb_drawing.is_none()) {
                 self.draw_thumb(page, cx);
@@ -840,7 +885,7 @@ impl PdfView {
     /// The page of a hit that is to be scrolled to.
     fn wanted_page(&self) -> Option<usize> { self.finder.current().filter(|_| self.reveal).map(|h| h.page) }
 
-    fn unread(&self, page: usize) -> bool { !self.reading.contains(&page) && self.pages.get(&page).is_none_or(|p| p.epoch != self.epoch) }
+    fn unread(&self, page: usize) -> bool { !self.reading.contains(&page) && self.pages.get(&page).is_none_or(|p| p.epoch != self.epoch || (self.heard && p.said.is_none())) }
 
     fn draw_tile(&mut self, k: TileKey, cx: &mut Context<Self>) {
         // Cut at the page's edge, where the box that shows the tile ends too.
@@ -864,15 +909,20 @@ impl PdfView {
 
     fn read_page(&mut self, page: usize, cx: &mut Context<Self>) {
         self.reading.insert(page);
-        let read = move |doc: &Document| (doc.text(page).unwrap_or_default(), doc.links(page).unwrap_or_default(), doc.fields(page).unwrap_or_default());
+        let heard = self.heard;
+        let read = move |doc: &Document| {
+            let (text, links) = (doc.text(page).unwrap_or_default(), doc.links(page).unwrap_or_default());
+            let said = heard.then(|| tell(&text, &doc.structure(page).unwrap_or_default(), &links).into());
+            (text, links, said, doc.fields(page).unwrap_or_default())
+        };
         self.answer(cx, read, move |view, read, cx| {
             view.reading.remove(&page);
-            let (text, links, fields) = read.unwrap_or_default();
+            let (text, links, said, fields) = read.unwrap_or_default();
             if view.pages.len() >= MAX_PAGES {
                 let oldest = view.pages.iter().min_by_key(|p| p.1.used).map(|p| *p.0);
                 oldest.map(|p| view.pages.remove(&p));
             }
-            view.pages.insert(page, PageData { text: Arc::new(text), links, fields, epoch: view.epoch, used: view.frame });
+            view.pages.insert(page, PageData { text: Arc::new(text), links, said, fields, epoch: view.epoch, used: view.frame });
             cx.notify();
         });
     }
@@ -920,6 +970,7 @@ impl PdfView {
         self.frame += 1;
         self.layout.resize(vw, vh, backing);
         if let Some(to) = self.start.take() { self.layout.follow(to); }
+        self.settle_in();
         self.drag_scroll(window);
         if self.reveal {
             if let Some(hit) = self.finder.current().cloned() {
@@ -1015,18 +1066,21 @@ impl PdfView {
             self.layout.drag_thumb(y - grip);
             return self.moved(cx);
         }
-        let under = self.under(x, y);
+        let boxing = matches!(self.tool, Tool::Zoom | Tool::Picture) && !self.presenting();
+        let under = if boxing { Over::Nothing } else { self.under(x, y) };
         if let Over::Field { page, i } = under {
             self.selection = None;
             if let Some(field) = self.pages.get(&page).and_then(|p| p.fields.get(i)).cloned() { self.enter_field(page, field, true, window, cx); }
             return cx.notify();
         }
         self.leave_field(window, cx);
+        self.stops.at = None;
         self.pressed = match under {
             Over::Link { page, i } if clicks == 1 && !extend => Some((page, i, x, y)),
             _ => None,
         };
         if self.presenting() && self.pressed.is_none() { self.flip(!extend, cx); return; }
+        if !self.presenting() && self.use_tool(x, y, extend, cx) { return; }
         let head = self.layout.mark_at(x, y);
         let unit = match clicks { 0 | 1 => Unit::Letter, 2 => Unit::Word, _ => Unit::Line };
         self.selection = Some(match self.selection.filter(|s| extend && !s.all) {
@@ -1044,9 +1098,17 @@ impl PdfView {
                 self.layout.drag_thumb(y - grip);
                 self.moved(cx);
             }
+            Drag::Pan { x: from, y: top } => {
+                self.keep_press(x, y);
+                self.drag = Drag::Pan { x, y };
+                self.pan(x - from, y - top, cx);
+            }
+            Drag::Box { from, back, .. } => {
+                self.drag = Drag::Box { from, to: (x, y), back };
+                cx.notify();
+            }
             Drag::Select { .. } => {
-                let far = 4.0 * self.layout.backing;
-                if self.pressed.is_some_and(|p| (p.2 - x).abs() + (p.3 - y).abs() > far) { self.pressed = None; }
+                self.keep_press(x, y);
                 self.drag = Drag::Select { x, y };
                 self.drag_to(x, y);
                 cx.notify();
@@ -1058,10 +1120,16 @@ impl PdfView {
         }
     }
 
+    /// A press on a link that moves on is no click.
+    fn keep_press(&mut self, x: f64, y: f64) {
+        let far = 4.0 * self.layout.backing;
+        if self.pressed.is_some_and(|p| (p.2 - x).abs() + (p.3 - y).abs() > far) { self.pressed = None; }
+    }
+
     pub(crate) fn dragging(&self) -> bool { self.drag != Drag::None }
 
     pub(crate) fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.drag = Drag::None;
+        if let Drag::Box { from, to, back } = std::mem::replace(&mut self.drag, Drag::None) { self.end_box(from, to, back, cx); }
         // A click that took nothing leaves nothing selected.
         if let Some(s) = self.selection.filter(|s| !s.all && s.anchor == s.head) {
             if self.pages.get(&s.head.page).is_none_or(|p| s.of(s.head.page, &p.text).is_empty()) { self.selection = None; }
@@ -1069,8 +1137,7 @@ impl PdfView {
         if let Some((page, i, ..)) = self.pressed.take() {
             self.selection = None;
             self.over = Over::Nothing;
-            let target = self.pages.get(&page).and_then(|p| p.links.get(i)).map(|l| l.target.clone());
-            if let Some(target) = target { self.follow(&target, window, cx); }
+            self.follow_link(page, i, window, cx);
         }
         cx.notify();
     }
@@ -1115,42 +1182,44 @@ impl PdfView {
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.about { return self.show_properties(false, cx); }
+        if self.print.is_some() { return self.close_print(window, cx); }
         if self.form.open.is_some() { return self.drop_field(window, cx); }
+        if self.leave_stop(window, cx) { return; }
         if self.finding { return self.close_search(window, cx); }
         if self.presenting() { return self.end_presentation(window, cx); }
+        if self.tool != Tool::Text { return self.set_tool(Tool::Text, cx); }
         // With nothing of its own to leave, the key is the host's.
         if self.selection.take().is_none() { cx.propagate(); }
         cx.notify();
     }
 
-    /// Where the link under the pointer leads.
+    /// Where the link the keyboard is at leads, or the one under the pointer.
     fn hint(&self) -> Option<SharedString> {
-        let Over::Link { page, i } = self.over else { return None };
-        Some(match &self.pages.get(&page)?.links.get(i)?.target {
-            Target::Nothing => return None,
-            Target::Page(to) => self.words.page(&self.page_name(to.page)),
-            Target::Uri(address) if may_open(address) => address.clone(),
-            Target::Uri(address) => self.words.not_opened.replace("{address}", address),
-            Target::File { path, .. } => self.words.other_file.replace("{path}", path),
-        }.into())
+        self.stop_hint().or_else(|| if let Over::Link { page, i } = self.over { self.leads_to(page, i) } else { None })
     }
 
-    fn button(&self, id: &'static str, label: impl Into<SharedString>, cx: &mut Context<Self>, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> impl IntoElement {
+    fn button(&self, id: &'static str, label: impl Into<SharedString>, cx: &mut Context<Self>, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> gpui::Stateful<gpui::Div> {
+        let label: SharedString = label.into();
         let hover = self.theme.text.opacity(0.12);
         div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
             .px_2()
             .rounded_md()
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .child(label.into())
+            .child(label)
             .on_click(cx.listener(move |view, _, window, cx| act(view, window, cx)))
     }
 
     /// A button that stays down while it is on.
     fn switch(&self, id: &'static str, label: impl Into<SharedString>, on: bool, cx: &mut Context<Self>, act: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> impl IntoElement {
         let down = self.theme.selection;
-        div().rounded_md().when(on, |d| d.bg(down)).child(self.button(id, label, cx, move |view, _, cx| act(view, cx)))
+        let label: SharedString = label.into();
+        let name = if id == "case" { self.words.match_case.clone() } else { label.clone() };
+        div().rounded_md().when(on, |d| d.bg(down)).child(self.button(id, label, cx, move |view, _, cx| act(view, cx)).aria_label(name).aria_toggled(if on { Toggled::True } else { Toggled::False }))
     }
 
     fn field(&self, input: &Entity<Input>, width: Pixels) -> impl IntoElement {
@@ -1168,16 +1237,16 @@ impl PdfView {
             .border_b_1()
             .border_color(self.theme.border)
             .child(self.field(&self.query, px(260.0)))
-            .child(self.button("previous", "‹", cx, |view, _, cx| view.previous_hit(cx)))
-            .child(self.button("next", "›", cx, |view, _, cx| view.next_hit(cx)))
+            .child(self.button("previous", "‹", cx, |view, _, cx| view.previous_hit(cx)).aria_label(self.words.previous_match.clone()))
+            .child(self.button("next", "›", cx, |view, _, cx| view.next_hit(cx)).aria_label(self.words.next_match.clone()))
             .child(self.switch("case", "Aa", self.find_options.match_case, cx, |view, cx| {
                 view.set_find_options(FindOptions { match_case: !view.find_options.match_case, ..view.find_options }, cx);
             }))
             .child(self.switch("words", self.words.whole_words.clone(), self.find_options.whole_words, cx, |view, cx| {
                 view.set_find_options(FindOptions { whole_words: !view.find_options.whole_words, ..view.find_options }, cx);
             }))
-            .child(div().flex_1().child(self.finder.summary(&self.words)))
-            .child(self.button("close", "×", cx, |view, window, cx| view.close_search(window, cx)))
+            .child(div().id("summary").role(Role::Status).aria_value(self.finder.summary(&self.words)).flex_1().child(self.finder.summary(&self.words)))
+            .child(self.button("close", "×", cx, |view, window, cx| view.close_search(window, cx)).aria_label(self.words.close_search.clone()))
     }
 
     /// What stands in for the pages while there are none.
@@ -1216,6 +1285,8 @@ impl Render for PdfView {
         // The keyboard belongs in the password box as long as the view has it.
         if !self.host_controls && matches!(self.state, State::Locked) && self.focus.is_focused(window) { window.focus(&self.password.focus_handle(cx), cx); }
         if self.document().is_some() && self.password.focus_handle(cx).is_focused(window) { window.focus(&self.focus, cx); }
+        if self.stops.at.is_none() && self.stops.focus.is_focused(window) { window.focus(&self.focus, cx); }
+        self.heard = window.is_a11y_active();
         use actions::*;
         div()
             .size_full()
@@ -1248,10 +1319,10 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &ScreenDown, _, cx| v.scroll_screens(0.9, cx)))
             .on_action(cx.listener(|v, _: &GoBack, _, cx| v.go_back(cx)))
             .on_action(cx.listener(|v, _: &Toggle, window, cx| if !v.toggle_field(window, cx) { v.scroll_screens(0.9, cx) }))
-            // Outside a form these keys are the host's.
-            .on_action(cx.listener(|v, _: &NextField, window, cx| if v.in_field() { v.next_field(true, window, cx) } else { cx.propagate() }))
-            .on_action(cx.listener(|v, _: &PreviousField, window, cx| if v.in_field() { v.next_field(false, window, cx) } else { cx.propagate() }))
-            .on_action(cx.listener(|v, _: &LeaveField, window, cx| if v.in_field() { v.leave_field(window, cx) } else { cx.propagate() }))
+            // Past the last link or field these keys are the host's.
+            .on_action(cx.listener(|v, _: &NextField, window, cx| if v.in_field() { v.next_field(true, window, cx) } else { v.next_stop(true, window, cx) }))
+            .on_action(cx.listener(|v, _: &PreviousField, window, cx| if v.in_field() { v.next_field(false, window, cx) } else { v.next_stop(false, window, cx) }))
+            .on_action(cx.listener(|v, _: &LeaveField, window, cx| if v.in_field() { v.leave_field(window, cx) } else if !v.follow_stop(window, cx) { cx.propagate() }))
             .on_action(cx.listener(|v, _: &MatchCase, _, cx| v.set_find_options(FindOptions { match_case: !v.find_options.match_case, ..v.find_options }, cx)))
             .on_action(cx.listener(|v, _: &WholeWords, _, cx| v.set_find_options(FindOptions { whole_words: !v.find_options.whole_words, ..v.find_options }, cx)))
             .on_action(cx.listener(|v, _: &OneColumn, _, cx| v.set_flow(Flow { across: Across::One, ..v.flow() }, cx)))
@@ -1266,6 +1337,12 @@ impl Render for PdfView {
             }))
             .on_action(cx.listener(|v, _: &Present, window, cx| if v.presenting() { v.end_presentation(window, cx) } else { v.present(window, cx) }))
             .on_action(cx.listener(|v, _: &EndPresentation, window, cx| v.end_presentation(window, cx)))
+            .on_action(cx.listener(|v, _: &TextTool, _, cx| v.set_tool(Tool::Text, cx)))
+            .on_action(cx.listener(|v, _: &HandTool, _, cx| v.set_tool(Tool::Hand, cx)))
+            .on_action(cx.listener(|v, _: &ZoomTool, _, cx| v.set_tool(Tool::Zoom, cx)))
+            .on_action(cx.listener(|v, _: &PictureTool, _, cx| v.set_tool(Tool::Picture, cx)))
+            .on_action(cx.listener(|v, _: &Properties, _, cx| if v.host_controls { cx.propagate() } else { v.show_properties(!v.about, cx) }))
+            .on_action(cx.listener(|v, _: &Print, window, cx| if v.host_controls { cx.propagate() } else { v.show_print(window, cx) }))
             .on_action(cx.listener(|v, _: &Dismiss, window, cx| v.dismiss(window, cx)))
             .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|v, _, _, cx| v.go_back(cx)))
             .when(self.finding && !self.host_controls && self.document().is_some(), |d| d.child(self.search_bar(cx)))
@@ -1275,9 +1352,24 @@ impl Render for PdfView {
                     .flex_1()
                     .min_h_0()
                     // Only around the pages: in the boxes over them, keys such as the space bar have to type.
-                    .child(div().absolute().size_full().key_context("PdfPages").track_focus(&self.focus).child(pages(cx.entity())))
+                    .child(
+                        div()
+                            .id("pages")
+                            .role(Role::Document)
+                            .aria_label(self.info.title.clone())
+                            .absolute()
+                            .size_full()
+                            .overflow_hidden()
+                            .key_context("PdfPages")
+                            .track_focus(&self.focus)
+                            .child(pages(cx.entity()))
+                            .when(self.heard, |d| d.children(self.spoken(cx)))
+                            .children(self.stop_ring()),
+                    )
                     .children(self.field_box(cx))
                     .children(self.notice_box(cx))
+                    .children(self.print_box(cx))
+                    .children(self.about_box(cx))
                     .children(self.hint().map(|hint| {
                         div()
                             .absolute()

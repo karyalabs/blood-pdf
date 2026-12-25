@@ -12,6 +12,14 @@ pub struct PdfWords {
     /// Which match shows: `{at}` and `{count}`. A `+` follows the count while there may be more.
     pub matches: SharedString,
     pub whole_words: SharedString,
+    /// What a screen reader calls the search bar's buttons that only show a sign.
+    pub previous_match: SharedString,
+    pub next_match: SharedString,
+    pub match_case: SharedString,
+    pub close_search: SharedString,
+    /// What a screen reader calls a figure without a description, and a field that has to be filled in.
+    pub figure: SharedString,
+    pub required: SharedString,
     /// In the empty password box.
     pub password: SharedString,
     pub locked: SharedString,
@@ -39,6 +47,8 @@ pub struct PdfWords {
     pub not_opened: SharedString,
     /// A link into another file: `{path}`.
     pub other_file: SharedString,
+    pub print: PrintWords,
+    pub about: AboutWords,
 }
 
 impl Default for PdfWords {
@@ -49,6 +59,12 @@ impl Default for PdfWords {
             no_matches: "No matches".into(),
             matches: "{at} of {count}".into(),
             whole_words: "Whole words".into(),
+            previous_match: "Previous match".into(),
+            next_match: "Next match".into(),
+            match_case: "Match case".into(),
+            close_search: "Close the search bar".into(),
+            figure: "Figure".into(),
+            required: "Required".into(),
             password: "Password".into(),
             locked: "This file is locked. Type its password to open it.".into(),
             wrong_password: "That password does not open it.".into(),
@@ -68,6 +84,8 @@ impl Default for PdfWords {
             to_page: "Page {page}".into(),
             not_opened: "Not opened from here: {address}".into(),
             other_file: "In another file: {path}".into(),
+            print: PrintWords::default(),
+            about: AboutWords::default(),
         }
     }
 }

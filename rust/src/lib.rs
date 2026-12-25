@@ -1,17 +1,21 @@
 //! Safe Rust API over the Blood PDF renderer. All `unsafe` lives in this file.
 
 mod annotate;
+mod edit;
 mod fonts;
 mod form;
 mod look;
 mod navigate;
+mod print;
 mod structure;
 mod text;
 
 pub use annotate::{Annotation, AnnotationId, AnnotationKind, LineEnd};
+pub use edit::{Attachment, Detail, NewFile, Pick};
 pub use form::{Field, FieldId, FieldKind, FieldValue};
 pub use look::{Layer, Opening, PageLayout, SidePanel};
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
+pub use print::Permissions;
 pub use structure::{Break, Format, Part, Role, Structure, Style};
 pub use text::{find, find_with, FindOptions, PageText, Rect};
 
@@ -48,6 +52,8 @@ mod ffi {
         pub fn pdfr_set_picked(handle: u64, p: *const u8, n: usize, id: u64, rows: *const u32, rows_len: usize) -> i64;
         pub fn pdfr_save(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_copy(handle: u64, p: *const u8, n: usize, out: *mut u8, out_len: usize) -> i64;
+        pub fn pdfr_permissions(handle: u64, p: *const u8, n: usize) -> i64;
+        pub fn pdfr_print_copy(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_layers(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_show_layer(handle: u64, p: *const u8, n: usize, i: u64, shown: u32) -> i64;
         pub fn pdfr_turn_view(handle: u64, p: *const u8, n: usize, quarters: i32) -> i64;
@@ -539,8 +545,15 @@ impl Document {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_without_a_password_may_be_printed_as_it_is() {
+        let doc = Document::open(sample()).unwrap();
+        assert_eq!(doc.permissions(), Ok(Permissions::ALL));
+        assert_eq!(doc.print_copy(), Ok(sample()));
+    }
 
     #[test]
     fn strips_drawn_in_parallel_make_the_same_page() {
@@ -572,7 +585,7 @@ mod tests {
         file_of(&objects)
     }
 
-    fn file_of(objects: &[String]) -> Vec<u8> {
+    pub(crate) fn file_of(objects: &[String]) -> Vec<u8> {
         let mut out = String::from("%PDF-1.4\n");
         let mut offsets = Vec::new();
         for (i, o) in objects.iter().enumerate() {

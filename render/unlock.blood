@@ -22,8 +22,14 @@ priv struct Lock {
     priv streams: Cipher,
     /// The encryption dictionary.
     priv dict: pdf.ObjId,
+    /// The first half of the file's identifier, which older keys depend on.
+    priv id: Vec<u8> = [],
+    /// The encryption dictionary written out, since `dict` is only good while the file is unlocked.
+    priv text: Vec<u8> = [],
     /// Encrypts instead, for what is added to the file.
     priv sealing: bool = false,
+    /// What the password gives a right to.
+    priv rights: u32 = MAY_ALL,
 }
 
 /// For files that are not encrypted.
@@ -170,7 +176,31 @@ priv fn make_lock(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, trailer: pdf.Ob
     // Files that only lock their attachments open without a key.
     if key.is_none() && strings == .Plain && streams == .Plain { key = .Some([]) }
     let .Some(k) = key else { fail .Unsupported { what: PASSWORD_NEEDED } }
-    Lock { key: move k, strings, streams, dict }
+    let rights = rights_with(info, version, password)
+    let text = std.bytes.Bytes.new()
+    write_whole(mut text, data, mut doc, dict, 0)
+    Lock { key: move k, strings, streams, dict, id: std.mem.take(mut info.id), text: std.bytes.Bytes.into_vec(move text), rights }
+}
+
+/// Writes an object with all it refers to in place, for the encryption dictionary, whose parts may be objects of their own.
+priv fn write_whole(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, depth: u64) {
+    if depth > 8 { out.push_str("null"); return }
+    match pdf.arena_get(doc.arena, id) {
+        .Ref { .. } => {
+            if (try pdf.resolve_obj(data, mut doc, id)).ok() is .Some(to) { write_whole(mut out, data, mut doc, to, depth + 1) } else { out.push_str("null") }
+        },
+        .Dict { start, len } => {
+            out.push_str("<<")
+            for i in 0..len.to_u64() {
+                let e = doc.arena.entries()[start.to_u64() + i]
+                write_name(mut out, data, doc, e.key)
+                out.push_byte(' ')
+                write_whole(mut out, data, mut doc, e.val, depth + 1)
+            }
+            out.push_str(">>")
+        },
+        _ => write_open(mut out, data, mut doc, no_lock(id), id, 0, 0),
+    }
 }
 
 /// The cipher of the crypt filter that `key` in the dictionary `user` names. `dict` is the encryption dictionary.
@@ -236,6 +266,13 @@ priv fn user_key(i: LockInfo, password: [u8]) -> Option<Vec<u8>> {
         std.bytes.eq(rc4_rounds(key.view_of(), std.crypto.md5(t.view_of()), 3, false).view_of(), i.user.view_of()[0..16])
     }
     if good { .Some(move key) } else { .None }
+}
+
+/// Whether a password of revision 5 or 6 is the user's.
+priv fn opens_as_user(i: LockInfo, password: [u8]) -> bool {
+    if i.user.len() < 48 { return true }
+    let pw = password[0..std.num.min<u64>(password.len(), 127)]
+    std.bytes.eq(new_hash(i.revision, pw, i.user.view_of()[32..40], []).view_of(), i.user.view_of()[0..32])
 }
 
 /// The file key of revisions 5 and 6; `None` when the password is wrong.

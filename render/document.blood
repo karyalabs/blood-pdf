@@ -47,6 +47,8 @@ pub struct Document {
     priv lock: Option<Lock>,
     /// The original is encrypted.
     priv locked: bool,
+    /// What the password gives a right to; see `permissions`.
+    priv rights: u32,
     /// Quarter turns that `turn_view` added to every page, 0 to 3.
     priv turned: i64,
 }
@@ -94,25 +96,26 @@ pub fn Document.open_with(data: [u8], password: [u8]) -> Document fails { pdf.Er
         refusal = try {
             let (copy, lock) = unlock(data, password)?
             let d = open_fixed(data, .Some(move copy), false)?
+            d.rights = lock.rights
             d.lock = .Some(move lock)
             d.locked = true
             return d
         } catch { e => e }
         if needs_password(refusal) { fail refusal }
     }
-    let (copy, locked) = mended_copy(data, password) catch { e => fail if needs_password(e) { e } else { refusal } }
+    let (copy, rights) = mended_copy(data, password) catch { e => fail if needs_password(e) { e } else { refusal } }
     let d = open_fixed(data, .Some(move copy), true)?
-    d.locked = locked
+    if rights is .Some(r) { d.locked = true; d.rights = r }
     d
 }
 
-/// A clean copy of a damaged file without its encryption, and whether it had any.
-priv fn mended_copy(data: [u8], password: [u8]) -> (Vec<u8>, bool) fails { pdf.Error } {
+/// A clean copy of a damaged file without its encryption, and the rights that gave if it had any.
+priv fn mended_copy(data: [u8], password: [u8]) -> (Vec<u8>, Option<u32>) fails { pdf.Error } {
     let copy = mend(data)?
     let locked = if (try pdf.parse_doc(copy.view_of())).err() is .Some(e) { is_encrypted(e) } else { false }
-    if !locked { return (move copy, false) }
-    let (open, _) = unlock(copy.view_of(), password)?
-    (mend(open.view_of())?, true)
+    if !locked { return (move copy, .None) }
+    let (open, lock) = unlock(copy.view_of(), password)?
+    (mend(open.view_of())?, .Some(lock.rights))
 }
 
 priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>, mended: bool) -> Document fails { pdf.Error } {
@@ -123,7 +126,7 @@ priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>, mended: bool) -> Doc
     r.layers = (try load_layers(bytes, mut doc)).ok() ?? layers_none()
     r.overprints = (try made_for_print(bytes, mut doc)).ok() ?? false
     if pages.len() == 0 && !mended { fail .InvalidPageTree { msg: "no pages" } }
-    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None, tags: .None, form: form_blank(), marks: marks_new(), lock: .None, locked: false, turned: 0 }
+    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None, tags: .None, form: form_blank(), marks: marks_new(), lock: .None, locked: false, rights: MAY_ALL, turned: 0 }
 }
 
 /// Whether the file is PDF/X. Other viewers show overprint only in those, and many other files ask for it by mistake.
@@ -166,11 +169,27 @@ priv fn Document.repair(mut d: Document, data: [u8]) {
     d.form.work = work_blank()
 }
 
+/// Goes over to a clean copy when any object cannot be read.
+priv fn make_sound(mut d: Document, data: [u8]) {
+    if d.mended { return }
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let sound = for n in 1..std.num.min<u64>(d.doc.declared_size, bytes.len()) { if (try pdf.get_obj(bytes, mut d.doc, n.to_u32())).is_err() { break false } } else { true }
+    if !sound { d.repair(data) }
+}
+
+/// Runs page `index` for `measure_images`, one point to a pixel.
+priv fn measure_page(mut d: Document, data: [u8], index: u64, mut nothing: svg.Canvas) {
+    if (try d.load(data, index)).is_err() { return }
+    d.r.collect = true
+    d.run_loaded(data, svg.tf_identity(), 1.0, mut nothing)
+    d.r.collect = false
+}
+
 /// Objects and fonts are kept once read, so going through a long document would end up with all of it in memory. This starts over
 /// when there is much of it; the host is asked for its fonts again.
 priv fn Document.slim(mut d: Document, data: [u8]) {
     // What the reader has filled in or drawn is tied to objects held here.
-    if d.doc.bytes_held() < MAX_HELD || !d.form.answers.is_empty() || !d.marks.pages.is_empty() { return }
+    if d.doc.bytes_held() < MAX_HELD || d.r.measuring || !d.form.answers.is_empty() || !d.marks.pages.is_empty() { return }
     let fixed = std.mem.take(mut d.fixed)
     let new = (try open_fixed(data, move fixed, d.mended)).ok()
     let .Some(new) = move new else { return }
@@ -326,12 +345,14 @@ pub fn Document.page_text(mut d: Document, data: [u8], index: u64) -> PageText f
     d.load(data, index)?
     let (w, h) = d.page_size(data, index)?
     d.r.sink = page_text_new(w, h)
+    d.r.sink.reserve(d.r.room)
     d.r.collect = true
     let nothing = svg.Canvas { width: 0, height: 0, pixels: [] }
     d.run_loaded(data, svg.tf_identity(), 1.0, mut nothing)
     d.r.collect = false
     text_in_reading_order(mut d.r.sink)
     let t = std.mem.replace(mut d.r.sink, page_text_new(w, h))
+    d.r.room = t.chars.len()
     if d.r.fonts.wanted.is_none() { arrange_text(mut d, data, index, mut t) }
     t
 }

@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use blood_pdf_gpui::{actions, Across, Flow, Paper, PdfEvent, PdfSidebar, PdfTheme, PdfView};
+use blood_pdf_gpui::{actions, Across, Flow, Paper, PdfEvent, PdfSidebar, PdfTheme, PdfView, Tool};
 use gpui::{
     div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyBinding, SharedString, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -37,6 +37,8 @@ impl Viewer {
                     if !title.is_empty() && !title.eq_ignore_ascii_case("untitled") { window.set_window_title(&title); }
                     viewer.beside = pdf.read(cx).outline().iter().any(|i| i.depth > 0);
                 }
+                PdfEvent::PictureCopied => viewer.note = "Copied as a picture".into(),
+                PdfEvent::Printed => viewer.note = "Sent to the printer".into(),
                 PdfEvent::Edited => viewer.note = "".into(),
                 PdfEvent::NotFilled(e) => viewer.note = format!("The field did not take that: {e}").into(),
                 PdfEvent::Failed(e) => eprintln!("{}: {e}", viewer.file),
@@ -95,6 +97,7 @@ impl Render for Viewer {
         let pdf = self.pdf.read(cx);
         let (pages, edited, presenting) = (pdf.page_count(), pdf.is_edited(), pdf.presenting());
         let place = if pages == 0 { self.file.clone() } else { format!("Page {} ({} of {pages})", pdf.page_name(pdf.current_page()), pdf.current_page() + 1).into() };
+        let tool = match pdf.tool() { Tool::Text => "Select", Tool::Hand => "Hand", Tool::Zoom => "Zoom to", Tool::Picture => "Picture" };
         let zoom = format!("{:.0}%", pdf.zoom() * 100.0);
         div()
             .size_full()
@@ -137,6 +140,14 @@ impl Render for Viewer {
                         });
                     }))
                     .child(self.button("present", "Present", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.present(window, cx))))
+                    .child(self.button("tool", tool, cx, |v, _, cx| {
+                        v.pdf.update(cx, |p, cx| {
+                            let next = match p.tool() { Tool::Text => Tool::Hand, Tool::Hand => Tool::Zoom, Tool::Zoom => Tool::Picture, Tool::Picture => Tool::Text };
+                            p.set_tool(next, cx);
+                        });
+                    }))
+                    .child(self.button("about", "About", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.show_properties(true, cx))))
+                    .child(self.button("print", "Print", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_print(window, cx))))
                     .child(self.button("find", "Find", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_search(window, cx))))
                     .child(self.button("theme", "Light or dark", cx, |v, _, cx| {
                         v.dark = !v.dark;
@@ -178,7 +189,7 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(80.0), px(80.0)), size: size(px(1000.0), px(800.0)) })),
+            window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(80.0), px(80.0)), size: size(px(1200.0), px(800.0)) })),
             titlebar: Some(TitlebarOptions { title: Some(file.into()), ..Default::default() }),
             ..Default::default()
         };

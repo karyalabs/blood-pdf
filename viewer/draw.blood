@@ -31,6 +31,15 @@ priv fn keys(a: App, mut v: ui.View<Msg>) {
         v.key(.F { n: 3 }, plain, .NextHit { forward: true })
         v.key(.F { n: 3 }, shift, .NextHit { forward: false })
     }
+    if a.typing is .Nothing {
+        v.key(.Char { ch: 'z' }, cmd, .Marks { msg: .Undo { redo: false } })
+        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Marks { msg: .Undo { redo: true } })
+        if a.marking.picked != 0 {
+            v.key(.Delete, plain, .Marks { msg: .Delete })
+            v.key(.Backspace, plain, .Marks { msg: .Delete })
+        }
+    }
+    v.key(.Char { ch: 'e' }, cmd, .Marks { msg: .Open })
     let on_page = a.typing is .Nothing | .Form
     if on_page && (a.form.is_open() || a.has_fields()) {
         v.key(.Tab, plain, .NextField { forward: true })
@@ -52,6 +61,10 @@ priv fn keys(a: App, mut v: ui.View<Msg>) {
         },
         .Page => v.key(.Enter, plain, .GoToTyped),
         .Form => {},
+        .Remark => {
+            v.key(.Enter, plain, .Marks { msg: .Done })
+            v.key(.Enter, shift, .Marks { msg: .LineEnd })
+        },
         // These would take keys from a text field.
         .Nothing => {
             v.key(.Char { ch: 'c' }, cmd, .Copy)
@@ -161,9 +174,10 @@ priv fn draw_pages(a: App, mut v: ui.View<Msg>) {
         }
     }
     v.col("marks", at_spot(pane, k)) { mut v =>
-        v.stack("over", ui.Box { w: .Fixed { pt: z.w }, h: .Fixed { pt: z.h } }) { mut v => draw_highlights(a, mut v) }
+        v.stack("over", ui.Box { w: .Fixed { pt: z.w }, h: .Fixed { pt: z.h } }) { mut v => draw_highlights(a, mut v); draw_marking(a, mut v) }
     }
     draw_field(a, mut v)
+    draw_remark(a, mut v)
 }
 
 priv fn draw_bar(a: App, mut v: ui.View<Msg>) {
@@ -189,8 +203,10 @@ priv fn draw_bar(a: App, mut v: ui.View<Msg>) {
         v.button("width", "Fit width", .FitWidth)
         v.button("whole", "Fit page", .FitPage)
         v.button("search", "Find", .Find)
+        v.button("annotate", "Annotate", .Marks { msg: .Open })
         if a.form.unsaved { v.button("save", "Save", .Save) }
     }
+    if a.marking.open { draw_tools(a, mut v) }
     if !a.finding { return }
     v.row("find", ui.Box { h: .Fixed { pt: BAR_PT }, align: .Center, gap: 8.0, style: bar }) { mut v =>
         v.text_field("query", "Find in document", a.query, ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 28.0 }, style: v.style(field_style()) }) { move change => Msg.EditQuery { change } }
@@ -269,6 +285,7 @@ priv fn draw(a: App, mut v: ui.View<Msg>) {
                 }
             }
             v.on_input { move e => on_pane(a, e) }
+            if a.marking.listed { draw_remarks(a, mut v) }
         }
     }
 }
