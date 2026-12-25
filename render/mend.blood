@@ -224,7 +224,7 @@ priv fn find_pieces(s: [u8]) -> Wreck {
 
 /// Puts the pieces in order and drops the ones a later piece replaces.
 priv fn Wreck.settle(mut w: Wreck) {
-    w.pieces.sort_by { a, b => if a.num == b.num { a.order.cmp(b.order) } else { a.num.cmp(b.num) } }
+    pdf.arrange(mut w.pieces) { a, b => if a.num == b.num { a.order.cmp(b.order) } else { a.num.cmp(b.num) } }
     let kept: Vec<Piece> = []
     for one in w.pieces {
         if !kept.is_empty() && kept[kept.len() - 1].num == one.num { kept[kept.len() - 1] = one } else { kept.push(one) }

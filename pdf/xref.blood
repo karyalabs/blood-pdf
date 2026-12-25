@@ -467,8 +467,9 @@ priv fn clamp_u32(v: u64) -> u32 {
 
 priv fn apply_trailer_dict(data: [u8], mut doc: Doc, dict_id: ObjId, is_primary: bool) -> Option<u64> fails { Error } {
     let os = doc.objstm_pool.view_of()
-    if dict_get(data, doc.arena, os, dict_id, "Encrypt") is .Some(_) {
-        fail .Unsupported { what: "encrypted PDF" }
+    if dict_get(data, doc.arena, os, dict_id, "Encrypt") is .Some(e) {
+        if !doc.takes_locked { fail .Unsupported { what: "encrypted PDF" } }
+        if doc.encrypt.is_none() { doc.encrypt = .Some((e, dict_id)) }
     }
     if is_primary {
         let .Some(sz_id) = dict_get(data, doc.arena, os, dict_id, "Size") else {

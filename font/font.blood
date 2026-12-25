@@ -50,6 +50,12 @@ pub struct Font {
 /// Parses a font program, or the first font of a collection.
 pub fn Font.parse(move data: Vec<u8>) -> Font fails { Error } { Font.parse_face(move data, 0)? }
 
+/// Parses a font file that stays the caller's, and keeps a copy of what drawing needs: of a collection only its first font, and no
+/// bitmaps or layout tables.
+pub fn Font.parse_copy(data: [u8]) -> Font fails { Error } {
+    Font.parse(if sniff(data) is .TrueType { sfnt_part(data)? } else { data.to_vec() })?
+}
+
 /// Parses font `index` of a collection. Other font programs only have font 0.
 pub fn Font.parse_face(move data: Vec<u8>, index: u64) -> Font fails { Error } {
     let format = sniff(data)

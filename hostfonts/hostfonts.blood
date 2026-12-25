@@ -15,12 +15,20 @@ pub fn HostFonts.new() -> HostFonts { HostFonts { paths: Map.new(), listed: fals
 /// `page_text` again for as long as this answers true.
 pub fn HostFonts.supply(mut h: HostFonts, mut doc: pdfrender.Document) -> bool needs { std.sys.Fs, std.sys.Env } {
     let .Some(slot) = doc.font_wanted() else { return false }
-    doc.add_font(slot, h.read(slot))
+    h.list()
+    for name in pdfrender.standin_files(slot).split("|") {
+        let .Some(path) = h.paths.get_cloned(std.text.ascii_lower_str(name)) else { continue }
+        // Mapped, since the document copies only a part of it.
+        let .Some(map) = move (try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))).ok() else { continue }
+        doc.add_font(slot, map.view_of())
+        let _ = try std.ReadMap.close(move map)
+        return true
+    }
+    doc.add_font(slot, [])
     true
 }
 
-/// The best font file for `slot`; empty when the host has none.
-pub fn HostFonts.read(mut h: HostFonts, slot: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } {
+priv fn HostFonts.list(mut h: HostFonts) needs { std.sys.Fs, std.sys.Env } {
     if !h.listed {
         h.listed = true
         let roots = [
@@ -32,12 +40,6 @@ pub fn HostFonts.read(mut h: HostFonts, slot: u64) -> Vec<u8> needs { std.sys.Fs
             for r in ["Library/Fonts", ".local/share/fonts", ".fonts"] { list_fonts(mut h.paths, "$home/$r", 0) }
         }
     }
-    for name in pdfrender.standin_files(slot).split("|") {
-        if h.paths.get_cloned(std.text.ascii_lower_str(name)) is .Some(path) {
-            if (try std.sys.Fs.read(path)).ok() is .Some(bytes) { return bytes }
-        }
-    }
-    []
 }
 
 priv fn list_fonts(mut paths: Map<str, str>, dir: str, depth: u64) needs { std.sys.Fs } {

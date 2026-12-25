@@ -4,8 +4,10 @@
     python3 tools/size.py                 # crate, shared library and command line tool
     python3 tools/size.py --symbols       # and the 40 largest functions and tables
 
-The crate: two stripped Rust programs (opt-level 3, fat LTO, one codegen unit, panic = "abort") that read a file. One of them
-also opens it as a PDF, draws, reads text, links, the outline and labels, fills in fields and saves. The engine's size is the difference.
+The crate: stripped Rust programs (opt-level 3, fat LTO, one codegen unit, panic = "abort") that read a file. One does no more than that, and
+the engine's size is the difference to it. "Every function" keeps all that the engine's C interface has, whether called or not. "A reader" opens
+the file as a PDF, draws, reads text, links, the outline and labels, fills in fields and saves. "Opens and draws" does only that. The linker
+leaves out what a program does not call.
 The shared library is stripped, and counted whole. No fonts are in either: the engine asks its host for the fonts a PDF does not carry.
 """
 import argparse, os, pathlib, re, subprocess, tempfile
@@ -24,6 +26,20 @@ USE = """
     }
     black_box(doc.save().is_ok());
 """
+
+DRAW = """
+    let doc = blood_pdf::Document::open_with_password(data, "").unwrap();
+    std::hint::black_box(doc.render(0, 2.0).unwrap().width);
+"""
+
+
+def every():
+    """Code that keeps each function of the C interface without calling it."""
+    # Those for signatures are in a package of their own, which the crate leaves out by default.
+    names = [n for f in sorted((ROOT / "render").glob("*.blood")) for n in re.findall(r'^@export\("(\w+)"\)', f.read_text(), re.M)]
+    declared = "".join(f"fn {n}(); " for n in names)
+    kept = ", ".join(f"{n} as *const () as usize" for n in names)
+    return USE + f'extern "C" {{ {declared} }} std::hint::black_box([{kept}]);'
 
 
 def program(folder, name, body, dependency, strip):
@@ -57,8 +73,9 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         bare = program(tmp, "bare", "", "", "true").stat().st_size
-        full = program(tmp, "full", USE, dependency, "true").stat().st_size
-        print(f"{full - bare:>9,}  the Rust crate, in a program of {full:,} bytes")
+        for what, body in [("every function", every()), ("a reader", USE), ("opens and draws", DRAW)]:
+            size = program(tmp, what.replace(" ", "-"), body, dependency, "true").stat().st_size
+            print(f"{size - bare:>9,}  the Rust crate, {what}")
         if a.symbols:
             symbols(program(tmp, "named", USE, dependency, "false"), 40)
         if a.features is None:

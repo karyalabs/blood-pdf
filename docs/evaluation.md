@@ -122,8 +122,7 @@ Pages with transparency or patterns, whole process at 1x, best of 3:
 | Stacked groups (`perf_transparency_group_stacks`) | 0.10 s | 0.25 s |
 | Axial and radial shadings (`perf_shadings_axial_radial`) | 0.15 s | 0.07 s |
 
-An encrypted file of 40 MB opens and draws in 0.24 s (AES-128) or 0.29 s (AES-256), and the process takes 91 MB. It took 201 MB
-before large streams were decrypted in place. 405 test files, encrypted in three ways, draw the same as they did before.
+Encrypted files: see "Opening large files".
 Transparency, patterns and encryption add 0.20 MB to the command line tool (1.22 to 1.42 MB).
 
 Damage: 17,184 broken copies of the test files, each drawn and read, gave no trap and no hang. Another
@@ -305,8 +304,21 @@ All text of the 5,000 pages, one thread: ours 3.4 s, MuPDF 11.5 s, PDFium 13.9 s
 order; the others were asked for plain text. `Document::search` in Rust looks through those pages, opening included, in 3.5 to 4.0 s on one thread and 0.9 s on
 four (`rust/examples/search.rs`).
 
-A 95 MB file of 200 scans under AES-256 opens in 57 ms, before 580, and PDFium takes 3.4: we still copy the file, look through all of it and decrypt the small
-streams and strings at once. Only streams of 4 KB or more wait until they are read.
+Encrypted files are read where they are too. Opening and page 1 in the same way, best of two processes of 5 runs (3 for hayro):
+
+| File | Ours, before | Ours | PDFium | MuPDF | hayro |
+| --- | --- | --- | --- | --- | --- |
+| 200 scans, 95 MB, AES-256 | 68 + 16 | 3.5 + 16.4 | 2.6 + 23.4 | 22.6 + 19.8 | 10.5 + 19.3 |
+| 300 pages with a 40 MB attachment, AES-256 | 352 + 1.3 | 4.1 + 0.85 | 4.7 + 0.73 | 25.0 + 4.6 | 11.5 + 0.89 |
+| the same, AES-128 | 217 + 1.0 | 0.12 + 0.66 | 0.23 + 0.46 | 0.54 + 4.3 | 0.56 + 0.54 |
+| the same, RC4 | 190 + 1.0 | 0.11 + 0.61 | 0.23 + 0.49 | 0.42 + 3.4 | 0.55 + 0.52 |
+
+Our process takes 13 to 14 MB for each, before 158 to 193. With AES-256 nearly all of the opening is the password's hash, which is made to be slow.
+All 36 encrypted test files and 12 more draw and read as they did, and so do 240 randomly broken copies of them.
+
+Text whose font the file does not carry needs one of the system's, and those for East Asian text are large. The host maps the file now and the engine copies
+only the first font's tables that drawing needs. With a 17 MB font collection the first page of `issue3521` in a new process, through the Rust crate, went from 14 to 7 ms
+and from 38 to 28 MB. The outlines, 11 MB of it, are still copied whole.
 
 ## Drawing in the host's buffer
 
@@ -327,8 +339,16 @@ All 1,274 files give the same pixels as before, also in a buffer full of other b
 
 ## Size
 
-`python3 tools/size.py` measures what the engine adds to a stripped Rust program that uses all of it, on Linux x86-64. No fonts are in it:
-the engine asks its host for those a PDF does not carry.
+`python3 tools/size.py` measures what the engine adds to a stripped Rust program, on Linux x86-64. No fonts are in it:
+the engine asks its host for those a PDF does not carry. The linker leaves out what a program does not call, so there are three programs:
+
+| 25 December | After PR 116 | Now | Now, without the optional parts |
+| --- | --- | --- | --- |
+| Every function of the engine | 3.33 MB | 3.08 MB | 2.58 MB |
+| A reader: draws, reads text, links and the outline, fills in forms, saves | 3.10 MB | 2.50 MB | 2.00 MB |
+| Opens and draws | 2.85 MB | 2.27 MB | 1.77 MB |
+
+Nothing of the first is left out, such as editing annotations and pages. How the reader came to its size:
 
 | Step | Rust crate | Shared library |
 | --- | --- | --- |
@@ -341,11 +361,14 @@ the engine asks its host for those a PDF does not carry.
 | Editing annotations and a lazy file reader landed (without the optional parts: 2.20 MB) | 2.48 MB | 2.47 MB |
 | Tags, export, form scripts, page editing and more landed | 2.91 MB | 3.10 MB |
 | Rarely run functions built for size (without the optional parts: 2.44 MB) | 2.71 MB | not done |
+| Running form scripts and more landed | 3.10 MB | 3.53 MB |
+| Jump tables split up, so that code no one calls is left out (without the optional parts: 2.13 MB) | 2.64 MB | 3.53 MB |
+| A small sort in place of the standard library's, which was compiled anew for each of 20 calls | 2.50 MB | 3.35 MB |
 
 Page 1 of all 1,274 corpus files draws the same pixels and reads the same text as before each step. Built for size throughout (`--opt s`)
 the engine would be another 0.42 MB smaller, but draws up to 26% slower.
 
-So on x86-64 Linux the Rust crate takes 434 functions that hardly ever run from a build for size, and the rest from one for speed.
+So on x86-64 Linux the Rust crate takes the functions that hardly ever run (434 then, 567 now) from a build for size, and the rest from one for speed.
 `tools/cold.py` finds them by counting how often each block of code runs over the corpus. Compared with everything built for speed, page 1 of
 all 1,274 files gives the same pixels at 1x and 2x, the same text, and the same file after filling in its form. Times for the 1,252 files that
 open, one after the other, best of two runs:
@@ -356,6 +379,10 @@ open, one after the other, best of two runs:
 | Draw the first time | 7,248 ms | 7,238 ms | 0.1% slower |
 | Draw again | 3,863 ms | 3,862 ms | 0.4% faster |
 | Read the text | 210 ms | 211 ms | 2.3% slower |
+
+The compiler puts the jump tables of all functions of an object file in one section. That names all of them, so a linker had to keep them all for the
+sake of one. `rust/mix.rs` gives each table a section of its own. Pixels, text and saved files are again the same on all 1,274 files, and the
+times are within 1.5% of those before.
 
 The command line tool, the shared library and other systems do not have this yet.
 

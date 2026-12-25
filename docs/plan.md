@@ -259,9 +259,10 @@ Left out for now: files both damaged and encrypted keep no password.
 
 ## Encryption
 
-`pkg/pdf` refuses encrypted files. `render/unlock.blood` makes a decrypted copy that it accepts: the
-original, in which large streams stay encrypted until they are read (`unsealed`), and every other encrypted object added again behind it, the way an
-edited PDF gets its changes. So such a file takes about twice its size in memory: the host's bytes and the copy. Revisions 2 to 6 of the standard method
+An encrypted file is read where it is, and nothing is copied. `render/unlock.blood` makes the key from the password and gives it to
+`pdf/` (`Doc.unlock`), which decrypts the strings of an object and whole object streams as they are read. Other streams stay encrypted
+until something wants their data, which asks `unsealed` for it. The ciphers are in `pdf/cipher.blood`. A damaged file is mended first,
+and that takes a decrypted copy of all of it (`unlock`), as does the copy for a printer. Revisions 2 to 6 of the standard method
 work, with the user's or the owner's password, and streams may name a crypt filter of their own.
 
 `Document.open_with`, `Document::open_with_password` in Rust and `BLOOD_PDF_PASSWORD` for the tools take

@@ -117,8 +117,9 @@ Checking signatures and signing is the other way round: the feature `signatures`
 Without the crate, set the same parts to `false` in `render/parts.blood`. Functions of the crate that an app does not call, such as filling in forms,
 are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.
 
-On x86-64 Linux a release build of the crate builds the engine twice and takes code that hardly ever runs from the smaller one. That saves 0.2 MB.
-Set `BLOOD_PDF_MIX=0` to build once.
+On x86-64 Linux a release build of the crate builds the engine twice, takes code that hardly ever runs from the smaller one,
+and lets the linker leave out what the app does not call. An app that only opens and draws gets 2.27 MB, one that keeps every function 3.08 MB.
+Set `BLOOD_PDF_MIX=0` to build once, without either.
 
 Checking signatures and signing is the other way round: the feature `signatures` puts it in. From C, build `pdfrender.cabi` in place of
 `pdfrender` for a library that has both.
@@ -152,7 +153,7 @@ that are still wrong.
 
 **Speed.** `python3 bench/run.py` compares it with PDFium, MuPDF, Poppler, hayro, pdfboss and pdf.js, on public files chosen by a fixed rule and
 not by hand. The [first results](bench/RESULTS.md) are preliminary, from a virtual machine, so we don't quote speeds here yet. They also list
-where it loses: PDFium and hayro are ahead on opening a file and drawing its first page, and its use of memory is among the highest.
+where it loses: most of the others open a file faster, and some pages with pictures or damaged fonts take it up to three times as long as the best.
 
 ## Limits to know about
 

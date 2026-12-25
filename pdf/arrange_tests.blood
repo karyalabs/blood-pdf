@@ -1,0 +1,21 @@
+namespace pdf
+
+test "arrange sorts like the standard library, and keeps equal items in order" {
+    let seed: u64 = 7
+    for n in [0u64, 1, 2, 3, 5, 8, 33, 100, 1000] {
+        for kinds in [2u64, 10, 100000] {
+            let ours: Vec<(u64, u64)> = []
+            for i in 0..n {
+                seed = seed * 48271 % 2147483647
+                ours.push((seed % kinds, i))
+            }
+            let theirs = ours.clone()
+            arrange(mut ours) { a, b => a.0.cmp(b.0) }
+            theirs.sort_by { a, b => a.0.cmp(b.0) }
+            assert ours == theirs
+            // Once more, already sorted.
+            arrange(mut ours) { a, b => a.0.cmp(b.0) }
+            assert ours == theirs
+        }
+    }
+}

@@ -25,17 +25,17 @@ pub fn NewFile.lock_with(mut n: NewFile, user: [u8], owner: [u8], rights: u32, r
     // Hashes with salts of eight bytes each, one to check the password and one to hide the key with.
     let u = new_hash(6, pw, random[32..40], none[0..0])
     u.push_bytes(random[32..48])
-    let ue = cbc_encrypt(new_hash(6, pw, random[40..48], none[0..0]).view_of(), zero, key)
+    let ue = pdf.cbc_encrypt(new_hash(6, pw, random[40..48], none[0..0]).view_of(), zero, key)
     let o = new_hash(6, chief, random[48..56], u.view_of())
     o.push_bytes(random[48..64])
-    let oe = cbc_encrypt(new_hash(6, chief, random[56..64], u.view_of()).view_of(), zero, key)
+    let oe = pdf.cbc_encrypt(new_hash(6, chief, random[56..64], u.view_of()).view_of(), zero, key)
     // Reserved bits are ones, and so is the one for screen readers.
     let bits = (rights & KNOWN_RIGHTS) | 0xffff_f0c0 | 512
     let check: Vec<u8> = [(bits & 255).to_u8(), ((bits >> 8) & 255).to_u8(), ((bits >> 16) & 255).to_u8(), (bits >> 24).to_u8(), 255, 255, 255, 255, 'T', 'a', 'd', 'b']
     check.push_bytes(random[64..68])
     let t = std.bytes.Bytes.new()
     t.push_str("<</Filter/Standard/V 5/R 6/Length 256/P ${bits.to_i64() - 0x1_0000_0000}/CF<</StdCF<</CFM/AESV3/AuthEvent/DocOpen/Length 32>>>>/StmF/StdCF/StrF/StdCF")
-    for (name, value) in [("U", u), ("UE", ue), ("O", o), ("OE", oe), ("Perms", cbc_encrypt(key, zero, check.view_of()))] {
+    for (name, value) in [("U", u), ("UE", ue), ("O", o), ("OE", oe), ("Perms", pdf.cbc_encrypt(key, zero, check.view_of()))] {
         t.push_str("/$name<")
         for b in value { push_hex(mut t, b) }
         t.push_byte('>')

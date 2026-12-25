@@ -59,6 +59,37 @@ priv fn face_offset(d: [u8], index: u64) -> u64 fails { Error } {
     read_u32(d, 12 + index * 4)?
 }
 
+priv fn is_used(tag: [u8]) -> bool {
+    for name in ["head", "hhea", "maxp", "cmap", "loca", "glyf", "CFF ", "hmtx", "post"] { if tag.eq(std.bytes.of_str(name)) { return true } }
+    false
+}
+
+/// The first font of `d` as a file of its own, with only the tables that `sfnt_parse` reads.
+priv fn sfnt_part(d: [u8]) -> Vec<u8> fails { Error } {
+    let base = face_offset(d, 0)?
+    let kept: Vec<(u64, Span)> = []
+    let size: u64 = 12
+    for i in 0..read_u16(d, base + 4)? {
+        let rec = base + 12 + i * 16
+        if rec + 16 > d.len() { break }
+        let at = read_u32(d, rec + 8)?
+        if at >= d.len() || !is_used(d[rec..rec + 4]) { continue }
+        let t = Span { at, len: std.num.min<u64>(read_u32(d, rec + 12)?, d.len() - at) }
+        kept.push((rec, t))
+        size += 16 + t.len
+    }
+    let out = std.bytes.Bytes.with_capacity(size)
+    out.push_bytes([0, 1, 0, 0, 0, kept.len().to_u8(), 0, 0, 0, 0, 0, 0])
+    let at = 12 + kept.len() * 16
+    for (rec, t) in kept {
+        out.push_bytes(d[rec..rec + 8])
+        for v in [at, t.len] { for shift in [24u64, 16, 8, 0] { out.push_byte(((v >> shift) & 255).to_u8()) } }
+        at += t.len
+    }
+    for (_, t) in kept { out.push_bytes(span_of(d, t)) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
 /// Subset fonts drop tables they think nobody needs, so only outlines are required here.
 priv fn sfnt_parse(d: [u8], index: u64) -> Sfnt fails { Error } {
     let s = sfnt_empty()

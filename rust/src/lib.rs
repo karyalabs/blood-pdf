@@ -244,7 +244,7 @@ impl Inner {
             if slot < 0 { return slot; }
             let len = ffi::pdfr_font_files(slot as u64, names.as_mut_ptr(), names.len());
             let names = std::str::from_utf8(&names[..len.max(0) as usize]).unwrap_or("");
-            let font = fonts::for_slot(slot as usize, names);
+            let font = fonts::first_of(names);
             ffi::pdfr_add_font(handle, p, n, slot as u64, font.as_ptr(), font.len())
         }
     }

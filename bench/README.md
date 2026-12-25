@@ -16,7 +16,7 @@ takes all of them, and `--files FOLDER` takes yours.
 
 | Engine | Version | How it is built | How it is used |
 | --- | --- | --- | --- |
-| blood-pdf | this commit | `blood build --emit staticlib`, through the Rust crate | `Document::open`, `render` |
+| blood-pdf | this commit | The library that the Rust crate's own release build makes, for speed and size alike | `Document::open`, `render` |
 | PDFium | chromium/8230 | The [release builds](https://github.com/bblanchon/pdfium-binaries) most programs use, no JavaScript, no XFA | Page, annotations and form fields, as Chrome's viewer; the page stays loaded for a redraw |
 | MuPDF | 1.28.7 | From source, `make build=release` | `fz_run_page` as `mutool draw`; a redraw goes through a display list as in its viewer |
 | Poppler (Splash) | 26.12.0 | conda-forge's release build | One `SplashOutputDev` for the document, settings of `pdftoppm` |
@@ -91,7 +91,9 @@ by a program to test one rule, and hayro's own suite.
 
 ## Sizes
 
-What the engine adds to a small stripped C program that already reads files and prints, unused code dropped where it links statically, plus the shared libraries it needs that the system does not have. The engines don't do the same: MuPDF also opens EPUB
+What the engine adds to a small stripped C program that already reads files and prints, plus the shared libraries it needs that the system does not have. The program only opens
+and draws, and where an engine links statically (ours, MuPDF, hayro, pdfboss) the linker leaves out what the program does not call. A program that also reads text and fills in forms
+gets more; `tools/size.py` shows how much for ours. PDFium comes as a finished shared library with everything in it, so the report also gives the size of ours built that way. The engines don't do the same: MuPDF also opens EPUB
 and other formats and carries fonts for many scripts, PDFium edits, pdf.js needs a browser that is not counted, and ours takes fonts for text without one from the system.
 So MuPDF, hayro and pdfboss are also weighed without the fonts and character maps they carry, and MuPDF then without its other formats and JavaScript. conda-forge's Poppler is linked with a network and a certificate library; the report says how much of the sum is Poppler itself.
 
