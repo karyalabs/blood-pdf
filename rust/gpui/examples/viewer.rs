@@ -15,6 +15,8 @@ gpui::actions!(viewer, [Quit, Save]);
 struct Viewer {
     pdf: Entity<PdfView>,
     sidebar: Entity<PdfSidebar>,
+    #[cfg(feature = "signatures")]
+    signatures: Entity<blood_pdf_gpui::PdfSignatures>,
     path: PathBuf,
     file: SharedString,
     /// How saving went.
@@ -60,7 +62,32 @@ impl Viewer {
         });
         let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned().into();
         let sidebar = cx.new(|cx| PdfSidebar::new(pdf.clone(), cx));
-        Self { pdf, sidebar, path, file, note: "".into(), beside: false, dark: true, _events: events }
+        #[cfg(feature = "signatures")]
+        let signatures = {
+            // More to trust than this computer does: a certificate in DER.
+            let more = std::env::var_os("BLOOD_PDF_TRUST").and_then(|path| std::fs::read(path).ok());
+            cx.new(|cx| match more {
+                Some(der) => {
+                    let mut trust = blood_pdf_gpui::blood_pdf::Trust::system();
+                    trust.add(&der);
+                    blood_pdf_gpui::PdfSignatures::with_trust(pdf.clone(), trust, cx)
+                }
+                None => blood_pdf_gpui::PdfSignatures::new(pdf.clone(), cx),
+            })
+        };
+        Self {
+            #[cfg(feature = "signatures")]
+            signatures,
+            pdf, sidebar, path, file, note: "".into(), beside: false, dark: true, _events: events,
+        }
+    }
+
+    /// What the signatures are worth, above the pages.
+    fn signature_line(&self, presenting: bool) -> Option<gpui::AnyElement> {
+        #[cfg(feature = "signatures")]
+        if !presenting { return Some(self.signatures.clone().into_any_element()); }
+        let _ = presenting;
+        None
     }
 
     /// Stores a file next to the document, under its name with `end`, and never over one that is there.
@@ -177,6 +204,7 @@ impl Render for Viewer {
                         cx.notify();
                     })),
             ))
+            .children(self.signature_line(presenting))
             .child(
                 div()
                     .flex()
