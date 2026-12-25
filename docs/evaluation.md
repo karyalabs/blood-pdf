@@ -225,6 +225,51 @@ with hayro 0.10 on one thread:
 Corpus against Poppler 26.10 with the Mac's own fonts: 1,233 drawn, 4 refused, 5 of the wrong size, 32 without a reference, and
 578 / 947 / 1,104 within 0.1 / 1 / 5%. Both the version of Poppler and the fonts differ from the Linux runs, so compare Mac runs with Mac runs.
 
+## Opening large files
+
+Milliseconds to open the file and then to draw the page at 1x for the first time, on the 4-core VM (2026-12-25), one thread. `tools/make_big_pdfs.py`
+writes the files; only the pages of the last one are real.
+
+| File | Ours | PDFium | MuPDF | hayro |
+| --- | --- | --- | --- | --- |
+| 5,000 pages of text, 24 MB, page 1 | 0.24 + 1.7 | 3.5 + 5.2 | 16.1 + 6.1 | 14.4 + 8.9 |
+| the same, page 4,990 | 0.26 + 2.4 | 4.1 + 28.5 | 17.8 + 7.4 | 9.7 + 7.3 |
+| the same in object streams, page 1 | 0.58 + 1.9 | 2.7 + 4.2 | 19.3 + 6.5 | 15.5 + 8.2 |
+| the same, page 4,990 | 0.67 + 2.5 | 4.1 + 21.6 | 18.4 + 7.0 | 15.2 + 8.4 |
+| 50,000 short pages, 11 MB, page 1 | 2.1 + 0.74 | 30.6 + 1.1 | 10.9 + 72.7 | 57.4 + 0.98 |
+| the same, page 49,990 | 1.7 + 0.72 | 31.1 + 97.0 | 12.2 + 92.5 | 71.2 + 1.3 |
+| 1,500 scans, 710 MB, page 1 | 0.13 + 10.7 | 0.92 + 26.7 | 0.78 + 22.0 | 2.5 + 12.6 |
+| the same, page 1,490 | 0.13 + 10.2 | 0.69 + 26.0 | 0.76 + 21.0 | 2.9 + 13.0 |
+| 2,272 real pages, 96 MB, page 1 | 0.72 + 2.2 | 3.5 + 0.78 | 4.5 + 71.4 | 12.5 + 1.5 |
+| the same, page 2,000 | 0.60 + 36.3 | 3.5 + 231 | 4.8 + 167 | 13.7 + 65.7 |
+
+| Peak memory, page 1 | Ours | PDFium | MuPDF | hayro |
+| --- | --- | --- | --- | --- |
+| 5,000 pages of text, 24 MB | 15 MB | 26 MB | 62 MB | 44 MB |
+| the same in object streams | 17 MB | 26 MB | 63 MB | 45 MB |
+| 50,000 short pages, 11 MB | 21 MB | 33 MB | 74 MB | 84 MB |
+| 1,500 scans, 710 MB | 18 MB | 34 MB | 59 MB | 696 MB |
+| 2,272 real pages, 96 MB | 18 MB | 26 MB | 81 MB | 111 MB |
+
+How this was measured, and what to be careful about:
+
+- Each number is the best of 5 runs in one process (3 for hayro), and that process ran twice. Files were in the system's cache, so no disk is in it.
+- Ours is `blood-pdf FILE PAGE 1 time 5`, and opening includes mapping the file. PDFium (pypdfium2 5.15.2) and MuPDF (PyMuPDF 2.3) open the path
+  themselves and are called through their Python packages, PDFium by its C functions. The Python process is part of their memory. hayro 0.10 is a Rust
+  program that reads the whole file first, which is not in the time (4 ms for the first file, 250 for the scans) but is in the memory.
+- MuPDF's cache is emptied between runs.
+- PDFium draws page 1 of the mixed file faster than we do (0.8 ms against 2.2). The usual small file opens faster in all of them, see `bench/README.md`.
+- A mapped file must not be cut short while it is open.
+
+About 0.3 ms of the first call in a process is Blood's runtime starting. Most of that is reading the environment, which is 21 KB on this VM; with an empty one
+it is under 0.1 ms.
+
+All text of the 5,000 pages, one thread: ours 3.4 s, MuPDF 11.5 s, PDFium 13.9 s, `pdftotext` 24.02 13.9 s. Ours and `pdftotext` also put the text in reading
+order; the others were asked for plain text. `Document::search` in Rust looks through those pages, opening included, in 3.5 to 4.0 s on one thread and 0.9 s on
+four (`rust/examples/search.rs`).
+
+Encrypted files are still decrypted as a whole when they are opened: 1 to 4 ms for small ones, more for large ones.
+
 ## Size
 
 `python3 tools/size.py` measures what the engine adds to a stripped Rust program that uses all of it, on Linux x86-64. No fonts are in it:

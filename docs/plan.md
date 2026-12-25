@@ -35,7 +35,7 @@ where it is, and a row is read when its object is asked for (`pdf/xref.blood`). 
 (`pdf/pages.blood`). So a file with damage in a page nobody looks at opens, and the damage is mended when that page is asked for.
 Links, the outline and form fields still walk the whole tree the first time.
 
-The command line tool maps the file, so only what a page needs is read from the disk. Files may be larger than 512 MB; copies made to mend or
+The command line tool and `Source::file` in Rust map the file, so only what a page needs is read from the disk. Files may be larger than 512 MB; copies made to mend or
 decrypt one may not. Once 64 MB of objects are held, the next page starts over with an empty store (`Document.slim`).
 
 `tools/make_big_pdfs.py` writes the large files that the numbers in `docs/evaluation.md` come from.
