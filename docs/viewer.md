@@ -44,5 +44,6 @@ wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
 Web and mail links open in the system's own programs, and the window shows an address before you click it.
 What you fill in is saved to a new file next to the original, such as `form (filled).pdf`; the original is never changed.
 Closing the window with its own button saves that copy too, if there is something new in it. Closing with Ctrl and `W` warns first.
+A file opens where you last left it. The viewer keeps a fingerprint of the file for that, not its name.
 Click the page number to type another, or a label such as `iv` when the document has its own. An encrypted file asks for its password; `BLOOD_PDF_PASSWORD` in
 the environment answers for you.

@@ -1,6 +1,8 @@
 //! Links the Blood `pdfrender` package, and builds it first unless `BLOOD_PDF_LIB_DIR` names a folder that has it ready. That folder holds
 //! the library itself or, like `bindings/lib`, one folder for each target by Blood's name for it.
 //! Building needs `blood` on PATH (or BLOOD set to its path) and Clang 16+. `docs/platforms.md` has what each target needs.
+mod mix;
+
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -41,8 +43,8 @@ fn ndk_clang(name: &str) -> Option<std::ffi::OsString> {
     Some(host.join("bin/clang").into())
 }
 
-/// Builds `engine` from `source`, the workspace or a copy of it, for `target`. The scripts are in `root`.
-fn build(out: &Path, root: &Path, source: &Path, target: &str, engine: &str) {
+/// Builds `engine` from `source`, the workspace or a copy of it, for `target`, with the options `extra`. The scripts are in `root`.
+fn build(out: &Path, root: &Path, source: &Path, target: &str, engine: &str, extra: &[&str]) {
     let name = blood_target(target);
     let mut blood = Command::new(env::var("BLOOD").unwrap_or_else(|_| "blood".into()));
     // Blood makes only shared libraries for these. A script puts the objects in an archive instead, but it can't run on Windows, where an
@@ -69,6 +71,7 @@ fn build(out: &Path, root: &Path, source: &Path, target: &str, engine: &str) {
         .arg(out.join(file))
         // Leaves out where in the source each check stands: only a trap's message uses it, and it takes a quarter of a megabyte.
         .args((env::var("PROFILE").unwrap() == "release").then_some("--strip-blame"))
+        .args(extra)
         .status()
         .expect("could not run `blood`; install it from https://github.com/anomalyco/blood, or set BLOOD_PDF_LIB_DIR to a folder with the library");
     assert!(status.success(), "blood build pdfrender failed");
@@ -153,7 +156,23 @@ fn main() {
         let locked = Command::new(env::var("BLOOD").unwrap_or_else(|_| "blood".into())).current_dir(&source).args(["pkg", "lock"]).status().expect("could not run `blood`");
         assert!(locked.success(), "blood pkg lock failed");
     }
-    build(&out, &root, &source, &target, if signatures { "pdfrender.cabi" } else { "pdfrender" });
+    let engine = if signatures { "pdfrender.cabi" } else { "pdfrender" };
+    build(&out, &root, &source, &target, engine, &[]);
+    // Functions that take next to no time come from a second build, for size. BLOOD_PDF_MIX=0 leaves everything built for speed.
+    println!("cargo:rerun-if-env-changed=BLOOD_PDF_MIX");
+    let mixes = target == "x86_64-unknown-linux-gnu" && env::var("PROFILE").unwrap() == "release";
+    if mixes && env::var("BLOOD_PDF_MIX").map_or(true, |v| v != "0") {
+        let small = out.join("small");
+        fs::create_dir_all(&small).unwrap();
+        build(&small, &root, &source, &target, engine, &["--opt", "z"]);
+        let archive = |dir: &Path| dir.join("libpdfrender.a");
+        match mix::mix(&fs::read(archive(&out)).unwrap(), &fs::read(archive(&small)).unwrap(), include_str!("cold.txt")) {
+            Some(mixed) => fs::write(archive(&out), mixed).unwrap(),
+            None => println!("cargo:warning=could not mix the two builds of the engine, so it is larger than it could be"),
+        }
+        fs::remove_dir_all(small).unwrap();
+    }
     link(&out, &target);
     for dir in &packages { println!("cargo:rerun-if-changed={}", root.join(dir).display()); }
+    for file in ["build.rs", "mix.rs", "cold.txt"] { println!("cargo:rerun-if-changed={file}") }
 }

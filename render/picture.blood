@@ -497,6 +497,14 @@ priv fn color_pixels(st: Spaces, space: u64, i: ImageInfo, move s: Samples, mut 
     if n == 1 {
         for k in 0..256u64 { v[0] = low[0] + std.num.min<f64>(k.to_f64(), top) * gain[0]; colors[k] = space_color(st, space, v.view_of()) }
     }
+    if n == 1 && !keyed && s.bits == 8 {
+        for y in 0..s.h {
+            let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
+            let to = p.px.slice_mut(y * s.w * 4, (y + 1) * s.w * 4)
+            for x in 0..s.w { std.bytes.store_u32_le_slice(mut to, x * 4, colors[line[x * s.step].to_u64()]) }
+        }
+        return
+    }
     let raw = Vec.filled<u8>(n, 0)
     for y in 0..s.h {
         let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
