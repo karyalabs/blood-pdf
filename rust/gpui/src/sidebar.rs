@@ -323,6 +323,7 @@ impl PdfSidebar {
         let add = [
             Tool { id: "insert-file", name: words.insert_file, on: true, act: PdfView::ask_to_insert },
             Tool { id: "insert-blank", name: words.insert_blank, on: true, act: |pdf, window, cx| pdf.insert_blank_page(pdf.insertion_point(), window, cx) },
+            Tool { id: "page-line", name: words.page_lines.open, on: true, act: PdfView::show_page_line },
         ];
         let steps = self.step_tools(cx);
         div()

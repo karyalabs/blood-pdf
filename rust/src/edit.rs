@@ -126,11 +126,17 @@ impl Drop for Handle {
 pub(crate) struct Maker(u64);
 
 impl Maker {
-    /// A stream with these entries and the number of it.
+    /// A stream with these entries. Like the others it answers the number of what it made.
     pub fn stream(&self, entries: &str, body: &[u8]) -> Result<i64, Error> { self.add(entries, body, &[]) }
 
+    /// A font file, cut down to `glyphs`.
+    pub fn font(&self, entries: &str, file: &[u8], glyphs: &[u32]) -> Result<i64, Error> { self.add(entries, file, glyphs) }
+
+    /// An object that is no stream.
+    pub fn text(&self, text: &str) -> Result<i64, Error> { self.add(text, &[], &[]) }
+
     /// An object with `number` as a reference between two texts.
-    pub fn object(&self, before: &str, number: i64, after: &str) -> Result<i64, Error> { self.add(&format!("{before}{number} 0 R{after}"), &[], &[]) }
+    pub fn object(&self, before: &str, number: i64, after: &str) -> Result<i64, Error> { self.text(&format!("{before}{number} 0 R{after}")) }
 
     fn add(&self, text: &str, body: &[u8], keep: &[u32]) -> Result<i64, Error> {
         // SAFETY: the slices are valid for the call and read-only.
@@ -159,6 +165,12 @@ impl NewFile {
     fn doc(&mut self, doc: &Document) -> usize {
         let at = self.docs.iter().position(|d| Arc::ptr_eq(&d.0, &doc.0));
         at.unwrap_or_else(|| { self.docs.push(doc.clone()); self.docs.len() - 1 })
+    }
+
+    /// Has `make` put content on pages of `doc`.
+    pub(crate) fn add(&mut self, doc: &Document, make: impl Fn(&Maker) -> Result<(), Error> + Send + Sync + 'static) {
+        let at = self.doc(doc);
+        self.additions.push((at, Box::new(make)));
     }
 
     /// Adds a page of `doc`. The same one may be added more than once.
@@ -210,9 +222,8 @@ impl NewFile {
     /// Brings the text that was found in scans of `doc`, as [`Document::read_scan`] and [`Document::set_scanned_text`] keep it, so that every program can search,
     /// select and copy it. It lies over the pictures and does not show. It cannot go together with [`NewFile::redact`]; make one file from the other.
     pub fn scanned_text(mut self, doc: &Document) -> Self {
-        let at = self.doc(doc);
         let from = doc.clone();
-        self.additions.push((at, Box::new(move |new| from.0.scans.get().map_or(Ok(()), |scans| crate::scan::put_in(new, &from, &**scans)))));
+        self.add(doc, move |new| from.0.scans.get().map_or(Ok(()), |scans| crate::scan::put_in(new, &from, &**scans)));
         self
     }
 

@@ -11,6 +11,7 @@ mod lines;
 mod look;
 mod measure;
 mod navigate;
+mod page_line;
 mod pictures;
 mod print;
 mod scan;
@@ -32,6 +33,7 @@ pub use lines::{LineBar, LineChange, LineLook, TextLine};
 pub use look::{Layer, Opening, PageLayout, SidePanel};
 pub use measure::Scale;
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
+pub use page_line::{LinePlace, PageLine};
 pub use pictures::{NewPicture, PagePicture};
 pub use print::Permissions;
 #[cfg(feature = "signatures")]
