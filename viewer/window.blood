@@ -24,6 +24,8 @@ priv enum Typing {
     Query
     /// A field of the document's form.
     Form
+    /// The text of an annotation.
+    Remark
 }
 
 pub enum Msg {
@@ -59,6 +61,9 @@ pub enum Msg {
     Entry { i: u64 }
     /// Goes back to before the last link or outline entry.
     Back
+    /// Shows or hides what was checked about the signatures.
+    ToggleSigned
+    ScrollChecks { dy: f32 }
     /// Goes to the next field of the form, or the one before.
     NextField { forward: bool }
     EditField { change: ui.FieldChange }
@@ -73,6 +78,8 @@ pub enum Msg {
     /// Puts the keyboard where the open field needs it.
     Refocus
     Save
+    /// About annotations.
+    Marks { msg: MarkMsg }
     /// Leaves a text field, closes the search or drops the selection, whichever there is.
     Escape
     Close
@@ -150,6 +157,8 @@ pub struct App {
     priv back: Vec<viewer.layout.Mark>,
     priv copying: bool,
     priv form: Filling,
+    priv signed: Signed,
+    priv marking: Marking,
 }
 
 priv fn page_of(t: pdfrender.Target) -> Option<u64> { if t is .Page(d) { .Some(d.page) } else { .None } }
@@ -163,7 +172,8 @@ priv fn App.new(move title: str, move sizes: Vec<(f64, f64)>, move items: Vec<pd
         layout: viewer.layout.Layout.new(move sizes), title: move title, labels: move labels, tiles: [], failed: [], words: [], plain: move plain,
         typing: .Nothing, page_field: ui.TextField {}, finding: false, query: ui.TextField {}, finder: viewer.layout.Finder.new(),
         reveal: false, selection: .None, drag: .None, over: .Nothing, pressed: .None, address: .None, copying: false,
-        outline: viewer.layout.Outline { entries: move entries }, items: move items, outline_open: false, outline_y: 0.0, back: [], form: Filling.new(),
+        outline: viewer.layout.Outline { entries: move entries }, items: move items, outline_open: false, outline_y: 0.0, back: [], form: Filling.new(), marking: Marking {},
+        signed: Signed { looked: false, reports: [], open: false, first: 0 },
     }
 }
 
@@ -171,7 +181,7 @@ priv fn query_id() -> ui.Id { ui.key("root").child("find").child("query") }
 
 priv fn page_id() -> ui.Id { ui.key("root").child("bar").child("page") }
 
-priv fn App.mark_at(a: App, x: f32, y: f32) -> viewer.layout.Mark {
+pub fn App.mark_at(a: App, x: f32, y: f32) -> viewer.layout.Mark {
     let k = a.layout.backing
     a.layout.mark_at(x.to_f64() * k, y.to_f64() * k)
 }
@@ -286,6 +296,7 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Press { x, y, clicks, extend } => {
             if a.in_field_box(x, y) { return move cmds }
             a.form.note = ""
+            if a.press_mark(x, y) { a.leave_field(); a.focus_field(mut cmds); return move cmds }
             if a.under(x, y) is .Field { page: on, i } {
                 a.selection = .None
                 a.open_field(on, i, true)
@@ -308,6 +319,7 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         },
         .Release => {
             a.drag = .None
+            if a.release_mark() { return move cmds }
             if a.pressed is .Some(p) && p.0 is .Link { page: on, i } {
                 a.pressed = .None
                 a.selection = .None
@@ -317,6 +329,8 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         },
         .Hover { over } => a.over = over,
         .ToggleOutline => a.outline_open = !a.outline_open && a.items.len() > 0,
+        .ToggleSigned => { a.signed.open = !a.signed.open; a.signed.first = 0 },
+        .ScrollChecks { dy } => a.scroll_checks(dy),
         .ScrollOutline { dy } => a.scroll_outline(dy),
         .Fold { i } => { a.outline.toggle(i); a.scroll_outline(0.0) },
         .Entry { i } => { let t = a.items[i].target.clone(); a.go(t) },
@@ -345,20 +359,22 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .PickRow { row } => { a.pick_row(row); a.focus_field(mut cmds) },
         .ScrollRows { dy } => a.scroll_rows(dy),
         .Refocus => a.focus_field(mut cmds),
-        .Save => { a.leave_field(); a.focus_field(mut cmds); a.form.saving = true },
-        .Escape => if a.form.asking is .Some(_) { a.form.asking = .None } else if a.form.is_open() { a.drop_field(); a.focus_field(mut cmds) } else {
+        .Marks { msg } => update_marks(mut a, move msg, mut cmds),
+        .Save => { a.end_remark(true); a.leave_field(); a.focus_field(mut cmds); a.form.saving = true },
+        .Escape => if a.form.asking is .Some(_) { a.form.asking = .None } else if a.form.is_open() { a.drop_field(); a.focus_field(mut cmds) } else if a.marking.writing.is_some() { a.end_remark(false); cmds.focus(ui.Id.none()) } else {
             if a.typing is .Page { cmds.focus(ui.Id.none()) } else if a.finding {
                 a.finding = false
                 a.typing = .Nothing
                 cmds.focus(ui.Id.none())
-            } else { a.selection = .None }
+            } else if a.marking.picked != 0 || !(a.marking.tool is .None) { a.marking.picked = 0; a.marking.tool = .None } else { a.selection = .None }
         },
         .Close => {
+            a.end_remark(true)
             a.leave_field()
-            if (a.form.unsaved || a.form.answers.len() > 0) && !a.form.warned {
+            if (a.form.unsaved || a.form.answers.len() > 0 || a.marking.jobs.len() > 0) && !a.form.warned {
                 a.form.warned = true
-                a.form.note = "What you filled in is not saved. Save it first, or close again to leave without it."
-            } else { a.form.unsaved = false; a.form.answers.clear(); cmds.quit() }
+                a.form.note = "Your changes are not saved. Save them first, or close again to leave without them."
+            } else { a.form.unsaved = false; a.form.answers.clear(); a.marking.jobs.clear(); cmds.quit() }
         },
     }
     move cmds
@@ -374,6 +390,7 @@ priv fn App.scroll_outline(mut a: App, dy: f32) {
 
 priv fn App.drag_to(mut a: App, x: f32, y: f32) {
     a.drag = .Some((x, y))
+    if a.marking.grab.is_some() { a.drag_mark(x, y); return }
     let m = a.mark_at(x, y)
     if a.selection is .Some(s) { a.selection = .Some(Selection { head: m, ..s }) }
 }
@@ -523,8 +540,9 @@ priv enum Did {
 
 /// Does the most pressing piece of work: what was filled in, a copy, the hit to scroll to, a missing tile, the text of the pages
 /// in the window, then the next page of the search.
-priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) -> Did needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } {
+priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) -> Did needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.TlsRoots } {
     if a.form.answers.len() > 0 { fill_in(mut a, mut doc, data, mut fonts, mut sh, turn); return .Shown }
+    if a.marking.jobs.len() > 0 { change_marks(mut a, mut doc, data, mut fonts, mut sh, turn); return .Shown }
     if std.mem.take(mut a.form.agreed) is .Some(asked) { agree(mut a, asked); return .Shown }
     if a.form.saving { a.form.saving = false; save_copy(mut a, mut doc, data, mut fonts); return .Shown }
     if a.form.hop is .Some(forward) { a.form.hop = .None; hop(mut a, mut doc, data, mut fonts, forward, turn); return .Shown }
@@ -547,11 +565,13 @@ priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hos
         return .Shown
     }
     if load_one(mut a, mut doc, data, mut fonts, mut sh, turn) { return .Shown }
+    if !a.signed.looked { check_signed(mut a, mut doc, data); return .Shown }
     let (first, end) = a.layout.visible_pages()
     // At a tiny zoom more pages show than are kept, and nobody selects text there.
     for page in first..std.num.min<u64>(end, first + MAX_WORDS / 2) {
         if need_words(mut a, mut doc, data, mut fonts, page, turn) { return .Shown }
     }
+    if read_marks(mut a, mut doc, data) is .Some(some) { return if some || !a.marking.listed { .Shown } else { .Hidden } }
     if a.finding && a.finder.wants() is .Some(page) {
         if a.plain[page] is .None { read_page(mut a, mut doc, data, mut fonts, page, false, turn) }
         if a.plain[page] is .Some(text) { if a.finder.search(text) { a.reveal = true } }
@@ -563,7 +583,7 @@ priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hos
 
 /// Shows a file until its window closes, asking for its password first if it needs one that `password`
 /// is not. A filled-in form is saved next to `path`. Returns 2 when no window can open.
-pub fn show(title: str, path: str, data: [u8], password: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } fails { pdf.Error } {
+pub fn show(title: str, path: str, data: [u8], password: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.TlsRoots } fails { pdf.Error } {
     let opened: Option<pdfrender.Document> = .None
     try { opened = .Some(pdfrender.Document.open_with(data, std.bytes.of_str(password).view_of())?) } catch { e => if !pdfrender.needs_password(e) { fail e } }
     let sh = ui.Window.open(WINDOW_W, WINDOW_H, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
@@ -576,7 +596,7 @@ pub fn show(title: str, path: str, data: [u8], password: str) -> u8 needs { ui.W
     0
 }
 
-priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } fails { pdf.Error } {
+priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.TlsRoots } fails { pdf.Error } {
     let sizes: Vec<(f64, f64)> = []
     for i in 0..doc.page_count() { sizes.push(doc.page_size(data, i)?) }
     // The document's own title, when it has one, says more than the file's name. Some programs write this one
@@ -594,13 +614,14 @@ priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut
         turn += 1
         let vp = w.vp()
         let backing = if sh.window_display() is .Some(d) && d.scale > 0.0 { d.scale.to_f64() } else { 1.0 }
-        let vh = std.num.max<f64>((vp.h - BAR_PT * (if a.finding { 2.0 } else { 1.0 })).to_f64(), 1.0)
-        let vw = std.num.max<f64>((vp.w - (if a.outline_open { SIDE_PT } else { 0.0 })).to_f64(), 1.0)
+        let vh = std.num.max<f64>((vp.h - BAR_PT * (if a.finding { 2.0 } else { 1.0 }) - (if a.marking.open { TOOLS_PT } else { 0.0 }) - a.signed_height()).to_f64(), 1.0)
+        let vw = std.num.max<f64>((vp.w - (if a.outline_open { SIDE_PT } else { 0.0 }) - (if a.marking.listed { SIDE_PT } else { 0.0 })).to_f64(), 1.0)
         if a.layout.resize(std.f64.round(vw * backing), std.f64.round(vh * backing), backing) { a.scroll_outline(0.0); w.invalidate() }
-        let typing: Typing = if w.focused() == query_id() { .Query } else if w.focused() == page_id() { .Page } else if w.focused() == entry_id() { .Form } else { .Nothing }
+        let typing: Typing = if w.focused() == query_id() { .Query } else if w.focused() == page_id() { .Page } else if w.focused() == entry_id() { .Form } else if w.focused() == remark_id() { .Remark } else { .Nothing }
         if typing != a.typing {
             // The keyboard went elsewhere, or the field was scrolled out of the window.
             if a.form.is_open() && (typing is .Page | .Query || (a.typing is .Form && a.form.has_entry())) { a.leave_field() }
+            if a.typing is .Remark { a.end_remark(true) }
             a.typing = typing
             if typing is .Page { a.page_field.select_all() }
             w.invalidate()
@@ -615,7 +636,7 @@ priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut
         if a.form.refocus { a.form.refocus = false; ui.dispatch_with(mut w, mut a, Msg.Refocus, draw, update) }
         let kind = w.step_host_with(a, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
-        let shape: ui.PointerCursor = if a.over is .Link { .. } || a.over_button() { .Pointer } else if a.over is .Text | .Field { .. } || a.drag.is_some() { .Text } else { .Default }
+        let shape: ui.PointerCursor = if !(a.marking.tool is .None | .Highlight | .Underline | .StrikeOut) || a.marking.grab.is_some() { .Default } else if a.over is .Link { .. } || a.over_button() { .Pointer } else if a.over is .Text | .Field { .. } || a.drag.is_some() { .Text } else { .Default }
         let _ = sh.set_cursor(shape)
         let into = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
         // Nothing changes without input, so only work left or an animation cuts the wait short.
@@ -624,6 +645,8 @@ priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut
     }
     // The window's own close button does not wait for an answer, so what was filled in goes to a copy.
     a.leave_field()
+    a.end_remark(true)
     if a.form.answers.len() > 0 { fill_in(mut a, mut doc, data, mut fonts, mut sh, turn) }
+    if a.marking.jobs.len() > 0 { change_marks(mut a, mut doc, data, mut fonts, mut sh, turn) }
     if a.form.unsaved { save_copy(mut a, mut doc, data, mut fonts) }
 }

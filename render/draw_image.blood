@@ -23,6 +23,7 @@ priv fn draw_picture(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: 
 
 /// Draws image XObject `id`.
 priv fn do_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, id: pdf.ObjId, gs: Gs, f: Frame) {
+    if r.measuring { note_size(mut r, id, gs.ctm); return }
     if !square_shows(r.paint, gs.clip, gs.ctm) { return }
     let w = (try count_at(data, mut doc, id, "Width")).ok() ?? 0
     let h = (try count_at(data, mut doc, id, "Height")).ok() ?? 0

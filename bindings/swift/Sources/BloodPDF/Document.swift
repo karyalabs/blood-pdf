@@ -28,7 +28,13 @@ public enum PDFError: Error, Equatable {
 /// Premultiplied RGBA, `width * 4` bytes a row.
 public struct Bitmap: Sendable {
     public let width: Int, height: Int
-    public let rgba: [UInt8]
+    public private(set) var rgba: [UInt8]
+
+    /// Puts the page on paper of another color, with `ink` for black, both 0xRRGGBB.
+    public mutating func recolor(paper: UInt32, ink: UInt32) {
+        _ = blood_thread_enter()
+        _ = pdfr_recolor(&rgba, rgba.count, paper, ink)
+    }
 
     #if canImport(CoreGraphics)
     public var cgImage: CGImage? {
@@ -174,6 +180,30 @@ public final class Document: @unchecked Sendable {
                     box: Rect(x0: boxes[i * 4], y0: boxes[i * 4 + 1], x1: boxes[i * 4 + 2], y1: boxes[i * 4 + 3]))
             })
         }
+    }
+
+    public enum Format: UInt32, Sendable { case text, markdown, html }
+
+    /// Some pages as text; all of them when `pages` is nil.
+    public func export(_ pages: Range<Int>? = nil, as format: Format = .markdown) throws -> String {
+        let pages = pages ?? 0..<pageCount
+        let text = try kept { pdfr_export(handle, data, data.count, UInt64(pages.lowerBound), UInt64(pages.upperBound), format.rawValue) }
+        return String(decoding: text, as: UTF8.self)
+    }
+
+    public func layers() throws -> [Layer] {
+        var reader = Reader(try kept { pdfr_layers(handle, data, data.count) })
+        return reader.list { Layer(shown: $0.u8() == 1, name: $0.string()) }
+    }
+
+    /// Shows or hides the layer at that place in `layers`, from now on.
+    public func showLayer(_ index: Int, _ shown: Bool) throws {
+        try lock.withLock { _ = try run { pdfr_show_layer(handle, data, data.count, UInt64(index), shown ? 1 : 0) } }
+    }
+
+    /// Turns every page clockwise by quarter turns, on top of those before. Sizes, text, links and fields turn along.
+    public func turnView(quarters: Int) throws {
+        try lock.withLock { _ = try run { pdfr_turn_view(handle, data, data.count, Int32(quarters % 4)) } }
     }
 
     public func links(_ page: Int) throws -> [Link] {

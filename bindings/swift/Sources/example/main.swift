@@ -12,6 +12,10 @@ if let field = fields.first(where: { $0.kind == .text && $0.id != 0 }) {
     let saved = try Document(data: doc.save())
     print("saved with '\(try saved.fields(0).first { $0.name == field.name }?.value ?? "")' in \(field.name)")
 }
+let (markdown, layers) = (try doc.export(0..<1), try doc.layers())
+try doc.turnView(quarters: 1)
+let turned = try doc.pagePixels(0)
+print("\(markdown.utf8.count) bytes of Markdown on page 1, \(layers.count) layers, turned (\(turned.width), \(turned.height))")
 if CommandLine.arguments.count > 2 {
     var out = Data("P6 \(page.width) \(page.height) 255\n".utf8)
     for i in stride(from: 0, to: page.rgba.count, by: 4) { out.append(contentsOf: page.rgba[i..<i + 3]) }

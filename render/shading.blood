@@ -127,13 +127,29 @@ priv fn shade_line(s: Shading, back: svg.Transform, ground: u32, y: u64, x0: u64
     shade_box(s, back, y, x0, x1, mut out.slice_mut(0, n))
 }
 
+/// Which of the `n` values from `v` on, each `step` more than the last, are in `lo..=hi`: from the first number to before the
+/// second.
+priv fn run_within(v: f64, step: f64, lo: f64, hi: f64, n: u64) -> (u64, u64) {
+    if step == 0.0 || !step.is_finite() { return if v >= lo && v <= hi { (0, n) } else { (0, 0) } }
+    let p = (lo - v) / step
+    let q = (hi - v) / step
+    let first = std.f64.ceil(if p < q { p } else { q })
+    let last = std.f64.floor(if p < q { q } else { p })
+    if !(last >= first) || last < 0.0 { return (0, 0) }
+    (px_floor(first, n), px_floor(last + 1.0, n))
+}
+
 /// Clears what lies outside the shading's box.
 priv fn shade_box(s: Shading, back: svg.Transform, y: u64, x0: u64, x1: u64, mut row: [u8]) {
     let .Some(b) = s.bbox else { return }
-    for x in x0..x1 {
-        let q = back.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
-        if q.x < b.x0 || q.x > b.x1 || q.y < b.y0 || q.y > b.y1 { std.bytes.store_u32_le_slice(mut row, (x - x0) * 4, 0) }
-    }
+    let q = back.apply(x0.to_f64() + 0.5, y.to_f64() + 0.5)
+    let n = x1 - x0
+    let (a, z) = run_within(q.x, back.a, b.x0, b.x1, n)
+    let (c, d) = run_within(q.y, back.b, b.y0, b.y1, n)
+    let from = std.num.min<u64>(std.num.max<u64>(a, c), n)
+    let to = std.num.max<u64>(std.num.min<u64>(z, d), from)
+    lay_plain(mut row[0..(from * 4)], 0)
+    lay_plain(mut row[(to * 4)..(n * 4)], 0)
 }
 
 /// Colors `row`, whose first pixel is at `from` in shading space and each next one `ax` and `ay` further. Pixels

@@ -1,7 +1,7 @@
 namespace viewer
 
 /// blood-pdf-viewer FILE  (an encrypted file asks for its password, unless BLOOD_PDF_PASSWORD has it)
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.TlsRoots } {
     let a = std.os.args()
     if a.len() < 1 { std.sys.Stdio.eprintln("usage: blood-pdf-viewer FILE"); return 2 }
     let data = std.sys.Fs.read(a[0]) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot read ${a[0]}"); return 1 } }
