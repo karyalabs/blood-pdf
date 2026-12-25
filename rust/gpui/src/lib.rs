@@ -34,8 +34,8 @@ mod words;
 mod workers;
 
 pub use blood_pdf;
-pub use layout::Fit;
-pub use view::{actions, PdfEvent, PdfTheme, PdfView};
+pub use layout::{Across, Fit, Flow};
+pub use view::{actions, Paper, PdfEvent, PdfTheme, PdfView};
 
 /// Binds the keys. They only work while a view, or something in it, has the focus. Bind the same keys to other
 /// [`actions`] afterwards to change them, in the contexts `PdfView` (the whole view) and `PdfPages` (its pages).

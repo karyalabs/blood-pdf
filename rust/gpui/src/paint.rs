@@ -15,6 +15,8 @@ use crate::{
 /// Everything one frame shows, in order.
 struct Scene {
     pages: Vec<Bounds<Pixels>>,
+    /// Of a page before it is drawn, and of what is written on it.
+    sheet: (Hsla, Hsla),
     tiles: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
     marks: Vec<(Bounds<Pixels>, Hsla)>,
     /// Why a page stays blank.
@@ -53,12 +55,13 @@ fn compose(view: &mut PdfView, bounds: Bounds<Pixels>, window: &mut Window, cx: 
     let bar = 8.0 * k;
     Scene {
         pages: visible.clone().map(|i| place(view.layout.page_spot(i))).collect(),
+        sheet: view.sheet(),
         tiles: view.shown_tiles().into_iter().map(|(spot, image)| (place(spot), image)).collect(),
         marks,
         reasons: visible
             .filter_map(|i| Some((place(view.layout.page_spot(i)), format!("This page cannot be drawn: {}.", view.failure(i)?).into())))
             .collect(),
-        thumb: view.layout.thumb().map(|(top, height)| {
+        thumb: view.layout.thumb().filter(|_| !view.presenting()).map(|(top, height)| {
             let held = view.over == Over::Bar || view.dragging();
             (place(Spot { x: view.layout.vw - bar - 3.0 * k, y: top, w: bar, h: height }), gpui::hsla(0.0, 0.0, 0.45, if held { 0.9 } else { 0.6 }))
         }),
@@ -74,12 +77,12 @@ fn compose(view: &mut PdfView, bounds: Bounds<Pixels>, window: &mut Window, cx: 
 fn paint(scene: Scene, window: &mut Window, cx: &mut App) {
     window.set_cursor_style(scene.cursor, &scene.hitbox);
     // Each kind in a layer of its own, or the order would only hold where things overlap.
-    window.paint_layer(|window| for page in scene.pages { window.paint_quad(fill(page, gpui::white())); });
+    window.paint_layer(|window| for page in scene.pages { window.paint_quad(fill(page, scene.sheet.0)); });
     for (bounds, image) in scene.tiles { let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false); }
     window.paint_layer(|window| for (bounds, color) in scene.marks { window.paint_quad(fill(bounds, color)); });
     for (page, reason) in scene.reasons {
         let style = window.text_style();
-        let run = TextRun { len: reason.len(), font: style.font(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let run = TextRun { len: reason.len(), font: style.font(), color: scene.sheet.1, background_color: None, underline: None, strikethrough: None };
         let line = window.text_system().shape_line(reason, px(14.0), &[run], None);
         let _ = line.paint(page.origin + point(px(16.0), px(16.0)), px(20.0), TextAlign::Left, None, window, cx);
     }

@@ -208,6 +208,11 @@ In tests, jobs run at once on the test's thread, because GPUI's test scheduler r
 bar, choices from a list of rows, Tab to the next field on any page. Edits queue up and go into the document in order; saving first puts in
 what still waits. The view hands the host the bytes of the new file, and the host stores them.
 
+Pages sit in rows of one or two, and `layout.rs` places the rows. Shown one at a time, each row gets a stretch of the scrolling column of
+its own, at least as high as the view, so the same code scrolls, draws and hits both. Going on past the end of a page turns it.
+`view/look.rs` has what changes the looks and not the file: rows, turned pages, paper colors, layers, presentation, and small pictures of pages for a
+list. A file's own wish for a layout and a first page is followed, but not its zoom.
+
 Left out for now: reaching links without a pointer, screen readers, and what the Blood viewer leaves out of forms.
 
 ## Damaged files
