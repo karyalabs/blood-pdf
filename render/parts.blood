@@ -1,0 +1,17 @@
+/// Parts an app can leave out to be smaller. All are on; the features of the Rust crate turn them off, and any other build
+/// can edit a copy of this file. Code behind a part that is off is not compiled in. A file that needs it opens all the same: the image or
+/// text in question is left out, as with a filter that nobody knows.
+namespace pdfrender
+
+/// JPEG 2000 images (`JPXDecode`).
+@inline(always)
+priv fn has_jpeg2000() -> bool { true }
+/// JBIG2 images, found in scans (`JBIG2Decode`).
+@inline(always)
+priv fn has_jbig2() -> bool { true }
+/// Brotli streams (`BrotliDecode`), new in 2025 and still rare.
+@inline(always)
+priv fn has_brotli() -> bool { true }
+/// The character sets of China, Japan, Korea and Taiwan, for text in the encodings from before Unicode.
+@inline(always)
+priv fn has_east_asian() -> bool { true }

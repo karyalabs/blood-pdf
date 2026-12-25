@@ -201,6 +201,11 @@ page as we do. Its copies of the pdf.js and PDFBox test files open in qpdf and P
 
 Handles number what is added in order, so the Rust crate brings each thread's handle up to date by making the same changes again.
 
+In the viewer, `viewer/marking.blood` has the tools, the picked annotation, the box for its text and the list of comments, and
+`viewer/layout/marks.blood` the geometry, tested without a window. A drag only draws an outline; the document changes once, when the button
+comes up, and the tiles under what changed are drawn again. Marking uses the text selection, so it follows words and lines. No author is
+written, since the viewer does not ask for a name.
+
 Left out for now: attaching files, pictures as stamps, rich text, callouts, and cloudy borders.
 
 ## Encryption
@@ -335,6 +340,11 @@ annotations of the ones that are off, in the text layer too. Membership dictiona
 text, links, fields and destinations follow, so a viewer only asks again and drops its tiles. `recolor` puts drawn pixels on paper
 of another color; with dark paper, light and dark trade places and hues stay. `Document.opening` says how the file asks to be opened:
 layout, side panel, full screen, reading direction, and where to start. In Rust these are `turn_view`, `Bitmap::recolor` and `opening`.
+
+`render/print.blood` holds what printing needs. `Document.permissions` is what the author allows: everything once the owner's password
+opened the file. `Document.print_copy` is the file as it is now without its encryption, since CUPS opens no encrypted PDF. In the GPUI view,
+`printer.rs` hands that copy to `lp`, with each choice as an argument of its own and never through a shell. Windows has no `lp`, so printing
+there is still to do. A file that allows printing only for drafts prints like any other.
 
 What other viewers can do and we can't yet is listed in `docs/features.md`.
 

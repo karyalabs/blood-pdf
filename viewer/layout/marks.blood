@@ -1,0 +1,155 @@
+/// The geometry of annotations: what a drag makes, where a click hits one, and the order of a list of them.
+namespace viewer.layout
+
+/// Whether a kind lies on text, and moves only with it.
+pub fn marks_text(k: pdfrender.AnnotationKind) -> bool { k is .Highlight | .Underline | .Squiggly | .StrikeOut }
+
+pub fn can_resize(a: pdfrender.Annotation) -> bool { !a.locked && !marks_text(a.kind) && !(a.kind is .Note | .File | .Caret) }
+
+pub fn mark_title(k: pdfrender.AnnotationKind) -> str {
+    match k {
+        .Note => "Note",
+        .Highlight => "Highlight",
+        .Underline | .Squiggly => "Underline",
+        .StrikeOut => "Strike-out",
+        .FreeText => "Text",
+        .Line | .PolyLine => "Line",
+        .Rectangle => "Box",
+        .Ellipse => "Oval",
+        .Polygon => "Polygon",
+        .Ink => "Drawing",
+        .Stamp => "Stamp",
+        .Caret => "Insertion",
+        .File => "File",
+        .Other => "Annotation",
+    }
+}
+
+priv fn low(a: f64, b: f64) -> f64 { std.num.min<f64>(a, b) }
+
+priv fn high(a: f64, b: f64) -> f64 { std.num.max<f64>(a, b) }
+
+/// How far a point is from the stretch between two others.
+priv fn off_line(x: f64, y: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = dx * dx + dy * dy
+    let t = if len > 0.0 { std.num.clamp<f64>(((x - x0) * dx + (y - y0) * dy) / len, 0.0, 1.0) } else { 0.0 }
+    std.f64.hypot(x - x0 - t * dx, y - y0 - t * dy)
+}
+
+/// Whether a click at a point of the page is on an annotation. Answers show only in the list. A line is hit within `slack` points,
+/// and a shape anywhere in its box.
+pub fn on_mark(a: pdfrender.Annotation, x: f64, y: f64, slack: f64) -> bool {
+    if a.hidden || a.reply_to != 0 { return false }
+    let r = a.area
+    if x < r.x0 - slack || x > r.x1 + slack || y < r.y0 - slack || y > r.y1 + slack { return false }
+    if marks_text(a.kind) {
+        for q in a.points {
+            if q.len() < 8 { continue }
+            if x >= low(q[0], q[4]) && x <= high(q[2], q[6]) && y >= low(q[1], q[3]) && y <= high(q[5], q[7]) { return true }
+        }
+        return a.points.is_empty()
+    }
+    if !(a.kind is .Line | .Ink | .PolyLine) { return true }
+    for s in a.points {
+        for i in 1..std.num.max<u64>(s.len() / 2, 1) { if off_line(x, y, s[i * 2 - 2], s[i * 2 - 1], s[i * 2], s[i * 2 + 1]) <= slack + a.width / 2.0 { return true } }
+    }
+    a.points.is_empty()
+}
+
+/// A box after it was dragged by its middle, or by its lower right corner.
+pub fn dragged(r: pdfrender.Area, dx: f64, dy: f64, resize: bool) -> pdfrender.Area {
+    if resize { pdfrender.Area { x0: r.x0, y0: r.y0, x1: high(r.x1 + dx, r.x0 + 6.0), y1: high(r.y1 + dy, r.y0 + 6.0) } }
+    else { pdfrender.Area { x0: r.x0 + dx, y0: r.y0 + dy, x1: r.x1 + dx, y1: r.y1 + dy } }
+}
+
+/// What a drag from one point to another makes. A click alone puts down a note, a text box or a stamp of the usual size, and no shape.
+pub fn drawn(kind: pdfrender.AnnotationKind, x0: f64, y0: f64, x1: f64, y1: f64, stroke: [f64]) -> Option<pdfrender.Annotation> {
+    let area = pdfrender.Area { x0: low(x0, x1), y0: low(y0, y1), x1: high(x0, x1), y1: high(y0, y1) }
+    let click = area.x1 - area.x0 < 4.0 && area.y1 - area.y0 < 4.0
+    let points: Vec<Vec<f64>> = []
+    match kind {
+        .Note => area = pdfrender.Area { x0, y0, x1: x0 + 20.0, y1: y0 + 20.0 },
+        .FreeText => {
+            if area.x1 - area.x0 < 40.0 { area.x1 = area.x0 + 200.0 }
+            if area.y1 - area.y0 < 20.0 { area.y1 = area.y0 + 20.0 }
+        },
+        .Stamp => if click { area = pdfrender.Area { x0: x0 - 70.0, y0: y0 - 20.0, x1: x0 + 70.0, y1: y0 + 20.0 } },
+        .Line => { if click { return .None }; points.push([x0, y0, x1, y1]) },
+        .Ink => {
+            if stroke.len < 4 { return .None }
+            for i in 0..stroke.len / 2 {
+                area.x0 = low(area.x0, stroke[i * 2])
+                area.y0 = low(area.y0, stroke[i * 2 + 1])
+                area.x1 = high(area.x1, stroke[i * 2])
+                area.y1 = high(area.y1, stroke[i * 2 + 1])
+            }
+            points.push(stroke.to_vec())
+        },
+        _ => if click { return .None },
+    }
+    let a = pdfrender.Annotation.new(kind, area)
+    a.points = move points
+    if kind is .Line | .Ink | .Rectangle | .Ellipse { a.width = 2.0 }
+    .Some(a)
+}
+
+/// A mark over runs of text, given by their boxes.
+pub fn text_mark(kind: pdfrender.AnnotationKind, boxes: [Area]) -> Option<pdfrender.Annotation> {
+    let all = pdfrender.Area { x0: 1.0e9, y0: 1.0e9, x1: -1.0e9, y1: -1.0e9 }
+    let points: Vec<Vec<f64>> = []
+    for b in boxes {
+        if !(b.x1 > b.x0) || !(b.y1 > b.y0) { continue }
+        points.push([b.x0, b.y0, b.x1, b.y0, b.x0, b.y1, b.x1, b.y1])
+        all = pdfrender.Area { x0: low(all.x0, b.x0), y0: low(all.y0, b.y0), x1: high(all.x1, b.x1), y1: high(all.y1, b.y1) }
+    }
+    if points.is_empty() { return .None }
+    let a = pdfrender.Annotation.new(kind, all)
+    a.points = move points
+    .Some(a)
+}
+
+/// The box of a text box, made tall enough for its text as far as that can be told without its font.
+pub fn room_for(a: pdfrender.Annotation) -> pdfrender.Area {
+    let r = a.area
+    let per_line = high((r.x1 - r.x0 - 6.0) / (a.size * 0.5), 1.0)
+    let lines = 0.0
+    for l in a.text.split("\n") { lines += std.f64.ceil(high(l.len.to_f64(), 1.0) / per_line) }
+    pdfrender.Area { x0: r.x0, y0: r.y0, x1: r.x1, y1: high(r.y1, r.y0 + lines * a.size * 1.3 + 6.0) }
+}
+
+/// Points along a path, at most `step` apart where `most` of them allow it.
+pub fn dots(path: [f64], step: f64, most: u64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let len = 0.0
+    for i in 1..std.num.max<u64>(path.len / 2, 1) { len += std.f64.hypot(path[i * 2] - path[i * 2 - 2], path[i * 2 + 1] - path[i * 2 - 1]) }
+    let gap = high(step, len / most.to_f64())
+    let left = 0.0
+    for i in 1..std.num.max<u64>(path.len / 2, 1) {
+        let dx = path[i * 2] - path[i * 2 - 2]
+        let dy = path[i * 2 + 1] - path[i * 2 - 1]
+        let d = std.f64.hypot(dx, dy)
+        let at = left
+        while at < d { out.push((path[i * 2 - 2] + dx * at / d, path[i * 2 - 1] + dy * at / d)); at += gap }
+        left = at - d
+    }
+    out
+}
+
+/// A page's annotations with each answer after what it answers: their places in `list`, and how deep an answer they are.
+pub fn threads(list: [pdfrender.Annotation]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for i in 0..list.len {
+        let lost = for b in list { if b.id == list[i].reply_to { break false } } else { true }
+        if list[i].reply_to == 0 || lost { follow(list, i, 0, mut out) }
+    }
+    out
+}
+
+priv fn follow(list: [pdfrender.Annotation], i: u64, depth: u64, mut out: Vec<(u64, u64)>) {
+    // Answers that go round in a circle are never reached, and a file can nest them without end.
+    if depth > 32 { return }
+    out.push((i, depth))
+    for k in 0..list.len { if list[i].id != 0 && list[k].reply_to == list[i].id && k != i { follow(list, k, depth + 1, mut out) } }
+}
