@@ -173,7 +173,7 @@ fn main() {
     build(&out, &root, &source, &target, engine, &[]);
     // Functions that take next to no time come from a second build, for size. BLOOD_PDF_MIX=0 leaves everything built for speed.
     println!("cargo:rerun-if-env-changed=BLOOD_PDF_MIX");
-    let mixes = target == "x86_64-unknown-linux-gnu" && env::var("PROFILE").unwrap() == "release";
+    let mixes = matches!(target.as_str(), "x86_64-unknown-linux-gnu" | "aarch64-apple-darwin") && env::var("PROFILE").unwrap() == "release";
     if mixes && env::var("BLOOD_PDF_MIX").map_or(true, |v| v != "0") {
         let small = out.join("small");
         fs::create_dir_all(&small).unwrap();
@@ -187,5 +187,5 @@ fn main() {
     }
     link(&out, &target);
     for dir in &packages { println!("cargo:rerun-if-changed={}", root.join(dir).display()); }
-    for file in ["build.rs", "mix.rs", "cold.txt"] { println!("cargo:rerun-if-changed={file}") }
+    for file in ["build.rs", "mix.rs", "mix_mac.rs", "cold.txt"] { println!("cargo:rerun-if-changed={file}") }
 }
