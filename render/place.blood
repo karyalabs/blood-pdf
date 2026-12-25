@@ -119,32 +119,56 @@ priv struct BitSpan {
     priv first: u32,
     priv last: u32,
     priv each: u32,
+    /// What `scale_bits` gives when all its bits are ones.
+    priv full: u32,
+    /// How many spans from this one on end within 57 bits of where it starts.
+    priv near: u32,
 }
+
+/// The first bits of a word that `bits_ahead` surely gives.
+priv const SURE_BITS: u64 = 57
 
 priv fn bit_spans(x: Axis, mut out: Vec<BitSpan>) {
     out.clear()
     for s in x.shares {
         let at = s.at.to_u64()
         let n = s.count.to_u64()
-        let span = BitSpan { at: s.first.to_u64(), inner: if n > 2 { n - 2 } else { 0 }, first: x.weights[at], last: if n > 1 { x.weights[at + n - 1] } else { 0 }, each: 0 }
+        let span = BitSpan { at: s.first.to_u64(), inner: if n > 2 { n - 2 } else { 0 }, first: x.weights[at], last: if n > 1 { x.weights[at + n - 1] } else { 0 }, each: 0, full: 0, near: 0 }
         if n > 2 {
             let sum: u64 = 0
             for i in 1..(n - 1) { sum += x.weights[at + i].to_u64() }
             span.each = ((sum * 16384 + span.inner / 2) / span.inner).to_u32()
         }
+        span.full = ((span.first + ((span.inner * span.each.to_u64() + 8192) >> 14).to_u32() + span.last) * 255 + 32) >> 6
         out.push(span)
+    }
+    let to: u64 = 0
+    for i in 0..out.len() {
+        to = std.num.max<u64>(to, i)
+        while to < out.len() && out[to].at >= out[i].at && out[to].at + out[to].inner + 2 <= out[i].at + SURE_BITS { to += 1 }
+        out[i].near = (to - i).to_u32()
     }
 }
 
 /// `scale_line` for single bits: the line that starts at byte `row` of `src`.
 @overflow(wrap)
 priv fn scale_bits(src: [u8], row: u64, spans: [BitSpan], mut out: Vec<u32>) {
-    out.clear()
-    out.reserve(spans.len())
-    for s in spans {
+    if out.len() != spans.len() { out.clear(); for _ in 0..spans.len() { out.push(0) } }
+    let line = out.slice_mut(0, spans.len())
+    let i: u64 = 0
+    while i < spans.len() {
+        let s = spans[i]
         let bit = row * 8 + s.at
         // Up to 57 bits come in one go.
         let w = bits_ahead(src, bit)
+        // Most of a scan is empty paper: one look tells for all spans within the word.
+        let near = s.near.to_u64()
+        let sure = w >> (64 - SURE_BITS)
+        if near > 1 && (sure == 0 || sure == (1u64 << SURE_BITS) - 1) {
+            if sure == 0 { std.slice.fill<u32>(mut line[i..(i + near)], 0) } else { for k in i..(i + near) { line[k] = spans[k].full } }
+            i += near
+            continue
+        }
         let sum = (0 - (w >> 63).to_u32()) & s.first
         let n = s.inner
         if n <= 55 {
@@ -162,7 +186,8 @@ priv fn scale_bits(src: [u8], row: u64, spans: [BitSpan], mut out: Vec<u32>) {
             sum += ((ones * s.each.to_u64() + 8192) >> 14).to_u32()
             sum += (0 - (bits_ahead(src, end) >> 63).to_u32()) & s.last
         }
-        out.push((sum * 255 + 32) >> 6)
+        line[i] = (sum * 255 + 32) >> 6
+        i += 1
     }
 }
 
