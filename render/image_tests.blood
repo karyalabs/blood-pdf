@@ -290,3 +290,11 @@ test "an index between two colors takes the nearest" {
     let c = draw_with("/ColorSpace<</C[/Indexed/DeviceRGB 1<0000ffff0000>]>>", "/C cs 0.6 sc 0 0 20 20 re f", [])?
     assert at(c, 10, 10) == 0xff0000
 }
+
+test "an image too large to draw is averaged first, but never the numbers of a palette" {
+    let given = Samples { w: 3, h: 2, n: 1, step: 1, bits: 8, row: 3, bytes: [0u8, 100, 7, 200, 100, 9] }
+    let mixed = shrunk_samples(given, true)
+    assert mixed.w == 2 && mixed.h == 1 && std.bytes.eq(mixed.bytes.view_of(), [100u8, 8])
+    let first = shrunk_samples(given, false)
+    assert std.bytes.eq(first.bytes.view_of(), [0u8, 7])
+}

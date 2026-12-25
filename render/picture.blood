@@ -356,9 +356,44 @@ priv fn make_picture(st: Spaces, i: ImageInfo, move bytes: Vec<u8>, need: u32, s
         p.px = std.mem.take(mut s.bytes)
         return .Some(move p)
     }
-    if s.w * s.h > image.MAX_RASTER_PIXELS { fail bad_image() }
+    if s.w * s.h > image.MAX_RASTER_PIXELS {
+        if s.bits != 8 || s.full.is_some() { fail bad_image() }
+        s = shrunk_samples(s, !(st.all[space] is .Indexed { .. }) && i.key.is_empty())
+        p.w = s.w
+        p.h = s.h
+    }
     color_pixels(st, space, i, move s, mut p)
     .Some(move p)
+}
+
+/// `s`, one byte to a sample, small enough to be drawn: each square of pixels becomes one, their average if they may `mix` and
+/// otherwise the first of them.
+priv fn shrunk_samples(s: Samples, mix: bool) -> Samples {
+    let by: u64 = 2
+    while (s.w / by + 1) * (s.h / by + 1) > image.MAX_RASTER_PIXELS { by += 1 }
+    let w = (s.w + by - 1) / by
+    let h = (s.h + by - 1) / by
+    let side = if mix { by } else { 1 }
+    let out = Vec.filled<u8>(w * h * s.step, 255)
+    let sums = Vec.filled<u32>(w * s.n, 0)
+    for row in 0..h {
+        for k in 0..sums.len() { sums[k] = 0 }
+        let end = std.num.min<u64>(row * by + side, s.h)
+        for y in (row * by)..end {
+            let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
+            for x in 0..w {
+                for from in (x * by)..std.num.min<u64>(x * by + side, s.w) {
+                    for k in 0..s.n { sums[x * s.n + k] += line[from * s.step + k].to_u32() }
+                }
+            }
+        }
+        let to = out.slice_mut(row * w * s.step, (row + 1) * w * s.step)
+        for x in 0..w {
+            let area = ((std.num.min<u64>(x * by + side, s.w) - x * by) * (end - row * by)).to_u32()
+            for k in 0..s.n { to[x * s.step + k] = ((sums[x * s.n + k] + area / 2) / area).to_u8() }
+        }
+    }
+    Samples { w, h, n: s.n, step: s.step, bits: 8, row: w * s.step, bytes: move out }
 }
 
 /// A JPEG 2000 image has its size, and unless the PDF says otherwise its colors, in itself.
