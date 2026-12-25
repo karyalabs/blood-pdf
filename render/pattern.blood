@@ -202,7 +202,7 @@ priv fn fill_with_tile(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas
     r.stack.push(gs)
     draw_tile(mut r, data, mut doc, mut canvas, canvas_w, p, gs.curve, svg.tf_mul(p.place, svg.tf_translate(i0.to_f64() * x_step, j0.to_f64() * y_step)), f, clip)
     let _ = r.stack.pop() ?? gs
-    r.paint.clips.truncate(gs.clip)
+    r.paint.drop_clips(gs.clip)
     std.mem.swap(mut r.paint.clips, mut kept.clips)
     std.mem.swap(mut r.paint.mix.under, mut kept.under)
     bring_back(mut r, move kept)

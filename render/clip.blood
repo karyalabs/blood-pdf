@@ -17,6 +17,11 @@ priv struct Clip {
     priv px: Px,
     priv rect: PageBox,
     priv mask: Option<Vec<u8>>,
+    /// For a clip with a `mask`: the blocks of it that hide nothing, found once the clip has come back; a number no other has; and
+    /// what it was made from.
+    priv clear: Vec<bool> = [],
+    priv serial: u64 = 0,
+    priv source: Option<ClipSource> = .None,
 }
 
 /// Everything painting needs besides the canvas, reused from shape to shape.
@@ -31,6 +36,9 @@ pub struct Painter {
     priv full: Px,
     priv mix: Mixer,
     priv clips: Vec<Clip>,
+    /// Some that were in force before, and how many have had a `mask`.
+    priv spare_clips: Vec<Clip>,
+    priv shaped_clips: u64,
     priv placed: Placed,
     priv tint: Tint,
     priv shadings: Vec<Shading>,
@@ -47,6 +55,8 @@ pub fn Painter.new() -> Painter {
         full: Px { x0: 0, y0: 0, x1: 0, y1: 0 },
         mix: mixer_new(),
         clips: [],
+        spare_clips: [],
+        shaped_clips: 0,
         placed: placed_new(),
         tint: tint_new(),
         shadings: [],
@@ -247,7 +257,7 @@ priv fn clip_cover(mut p: Painter, clip: u64, y: u64, x0: u64, x1: u64) {
 /// Whether the pixels of `at` lie where clip number `clip` hides nothing at all.
 priv fn unclipped(p: Painter, clip: u64, at: Px) -> bool {
     if clip == 0 { return true }
-    if !(p.clips[clip - 1].mask is .None) { return false }
+    if !(p.clips[clip - 1].mask is .None) { return all_clear(p.clips[clip - 1], at) }
     let r = p.clips[clip - 1].rect
     at.within(Px { x0: px_ceil(r.x0, p.full.x1), y0: px_ceil(r.y0, p.full.y1), x1: px_floor(r.x1, p.full.x1), y1: px_floor(r.y1, p.full.y1) })
 }
@@ -368,17 +378,32 @@ priv fn clip_to(mut p: Painter, clip: u64, keep: u64, path: svg.PathBuf, tf: svg
                 cut_all(next, at, mut shape)
                 cut_all(p.clips[clip - 1], at, mut shape)
                 next.mask = .Some(move shape)
+                p.shaped_clips += 1
+                next.serial = p.shaped_clips
             }
         }
     } else if device_box(path, tf) is .Some(b) {
+        let serial = if clip > 0 { p.clips[clip - 1].serial } else { 0 }
+        for i in 0..p.spare_clips.len() {
+            let same = p.spare_clips[i].source is .Some(s) && comes_from(s, path, tf, rule, bounds, outer, serial)
+            if same && (try p.spare_clips.remove(i)).ok() is .Some(c) {
+                next = move c
+                if next.clear.is_empty() && next.mask is .Some(m) { next.clear = clear_blocks(m.view_of(), next.px.x1 - next.px.x0) }
+                p.drop_clips(if clip > keep { clip - 1 } else { clip })
+                p.clips.push(move next)
+                return p.clips.len()
+            }
+        }
         let at = px_around(b, p.full.x1, p.full.y1).meet(bounds)
         if !at.is_empty() {
             let shape = shape_of(mut p, path, tf, rule, at)
             if clip > 0 { cut_all(p.clips[clip - 1], at, mut shape) }
-            next = Clip { px: at, rect: outer, mask: .Some(move shape) }
+            p.shaped_clips += 1
+            let source: Option<ClipSource> = if path.cmds.len() > MAX_CLIP_PATH { .None } else { .Some(ClipSource { path: path.cmds.clone(), tf, rule, bounds, outer, outer_serial: serial }) }
+            next = Clip { px: at, rect: outer, mask: .Some(move shape), serial: p.shaped_clips, source: move source }
         }
     }
-    p.clips.truncate(if clip > keep { clip - 1 } else { clip })
+    p.drop_clips(if clip > keep { clip - 1 } else { clip })
     p.clips.push(move next)
     p.clips.len()
 }

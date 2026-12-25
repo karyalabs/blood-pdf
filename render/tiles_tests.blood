@@ -49,3 +49,25 @@ test "a shape that shows one tile only gets it drawn right on the page, and the 
         assert std.num.max<u8>(by_pattern.pixels[i], direct.pixels[i]) - std.num.min<u8>(by_pattern.pixels[i], direct.pixels[i]) <= 1
     }
 }
+
+/// Two bars seen through a page with a slanted hole, as text around a picture gets it. `more` only makes the path another one.
+priv fn around_hole(more: str, x: u64) -> str { "q 0 0 20 20 re 4 4 m 16 5 l 15 13 l $more h W* n 0 0 1 rg $x 0 6 20 re f 1 0 0 rg 0 $x 20 3 re f Q\n" }
+
+test "a clip that comes back is the clip it was" {
+    let again = draw_with("", "${around_hole("", 1)}${around_hole("", 6)}${around_hole("", 11)}", [])?
+    let anew = draw_with("", "${around_hole("", 1)}${around_hole("15 13 l", 6)}${around_hole("15 13 l 15 13 l", 11)}", [])?
+    assert again.pixels.len() == anew.pixels.len() && !is_near(again, 2, 10, 0xffff_ffff)
+    for i in 0..anew.pixels.len() { assert std.num.max<u8>(again.pixels[i], anew.pixels[i]) - std.num.min<u8>(again.pixels[i], anew.pixels[i]) <= 1 }
+}
+
+test "a clip's clear blocks are those that hide nothing" {
+    let mask = Vec.filled<u8>(100 * 70, 255)
+    mask[33 * 100 + 40] = 254
+    mask[69 * 100 + 99] = 0
+    let c = Clip { px: Px { x0: 10, y0: 20, x1: 110, y1: 90 }, rect: PageBox { x0: 0.0, y0: 0.0, x1: 200.0, y1: 200.0 }, mask: .None, clear: clear_blocks(mask.view_of(), 100) }
+    assert all_clear(c, Px { x0: 10, y0: 20, x1: 110, y1: 52 })
+    assert !all_clear(c, Px { x0: 10, y0: 20, x1: 110, y1: 53 })
+    assert all_clear(c, Px { x0: 74, y0: 52, x1: 106, y1: 84 })
+    assert !all_clear(c, Px { x0: 74, y0: 52, x1: 107, y1: 85 })
+    assert !all_clear(c, Px { x0: 9, y0: 20, x1: 12, y1: 22 })
+}
