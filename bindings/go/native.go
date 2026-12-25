@@ -245,6 +245,12 @@ func nativePermissions(handle uint64, data []byte) int64 {
 	})
 }
 
+func nativePress(handle uint64, data []byte, id uint64) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_press(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(id))
+	})
+}
+
 func nativePrintCopy(handle uint64, data []byte) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_print_copy(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)))
@@ -263,9 +269,27 @@ func nativeRender(handle uint64, data []byte, index uint64, scale float64, x uin
 	})
 }
 
+func nativeRequests(handle uint64, data []byte) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_requests(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)))
+	})
+}
+
+func nativeReset(handle uint64, data []byte) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_reset(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)))
+	})
+}
+
 func nativeSave(handle uint64, data []byte) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_save(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)))
+	})
+}
+
+func nativeScales(handle uint64, data []byte, index uint64) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_scales(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index))
 	})
 }
 
@@ -293,9 +317,21 @@ func nativeShowLayer(handle uint64, data []byte, i uint64, shown uint32) int64 {
 	})
 }
 
+func nativeStart(handle uint64, data []byte, now float64) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_start(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.double(now))
+	})
+}
+
 func nativeStructure(handle uint64, data []byte, index uint64) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_structure(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index))
+	})
+}
+
+func nativeSubmission(handle uint64, data []byte, format uint32, names []byte, empty uint32) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_submission(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint32_t(format), (*C.uint8_t)(unsafe.SliceData(names)), C.size_t(len(names)), C.uint32_t(empty))
 	})
 }
 

@@ -44,7 +44,17 @@ export declare class PdfDocument {
   info(): Info;
   fields(page: number): Field[];
   setField(field: Field, value: string | boolean | number[]): void;
+  start(now?: Date): void;
+  press(field: Field): void;
+  reset(): void;
+  takeRequests(): Request[];
+  submission(request: Request): Uint8Array;
   save(): Uint8Array;
+}
+/** What a form asks for. Ask the reader before opening, printing or sending anything. */
+export interface Request {
+  kind: "alert" | "beep" | "page" | "print" | "open" | "submit" | "focus";
+  text: string; page: number; format: string; fields: string[]; empty: boolean;
 }
 export declare class NewFile {
   constructor(module: WebAssembly.Module);

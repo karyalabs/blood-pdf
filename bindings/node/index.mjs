@@ -30,6 +30,8 @@ export class PdfError extends Error {
 }
 
 /** Reads the records that render/records.blood writes. */
+const REQUESTS = ["alert", "beep", "page", "print", "open", "submit", "focus"];
+
 class Reader {
   constructor(bytes) { this.bytes = bytes; this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length); this.at = 0; }
   u8() { return this.view.getUint8(this.at++); }
@@ -54,6 +56,11 @@ class Reader {
   outlineItem() {
     const depth = this.u32(), flags = this.u8(), color = this.u32();
     return { title: this.string(), depth, open: !!(flags & 1), bold: !!(flags & 2), italic: !!(flags & 4), color, target: this.target() };
+  }
+  request() {
+    const kind = REQUESTS[this.u8()], number = this.u32();
+    const text = this.string(), format = this.string(), fields = this.list((r) => r.string());
+    return { kind, text, page: kind === "page" ? number : 0, format, fields, empty: kind === "submit" && number === 1 };
   }
   field() {
     const id = this.u32(), kind = KINDS[this.u8()], flags = this.u8(), area = this.rect(), limit = this.u32() || null;
@@ -253,6 +260,24 @@ export class PdfDocument extends Engine {
     const slice = this._copyIn(text ? new TextEncoder().encode(value) : new Uint8Array(Uint32Array.from(value).buffer));
     if (!text) slice.len = value.length;
     try { this.#call(text ? "setText" : "setPicked", field.id, slice); } finally { if (this._e) this._give(slice); }
+  }
+  /** Runs the scripts that the form has for the moment it is opened. */
+  start(now = new Date()) { this.#call("start", now.getTime() - now.getTimezoneOffset() * 60000); }
+  /** Does what a click on a push button asks for. See `takeRequests` too. */
+  press(field) { this.#call("press", field.id); }
+  /** Puts every field back to what the form starts with. */
+  reset() { this.#call("reset"); }
+  /**
+   * What the form asked for since the last call, such as a message on why `setField` was refused. Ask the reader before opening, printing or
+   * sending anything: scripts in the file decide what comes here.
+   */
+  takeRequests() { return new Reader(this.#kept("requests")).list((r) => r.request()); }
+  /** The data that a "submit" request wants sent to its address. Nothing is sent. */
+  submission(request) {
+    if (!this._e) throw new PdfError(-7);
+    const names = this._copyIn(new TextEncoder().encode(request.fields.map((name) => name + "\0").join("")));
+    const known = ["HTML", "FDF", "XFDF", "PDF"].indexOf(request.format), format = known < 0 ? 1 : known;
+    try { return this.#kept("submission", format, names, request.empty ? 1 : 0); } finally { if (this._e) this._give(names); }
   }
   /** The bytes of the file with what was filled in. */
   save() { return this.#kept("save"); }

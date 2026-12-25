@@ -44,15 +44,21 @@ internal object Native {
     @JvmStatic external fun pageLabels(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun pageSize(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long, size: ByteBuffer?, sizeLen: Long): Long
     @JvmStatic external fun permissions(handle: Long, data: ByteBuffer?, dataLen: Long): Long
+    @JvmStatic external fun press(handle: Long, data: ByteBuffer?, dataLen: Long, id: Long): Long
     @JvmStatic external fun printCopy(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun recolor(pixels: ByteBuffer?, pixelsLen: Long, paper: Int, ink: Int): Long
     @JvmStatic external fun render(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long, scale: Double, x: Int, y: Int, w: Int, h: Int, out: ByteBuffer?, outLen: Long): Long
+    @JvmStatic external fun requests(handle: Long, data: ByteBuffer?, dataLen: Long): Long
+    @JvmStatic external fun reset(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun save(handle: Long, data: ByteBuffer?, dataLen: Long): Long
+    @JvmStatic external fun scales(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
     @JvmStatic external fun setOn(handle: Long, data: ByteBuffer?, dataLen: Long, id: Long, on: Int): Long
     @JvmStatic external fun setPicked(handle: Long, data: ByteBuffer?, dataLen: Long, id: Long, rows: ByteBuffer?, rowsLen: Long): Long
     @JvmStatic external fun setText(handle: Long, data: ByteBuffer?, dataLen: Long, id: Long, text: ByteBuffer?, textLen: Long): Long
     @JvmStatic external fun showLayer(handle: Long, data: ByteBuffer?, dataLen: Long, i: Long, shown: Int): Long
+    @JvmStatic external fun start(handle: Long, data: ByteBuffer?, dataLen: Long, now: Double): Long
     @JvmStatic external fun structure(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
+    @JvmStatic external fun submission(handle: Long, data: ByteBuffer?, dataLen: Long, format: Int, names: ByteBuffer?, namesLen: Long, empty: Int): Long
     @JvmStatic external fun text(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long, size: ByteBuffer?, sizeLen: Long): Long
     @JvmStatic external fun textCopy(handle: Long, data: ByteBuffer?, dataLen: Long, text: ByteBuffer?, textLen: Long, offsets: ByteBuffer?, offsetsLen: Long, boxes: ByteBuffer?, boxesLen: Long): Long
     @JvmStatic external fun turnView(handle: Long, data: ByteBuffer?, dataLen: Long, quarters: Int): Long
