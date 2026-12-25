@@ -29,41 +29,8 @@ impl PageText {
         self.chars.iter().map(|&(at, rect)| (at as usize, rect))
     }
 
-    /// Where `needle` occurs, whatever the case. Any run of white space matches any other, so a phrase
-    /// is found across a line end.
-    pub fn find(&self, needle: &str) -> Vec<Range<usize>> {
-        // Folded characters, each with the range of `text` it came from.
-        let fold = |s: &str| {
-            let mut out: Vec<(char, usize, usize)> = Vec::with_capacity(s.len());
-            for (at, c) in s.char_indices() {
-                let end = at + c.len_utf8();
-                if c.is_whitespace() {
-                    match out.last_mut() {
-                        Some(last) if last.0 == ' ' => last.2 = end,
-                        _ => out.push((' ', at, end)),
-                    }
-                } else {
-                    out.extend(c.to_lowercase().map(|l| (l, at, end)));
-                }
-            }
-            out
-        };
-        let want: Vec<char> = fold(needle.trim()).iter().map(|c| c.0).collect();
-        if want.is_empty() { return Vec::new(); }
-        let hay = fold(&self.text);
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i + want.len() <= hay.len() {
-            let found = &hay[i..i + want.len()];
-            if found.iter().map(|c| c.0).eq(want.iter().copied()) {
-                out.push(found[0].1..found[want.len() - 1].2);
-                i += want.len();
-            } else {
-                i += 1;
-            }
-        }
-        out
-    }
+    /// Where `needle` occurs. See [`find`].
+    pub fn find(&self, needle: &str) -> Vec<Range<usize>> { find(&self.text, needle) }
 
     /// Boxes to highlight for `range`: one for each stretch of text on a line.
     pub fn rects(&self, range: Range<usize>) -> Vec<Rect> {
@@ -104,6 +71,57 @@ impl PageText {
     }
 }
 
+/// Where `needle` occurs in `text`, whatever the case. Any run of white space matches any other, so a phrase is found
+/// across a line end. Ligatures match their letters, curly quotes straight ones, and soft hyphens are passed over.
+pub fn find(text: &str, needle: &str) -> Vec<Range<usize>> {
+    let want: Vec<char> = fold(needle.trim()).iter().map(|c| c.0).collect();
+    if want.is_empty() { return Vec::new(); }
+    let hay = fold(text);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + want.len() <= hay.len() {
+        let found = &hay[i..i + want.len()];
+        if found.iter().map(|c| c.0).eq(want.iter().copied()) {
+            out.push(found[0].1..found[want.len() - 1].2);
+            i += want.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Folded characters, each with the range of `s` it came from.
+fn fold(s: &str) -> Vec<(char, usize, usize)> {
+    let mut out: Vec<(char, usize, usize)> = Vec::with_capacity(s.len());
+    for (at, c) in s.char_indices() {
+        let end = at + c.len_utf8();
+        let letters = match c {
+            '\u{fb00}' => "ff",
+            '\u{fb01}' => "fi",
+            '\u{fb02}' => "fl",
+            '\u{fb03}' => "ffi",
+            '\u{fb04}' => "ffl",
+            '\u{2018}' | '\u{2019}' => "'",
+            '\u{201c}' | '\u{201d}' => "\"",
+            '\u{ad}' => continue,
+            _ if c.is_whitespace() => {
+                match out.last_mut() {
+                    Some(last) if last.0 == ' ' => last.2 = end,
+                    _ => out.push((' ', at, end)),
+                }
+                continue;
+            }
+            _ => {
+                out.extend(c.to_lowercase().map(|l| (l, at, end)));
+                continue;
+            }
+        };
+        out.extend(letters.chars().map(|l| (l, at, end)));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +142,7 @@ mod tests {
         assert_eq!(t.find("c a"), vec![3..6]);
         assert_eq!(t.find("  "), vec![]);
         assert_eq!(t.find("abc"), vec![]);
+        assert_eq!(find("The \u{fb01}rst \u{201c}co\u{ad}py\u{201d}", "FIRST \"copy\""), vec![4..23]);
     }
 
     #[test]

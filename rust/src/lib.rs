@@ -7,7 +7,7 @@ mod text;
 
 pub use form::{Field, FieldId, FieldKind, FieldValue};
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
-pub use text::{PageText, Rect};
+pub use text::{find, PageText, Rect};
 
 use std::sync::{Arc, Mutex};
 

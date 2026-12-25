@@ -186,6 +186,21 @@ a name that is free, because `ui` has no save dialog on Linux.
 
 Left out for now: push buttons, signing, sums and formats that a file's scripts would work out, links to other files, and reaching links without a pointer.
 
+## GPUI view
+
+`rust/gpui` is a crate of its own, `blood-pdf-gpui`, so that `blood-pdf` stays free of GPUI. `PdfView` is a GPUI view that fills the
+element it is put in: scrolling, zoom, selection and copy, search, links, Back, and the password box. The toolbar and the outline are up to
+the host; `examples/viewer.rs` has both. It uses GPUI 0.3 from crates.io and needs Rust 1.100.
+
+The design follows the Blood viewer: `layout.rs`, `finder.rs` and `words.rs` need no window and have their tests, `view.rs` holds the state,
+`paint.rs` paints and listens to the pointer. Pages are drawn and read on up to three threads of the view's own, with 8 MB of stack, since macOS
+gives GPUI's 512 KB. The view hands out a few jobs at a time, what shows first, then three quarters of a screen above and below, then the search.
+While a page is drawn at a new size, its old tiles are stretched into place. At most 160 tiles are kept, beyond those in the window.
+
+In tests, jobs run at once on the test's thread, because GPUI's test scheduler refuses to be woken by another.
+
+Left out for now: filling in forms, reaching links without a pointer, screen readers.
+
 ## Damaged files
 
 `pkg/pdf` takes only files that follow the format to the letter. When it refuses one, `render/mend.blood` writes a
