@@ -1,4 +1,4 @@
-/// Writes a filled-in form out as a file: the original byte for byte, then the objects that changed and a table that points to
+/// Writes a document that was filled in or commented on out as a file: the original byte for byte, then the objects that changed and a table that points to
 /// them. So nothing else in the file can suffer, and signatures still cover what they signed.
 namespace pdfrender
 
@@ -21,13 +21,13 @@ priv struct Tail {
     priv next: u64,
 }
 
-priv fn Tail.begin(mut t: Tail, num: u64, gen: u64) {
+priv fn begin_object(mut t: Tail, num: u64, gen: u64) {
     t.table.push((num, gen, t.base + t.out.len()))
     t.out.push_str("$num $gen obj\n")
 }
 
 /// The number for a new object: one that nothing has, whatever the file says its size is.
-priv fn Tail.number(mut t: Tail, data: [u8], mut doc: pdf.Doc) -> u64 {
+priv fn new_number(mut t: Tail, data: [u8], mut doc: pdf.Doc) -> u64 {
     while (if (try pdf.get_obj(data, mut doc, t.next.to_u32())).ok() is .Some(id) { !(pdf.arena_get(doc.arena, id) is .Null) } else { true }) { t.next += 1 }
     t.next += 1
     t.next - 1
@@ -61,15 +61,16 @@ priv fn put_text(mut out: std.bytes.Bytes, lock: Lock, num: u32, gen: u16, s: [u
     out.push_byte('>')
 }
 
-/// The original with what was filled in. When `font_wanted` names a font after, that is still to come: supply it and call again.
+/// The original with what was filled in and the annotations that changed. When `font_wanted` names a font after, that is still to come: supply it and call again.
 /// The result stays encrypted if the original is. A file that was both damaged and encrypted cannot be saved.
 pub fn Document.save(mut d: Document, data: [u8]) -> Vec<u8> fails { pdf.Error } {
     if d.mended && d.locked { fail .Unsupported { what: "saving a damaged file that is encrypted" } }
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let original = if d.mended { bytes } else { data }
     d.r.fonts.wanted = .None
-    if d.form.answers.is_empty() { return original.to_vec() }
-    let end = saved_end(mut d.r, bytes, mut d.doc, d.form, d.lock, original)?
+    if !d.is_changed() { return original.to_vec() }
+    need_form(mut d.form, bytes, mut d.doc)
+    let end = saved_end(mut d.r, bytes, mut d.doc, d.form, d.marks, mut d.pages, d.lock, original)?
     if d.r.fonts.wanted.is_some() { return [] }
     let out = Vec.with_capacity<u8>(original.len() + end.len())
     out.push_bytes(original)
@@ -77,7 +78,7 @@ pub fn Document.save(mut d: Document, data: [u8]) -> Vec<u8> fails { pdf.Error }
     out
 }
 
-priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, lock: Option<Lock>, original: [u8]) -> Vec<u8> fails { pdf.Error } {
+priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, marks: Marks, mut pages: pdf.Pages, lock: Option<Lock>, original: [u8]) -> Vec<u8> fails { pdf.Error } {
     let root = catalog(data, mut doc)?
     let seal = no_lock(root)
     if lock is .Some(l) { seal = Lock { key: l.key.clone(), strings: l.strings, streams: l.streams, dict: root, sealing: true } }
@@ -85,7 +86,9 @@ priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, loc
     t.out.push_str("\n")
     let all: Vec<Rewrite> = []
     let redraw = false
-    let .Some(widgets) = form.widgets else { return [] }
+    save_marks(mut t, mut all, mut r, data, mut doc, form, seal, marks, mut pages)?
+    if r.fonts.wanted.is_some() { return [] }
+    let widgets = form.widgets ?? []
     for answer in form.answers {
         for k in answer.places {
             let w = widgets[k]
@@ -102,7 +105,7 @@ priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, loc
             let made = written(mut r, data, mut doc, form, w.id)?
             if r.fonts.wanted.is_some() { return [] }
             let .Some(c) = made else { continue }
-            let n = t.number(data, mut doc)
+            let n = new_number(mut t, data, mut doc)
             if put_drawing(mut t, data, mut doc, form, seal, w.id, c, n)? { redraw = true }
             all[i].drop.push("AP")
             all[i].add.push_str("/AP<</N $n 0 R>>")
@@ -117,11 +120,17 @@ priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, loc
             put_value(mut all[i].add, data, mut doc, seal, w, answer.holds)?
         }
     }
+    for w in widgets {
+        if w.num == 0 || !form.displays.contains(w.id) { continue }
+        let i = rewrite_of(mut all, w.num, w.gen)
+        all[i].drop.push("F")
+        all[i].add.push_str("/F ${annot_flags(data, mut doc, form, w.id)?}")
+    }
     form_notes(mut all, data, mut doc, seal, root, redraw)?
     all.sort_by { a, b => a.num.cmp(b.num) }
     for one in all {
         let id = pdf.get_obj(data, mut doc, one.num)?
-        t.begin(one.num.to_u64(), one.gen.to_u64())
+        begin_object(mut t, one.num.to_u64(), one.gen.to_u64())
         write_dict_with(mut t.out, data, mut doc, seal, id, one.num.to_u64(), one.gen.to_u64(), one.drop.view_of(), one.add.view_of())
         t.out.push_str("\nendobj\n")
     }
@@ -150,16 +159,25 @@ priv fn put_value(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, seal: 
 /// Writes the drawing of field `a` as object `n`. Tells whether other programs have to draw the field themselves, because its text is in
 /// a font of ours that stands for any other.
 priv fn put_drawing(mut t: Tail, data: [u8], mut doc: pdf.Doc, form: Form, seal: Lock, a: pdf.ObjId, c: Content, n: u64) -> bool fails { pdf.Error } {
-    let any = false
     let body = crypt(seal, seal.streams, n, 0, c.body.view_of())
     let (turn, w, h) = field_place(data, mut doc, a)? ?? (svg.tf_identity(), 0.0, 0.0)
-    t.begin(n, 0)
+    begin_object(mut t, n, 0)
     t.out.push_str("<</Type/XObject/Subtype/Form/BBox[0 0 ")
     let o = ops_new()
     put_op(mut o, [w, h], "]/Matrix[")
     put_op(mut o, [turn.a, turn.b, turn.c, turn.d, 0.0, 0.0], "]")
     t.out.push_bytes(o.out.view_of())
     t.out.push_str("/Resources<<")
+    let any = put_fonts(mut t, data, mut doc, seal, c, n)? && form.fonts == c.resources
+    t.out.push_str(">>/Length ${body.len()}>>\nstream\n")
+    t.out.push_bytes(body.view_of())
+    t.out.push_str("\nendstream\nendobj\n")
+    any
+}
+
+/// Writes the fonts that `c` names, for the resources of object `n`. Tells whether `Any` is one of them.
+priv fn put_fonts(mut t: Tail, data: [u8], mut doc: pdf.Doc, seal: Lock, c: Content, n: u64) -> bool fails { pdf.Error } {
+    let any = false
     if c.resources is .Some(from) && dict_find(data, mut doc, from, "Font")? is .Some(fonts) {
         t.out.push_str("/Font<<")
         let done: Vec<Vec<u8>> = []
@@ -172,7 +190,7 @@ priv fn put_drawing(mut t: Tail, data: [u8], mut doc: pdf.Doc, form: Form, seal:
             p = read_name(s, p, mut name)
             let .Some(f) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), fonts, name.view_of()) else { continue }
             if done.contains(name) { continue }
-            if form.fonts == .Some(from) && std.bytes.eq(name.view_of(), b"Any") { any = true }
+            if std.bytes.eq(name.view_of(), b"Any") { any = true }
             put_name(mut t.out, name.view_of())
             t.out.push_byte(' ')
             write_open(mut t.out, data, mut doc, seal, f, n, 0)
@@ -180,9 +198,6 @@ priv fn put_drawing(mut t: Tail, data: [u8], mut doc: pdf.Doc, form: Form, seal:
         }
         t.out.push_str(">>")
     }
-    t.out.push_str(">>/Length ${body.len()}>>\nstream\n")
-    t.out.push_bytes(body.view_of())
-    t.out.push_str("\nendstream\nendobj\n")
     any
 }
 
@@ -242,7 +257,7 @@ priv fn finish(mut t: Tail, data: [u8], mut doc: pdf.Doc, original: [u8], locked
         for b in std.crypto.md5(t.out.view_of()) { push_hex(mut entries, b) }
         entries.push_str(">]")
     }
-    let own = if table { 0 } else { t.number(data, mut doc) }
+    let own = if table { 0 } else { new_number(mut t, data, mut doc) }
     let start = t.base + t.out.len()
     if !table { t.table.push((own, 0, start)) }
     t.table.sort_by { a, b => a.0.cmp(b.0) }

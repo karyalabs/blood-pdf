@@ -491,7 +491,8 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
         if slanted { mul_row(mut p.mix.cov.slice_mut(0, w), p.shape.view_of()[from..(from + w)]) }
         if pic.stencil {
             mul_row(mut p.mix.cov.slice_mut(0, w), p.placed.cover.view_of()[from..(from + w)])
-            lay_row(mut p.mix, mut canvas, y, at.x0, at.x1, if tinted { p.tint.row(y, at.x0, at.x1) } else { p.flat.view_of()[0..(w * 4)] }, ink)
+            if tinted { shade_tint(mut p, y, at.x0, at.x1) }
+            lay_row(mut p.mix, mut canvas, y, at.x0, at.x1, if tinted && p.tint.shade == 0 { p.tint.row(y, at.x0, at.x1) } else { p.flat.view_of()[0..(w * 4)] }, ink)
             continue
         }
         let line = p.placed.colors.slice_mut(from * 4, (from + w) * 4)

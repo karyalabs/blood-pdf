@@ -1,0 +1,22 @@
+namespace hosttrust
+
+/// The system's certificates, and those in the files that `BLOOD_PDF_TRUST` names, with `:` between them.
+pub fn trust() -> pdfsign.Trust needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.TlsRoots } {
+    let t = pdfsign.Trust.new(std.time.wall_ns() / 1_000_000_000)
+    match try std.sys.TlsRoots.system_roots() {
+        .Ok(from) => match from {
+            .Pem { bytes } => { let _ = t.add_file(bytes.view_of()) },
+            .Der { certs, denied, .. } => {
+                for c in certs { let _ = t.add(c.view_of()) }
+                for c in denied { t.deny(c.view_of()) }
+            },
+        },
+        // Without them, nobody is trusted but whom the variable names.
+        .Err(_) => {},
+    }
+    for path in (std.sys.Env.var("BLOOD_PDF_TRUST") ?? "").split(":") {
+        if path.is_empty() { continue }
+        if move (try std.sys.Fs.read(path)).ok() is .Some(file) { let _ = t.add_file(file.view_of()) }
+    }
+    t
+}

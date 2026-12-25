@@ -10,6 +10,7 @@ Package {
         Dep { name: "image", source: .Blood }
         Dep { name: "brotli", source: .Blood }
         Dep { name: "font" }
+        Dep { name: "script" }
     ]
     ffi: Ffi { symbols: ["pdfr_*"] }
 }

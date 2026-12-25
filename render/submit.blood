@@ -1,0 +1,126 @@
+/// What a form sends: its data in the format that its button asks for. Nothing is sent from here.
+namespace pdfrender
+
+/// Data that is ready to go to an address, once the reader agrees.
+pub struct Submission {
+    /// As the file has it. For `get` the data is in it.
+    pub url: str,
+    pub content_type: str,
+    /// How files of the format end, without a dot.
+    pub extension: str,
+    pub body: Vec<u8>,
+    /// The number of fields with a value.
+    pub filled: u64,
+}
+
+/// The field names of a form as a tree, one part of the name at each level.
+priv struct Branch {
+    priv part: str,
+    priv item: Option<u64>,
+    priv below: Vec<u64>,
+}
+
+priv fn branches(w: script.World, chosen: Vec<u64>) -> Vec<Branch> {
+    let all: Vec<Branch> = [Branch { part: "", item: .None, below: [] }]
+    for i in chosen {
+        let at: u64 = 0
+        for part in w.items[i].name.split(".") {
+            let found: Option<u64> = .None
+            for b in all[at].below { if all[b].part == part { found = .Some(b); break } }
+            if found is .Some(b) { at = b; continue }
+            all.push(Branch { part: part.clone(), item: .None, below: [] })
+            let n = all.len() - 1
+            all[at].below.push(n)
+            at = n
+        }
+        all[at].item = .Some(i)
+    }
+    all
+}
+
+priv fn put_xml(mut out: std.bytes.Bytes, s: str) {
+    for c: u32 in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"), '<' => out.push_str("&lt;"), '>' => out.push_str("&gt;"), '"' => out.push_str("&quot;"),
+            _ => if c >= ' ' || c == '\n' || c == '\t' { let _ = out.push_scalar(c) },
+        }
+    }
+}
+
+priv fn put_escaped(mut out: std.bytes.Bytes, s: str) {
+    for c in std.bytes.of_str(s) {
+        if std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.' || c == '*' { out.push_byte(c) }
+        else if c == ' ' { out.push_byte('+') }
+        else if c == '\n' { out.push_str("%0D%0A") }
+        else { out.push_byte('%'); push_hex(mut out, c) }
+    }
+}
+
+/// How deep the parts of a name may go.
+priv const MAX_PARTS: u64 = 64
+
+priv fn put_branch(mut out: std.bytes.Bytes, w: script.World, all: Vec<Branch>, n: u64, xml: bool, depth: u64) {
+    if depth > MAX_PARTS { return }
+    for b in all[n].below {
+                if xml { out.push_str("<field name=\""); put_xml(mut out, all[b].part); out.push_str("\">") }
+        else { out.push_str("<</T"); put_plain_text(mut out, all[b].part) }
+        if all[b].item is .Some(i) {
+            let item = w.items[i]
+            if xml { out.push_str("<value>"); put_xml(mut out, item.value); out.push_str("</value>") }
+            else {
+                out.push_str("/V")
+                if item.kind is .Check | .Radio { put_name(mut out, std.bytes.of_str(if item.value.is_empty() { "Off" } else { item.value }).view_of()) } else { put_plain_text(mut out, item.value) }
+            }
+        }
+        if !all[b].below.is_empty() {
+            if !xml { out.push_str("/Kids[") }
+            put_branch(mut out, w, all, b, xml, depth + 1)
+            if !xml { out.push_str("]") }
+        }
+        out.push_str(if xml { "</field>" } else { ">>" })
+    }
+}
+
+priv fn put_plain_text(mut out: std.bytes.Bytes, s: str) {
+    let text: Vec<u32> = []
+    for c: u32 in s.chars() { text.push(c) }
+    out.push_byte('<')
+    for b in text_bytes(text.view_of()) { push_hex(mut out, b) }
+    out.push_byte('>')
+}
+
+/// The data for a `Submit` request. `HTML` is the way web pages send forms; `PDF` is the whole file as `save` writes it, which may stop
+/// for a font as `save` does.
+pub fn Document.submission(mut d: Document, data: [u8], url: str, format: str, names: [str], empty: bool) -> Submission fails { pdf.Error } {
+    if format == "PDF" {
+        let body = d.save(data)?
+        return Submission { url: url.clone(), content_type: "application/pdf", extension: "pdf", body, filled: names.len() }
+    }
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    need_work(mut d.form, bytes, mut d.doc, mut d.pages)
+    let w = d.form.work.world
+    let chosen: Vec<u64> = []
+    let filled: u64 = 0
+    for name in names {
+        let .Some(i) = w.find(name) else { continue }
+        let has = !w.items[i].value.is_empty() && w.items[i].value != "Off"
+        if has { filled += 1 }
+        if has || empty { chosen.push(i) }
+    }
+    let out = std.bytes.Bytes.new()
+    if format == "HTML" {
+        for i in chosen {
+            if out.len() > 0 { out.push_byte('&') }
+            put_escaped(mut out, w.items[i].name)
+            out.push_byte('=')
+            put_escaped(mut out, w.items[i].value)
+        }
+        return Submission { url: url.clone(), content_type: "application/x-www-form-urlencoded", extension: "txt", body: std.bytes.Bytes.into_vec(move out), filled }
+    }
+    let xml = format == "XFDF"
+    let all = branches(w, chosen)
+    out.push_str(if xml { "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xfdf xmlns=\"http://ns.adobe.com/xfdf/\" xml:space=\"preserve\"><fields>" } else { "%FDF-1.2\n1 0 obj\n<</FDF<</Fields[" })
+    put_branch(mut out, w, all, 0, xml, 0)
+    out.push_str(if xml { "</fields></xfdf>\n" } else { "]>>>>\nendobj\ntrailer\n<</Root 1 0 R>>\n%%EOF\n" })
+    Submission { url: url.clone(), content_type: if xml { "application/vnd.adobe.xfdf" } else { "application/vnd.fdf" }, extension: if xml { "xfdf" } else { "fdf" }, body: std.bytes.Bytes.into_vec(move out), filled }
+}

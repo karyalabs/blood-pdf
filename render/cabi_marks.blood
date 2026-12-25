@@ -1,0 +1,50 @@
+/// Annotations over the C interface, laid out as `annotation_record` in `marks_record.blood` describes.
+namespace pdfrender.cabi
+
+/// Like `pdfr_links`, for the annotations of page `index` and `annotations_record`.
+@export("pdfr_annotations")
+pub fn c_annotations(handle: u64, data: [u8], index: u64) -> i64 {
+    with_doc(handle, data) { mut d =>
+        if index >= d.page_count() { NO_SUCH_PAGE } else {
+            try { d.hold(pdfrender.annotations_record(d.annotations(data, index)?)).to_i64() } catch { e => code_of(e) }
+        }
+    }
+}
+
+/// Puts the annotation in `record` on page `index`. Returns the number that the calls below want, or -4 when it lacks something its
+/// kind needs. A handle numbers what is added to it in order, so handles that make the same changes agree.
+@export("pdfr_add_annotation")
+pub fn c_add_annotation(handle: u64, data: [u8], index: u64, record: [u8]) -> i64 {
+    let .Some(a) = pdfrender.annotation_from(record) else { return UNSUPPORTED }
+    with_doc(handle, data) { mut d =>
+        if index >= d.page_count() { NO_SUCH_PAGE } else { try { d.add_annotation(data, index, a)?.to_i64() } catch { e => code_of(e) } }
+    }
+}
+
+/// Makes the annotation with the number in `record` look and say what the rest of it does. Returns 0 or a negative code.
+@export("pdfr_change_annotation")
+pub fn c_change_annotation(handle: u64, data: [u8], record: [u8]) -> i64 {
+    let .Some(a) = pdfrender.annotation_from(record) else { return UNSUPPORTED }
+    with_doc(handle, data) { mut d => try { d.change_annotation(data, a)?; 0 } catch { e => code_of(e) } }
+}
+
+/// Deletes an annotation and the answers to it. Returns 0 or a negative code.
+@export("pdfr_delete_annotation")
+pub fn c_delete_annotation(handle: u64, data: [u8], id: u64) -> i64 {
+    with_doc(handle, data) { mut d => try { d.delete_annotation(data, id)?; 0 } catch { e => code_of(e) } }
+}
+
+/// Takes back the last change to an annotation, or puts it back when `redo` is 1. Returns the page it was on, or -4 when there is none.
+@export("pdfr_undo_annotation")
+pub fn c_undo_annotation(handle: u64, data: [u8], redo: u32) -> i64 {
+    with_doc(handle, data) { mut d => if d.undo_annotation(data, redo != 0) is .Some(page) { page.to_i64() } else { UNSUPPORTED } }
+}
+
+/// Returns 1 when there is a change to take back, plus 2 when there is one to put back.
+@export("pdfr_can_undo")
+pub fn c_can_undo(handle: u64, data: [u8]) -> i64 {
+    with_doc(handle, data) { mut d =>
+        let (undo, redo) = d.can_undo()
+        (if undo { 1 } else { 0 }) + (if redo { 2 } else { 0 })
+    }
+}

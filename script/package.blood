@@ -1,0 +1,7 @@
+/// `script`: what the forms of a PDF work out for themselves. The standard functions of Acrobat (`AFNumber_Format` and its
+/// kind) are written in Blood, over a copy of the fields that nothing in here can reach past.
+Package {
+    name: "script"
+    version: "0.0.1"
+    caps: []
+}
