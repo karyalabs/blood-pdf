@@ -292,12 +292,17 @@ as not known), and several signers in one signature.
 ## Viewer
 
 `viewer/window.blood` holds the state and the loop, `draw.blood` what the window shows, `password.blood` the
-prompt for encrypted files, `form.blood` filling in forms. `viewer/layout` has everything that needs no window, with its tests: where pages
+prompt for encrypted files, `form.blood` filling in forms, `looks.blood` the layouts and the side list. `viewer/layout` has everything that needs no window, with its tests: where pages
 sit, what a click takes, highlight boxes, and the search.
 
 Each turn of the loop does one piece of work: a missing tile first, then the text of the pages in the window,
 then one more page of the search. The search starts at the reader's page, stops at 10,000 matches, and
 keeps each page's text so that the next one is quicker.
+
+`looks.blood` has the ways to look at a document: one or two pages across, one row at a time, turned, dark or sepia paper, layers off, a
+presentation, and the list beside the pages with small pictures of them. `viewer/layout` puts pages in rows for that. A file's own wish
+for layout and side panel is followed when it opens. Blood's `ui` cannot put a window on the whole screen, so a presentation fills the
+window it is in. Changed colors, layers or turns drop every tile and draw them again.
 
 A link in a file can name any program's address, so only `http`, `https` and `mailto` ones open. The address goes
 to the system's opener as one argument, never through a shell.
