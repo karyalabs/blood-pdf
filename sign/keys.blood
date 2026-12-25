@@ -1,0 +1,209 @@
+/// Reads the key and certificates to sign with: a `.p12` or `.pfx` file, or PEM with a key in any of the usual forms.
+namespace pdfsign
+
+priv enum Secret {
+    Rsa { key: RsaKey, d: Vec<u8> },
+    Ec { curve: tls.Curve, d: Vec<u8> },
+    Ed25519(Vec<u8>),
+}
+
+/// Someone who can sign: a key, its certificate, and those that vouch for it.
+pub struct Signer {
+    priv secret: Secret,
+    /// The signer's own first.
+    priv certs: Vec<Cert>,
+}
+
+/// Whose certificate it is.
+pub fn Signer.name(s: Signer) -> str { s.certs[0].holder() }
+
+pub fn Signer.issuer(s: Signer) -> str { s.certs[0].issued_by() }
+
+/// When the certificate runs out, in seconds since 1970.
+pub fn Signer.until(s: Signer) -> i64 { s.certs[0].until }
+
+/// Reads a file that has the key and its certificate. `password` may be empty. `more` may hold certificates that are not in the file.
+pub fn Signer.open(file: [u8], more: [u8], password: str) -> Signer fails { Error } {
+    let secrets: Vec<Secret> = []
+    let certs: Vec<Cert> = []
+    let parts = pem_parts(file)
+    for (kind, body) in parts { take_part(mut secrets, mut certs, kind, body.view_of(), password)? }
+    if parts.is_empty() {
+        let strict = as_der(file)?
+        let s = strict.view_of()
+        let list = kids(s, top(s)?)?
+        let first = need(list, 0, INTEGER)?
+        if list.len() > 1 && small(s, first)? == 3 && list[1].tag == SEQUENCE { read_p12(mut secrets, mut certs, s, password)? }
+        else { secrets.push(secret_of(s)?) }
+    }
+    for (kind, body) in pem_parts(more) { if kind == "CERTIFICATE" { certs.push(cert_read(body.view_of())?) } }
+    if secrets.is_empty() { fail .Unsupported { what: "file without a private key" } }
+    let secret = secrets.pop() catch { _ => fail .Malformed }
+    // The certificate is the one whose key fits: what the secret signs, it verifies.
+    let own: Option<u64> = .None
+    for i in 0..certs.len() { if own.is_none() && fits(secret, certs[i]) { own = .Some(i) } }
+    let .Some(i) = own else { fail .Unsupported { what: "file without the certificate of its key" } }
+    let ordered: Vec<Cert> = [certs[i].clone()]
+    for k in 0..certs.len() { if k != i && !certs[k].same(certs[i]) { ordered.push(certs[k].clone()) } }
+    Signer { secret: move secret, certs: move ordered }
+}
+
+priv fn fits(secret: Secret, c: Cert) -> bool {
+    if secret is .Rsa { key, .. } { return if c.key is .Rsa(k) { k == key } else { false } }
+    let sample = b"Does this key fit?"
+    let .Some((by, signature)) = move (try secret_sign(secret, sample)).ok() else { return false }
+    (try c.key.verify(by, sample, signature.view_of())).ok() ?? false
+}
+
+priv fn take_part(mut secrets: Vec<Secret>, mut certs: Vec<Cert>, kind: str, body: [u8], password: str) fails { Error } {
+    match kind {
+        "CERTIFICATE" => certs.push(cert_read(body)?),
+        "PRIVATE KEY" | "RSA PRIVATE KEY" | "EC PRIVATE KEY" => {
+            // The oldest form has its password in lines of text above the key.
+            let .Some(s) = move (try secret_of(body)).ok() else { fail .Unsupported { what: "private key of this kind, or in the oldest form with a password" } }
+            secrets.push(move s)
+        },
+        "ENCRYPTED PRIVATE KEY" => secrets.push(secret_of(open_key(body, password)?.view_of())?),
+        _ => {},
+    }
+}
+
+/// A key in PKCS #8, PKCS #1 or SEC 1.
+priv fn secret_of(s: [u8]) -> Secret fails { Error } {
+    let p = kids(s, top(s)?)?
+    let _ = need(p, 0, INTEGER)?
+    if p.len() >= 6 && p[1].tag == INTEGER {
+        return .Rsa { key: RsaKey { n: number(s, p[1]).to_vec(), e: number(s, need(p, 2, INTEGER)?).to_vec() }, d: number(s, need(p, 3, INTEGER)?).to_vec() }
+    }
+    if p.len() > 1 && p[1].tag == OCTETS {
+        for n in p { if n.tag == 0xa0 { return ec_secret(s, need(kids(s, n)?, 0, OID)?, p[1].body(s))? } }
+        fail .Malformed
+    }
+    let alg = kids(s, need(p, 1, SEQUENCE)?)?
+    let id = need(alg, 0, OID)?
+    let inner = need(p, 2, OCTETS)?.body(s)
+    if is_id(s, id, b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01") { return secret_of(inner)? }
+    if is_id(s, id, b"\x2a\x86\x48\xce\x3d\x02\x01") { return ec_secret(s, need(alg, 1, OID)?, need(kids(inner, top(inner)?)?, 1, OCTETS)?.body(inner))? }
+    if is_id(s, id, b"\x2b\x65\x70") {
+        let seed = top(inner)?.body(inner)
+        if seed.len() == 32 { return .Ed25519(seed.to_vec()) }
+    }
+    fail .Unsupported { what: "private key ${dotted(id.body(s))}" }
+}
+
+priv fn ec_secret(s: [u8], id: Node, d: [u8]) -> Secret fails { Error } {
+    let curve: tls.Curve = if is_id(s, id, b"\x2a\x86\x48\xce\x3d\x03\x01\x07") { .P256 } else if is_id(s, id, b"\x2b\x81\x04\x00\x22") { .P384 }
+        else { fail .Unsupported { what: "elliptic curve ${dotted(id.body(s))}" } }
+    if d.len() > curve.len() { fail .Malformed }
+    let whole: Vec<u8> = []
+    for _ in d.len()..curve.len() { whole.push(0) }
+    whole.push_bytes(d)
+    let good = if curve == .P256 { tls.p256_scalar_valid(array32(whole.view_of())) } else { tls.p384_scalar_valid(array48(whole.view_of())) }
+    if !good { fail .Malformed }
+    .Ec { curve, d: move whole }
+}
+
+priv fn array32(s: [u8]) -> [u8; 32] { let out: [u8; 32] = [0; 32]; for i in 0..32u64 { out[i] = s[i] }; out }
+priv fn array48(s: [u8]) -> [u8; 48] { let out: [u8; 48] = [0; 48]; for i in 0..48u64 { out[i] = s[i] }; out }
+
+/// Signs `message` in the way that suits the key.
+priv fn secret_sign(secret: Secret, message: [u8]) -> (Scheme, Vec<u8>) fails { Error } {
+    match secret {
+        .Rsa { key, d } => (.Rsa(.Sha256), key.sign(d.view_of(), .Sha256, digest(.Sha256, message).view_of())?),
+        .Ec { curve, d } => if curve == .P256 { (.Ecdsa(.Sha256), tls.ecdsa_p256_sign(array32(d.view_of()), digest(.Sha256, message).view_of())) }
+            else { (.Ecdsa(.Sha384), tls.ecdsa_p384_sign(array48(d.view_of()), digest(.Sha384, message).view_of())) },
+        .Ed25519(seed) => (.Ed25519, std.crypto.ed25519_sign_bytes(array32(seed.view_of()), message).to_vec()),
+    }
+}
+
+/// The key in a PKCS #8 file with a password.
+priv fn open_key(s: [u8], password: str) -> Vec<u8> fails { Error } {
+    let p = kids(s, top(s)?)?
+    open_sealed(s, need(p, 0, SEQUENCE)?, need(p, 1, OCTETS)?.body(s), password)?
+}
+
+/// Opens what the method `alg` keeps under a password.
+priv fn open_sealed(s: [u8], alg: Node, data: [u8], password: str) -> Vec<u8> fails { Error } {
+    let a = kids(s, alg)?
+    let id = need(a, 0, OID)?.body(s)
+    let params = kids(s, need(a, 1, SEQUENCE)?)?
+    let opened: Option<Vec<u8>> = .None
+    if id.len() == 10 && std.bytes.starts_with(id, b"\x2a\x86\x48\x86\xf7\x0d\x01\x0c\x01") {
+        let salt = need(params, 0, OCTETS)?.body(s)
+        let rounds = small(s, need(params, 1, INTEGER)?)?
+        if rounds == 0 || rounds > MAX_ROUNDS { fail .Malformed }
+        let (cipher, size): (OldCipher, u64) = match id[9] { 3 => (.TripleDes, 24), 5 => (.Rc2 { bits: 128 }, 16), 6 => (.Rc2 { bits: 40 }, 5), _ => fail .Unsupported { what: "password method ${dotted(id)}" } }
+        opened = open_old(cipher, old_key(password, salt, rounds, 1, size).view_of(), old_key(password, salt, rounds, 2, 8).view_of(), data)
+    } else if std.bytes.eq(id, b"\x2a\x86\x48\x86\xf7\x0d\x01\x05\x0d") {
+        let how = kids(s, need(params, 0, SEQUENCE)?)?
+        if !is_id(s, need(how, 0, OID)?, b"\x2a\x86\x48\x86\xf7\x0d\x01\x05\x0c") { fail .Unsupported { what: "password method ${dotted(how[0].body(s))}" } }
+        let made_with = kids(s, need(how, 1, SEQUENCE)?)?
+        let salt = need(made_with, 0, OCTETS)?.body(s)
+        let rounds = small(s, need(made_with, 1, INTEGER)?)?
+        if rounds == 0 || rounds > MAX_ROUNDS { fail .Malformed }
+        let hash: u8 = 7
+        for n in made_with { if n.tag == SEQUENCE { let h = need(kids(s, n)?, 0, OID)?.body(s); if h.len() == 8 { hash = h[7] } } }
+        let cipher = kids(s, need(params, 1, SEQUENCE)?)?
+        let name = need(cipher, 0, OID)?.body(s)
+        let start = need(cipher, 1, OCTETS)?.body(s)
+        let size: u64 = match dotted(name) { "2.16.840.1.101.3.4.1.2" => 16, "2.16.840.1.101.3.4.1.42" => 32, "1.2.840.113549.3.7" => 24, _ => fail .Unsupported { what: "cipher ${dotted(name)}" } }
+        let secret = std.bytes.of_str(password)
+        let key = try {
+            match hash {
+                7 => std.crypto.pbkdf2_hmac_sha1(secret.view_of(), salt, rounds.to_u32(), size)?,
+                9 => std.crypto.pbkdf2_hmac_sha256(secret.view_of(), salt, rounds.to_u32(), size)?,
+                11 => std.crypto.pbkdf2_hmac_sha512(secret.view_of(), salt, rounds.to_u32(), size)?,
+                _ => [],
+            }
+        } catch { _ => [] }
+        if key.is_empty() { fail .Unsupported { what: "password method" } }
+        opened = if size == 24 { open_old(.TripleDes, key.view_of(), start, data) } else { pdfrender.open_aes(key.view_of(), start, data) }
+    } else { fail .Unsupported { what: "password method ${dotted(id)}" } }
+    let .Some(out) = opened else { fail .Password }
+    // One wrong password in 256 leaves padding that looks right, but not data that does.
+    if (try top(out.view_of())).is_err() { fail .Password }
+    out
+}
+
+/// Enough for any file, and few enough not to hang.
+priv const MAX_ROUNDS: u64 = 10_000_000
+
+/// The keys and certificates of a PKCS #12 file (RFC 7292).
+priv fn read_p12(mut secrets: Vec<Secret>, mut certs: Vec<Cert>, s: [u8], password: str) fails { Error } {
+    let all = kids(s, top(s)?)?
+    let outer = kids(s, need(all, 1, SEQUENCE)?)?
+    if !is_id(s, need(outer, 0, OID)?, ID_DATA) { fail .Unsupported { what: "key file that is signed itself" } }
+    let safe = as_der(need(kids(s, need(outer, 1, 0xa0)?)?, 0, OCTETS)?.body(s))?
+    let v = safe.view_of()
+    for part in kids(v, top(v)?)? {
+        let two = kids(v, part)?
+        let inner = need(two, 1, 0xa0)?
+        let bags: Vec<u8> = if is_id(v, need(two, 0, OID)?, ID_DATA) { need(kids(v, inner)?, 0, OCTETS)?.body(v).to_vec() } else {
+            let sealed = kids(v, need(kids(v, need(kids(v, inner)?, 0, SEQUENCE)?)?, 1, SEQUENCE)?)?
+            // The content is tagged in place, and may be in pieces.
+            let last = sealed[sealed.len() - 1]
+            let data = if last.tag == 0xa0 { let whole: Vec<u8> = []; for n in kids(v, last)? { whole.push_bytes(n.body(v)) }; whole } else { need(sealed, 2, 0x80)?.body(v).to_vec() }
+            open_sealed(v, need(sealed, 1, SEQUENCE)?, data.view_of(), password)?
+        }
+        read_bags(mut secrets, mut certs, bags.view_of(), password, 0)?
+    }
+}
+
+priv fn read_bags(mut secrets: Vec<Secret>, mut certs: Vec<Cert>, raw: [u8], password: str, depth: u64) fails { Error } {
+    if depth > 8 { fail .Malformed }
+    let strict = as_der(raw)?
+    let s = strict.view_of()
+    for bag in kids(s, top(s)?)? {
+        let p = kids(s, bag)?
+        let id = need(p, 0, OID)?.body(s)
+        let value = need(kids(s, need(p, 1, 0xa0)?)?, 0, SEQUENCE)?
+        if id.len() != 11 { continue }
+        match id[10] {
+            1 => secrets.push(secret_of(value.whole(s))?),
+            2 => secrets.push(secret_of(open_key(value.whole(s), password)?.view_of())?),
+            3 => certs.push(cert_read(need(kids(s, need(kids(s, value)?, 1, 0xa0)?)?, 0, OCTETS)?.body(s))?),
+            6 => read_bags(mut secrets, mut certs, value.whole(s), password, depth + 1)?,
+            _ => {},
+        }
+    }
+}

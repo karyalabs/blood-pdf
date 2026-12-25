@@ -59,7 +59,7 @@ priv fn load_content(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<Cont
     .Some(Content {
         body: move body,
         matrix: matrix_at(data, mut doc, id, "Matrix")? ?? svg.tf_identity(),
-        bbox: read_box(data, mut doc, bbox)?,
+        bbox: if bbox is .Some(b) { read_corners(data, mut doc, b)? } else { .None },
         resources,
         group,
         blends: group.is_some() && may_blend(data, mut doc, resources)?,
@@ -87,7 +87,7 @@ priv fn do_xobject(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     let .Some(id) = resource(data, mut doc, f.resources, "XObject", r.name.view_of()) else { return }
     if r.hidden || switched_off(r.layers, data, mut doc, id) { return }
     let kind = (try dict_find(data, mut doc, id, "Subtype")).ok() ?? .None
-    if kind is .Some(k) && pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), k, "Image") { do_image(mut r, data, mut doc, mut canvas, id, gs, f); return }
+    if kind is .Some(k) && pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), k, "Image") { if r.collect { note_image(mut r, gs.ctm); return }; do_image(mut r, data, mut doc, mut canvas, id, gs, f); return }
     do_form(mut r, data, mut doc, mut canvas, id, gs, f)
 }
 

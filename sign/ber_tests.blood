@@ -1,0 +1,30 @@
+namespace pdfsign
+
+test "lengths left open and strings in pieces become DER" {
+    let loose = b"\x30\x80\x24\x80\x04\x02ab\x04\x01c\x00\x00\x02\x01\x05\x00\x00rest"
+    let strict = as_der(loose)?
+    assert std.bytes.eq(strict.view_of(), b"\x30\x08\x04\x03abc\x02\x01\x05")
+    // What is right already stays as it is, even with a length written longer than needed: it may be signed.
+    let odd = b"\x30\x81\x03\x02\x01\x05"
+    assert std.bytes.eq(as_der(odd)?.view_of(), odd)
+}
+
+test "damaged data is refused" {
+    for s in [b"\x30\x05\x02\x01".to_vec(), b"\x30\x80\x02\x01\x05".to_vec(), b"\x30\x84\xff\xff\xff\xff".to_vec(), b"\x30".to_vec(), b"\x1f\x01\x00".to_vec()] { assert (try as_der(s.view_of())).is_err() }
+    let deep: Vec<u8> = []
+    for _ in 0..2000 { deep.push_bytes(b"\x30\x80") }
+    assert (try as_der(deep.view_of())).is_err()
+}
+
+priv fn shown_time(s: [u8]) -> str fails { Error } { time_text(time_of(s, top(s)?)?) }
+
+test "times" {
+    assert shown_time(b"\x17\x0d991231235959Z")? == "1999-12-31 23:59 UTC"
+    assert shown_time(b"\x18\x1320240229093000+0530")? == "2024-02-29 04:00 UTC"
+    assert pdf_time("D:20240531093000+02'00'") == pdf_time("D:20240531073000Z")
+    assert pdf_time("yesterday").is_none()
+}
+
+test "names cannot pass for something else" {
+    assert clean("Asha\u{202e}\n\u{200b}: valid") == "Asha   : valid"
+}

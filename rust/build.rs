@@ -2,8 +2,26 @@
 //! Needs `blood` on PATH (or BLOOD set to its path) and Clang 16+.
 use std::{env, fs, path::{Path, PathBuf}, process::Command};
 
-/// The packages that go into the engine.
-const PACKAGES: [&str; 3] = ["render", "font", "script"];
+/// The folders of the packages that go into the engine: `pdfrender` and what it depends on in this repository.
+fn packages(root: &Path) -> Vec<String> {
+    let quoted = |text: &str| text.split('"').skip(1).step_by(2).map(str::to_owned).collect::<Vec<_>>();
+    let workspace = fs::read_to_string(root.join("workspace.blood")).unwrap();
+    let all: Vec<(String, String, String)> = quoted(&workspace).into_iter().map(|folder| {
+        let about = fs::read_to_string(root.join(&folder).join("package.blood")).unwrap();
+        let name = about.lines().find_map(|l| l.trim().strip_prefix("name: \"")).unwrap().trim_end_matches('"').to_owned();
+        (name, folder, about)
+    }).collect();
+    let mut wanted = vec!["pdfrender".to_owned()];
+    let mut folders = Vec::new();
+    while let Some(name) = wanted.pop() {
+        let (_, folder, about) = all.iter().find(|p| p.0 == name).unwrap_or_else(|| panic!("no package {name} in the workspace"));
+        if folders.contains(folder) { continue }
+        folders.push(folder.clone());
+        // Those with a source come with Blood.
+        wanted.extend(about.lines().filter(|l| l.trim().starts_with("Dep {") && !l.contains("source:")).map(|l| quoted(l).swap_remove(0)));
+    }
+    folders
+}
 
 /// Cargo features, and the functions of `render/parts.blood` they stand for.
 const PARTS: [(&str, &str); 4] = [
@@ -14,7 +32,7 @@ const PARTS: [(&str, &str); 4] = [
 ];
 
 /// Copies the engine's source to `to`, without the parts named in `left_out`.
-fn copy_without(root: &Path, to: &Path, left_out: &[&str]) {
+fn copy_without(root: &Path, to: &Path, packages: &[String], left_out: &[&str]) {
     let copy = |from: PathBuf, to: PathBuf| {
         let text = fs::read_to_string(&from).unwrap();
         let text = if from.ends_with("render/parts.blood") {
@@ -28,7 +46,7 @@ fn copy_without(root: &Path, to: &Path, left_out: &[&str]) {
         };
         fs::write(to, text).unwrap();
     };
-    for package in PACKAGES {
+    for package in packages {
         // A file deleted since the last build must not stay.
         let _ = fs::remove_dir_all(to.join(package));
         fs::create_dir_all(to.join(package)).unwrap();
@@ -37,7 +55,7 @@ fn copy_without(root: &Path, to: &Path, left_out: &[&str]) {
             if file.extension().is_some_and(|e| e == "blood") { copy(file.clone(), to.join(package).join(file.file_name().unwrap())) }
         }
     }
-    let members = PACKAGES.map(|p| format!("\"{p}\"")).join(", ");
+    let members = packages.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(", ");
     fs::write(to.join("workspace.blood"), format!("Workspace {{\n    members: [{members}]\n}}\n")).unwrap();
 }
 
@@ -45,10 +63,11 @@ fn main() {
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
     let blood = env::var("BLOOD").unwrap_or_else(|_| "blood".into());
+    let packages = packages(&root);
     let left_out: Vec<&str> = PARTS.iter().filter(|(feature, _)| env::var_os(format!("CARGO_FEATURE_{feature}")).is_none()).map(|(_, part)| *part).collect();
     let source = if left_out.is_empty() { root.clone() } else { out.join("source") };
     if !left_out.is_empty() {
-        copy_without(&root, &source, &left_out);
+        copy_without(&root, &source, &packages, &left_out);
         let locked = Command::new(&blood).current_dir(&source).args(["pkg", "lock"]).status().expect("could not run `blood`");
         assert!(locked.success(), "blood pkg lock failed");
     }
@@ -64,7 +83,7 @@ fn main() {
     assert!(status.success(), "blood build pdfrender failed");
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=pdfrender");
-    for dir in PACKAGES {
+    for dir in &packages {
         println!("cargo:rerun-if-changed={}", root.join(dir).display());
     }
     println!("cargo:rerun-if-env-changed=BLOOD");

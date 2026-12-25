@@ -1,0 +1,84 @@
+namespace pdfsign
+
+test "the old ciphers give the published results" {
+    // FIPS 81, and RFC 2268 with keys of 64 and 128 bits.
+    let des = des_keys(b"\x01\x23\x45\x67\x89\xab\xcd\xef")
+    assert des_block(0x4e6f_7720_6973_2074, des, false) == 0x3fa4_0e8a_984d_4815
+    assert des_block(0x3fa4_0e8a_984d_4815, des, true) == 0x4e6f_7720_6973_2074
+    assert rc2_open(0xebb7_73f9_9327_8eff, rc2_words(b"\x00\x00\x00\x00\x00\x00\x00\x00", 63)) == 0
+    assert rc2_open(0x2269_552a_b0f8_5ca6, rc2_words(b"\x88\xbc\xa9\x0e\x90\x87\x5a\x7f\x0f\x79\xc3\x84\x62\x7b\xaf\xb2", 128)) == 0
+}
+
+/// A throwaway signer who vouches for itself, made here so that no key is kept in the repository.
+priv fn test_signer(seed: u8) -> Signer fails { Error } {
+    let key: [u8; 32] = [seed; 32]
+    let name = made(SEQUENCE, [made(SET, [made(SEQUENCE, [b"\x06\x03\x55\x04\x03", made(0x0c, [b"Test Signer"]).view_of()]).view_of()]).view_of()])
+    let method = b"\x30\x05\x06\x03\x2b\x65\x70"
+    let point: Vec<u8> = [0]
+    point.push_bytes(std.crypto.ed25519_public(key))
+    let body = made(SEQUENCE, [
+        b"\xa0\x03\x02\x01\x02", b"\x02\x01\x07", method, name.view_of(),
+        made(SEQUENCE, [b"\x17\x0d200101000000Z", b"\x17\x0d400101000000Z"]).view_of(), name.view_of(),
+        made(SEQUENCE, [method, made(BITS, [point.view_of()]).view_of()]).view_of(),
+    ])
+    let sealed: Vec<u8> = [0]
+    sealed.push_bytes(std.crypto.ed25519_sign_bytes(key, body.view_of()))
+    let cert = made(SEQUENCE, [body.view_of(), method, made(BITS, [sealed.view_of()]).view_of()])
+    Signer { secret: .Ed25519(key.to_vec()), certs: [cert_read(cert.view_of())?] }
+}
+
+priv fn test_file() -> Vec<u8> {
+    let out = std.bytes.of_str("%PDF-1.7\n")
+    let at: Vec<u64> = []
+    for body in ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Count 1/Kids[3 0 R]>>", "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R>>", "<</Length 23>>\nstream\n1 0 0 rg 9 9 50 50 re f\nendstream"] {
+        at.push(out.len())
+        out.push_bytes(std.bytes.of_str("${at.len()} 0 obj\n$body\nendobj\n").view_of())
+    }
+    let table = out.len()
+    out.push_bytes(b"xref\n0 5\n0000000000 65535 f \n")
+    for a in at { let n = "$a"; for _ in n.len()..10 { out.push('0') }; out.push_bytes(std.bytes.of_str("$n 00000 n \n").view_of()) }
+    out.push_bytes(std.bytes.of_str("trailer\n<</Size 5/Root 1 0 R>>\nstartxref\n$table\n%%EOF\n").view_of())
+    out
+}
+
+priv const TEST_NOW: i64 = 1_800_000_000
+
+priv fn test_reports(file: [u8]) -> Vec<Report> fails { pdf.Error } {
+    let d = pdfrender.Document.open(file)?
+    check(mut d, file, Trust.new(TEST_NOW))?
+}
+
+priv fn test_sign(file: [u8], who: Signer, permits: u64) -> Vec<u8> fails { pdf.Error, Error } {
+    let d = pdfrender.Document.open(file)?
+    sign(mut d, file, who, Wish { field: "", reason: "It is right", location: "", permits, area: .Some(pdfrender.Area { x0: 10.0, y0: 10.0, x1: 150.0, y1: 50.0 }) }, TEST_NOW)?
+}
+
+priv fn failed(r: Report) -> u64 { let n: u64 = 0; for c in r.checks { if c.outcome == .Failed { n += 1 } }; n }
+
+test "a signature holds, another keeps it, and a changed byte breaks it" {
+    let original = test_file()
+    let one = test_sign(original.view_of(), test_signer(1)?, 0)?
+    // Only added to.
+    assert std.bytes.starts_with(one.view_of(), original.view_of())
+    let first = test_reports(one.view_of())?
+    assert first.len() == 1 && first[0].signer == "Test Signer" && first[0].reason == "It is right"
+    assert first[0].covers == one.len() && failed(first[0]) == 0
+    // Nobody vouches for the signer, so it is not called valid.
+    assert first[0].verdict == .Unsure
+    let two = test_sign(one.view_of(), test_signer(2)?, 0)?
+    assert std.bytes.starts_with(two.view_of(), one.view_of())
+    let both = test_reports(two.view_of())?
+    assert both.len() == 2 && failed(both[0]) == 0 && failed(both[1]) == 0
+    let bad = two.clone()
+    let i = original.len() - 200
+    for k in 0..original.len() { if original[k] == '9' { i = k } }
+    bad[i] = '8'
+    for r in test_reports(bad.view_of())? { assert r.verdict == .Invalid }
+}
+
+test "a document certified as final takes no other signature" {
+    let one = test_sign(test_file().view_of(), test_signer(1)?, 1)?
+    assert test_reports(one.view_of())?[0].certifies
+    let more: Option<Vec<u8>> = try test_sign(one.view_of(), test_signer(2)?, 0)
+    assert more.is_none()
+}

@@ -12,25 +12,29 @@ priv fn write_ppm(canvas: svg.Canvas, path: str) needs { std.sys.Fs } fails { st
     std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move out))?
 }
 
-/// Prints the text of page `page`, or of every page when it is 0.
+/// Prints the text of page `page`, or of every page when it is 0. Then a page that cannot be read costs only itself.
 priv fn print_text(mut doc: pdfrender.Document, data: [u8], page: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { pdf.Error } {
     let fonts = hostfonts.HostFonts.new()
     for i in 0..doc.page_count() {
         if page != 0 && i + 1 != page { continue }
-        let t = doc.page_text(data, i)?
-        while fonts.supply(mut doc) { t = doc.page_text(data, i)? }
+        let read = try doc.page_text(data, i)
+        while fonts.supply(mut doc) { read = try doc.page_text(data, i) }
+        let t = match move read { .Ok(t) => move t, .Err(e) => { if page != 0 { fail e }; std.sys.Stdio.eprintln("page ${i + 1}: ${pdf.format_pdf_error(e)}"); continue } }
         t.text.push_str("\n")
         std.sys.Stdio.write_out(t.text.view_of()) catch { std.sys.IoError { .. } => return }
     }
 }
 
-/// Prints how long page `page` takes at `scale`, best of `runs`, in milliseconds: opening the file, drawing the page for the
-/// first time, and drawing it again with its fonts and images at hand.
-priv fn print_times(data: [u8], password: [u8], page: u64, scale: f64, runs: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { pdf.Error } {
+/// Prints how long page `page` takes at `scale`, best of `runs`, in milliseconds: opening the file from its path, drawing the page
+/// for the first time, and drawing it again with its fonts and images at hand.
+priv fn print_times(path: str, password: [u8], page: u64, scale: f64, runs: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { pdf.Error } {
     let best: [u64; 3] = [std.u64.MAX; 3]
     let fonts = hostfonts.HostFonts.new()
     for _ in 0..std.num.max<u64>(runs, 1) {
         let t0 = std.perf.now_ns()
+        let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { _ => fail .InvalidHeader }
+        defer { let _ = try std.ReadMap.close(move map) }
+        let data = map.view_of()
         let doc = pdfrender.Document.open_with(data, password)?
         if page == 0 || page > doc.page_count() { fail .LimitExceeded { what: "page number" } }
         let t1 = std.perf.now_ns()
@@ -128,29 +132,73 @@ priv fn print_info(mut doc: pdfrender.Document, data: [u8]) needs { std.sys.Stdi
 
 priv fn print_line(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") catch { std.sys.IoError { .. } => {} } }
 
+/// Prints page `page`, or the whole document when it is 0, as Markdown, HTML or plain text.
+priv fn print_export(mut doc: pdfrender.Document, data: [u8], page: u64, format: pdfrender.Format) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { pdf.Error } {
+    let fonts = hostfonts.HostFonts.new()
+    let from: u64 = if page == 0 { 0 } else { page - 1 }
+    let to = if page == 0 { doc.page_count() } else { page }
+    let s = doc.export(data, from, to, format)?
+    while fonts.supply(mut doc) { s = doc.export(data, from, to, format)? }
+    std.sys.Stdio.write_out(s) catch { std.sys.IoError { .. } => {} }
+}
+
+/// Prints one line for each part of page `page`, or of every page when it is 0: what it is, where, and its text.
+priv fn print_parts(mut doc: pdfrender.Document, data: [u8], page: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { pdf.Error } {
+    let fonts = hostfonts.HostFonts.new()
+    for i in 0..doc.page_count() {
+        if page != 0 && i + 1 != page { continue }
+        let t = doc.page_text(data, i)?
+        while fonts.supply(mut doc) { t = doc.page_text(data, i)? }
+        for n in t.nodes {
+            let pad = ""
+            for _ in 0..n.depth { pad.push("  ") }
+            let level = if n.level > 0 { " ${n.level}" } else { "" }
+            let alt = if n.alt.is_empty() { "" } else { " (${n.alt})" }
+            let lang = if n.lang.is_empty() { "" } else { " ${n.lang}" }
+            print_line("${i + 1}: $pad${n.role}$level$lang ${n.area.x0.to_u64()} ${n.area.y0.to_u64()} ${n.area.x1.to_u64()} ${n.area.y1.to_u64()}$alt ${t.copied(n.from, n.to).replace("\n", "\\n")}")
+        }
+    }
+}
+
 /// blood-pdf FILE PAGE SCALE time RUNS    (prints milliseconds)
 /// blood-pdf FILE PAGE SCALE OUT.ppm  (PAGE is 1-based; 0 renders every page and writes the last)
 /// blood-pdf FILE PAGE text           (0 prints every page)
 /// blood-pdf FILE PAGE links          (0 prints every page)
+/// blood-pdf FILE PAGE plain|markdown|html|parts  (0 takes the whole document)
 /// blood-pdf FILE 0 outline|info
+/// blood-pdf FILE 0 signatures
 /// blood-pdf FILE PAGE fields         (0 prints every page)
 /// blood-pdf FILE 0 fill OUT.pdf NAME=VALUE ...
 /// The password of an encrypted file comes from BLOOD_PDF_PASSWORD.
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.TlsRoots, std.sys.Random } {
     let a = std.os.args()
+    if signing(a) is .Some(code) { return code }
+    let text = a.len() == 3 && a[2] == "text"
+    let links = a.len() == 3 && a[2] == "links"
+    let outline = a.len() == 3 && a[2] == "outline"
+    let info = a.len() == 3 && a[2] == "info"
+    let export = a.len() == 3 && (a[2] == "plain" || a[2] == "markdown" || a[2] == "html" || a[2] == "parts")
+    let fields = a.len() == 3 && a[2] == "fields"
+    if a.len() < 4 && !text && !links && !outline && !info && !fields && !export { std.sys.Stdio.eprintln("usage: blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE SCALE time RUNS | FILE PAGE text|plain|markdown|html|parts|links|fields|outline|info | FILE 0 fill OUT.pdf NAME=VALUE ..."); return 2 }
+    // Mapped, so that only the parts of a large file that a page needs are read.
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(a[0])) catch { _ => { std.sys.Stdio.eprintln("read failed"); return 1 } }
+    let code = run(a.view_of(), map.view_of())
+    let _ = try std.ReadMap.close(move map)
+    code
+}
+
+priv fn run(a: [str], bytes: [u8]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let text = a.len() == 3 && a[2] == "text"
     let links = a.len() == 3 && a[2] == "links"
     let outline = a.len() == 3 && a[2] == "outline"
     let info = a.len() == 3 && a[2] == "info"
     let fields = a.len() == 3 && a[2] == "fields"
-    if a.len() < 4 && !text && !links && !outline && !info && !fields { std.sys.Stdio.eprintln("usage: blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE SCALE time RUNS | FILE PAGE text|links|fields|outline|info | FILE 0 fill OUT.pdf NAME=VALUE ..."); return 2 }
-    let data = std.sys.Fs.read(a[0]) catch { _ => { std.sys.Stdio.eprintln("read failed"); return 1 } }
+    let export = a.len() == 3 && (a[2] == "plain" || a[2] == "markdown" || a[2] == "html" || a[2] == "parts")
     let page = std.num.parse_u64(a[1]) ?? 1
     let scale = std.num.parse_f64(a[2]) ?? 1.0
-    let bytes = data.view_of()
     let password = std.bytes.of_str(std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? "")
     if a.len() == 5 && a[3] == "time" {
-        print_times(bytes, password.view_of(), page, scale, std.num.parse_u64(a[4]) ?? 5) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
+        print_times(a[0], password.view_of(), page, scale, std.num.parse_u64(a[4]) ?? 5) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
         return 0
     }
     let doc = pdfrender.Document.open_with(bytes, password.view_of()) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
@@ -161,8 +209,14 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
         print_text(mut doc, bytes, page) catch { e => { std.sys.Stdio.eprintln("text failed: ${pdf.format_pdf_error(e)}"); return 1 } }
         return 0
     }
+    if export {
+        try {
+            if a[2] == "parts" { print_parts(mut doc, bytes, page)? } else { print_export(mut doc, bytes, page, if a[2] == "html" { .Html } else if a[2] == "markdown" { .Markdown } else { .Plain })? }
+        } catch { e => { std.sys.Stdio.eprintln("text failed: ${pdf.format_pdf_error(e)}"); return 1 } }
+        return 0
+    }
     if a.len() >= 4 && a[2] == "fill" {
-        let good = fill(mut doc, bytes, a[3], a.view_of()[4..a.len()]) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
+        let good = fill(mut doc, bytes, a[3], a[4..a.len()]) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
         return if good { 0 } else { 1 }
     }
     if links || outline || info || fields {

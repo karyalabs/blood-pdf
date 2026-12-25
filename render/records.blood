@@ -117,3 +117,37 @@ pub fn info_record(move d: DocumentInfo) -> Vec<u8> {
     for s in [d.title, d.author, d.subject, d.keywords, d.creator, d.producer, d.created, d.modified] { put_str(mut out, s) }
     std.bytes.Bytes.into_vec(move out)
 }
+
+/// The parts of a page, for a program that shows or reads them. Positions are in bytes of the text. The text, a string; for each
+/// character a byte, how it splits the text, after their count; then a count of parts, and for each a byte for the role, as
+/// `role_number` has it, a byte for the level, its depth, where it starts and ends, how many columns and rows it takes, all
+/// `u32`, four `f32` for its area, and two strings: what it shows, and its language. Then a count of stretches of one style, and
+/// for each its start and end, and a byte: 1 bold, 2 italic, 4 fixed-width.
+pub fn structure_record(t: PageText) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(t.text.len().to_u32())
+    out.push_bytes(t.text.view_of())
+    out.push_u32_le(t.breaks.len().to_u32())
+    out.push_bytes(t.breaks.view_of())
+    out.push_u32_le(t.nodes.len().to_u32())
+    for n in t.nodes {
+        out.push_byte(role_number(n.role))
+        out.push_byte(n.level.to_u8())
+        for v in [n.depth, byte_at(t, n.from), byte_at(t, n.to), n.columns, n.rows] { out.push_u32_le(v) }
+        for v in [n.area.x0, n.area.y0, n.area.x1, n.area.y1] { put_f32(mut out, v) }
+        put_str(mut out, n.alt)
+        put_str(mut out, n.lang)
+    }
+    let runs: Vec<(u64, u64, u8)> = []
+    let i: u64 = 0
+    while i < t.looks.len() {
+        let from = i
+        while i < t.looks.len() && t.looks[i].style == t.looks[from].style { i += 1 }
+        if t.looks[from].style != 0 { runs.push((from, i, t.looks[from].style)) }
+    }
+    out.push_u32_le(runs.len().to_u32())
+    for r in runs { out.push_u32_le(byte_at(t, r.0)); out.push_u32_le(byte_at(t, r.1)); out.push_byte(r.2) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn byte_at(t: PageText, i: u64) -> u32 { if i < t.chars.len() { t.chars[i].offset } else { t.text.len().to_u32() } }

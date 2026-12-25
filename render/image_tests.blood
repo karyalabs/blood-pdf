@@ -271,3 +271,13 @@ test "pictures of single bits look as they do with a byte for each pixel" {
         }
     }
 }
+
+test "a soft mask named None is no mask" {
+    let c = draw_image_object("", "/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/SMask/None", [255u8, 0, 0], [])?
+    assert at(c, 10, 10) == 0xff0000
+}
+
+test "an index between two colors takes the nearest" {
+    let c = draw_with("/ColorSpace<</C[/Indexed/DeviceRGB 1<0000ffff0000>]>>", "/C cs 0.6 sc 0 0 20 20 re f", [])?
+    assert at(c, 10, 10) == 0xff0000
+}

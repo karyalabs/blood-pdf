@@ -520,7 +520,7 @@ priv fn Wreck.pages(w: Wreck, s: [u8], root: Option<(Place, u64)>) -> Vec<Leaf> 
 /// A clean copy of the damaged file `s`. An encrypted one stays encrypted, and its object streams packed: it has to go
 /// through `unlock` and then through here again.
 priv fn mend(s: [u8]) -> Vec<u8> fails { pdf.Error } {
-    if s.len() > pdf.MAX_FILE_SIZE { fail too_large() }
+    if s.len() > pdf.MAX_COPY_SIZE { fail too_large() }
     let w = find_pieces(s)
     w.settle()
     w.measure(s)
