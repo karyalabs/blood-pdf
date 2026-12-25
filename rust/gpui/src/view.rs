@@ -1,8 +1,10 @@
 //! The view's state, and the work it hands to other threads.
 
+mod about;
 mod host;
 mod look;
 mod print;
+mod tool;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -18,8 +20,10 @@ use gpui::{
 };
 use image::{Frame, RgbaImage};
 
+pub use about::AboutWords;
 pub use host::PdfWords;
 pub use print::PrintWords;
+pub use tool::{PdfPlace, Tool};
 pub use look::Paper;
 
 use crate::{
@@ -40,7 +44,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, Print, EndPresentation, NextPaper, MatchCase, WholeWords,
+            Present, Print, TextTool, HandTool, ZoomTool, PictureTool, Properties, EndPresentation, NextPaper, MatchCase, WholeWords,
         ]
     );
 }
@@ -68,6 +72,7 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("shift-r"), TurnLeft, view),
         KeyBinding::new(command!("shift-d"), NextPaper, view),
         KeyBinding::new(command!("p"), Print, view),
+        KeyBinding::new(command!("d"), Properties, view),
         KeyBinding::new("f5", Present, view),
         KeyBinding::new("pagedown", ScreenDown, view),
         KeyBinding::new("pageup", ScreenUp, view),
@@ -106,6 +111,8 @@ pub enum PdfEvent {
     ZoomChanged,
     /// A presentation began or ended. Hide what is around the view while there is one.
     Presenting(bool),
+    /// What the reader drew a box around is on the clipboard, as a picture.
+    PictureCopied,
     /// The document went to the printer that the reader chose.
     Printed,
     /// The reader filled in a field. [`PdfView::save`] gives the new file.
@@ -282,6 +289,10 @@ enum Drag {
     Select { x: f64, y: f64 },
     /// Moving the scroll bar's thumb, held this far below its top.
     Thumb { grip: f64 },
+    /// Moving the pages, with the pointer at this place.
+    Pan { x: f64, y: f64 },
+    /// Drawing a box, `back` with Shift held.
+    Box { from: (f64, f64), to: (f64, f64), back: bool },
 }
 
 type OpenAddress = Box<dyn Fn(&str, &mut Window, &mut App)>;
@@ -317,6 +328,11 @@ pub struct PdfView {
     before: Option<look::Before>,
     rights: Permissions,
     print: Option<print::PrintBox>,
+    tool: Tool,
+    /// The box that says what the document is shows.
+    about: bool,
+    /// Where to go once the view has a size.
+    returning: Option<PdfPlace>,
     push: look::Push,
     thumbs: HashMap<usize, Drawn>,
     thumbs_wanted: (Range<usize>, f64, f64),
@@ -426,6 +442,9 @@ impl PdfView {
             asked: None,
             rights: Permissions::ALL,
             print: None,
+            tool: Tool::Text,
+            about: false,
+            returning: None,
             start: None,
             flow: Flow::default(),
             paper: Paper::default(),
@@ -538,6 +557,8 @@ impl PdfView {
         self.asked = None;
         self.rights = Permissions::ALL;
         self.print = None;
+        self.returning = None;
+        self.about = false;
         self.drawing.clear();
         self.reading.clear();
         self.failed.clear();
@@ -934,6 +955,7 @@ impl PdfView {
         self.frame += 1;
         self.layout.resize(vw, vh, backing);
         if let Some(to) = self.start.take() { self.layout.follow(to); }
+        self.settle_in();
         self.drag_scroll(window);
         if self.reveal {
             if let Some(hit) = self.finder.current().cloned() {
@@ -1029,7 +1051,8 @@ impl PdfView {
             self.layout.drag_thumb(y - grip);
             return self.moved(cx);
         }
-        let under = self.under(x, y);
+        let boxing = matches!(self.tool, Tool::Zoom | Tool::Picture) && !self.presenting();
+        let under = if boxing { Over::Nothing } else { self.under(x, y) };
         if let Over::Field { page, i } = under {
             self.selection = None;
             if let Some(field) = self.pages.get(&page).and_then(|p| p.fields.get(i)).cloned() { self.enter_field(page, field, true, window, cx); }
@@ -1041,6 +1064,7 @@ impl PdfView {
             _ => None,
         };
         if self.presenting() && self.pressed.is_none() { self.flip(!extend, cx); return; }
+        if !self.presenting() && self.use_tool(x, y, extend, cx) { return; }
         let head = self.layout.mark_at(x, y);
         let unit = match clicks { 0 | 1 => Unit::Letter, 2 => Unit::Word, _ => Unit::Line };
         self.selection = Some(match self.selection.filter(|s| extend && !s.all) {
@@ -1058,9 +1082,17 @@ impl PdfView {
                 self.layout.drag_thumb(y - grip);
                 self.moved(cx);
             }
+            Drag::Pan { x: from, y: top } => {
+                self.keep_press(x, y);
+                self.drag = Drag::Pan { x, y };
+                self.pan(x - from, y - top, cx);
+            }
+            Drag::Box { from, back, .. } => {
+                self.drag = Drag::Box { from, to: (x, y), back };
+                cx.notify();
+            }
             Drag::Select { .. } => {
-                let far = 4.0 * self.layout.backing;
-                if self.pressed.is_some_and(|p| (p.2 - x).abs() + (p.3 - y).abs() > far) { self.pressed = None; }
+                self.keep_press(x, y);
                 self.drag = Drag::Select { x, y };
                 self.drag_to(x, y);
                 cx.notify();
@@ -1072,10 +1104,16 @@ impl PdfView {
         }
     }
 
+    /// A press on a link that moves on is no click.
+    fn keep_press(&mut self, x: f64, y: f64) {
+        let far = 4.0 * self.layout.backing;
+        if self.pressed.is_some_and(|p| (p.2 - x).abs() + (p.3 - y).abs() > far) { self.pressed = None; }
+    }
+
     pub(crate) fn dragging(&self) -> bool { self.drag != Drag::None }
 
     pub(crate) fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.drag = Drag::None;
+        if let Drag::Box { from, to, back } = std::mem::replace(&mut self.drag, Drag::None) { self.end_box(from, to, back, cx); }
         // A click that took nothing leaves nothing selected.
         if let Some(s) = self.selection.filter(|s| !s.all && s.anchor == s.head) {
             if self.pages.get(&s.head.page).is_none_or(|p| s.of(s.head.page, &p.text).is_empty()) { self.selection = None; }
@@ -1129,10 +1167,12 @@ impl PdfView {
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.about { return self.show_properties(false, cx); }
         if self.print.is_some() { return self.close_print(window, cx); }
         if self.form.open.is_some() { return self.drop_field(window, cx); }
         if self.finding { return self.close_search(window, cx); }
         if self.presenting() { return self.end_presentation(window, cx); }
+        if self.tool != Tool::Text { return self.set_tool(Tool::Text, cx); }
         // With nothing of its own to leave, the key is the host's.
         if self.selection.take().is_none() { cx.propagate(); }
         cx.notify();
@@ -1281,6 +1321,11 @@ impl Render for PdfView {
             }))
             .on_action(cx.listener(|v, _: &Present, window, cx| if v.presenting() { v.end_presentation(window, cx) } else { v.present(window, cx) }))
             .on_action(cx.listener(|v, _: &EndPresentation, window, cx| v.end_presentation(window, cx)))
+            .on_action(cx.listener(|v, _: &TextTool, _, cx| v.set_tool(Tool::Text, cx)))
+            .on_action(cx.listener(|v, _: &HandTool, _, cx| v.set_tool(Tool::Hand, cx)))
+            .on_action(cx.listener(|v, _: &ZoomTool, _, cx| v.set_tool(Tool::Zoom, cx)))
+            .on_action(cx.listener(|v, _: &PictureTool, _, cx| v.set_tool(Tool::Picture, cx)))
+            .on_action(cx.listener(|v, _: &Properties, _, cx| if v.host_controls { cx.propagate() } else { v.show_properties(!v.about, cx) }))
             .on_action(cx.listener(|v, _: &Print, window, cx| if v.host_controls { cx.propagate() } else { v.show_print(window, cx) }))
             .on_action(cx.listener(|v, _: &Dismiss, window, cx| v.dismiss(window, cx)))
             .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|v, _, _, cx| v.go_back(cx)))
@@ -1295,6 +1340,7 @@ impl Render for PdfView {
                     .children(self.field_box(cx))
                     .children(self.notice_box(cx))
                     .children(self.print_box(cx))
+                    .children(self.about_box(cx))
                     .children(self.hint().map(|hint| {
                         div()
                             .absolute()
