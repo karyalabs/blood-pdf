@@ -91,7 +91,7 @@ test "files of every encryption revision open with either password" {
     }
 }
 
-test "large streams are decrypted where they are" {
+test "large streams are decrypted when they are read" {
     let content = std.bytes.Bytes.new()
     for _ in 0..500 { content.push_str("1 0 0 rg 0 0 20 20 re f\n") }
     for file in sealed_pages() {
@@ -110,6 +110,17 @@ test "large streams are decrypted where they are" {
         assert std.bytes.eq(open.view_of()[data_start..(data_start + data_len)], content.view_of())
         let d = Document.open_with(big.view_of(), hex("75").view_of())?
         assert dot(d.render(big.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?, 10, 10) == 0xff0000
+        // It was still encrypted then. A copy of the page has it in the clear before it is encrypted anew.
+        assert d.doc.seals.len() == 1
+        let n = NewFile.new()
+        let _ = n.take(mut d, big.view_of(), [Pick { page: 0 }])?
+        let copy = n.finish([0])?
+        let again = Document.open_with(copy.view_of(), hex("75").view_of())?
+        assert dot(again.render(copy.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?, 10, 10) == 0xff0000
+        // Looking for a page that is not there has the file mended.
+        assert (try sound_page(mut d, big.view_of(), 7)).is_err()
+        assert d.mended && d.doc.seals.is_empty()
+        assert dot(d.render(big.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?, 10, 10) == 0xff0000
     }
 }
 
@@ -126,4 +137,13 @@ test "a wrong or missing password is told apart from other failures" {
 
 test "a password in UTF-8 is narrowed for the older revisions" {
     assert narrow(hex("70c3a47377c3b67274").view_of()) == hex("70e47377f67274")
+}
+
+test "a file that locks nothing opens, however short its keys are" {
+    for keys in ["/O<ab>/U<cd>", "/O<>/U<>", "/O<2a2f0a1990192c60114730bdcd39f37828a53c89a340dd473c85299dc5258e1c>/U<0123>"] {
+        // The content as it is: no filter is named, so none is locked.
+        let file = sealed_page("312030203020726720302030203230203230207265206620", "/Filter/Standard/V 4/R 4/Length 128/P -44$keys")
+        let d = Document.open(file.view_of())?
+        assert dot(d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?, 10, 10) == 0xff0000
+    }
 }

@@ -179,13 +179,15 @@ priv fn picture_number(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.Ob
 /// The samples of image stream `id`, still encoded if they are a JPEG or JPEG 2000.
 priv fn image_bytes(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, i: ImageInfo) -> Vec<u8> fails { pdf.Error } {
     let .Stream { data_src: .Main, data_start, data_len, .. } = pdf.arena_get(doc.arena, id) else { fail .Unsupported { what: "image stream" } }
-    let raw = before_image(i.stages.view_of(), data[data_start..(data_start + data_len)])?
+    let open = unsealed(data, doc, data_start)
+    let raw = before_image(i.stages.view_of(), if open.is_empty() { data[data_start..(data_start + data_len)] } else { open.view_of() })?
     let n = i.stages.len()
     if n == 0 || i.stages[n - 1].filter != .Jbig2 { return raw }
     if i.w == 0 || i.h == 0 || i.w > MAX_SIDE || i.h > MAX_SIDE { fail bad_image() }
     let shared: Vec<u8> = []
     if i.stages[n - 1].shared is .Some(g) && pdf.arena_get(doc.arena, g) is .Stream { dict, data_src: .Main, data_start, data_len, .. } {
-        shared = decode_stream(data, mut doc, dict, data[data_start..(data_start + data_len)])?
+        let clear = unsealed(data, doc, data_start)
+        shared = decode_stream(data, mut doc, dict, if clear.is_empty() { data[data_start..(data_start + data_len)] } else { clear.view_of() })?
     }
     if !has_jbig2() { fail .Unsupported { what: "JBIG2" } }
     jbig2_decode(raw.view_of(), shared.view_of(), i.w, i.h)?
@@ -496,6 +498,14 @@ priv fn color_pixels(st: Spaces, space: u64, i: ImageInfo, move s: Samples, mut 
     let colors = Vec.filled<u32>(4096, 0)
     if n == 1 {
         for k in 0..256u64 { v[0] = low[0] + std.num.min<f64>(k.to_f64(), top) * gain[0]; colors[k] = space_color(st, space, v.view_of()) }
+    }
+    if n == 1 && !keyed && s.bits == 8 {
+        for y in 0..s.h {
+            let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
+            let to = p.px.slice_mut(y * s.w * 4, (y + 1) * s.w * 4)
+            for x in 0..s.w { std.bytes.store_u32_le_slice(mut to, x * 4, colors[line[x * s.step].to_u64()]) }
+        }
+        return
     }
     let raw = Vec.filled<u8>(n, 0)
     for y in 0..s.h {

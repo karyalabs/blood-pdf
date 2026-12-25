@@ -1,0 +1,64 @@
+/// Accents drawn apart from their letters, as TeX's older fonts have them, are put back on.
+namespace pdfrender
+
+/// Letters each followed by itself with the accent `accent`, a character that stands alone.
+priv fn accent_pairs(accent: u32) -> str {
+    match accent {
+        0x60 => "AÀEÈIÌOÒUÙYỲNǸWẀaàeèiìoòuùyỳnǹwẁ",
+        0xb4 => "AÁEÉIÍOÓUÚYÝCĆGǴKḰLĹNŃRŔSŚWẂZŹaáeéiíoóuúyýcćgǵkḱlĺnńrŕsśwẃzź",
+        0x2c6 => "AÂEÊIÎOÔUÛYŶCĈGĜHĤJĴSŜWŴZẐaâeêiîoôuûyŷcĉgĝhĥjĵsŝwŵzẑ",
+        0x2dc => "AÃEẼIĨOÕUŨYỸNÑaãeẽiĩoõuũyỹnñ",
+        0xaf => "AĀEĒIĪOŌUŪYȲGḠaāeēiīoōuūyȳgḡ",
+        0x2d8 => "AĂEĔIĬOŎUŬGĞaăeĕiĭoŏuŭgğ",
+        0x2d9 => "AȦEĖIİOȮYẎCĊDḊGĠHḢNṄRṘSṠTṪWẆZŻaȧeėoȯyẏcċdḋgġhḣnṅrṙsṡtṫwẇzż",
+        0xa8 => "AÄEËIÏOÖUÜYŸHḦWẄaäeëiïoöuüyÿhḧtẗwẅ",
+        0x2da => "AÅUŮaåuůyẙwẘ",
+        0x2dd => "OŐUŰoőuű",
+        0x2c7 => "AǍEĚIǏOǑUǓCČDĎGǦHȞKǨLĽNŇRŘSŠTŤZŽaǎeěiǐoǒuǔcčdďgǧhȟjǰkǩlľnňrřsštťzž",
+        0xb8 => "EȨCÇDḐGĢHḨKĶLĻNŅRŖSŞTŢeȩcçdḑgģhḩkķlļnņrŗsştţ",
+        0x2db => "AĄEĘIĮOǪUŲaąeęiįoǫuų",
+        _ => "",
+    }
+}
+
+/// `letter` with `accent` on it, where Unicode has that in one character.
+priv fn accented(accent: u32, letter: u32) -> Option<u32> {
+    if accent < 0x60 || (accent > 0x60 && accent < 0xa8) || accent > 0x2dd { return .None }
+    // Letters under an accent often come without their dot.
+    let base: u32 = if letter == 0x131 { 'i' } else if letter == 0x237 { 'j' } else { letter }
+    let found = false
+    let odd = false
+    for c: u32 in accent_pairs(accent).chars() {
+        if found { return .Some(c) }
+        found = !odd && c == base
+        odd = !odd
+    }
+    .None
+}
+
+/// Joins the glyph of `scalar`, in the box `b`, with the last character when one is an accent over or under the other.
+/// That character then stands for both, in the letter's box.
+priv fn join_accent(mut t: PageText, scalar: u32, b: svg.BBox) -> bool {
+    let n = t.chars.len()
+    if n == 0 { return false }
+    let last = t.scalars[n - 1]
+    let c = t.chars[n - 1]
+    let (whole, first) = match accented(last, scalar) {
+        .Some(w) => (w, true),
+        .None => match accented(scalar, last) { .Some(w) => (w, false), .None => return false },
+    }
+    // The middle of the accent lies within the letter, and the two are about as high.
+    let was = svg.BBox { valid: true, min_x: c.x0.to_f64(), min_y: c.y0.to_f64(), max_x: c.x1.to_f64(), max_y: c.y1.to_f64() }
+    let mark = if first { was } else { b }
+    let letter = if first { b } else { was }
+    let x = (mark.min_x + mark.max_x) / 2.0
+    let y = (mark.min_y + mark.max_y) / 2.0
+    if x <= letter.min_x || x >= letter.max_x || y <= letter.min_y || y >= letter.max_y { return false }
+    t.text.truncate(c.offset.to_u64())
+    t.chars.truncate(n - 1)
+    t.scalars.truncate(n - 1)
+    t.glyphs.truncate(n - 1)
+    t.looks.truncate(n - 1)
+    push_char(mut t, whole, letter)
+    true
+}

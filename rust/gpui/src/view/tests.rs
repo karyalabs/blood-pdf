@@ -1,6 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use super::*;
+use blood_pdf::Request;
 use gpui::{point, size, Modifiers, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
 
 /// A PDF with a page for each of `pages`: its content and its annotations. Pages are 200 by 200 points and have Helvetica
@@ -277,6 +278,30 @@ fn a_form_is_filled_in_with_the_keyboard_and_saved(cx: &mut TestAppContext) {
     let (first, second) = (doc.fields(0).unwrap(), doc.fields(1).unwrap());
     assert_eq!((first[0].value.as_str(), first[1].on, first[2].value.as_str()), ("Zoe and Co", true, "Two"));
     assert_eq!(second[0].value, "end");
+}
+
+#[gpui::test]
+fn a_button_clears_the_form_and_asks_to_send_it(cx: &mut TestAppContext) {
+    let form = pdf_of(
+        &[("", "5 0 R 6 0 R")],
+        "/AcroForm<</Fields[5 0 R 6 0 R]>>/OpenAction<</S/JavaScript/JS(getField\\('name'\\).value = 'Zoe')>>",
+        &[
+            "<</Subtype/Widget/FT/Tx/T(name)/V(Ann)/Rect[10 150 110 170]/DA(/Helv 12 Tf 0 g)>>",
+            "<</Subtype/Widget/FT/Btn/Ff 65536/T(send)/Rect[10 120 30 140]/A<</S/SubmitForm/F(https://example.org/)/Next[<</S/ResetForm>><</S/JavaScript/JS(app.alert\\('hello'\\))>>]>>>>",
+        ],
+        "",
+    );
+    let (view, events, cx) = show(form, cx);
+    let hello = |e: &PdfEvent| matches!(e, PdfEvent::Asked(Request::Alert(s)) if s == "hello");
+    let opened = view.read_with(cx, |v, _| v.pages[&0].fields[0].value.clone());
+    assert_eq!(opened, if cfg!(feature = "scripts") { "Zoe" } else { "Ann" });
+    let button = on_page(&view, cx, 0, 20.0, 70.0);
+    click(cx, button);
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.pages[&0].fields[0].value.clone()), "");
+    assert!(!cfg!(feature = "scripts") || events.borrow().iter().any(hello));
+    let send = |e: &PdfEvent| matches!(e, PdfEvent::Asked(Request::Submit(s)) if s.url == "https://example.org/" && s.fields == ["name"]);
+    assert_eq!(events.borrow().iter().filter(|e| send(e)).count(), 1);
 }
 
 #[gpui::test]
@@ -810,8 +835,79 @@ fn properties_name_what_there_is(cx: &mut TestAppContext) {
     assert_eq!(all[0], ("Pages".into(), "3".into()));
     assert_eq!(all[1].1, "71 × 71 mm");
     assert!(view.read_with(cx, |v, _| v.about));
+    assert!(all.contains(&("Fonts here".into(), "Helvetica (Type 1, not in the file)".into())));
     cx.simulate_keystrokes("escape");
     assert!(!view.read_with(cx, |v, _| v.about));
+}
+
+#[gpui::test]
+fn slides_keep_the_times_of_the_file(cx: &mut TestAppContext) {
+    let file = String::from_utf8(sample()).unwrap().replacen("<</Type/Page/", "<</Type/Page/Dur 3/", 1);
+    assert!(file.contains("/Dur 3"));
+    let (view, _, cx) = show(file.into_bytes(), cx);
+    cx.simulate_keystrokes("f5");
+    cx.run_until_parked();
+    let after = |seconds, cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_secs(seconds));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| v.current_page())
+    };
+    assert_eq!((after(2, cx), after(2, cx)), (0, 1));
+    // The next one has none, and waits for the reader.
+    assert_eq!(after(60, cx), 1);
+}
+
+#[gpui::test]
+fn the_magnifier_follows_the_pointer(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    view.update(cx, |v, cx| v.set_tool(Tool::Magnify, cx));
+    let spot = view.read_with(cx, |v, _| v.layout.page_spot(0));
+    let mut look = |x: f64, y: f64| {
+        view.update(cx, |v, cx| { v.point(spot.x + x, spot.y + y, true, cx); v.lens(cx) });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| v.lens(cx).unwrap())
+    };
+    for (x, y) in [(50.0, 50.0), (60.0, 50.0), (90.0, 90.0)] {
+        let shown = look(x, y);
+        let (at, _) = shown.picture.unwrap();
+        // The point under the pointer is three times as far from the page's corner, and the lens is full of page where there is any.
+        let left = (shown.lens.x).max(spot.x + x - 3.0 * x);
+        assert!(at.x <= left + 1.0 && at.x + at.w >= shown.lens.x + shown.lens.w - 3.0, "{at:?} {:?}", shown.lens);
+    }
+    view.update(cx, |v, cx| v.point(1.0, 1.0, false, cx));
+    assert!(view.update(cx, |v, cx| v.lens(cx)).is_none());
+    cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
+    assert_eq!(view.read_with(cx, |v, _| v.tool()), Tool::Text);
+}
+
+#[gpui::test]
+fn measures_from_click_to_click(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    view.update(cx, |v, cx| v.set_tool(Tool::Measure, cx));
+    // A right angle of 30 by 40 points.
+    let at = |x: f32, y: f32, cx: &mut VisualTestContext| {
+        let (spot, k) = view.read_with(cx, |v, _| (v.layout.page_spot(0), v.layout.scale()));
+        view.update(cx, |v, cx| v.point(spot.x + f64::from(x) * k, spot.y + f64::from(y) * k, true, cx));
+        (spot.x + f64::from(x) * k, spot.y + f64::from(y) * k)
+    };
+    for (x, y) in [(10.0, 10.0), (40.0, 10.0), (40.0, 50.0)] {
+        let (px, py) = at(x, y, cx);
+        cx.update(|window, cx| view.update(cx, |v, cx| { v.press(px, py, 1, false, window, cx); v.release(window, cx) }));
+    }
+    cx.run_until_parked();
+    let m = view.read_with(cx, |v, _| v.measurement().unwrap());
+    assert!((m.length - 70.0 * 25.4 / 72.0).abs() < 0.01 && m.area.is_none() && m.scale.is_none());
+    let feet = blood_pdf::Scale {
+        area: Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, name: "1 pt = 2 ft".into(), length: 2.0, length_unit: "ft".into(), surface: 4.0, surface_unit: "sq ft".into(),
+    };
+    view.update(cx, |v, cx| v.set_scale(Some(feet), cx));
+    let (px, py) = at(10.0, 10.0, cx);
+    cx.update(|window, cx| view.update(cx, |v, cx| { v.press(px, py, 1, false, window, cx); v.release(window, cx) }));
+    assert_eq!(view.read_with(cx, |v, _| v.hint()), Some("Area: 2400.0 sq ft   Perimeter: 240.0 ft   (1 pt = 2 ft)".into()));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
+    assert_eq!(view.read_with(cx, |v, _| (v.measurement(), v.tool())), (None, Tool::Measure));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
+    assert_eq!(view.read_with(cx, |v, _| v.tool()), Tool::Text);
 }
 
 #[gpui::test]

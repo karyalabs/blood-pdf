@@ -120,19 +120,31 @@ def main():
     files = sorted(f for d in a.folders for f in ([d] if d.is_file() else d.rglob("*.pdf")))[a.first::a.every]
     tally = collections.defaultdict(collections.Counter)
     sizes = collections.defaultdict(list)
-    # One process for each file, since a file may crash the programs it is checked with.
-    with concurrent.futures.ProcessPoolExecutor(os.cpu_count(), max_tasks_per_child=20) as pool:
-        for path, job in [(f, pool.submit(check, os.path.abspath(a.binary), f)) for f in files]:
-            try:
-                rows = job.result()
-            except Exception as e:
-                rows = [(str(path), "all", "crashed", str(e)[:80])]
-            for path, name, state, why in rows:
-                tally[name][state] += 1
-                if state == "good":
-                    sizes[name].append(float(why))
-                else:
-                    print(f"{state:8} {name:8} {os.path.basename(path)}: {why}")
+    # The programs these are checked with may crash, and take down all that is under way with them. What was, then runs again by itself.
+    rest, alone = files, False
+    while rest:
+        lost = []
+        with concurrent.futures.ProcessPoolExecutor(1 if alone else os.cpu_count(), max_tasks_per_child=20) as pool:
+            batch, rest = (rest[:1], rest[1:]) if alone else (rest, [])
+            for path, job in [(f, pool.submit(check, os.path.abspath(a.binary), f)) for f in batch]:
+                try:
+                    rows = job.result()
+                except Exception as e:
+                    if not alone:
+                        lost.append(path)
+                        continue
+                    rows = [(str(path), "all", "crashed", str(e)[:80])]
+                for path, name, state, why in rows:
+                    tally[name][state] += 1
+                    if state == "good":
+                        sizes[name].append(float(why))
+                    else:
+                        print(f"{state:8} {name:8} {os.path.basename(path)}: {why}", flush=True)
+        if alone:
+            # After the file that crashes, the others can go together again.
+            alone = not rows[0][2] == "crashed" and bool(rest)
+        elif lost:
+            rest, alone = lost, True
     for name, c in tally.items():
         print(f"{name:8}", dict(c), f"median size {np.median(sizes[name]):.2f}" if sizes[name] else "")
 

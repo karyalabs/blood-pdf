@@ -22,7 +22,7 @@ priv struct Tail {
 }
 
 priv fn tail_new(doc: pdf.Doc, original: [u8]) -> Tail {
-    let t = Tail { out: std.bytes.Bytes.new(), base: original.len(), table: [], next: std.num.max<u64>(doc.declared_size, 1) }
+    let t = Tail { out: std.bytes.Bytes.new(), base: original.len(), table: [], next: std.num.max<u64>(std.num.max<u64>(doc.declared_size, doc.count()), 1) }
     t.out.push_str("\n")
     t
 }
@@ -126,6 +126,23 @@ priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, mar
         }
     }
     for w in widgets {
+        if w.num == 0 || !holds_text(data, mut doc, w.id)? { continue }
+        let .Some(paint) = form.paints.get_cloned(w.id) else { continue }
+        // Programs that draw the field again go by these.
+        let at = rewrite_of(mut all, w.num, w.gen)
+        put_paint(mut all[at], data, mut doc, form, seal, w, paint)?
+        // One with an answer has its new drawing already.
+        if form.answered.contains(w.id) { continue }
+        let made = written(mut r, data, mut doc, form, w.id)?
+        if r.fonts.wanted.is_some() { return [] }
+        let .Some(c) = made else { continue }
+        let n = new_number(mut t, data, mut doc)
+        if put_drawing(mut t, data, mut doc, form, seal, w.id, c, n)? { redraw = true }
+        let i = rewrite_of(mut all, w.num, w.gen)
+        all[i].drop.push("AP")
+        all[i].add.push_str("/AP<</N $n 0 R>>")
+    }
+    for w in widgets {
         if w.num == 0 || !form.displays.contains(w.id) { continue }
         let i = rewrite_of(mut all, w.num, w.gen)
         all[i].drop.push("F")
@@ -142,6 +159,34 @@ priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, mar
     finish(mut t, data, mut doc, original, lock.is_some())?
     let out = std.mem.replace(mut t.out, std.bytes.Bytes.new())
     std.bytes.Bytes.into_vec(move out)
+}
+
+/// Writes the colors of `paint` where a field keeps its own.
+priv fn put_paint(mut to: Rewrite, data: [u8], mut doc: pdf.Doc, form: Form, seal: Lock, w: Widget, paint: script.Paint) fails { pdf.Error } {
+    let (add, drop) = (std.bytes.Bytes.new(), Vec<str>.new())
+    for (key, color) in [("BG", paint.fill.clone()), ("BC", paint.line.clone())] {
+        let .Some(c) = color else { continue }
+        drop.push(key.clone())
+        let o = ops_new()
+        put_op(mut o, c.view_of(), "")
+        add.push_str("/$key[")
+        add.push_bytes(o.out.view_of())
+        add.push_byte(']')
+    }
+    if !drop.is_empty() {
+        to.drop.push("MK")
+        to.add.push_str("/MK")
+        if dict_find(data, mut doc, w.id, "MK")? is .Some(mk) { write_dict_with(mut to.add, data, mut doc, seal, mk, w.num.to_u64(), w.gen.to_u64(), drop.view_of(), add.view_of()) }
+        else { to.add.push_str("<<"); to.add.push_bytes(add.view_of()); to.add.push_str(">>") }
+    }
+    let ink = ops_new()
+    if paint.ink is .Some(c) && set_color(mut ink, c.view_of(), true) {
+        let da: Vec<u32> = []
+        for c: u32 in "${da_text(data, mut doc, w.id, form)?} ${std.text.from_utf8_lossy(ink.out.view_of())}".chars() { da.push(if c < ' ' { ' ' } else { c }) }
+        to.drop.push("DA")
+        to.add.push_str("/DA")
+        put_text(mut to.add, seal, w.num, w.gen, da.view_of())
+    }
 }
 
 priv fn put_value(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, seal: Lock, w: Widget, holds: Holding) fails { pdf.Error } {

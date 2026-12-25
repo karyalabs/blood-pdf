@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use blood_pdf_gpui::{blood_pdf::Source, actions, Across, Flow, Paper, PdfEvent, PdfSidebar, PdfTheme, PdfView, Tool};
+use blood_pdf_gpui::{blood_pdf::{Request, Source}, actions, Across, Flow, Paper, PdfEvent, PdfSidebar, PdfTheme, PdfView, Tool};
 use gpui::{
     div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyBinding, SharedString, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -53,6 +53,10 @@ impl Viewer {
                 PdfEvent::Edited => viewer.note = "".into(),
                 PdfEvent::NotAnnotated(e) => viewer.note = format!("The annotation did not change: {e}").into(),
                 PdfEvent::NotFilled(e) => viewer.note = format!("The field did not take that: {e}").into(),
+                PdfEvent::Asked(Request::Alert(s)) => viewer.note = s.clone().into(),
+                PdfEvent::Asked(Request::Open(url)) => viewer.note = format!("The form wants to open {url}").into(),
+                PdfEvent::Asked(Request::Submit(s)) => viewer.note = format!("The form wants to send {} fields to {}", s.fields.len(), s.url).into(),
+                PdfEvent::Asked(Request::Print) => viewer.note = "The form wants to be printed".into(),
                 PdfEvent::Failed(e) => eprintln!("{}: {e}", viewer.file),
                 PdfEvent::FileLink { path, .. } => eprintln!("a link leads to another file: {path}"),
                 _ => {}
@@ -142,7 +146,7 @@ impl Render for Viewer {
         let pdf = self.pdf.read(cx);
         let (pages, edited, presenting) = (pdf.page_count(), pdf.is_edited(), pdf.presenting());
         let place = if pages == 0 { self.file.clone() } else { format!("Page {} ({} of {pages})", pdf.page_name(pdf.current_page()), pdf.current_page() + 1).into() };
-        let tool = match pdf.tool() { Tool::Text => "Select", Tool::Hand => "Hand", Tool::Zoom => "Zoom to", Tool::Picture => "Picture" };
+        let tool = match pdf.tool() { Tool::Text => "Select", Tool::Hand => "Hand", Tool::Zoom => "Zoom to", Tool::Picture => "Picture", Tool::Measure => "Measure", Tool::Magnify => "Magnify" };
         let zoom = format!("{:.0}%", pdf.zoom() * 100.0);
         div()
             .size_full()
@@ -189,7 +193,7 @@ impl Render for Viewer {
                     .child(self.button("present", "Present", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.present(window, cx))))
                     .child(self.button("tool", tool, cx, |v, _, cx| {
                         v.pdf.update(cx, |p, cx| {
-                            let next = match p.tool() { Tool::Text => Tool::Hand, Tool::Hand => Tool::Zoom, Tool::Zoom => Tool::Picture, Tool::Picture => Tool::Text };
+                            let next = match p.tool() { Tool::Text => Tool::Hand, Tool::Hand => Tool::Zoom, Tool::Zoom => Tool::Picture, Tool::Picture => Tool::Measure, Tool::Measure => Tool::Magnify, Tool::Magnify => Tool::Text };
                             p.set_tool(next, cx);
                         });
                     }))
