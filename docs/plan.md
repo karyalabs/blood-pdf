@@ -317,7 +317,12 @@ Lists open a list of rows. A value goes into the document when the reader leaves
 fields of that name are drawn again. Tab follows the order the fields have in the file. The copy goes next to the original under
 a name that is free, because `ui` has no save dialog on Linux.
 
-Left out for now: signing, links to other files, and reaching links without a pointer.
+Tab goes to the next link or field on any page and Enter follows a link (`access.blood`). Copied text runs on within a paragraph. For screen
+readers the parts of the pages in the window lie under them as unseen text, in reading order. `ui` has no roles for headings, table cells
+or links on a page, so what a part is follows its text as a value, and a link is not told apart. `ui` passes this on on a Mac but not
+on Linux, where it is left out; nobody has listened to it yet.
+
+Left out for now: signing, links to other files, and a reading view like the one of the GPUI view.
 
 ## GPUI view
 
