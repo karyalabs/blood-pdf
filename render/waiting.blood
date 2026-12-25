@@ -10,6 +10,9 @@ priv const MAX_WAITING_SHAPES: u64 = 256
 priv const STRIP: u64 = 256 * 1024
 priv const LARGE_PAGE: u64 = 10 * 1024 * 1024
 
+/// Rows of a shape that hardly gains from waiting.
+priv const LOW: u64 = 32
+
 /// A shape that waits, over the whole canvas.
 priv struct WaitingShape {
     priv edges: Vec<Edge>,
@@ -28,9 +31,11 @@ priv struct Waiting {
     priv shapes: Vec<WaitingShape>,
     priv count: u64,
     priv edges: u64,
+    /// Holds every shape that waits, in pixels of the page.
+    priv around: Px,
 }
 
-priv fn waiting_new() -> Waiting { Waiting { open: false, shapes: [], count: 0, edges: 0 } }
+priv fn waiting_new() -> Waiting { Waiting { open: false, shapes: [], count: 0, edges: 0, around: Px { x0: 0, y0: 0, x1: 0, y1: 0 } } }
 
 /// Trades the shape in `ras` for the one in `s`.
 priv fn trade(mut ras: Raster, mut s: WaitingShape) {
@@ -39,8 +44,8 @@ priv fn trade(mut ras: Raster, mut s: WaitingShape) {
     std.mem.swap(mut ras.active, mut s.active)
 }
 
-/// Lets the shape in `p.ras`, which was built over all of `canvas`, wait to be painted in `color`, or paints it.
-priv fn paint_later(mut p: Painter, mut canvas: [u8], canvas_w: u64, even_odd: bool, color: u32) {
+/// Lets the shape in `p.ras`, which was built over all of `canvas` and lies within `at`, wait to be painted in `color`, or paints it.
+priv fn paint_later(mut p: Painter, mut canvas: [u8], canvas_w: u64, at: Px, even_odd: bool, color: u32) {
     let n = p.ras.edges.len()
     if n > MAX_WAITING_EDGES {
         p.settle(mut canvas, canvas_w)
@@ -55,6 +60,7 @@ priv fn paint_later(mut p: Painter, mut canvas: [u8], canvas_w: u64, even_odd: b
     p.waiting.shapes[k].max_y = p.ras.max_y
     p.waiting.shapes[k].even_odd = even_odd
     p.waiting.shapes[k].color = color
+    p.waiting.around = if p.waiting.count == 0 { at } else { p.waiting.around.joined(at) }
     p.waiting.count += 1
     p.waiting.edges += n
 }
@@ -88,5 +94,6 @@ priv fn paint_waiting(mut p: Painter, mut canvas: [u8], canvas_w: u64) {
     p.ras.min_y = at_hand.0
     p.ras.max_y = at_hand.1
     p.waiting.count = 0
+    p.waiting.around = Px { x0: 0, y0: 0, x1: 0, y1: 0 }
     p.waiting.edges = 0
 }

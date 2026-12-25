@@ -103,6 +103,8 @@ priv struct PdfFont {
     priv said: Vec<u32>,
     priv glyphs: Vec<Glyph>,
     priv shapes: Vec<svg.PathBuf>,
+    /// How far any of `shapes` reaches from its line, up or down.
+    priv tall: f64,
     // Type 3 only.
     priv matrix: svg.Transform,
     priv procs: Option<pdf.ObjId>,
@@ -263,6 +265,7 @@ priv fn load_font(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> PdfFont fail
         said: [],
         glyphs: [],
         shapes: [],
+        tall: 0.0,
         matrix: svg.tf_scale(0.001, 0.001),
         procs: .None,
         resources: .None,
@@ -798,5 +801,7 @@ priv fn glyph_shape(mut st: FontStore, fi: u64, g: u64, c: Code) -> Option<u64> 
     let n = st.fonts[fi].shapes.len()
     st.fonts[fi].shapes.push(shape_path(st.outline, m, squeeze, st.fonts[fi].slot == DINGBATS_SLOT))
     st.fonts[fi].glyphs[g].shape = .At(n)
+    let b = svg.path_bbox(st.fonts[fi].shapes[n])
+    if b.valid { st.fonts[fi].tall = std.num.max<f64>(st.fonts[fi].tall, std.num.max<f64>(std.f64.abs(b.min_y), std.f64.abs(b.max_y))) }
     .Some(n)
 }
