@@ -10,7 +10,7 @@ selection and search. Encrypted files open with their password. Scans open in ev
 | --- | --- | --- |
 | `font/` | `font` | Pure-Blood font engine: TrueType, CFF and Type1 outlines |
 | `render/` | `pdfrender` | Pages to pixels and a text layer, with a C ABI (`pdfr_*`) |
-| `script/` | `script` | What forms work out: number and date formats, checks and totals |
+| `script/` | `script` | What forms work out: number and date formats, checks, totals, and a small JavaScript interpreter that a program can leave out |
 | `viewer/` | `viewer` | The standalone viewer: a `pkg/ui` window with search, text selection, links, form filling, an outline and a password prompt |
 | `cli/` | `cli` | Draws one page to a PPM file or prints its text; needs no display |
 | `hostfonts/` | `hostfonts` | Finds system fonts for text whose font a PDF does not carry |
@@ -27,10 +27,30 @@ Needs Blood 0.0.22 (`blood --version`), Clang 16+, and Rust for `rust/`.
 ```sh
 blood pkg lock && blood check && blood test
 blood build cli.main --strip-blame -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|fields|outline|info | FILE 0 fill OUT.pdf NAME=VALUE ... | FILE 0 signatures | FILE PAGE sign OUT.pdf KEY.p12 ...
+./blood-pdf edit out.pdf a.pdf 3,1-2 b.pdf   # pages of files into a new one; `edit` alone lists what else it does
 python3 tools/make_test_pdfs.py /tmp/pdfs   # test PDFs are generated, never committed
 python3 tools/check_fonts.py /usr/share/fonts   # every glyph against FreeType
 cd rust && cargo run --release --example render -- /tmp/pdfs/vector.pdf
 ```
+
+### Leaving parts out
+
+An app that will never meet some kinds of file can be smaller. Everything is in by default; the Rust crate (and `blood-pdf-gpui`) has a Cargo
+feature for each part, so list the ones to keep:
+
+```toml
+blood-pdf = { path = "...", default-features = false, features = ["jbig2", "jpeg2000"] }
+```
+
+| Feature | Saves about | Without it |
+| --- | --- | --- |
+| `jpeg2000` | 100 KB | JPEG 2000 images are left out |
+| `brotli` | 75 KB | Brotli streams (new in 2025) are not read |
+| `jbig2` | 70 KB | JBIG2 scans are left out |
+| `east-asian` | 40 KB | Text in Shift-JIS, EUC, GBK, Big5 and UHC draws and copies only if its font and text map are in the file |
+
+Without the crate, set the same parts to `false` in `render/parts.blood`. Functions of the crate that an app does not call, such as filling in forms,
+are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.
 
 ### In a GPUI app
 
@@ -67,7 +87,10 @@ wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
 | Click a link; Ctrl with `[` | Follow it; go back |
 | Click a field, Tab, Shift Tab | Fill in a form: open a field, the next one, the one before |
 | Enter, Space, arrows up and down in a field | End a line or finish the field; change a check box; pick from a list |
-| Ctrl with `S` | Save a filled-in copy |
+| Ctrl with `E` | Show or hide the annotation tools |
+| Click an annotation; Delete | Pick it, then drag, resize, recolor or answer it; delete it |
+| Ctrl with `Z` / Shift and `Z` | Undo, redo a change to an annotation |
+| Ctrl with `S` | Save a copy with what was filled in and annotated |
 | Escape | Leave a field as it was, leave the search, or drop the selection |
 
 Web and mail links open in the system's own programs, and the window shows an address before you click it.

@@ -112,26 +112,7 @@ priv fn base_address(data: [u8], mut doc: pdf.Doc) -> str fails { pdf.Error } {
 priv fn read_named(data: [u8], mut doc: pdf.Doc, mut out: Vec<Named>) fails { pdf.Error } {
     let root = catalog(data, mut doc)?
     if dict_find(data, mut doc, root, "Names")? is .Some(names) {
-        if dict_find(data, mut doc, names, "Dests")? is .Some(top) {
-            let nodes: Vec<pdf.ObjId> = [top]
-            let at: u64 = 0
-            // `nodes` only grows, so a tree that contains itself ends at the limit.
-            while at < nodes.len() && nodes.len() < MAX_NODES {
-                let node = nodes[at]
-                at += 1
-                if ((try dict_find(data, mut doc, node, "Kids")).ok() ?? .None) is .Some(kids) {
-                    for i in 0..array_len(doc, kids) {
-                        if ((try array_item(data, mut doc, kids, i)).ok() ?? .None) is .Some(kid) { nodes.push(kid) }
-                    }
-                }
-                let .Some(pairs) = (try dict_find(data, mut doc, node, "Names")).ok() ?? .None else { continue }
-                for i in 0..(array_len(doc, pairs) / 2) {
-                    let .Some(name) = (try array_item(data, mut doc, pairs, i * 2)).ok() ?? .None else { continue }
-                    let .Some(value) = raw_item(doc, pairs, i * 2 + 1) else { continue }
-                    out.push(Named { name: string_bytes(data, doc, name), value })
-                }
-            }
-        }
+        if dict_find(data, mut doc, names, "Dests")? is .Some(top) { out = name_pairs(data, mut doc, top) }
     }
     let .Some(older) = dict_find(data, mut doc, root, "Dests")? else { return }
     let .Dict { start, len } = pdf.arena_get(doc.arena, older) else { return }
