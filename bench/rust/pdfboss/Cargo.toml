@@ -1,0 +1,20 @@
+[package]
+name = "bench-pdfboss"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+pdfboss-core = { version = "=2.18.0", features = ["predefined-cmaps"] }
+pdfboss-render = { version = "=2.18.0", features = ["substitute-fonts"] }
+
+[lib]
+crate-type = ["staticlib"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+[workspace]
+

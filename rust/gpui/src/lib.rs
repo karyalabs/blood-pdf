@@ -1,5 +1,5 @@
-//! A GPUI view that shows a PDF: scrolling, zooming, selecting and copying text, search, links, passwords and
-//! filling in forms.
+//! A GPUI view that shows a PDF: scrolling, zooming, selecting and copying text, search, links, passwords,
+//! filling in forms and annotating.
 //!
 //! Call [`init`] once for the keys, then put a [`PdfView`] in a window:
 //!
@@ -12,7 +12,7 @@
 //! ```
 //!
 //! The view fills the element it is in. It has a search bar and asks for a password itself; a toolbar is up to the
-//! host, and so is where to put a [`PdfSidebar`], which lists pages, bookmarks, layers and hits. The host which calls the view's methods or dispatches its [`actions`], and hears of changes through [`PdfEvent`].
+//! host, and so is where to put a [`PdfSidebar`], which lists pages, bookmarks, layers, comments and hits. The host which calls the view's methods or dispatches its [`actions`], and hears of changes through [`PdfEvent`].
 
 /// A key held down with Command on macOS and Control elsewhere.
 macro_rules! command {
@@ -41,7 +41,7 @@ mod workers;
 pub use blood_pdf;
 pub use layout::{Across, Fit, Flow};
 pub use sidebar::{Panel, PdfSidebar};
-pub use view::{actions, AboutWords, FoundText, Paper, PdfEvent, PdfPlace, PdfTheme, PdfView, PdfWords, PrintWords, Tool};
+pub use view::{actions, Choose, AboutWords, FoundText, MarkTool, MarkWords, Paper, PdfEvent, PdfPlace, PdfTheme, PdfView, PdfWords, PrintWords, Tool};
 
 /// Binds the keys. They only work while a view, or something in it, has the focus. Bind the same keys to other
 /// [`actions`] afterwards to change them, in the contexts `PdfView` (the whole view) and `PdfPages` (its pages).
