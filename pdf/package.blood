@@ -1,0 +1,7 @@
+/// `pdf`: reads the objects of a PDF. A copy of the reading half of Blood's `pkg/pdf` (see NOTICE.md) that looks objects and
+/// pages up only when they are asked for, so opening a file takes about as long for ten thousand pages as for ten.
+Package {
+    name: "pdf"
+    version: "0.0.1"
+    caps: []
+}

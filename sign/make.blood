@@ -1,0 +1,93 @@
+/// Signs a document by adding to its file.
+namespace pdfsign
+
+/// What to say in a signature, and where.
+pub struct Wish {
+    /// The field to sign; empty for a new one.
+    pub field: str,
+    pub page: u64 = 0,
+    /// Where a new field shows, in points from the top left corner of the page; `None` for a signature that does not show.
+    pub area: Option<pdfrender.Area> = .None,
+    pub reason: str,
+    pub location: str,
+    /// Certifies the document: 1 allows no change after it, 2 filling in forms, 3 also notes. 0 only signs.
+    pub permits: u64 = 0,
+}
+
+/// The file `data`, from which `d` was opened, with a signature by `who` at `now`, in seconds since 1970.
+pub fn sign(mut d: pdfrender.Document, data: [u8], who: Signer, w: Wish, now: i64) -> Vec<u8> fails { Error } {
+    let c = who.certs[0]
+    if c.until < now { fail .Unsupported { what: "certificate that ran out on ${time_text(c.until)}" } }
+    if c.from > now { fail .Unsupported { what: "certificate that is only good from ${time_text(c.from)} on" } }
+    if c.usage is .Some(u) && u & 0xc0 == 0 { fail .Unsupported { what: "certificate that is not for signing" } }
+    let when = time_text(now)
+    let lines: Vec<str> = ["Signed by ${who.name()}", when.clone()]
+    for (label, text) in [("Reason", w.reason.clone()), ("Place", w.location.clone())] { if !text.is_empty() { lines.push("$label: ${clean(text)}") } }
+    let room: u64 = 3000
+    for one in who.certs { room += one.der.len() }
+    let place = pdfrender.SignaturePlace {
+        field: w.field.clone(), page: w.page, area: w.area, lines: move lines, format: "ETSI.CAdES.detached", signer: who.name(), reason: w.reason.clone(),
+        location: w.location.clone(), time: "D:${stamp_text(now)}Z", permits: w.permits, room,
+    }
+    let ready = d.place_signature(data, place) catch { e => fail .Unsupported { what: if e is .Unsupported { what } { what.clone() } else { "file: ${pdf.format_pdf_error(e)}" } } }
+    let signed = Vec.with_capacity<u8>(ready.file.len())
+    signed.push_bytes(ready.file.view_of()[0..(ready.from - 1)])
+    signed.push_bytes(ready.file.view_of()[(ready.to + 1)..ready.file.len()])
+    let seal = seal_over(signed.view_of(), who)?
+    if seal.len() * 2 > ready.to - ready.from { fail .Unsupported { what: "signature this long" } }
+    // Read back before it leaves, as whoever gets the file will.
+    let f = check_envelope(envelope_read(seal.view_of())?, .Some(signed.view_of()))?
+    if !f.intact || !f.genuine { fail .Malformed }
+    let digits = "0123456789abcdef"
+    for i in 0..seal.len() {
+        ready.file[ready.from + i * 2] = digits.byte((seal[i] >> 4).to_u64())
+        ready.file[ready.from + i * 2 + 1] = digits.byte((seal[i] & 15).to_u64())
+    }
+    ready.file
+}
+
+/// `now` as `20240531093000`.
+priv fn stamp_text(now: i64) -> str {
+    let s = time_text(now)
+    "${s[0..4]}${s[5..7]}${s[8..10]}${s[11..13]}${s[14..16]}${two(now % 60)}"
+}
+
+/// A CMS signature over `data`, which is not inside, in the form that PAdES asks for.
+priv fn seal_over(data: [u8], who: Signer) -> Vec<u8> fails { Error } {
+    let c = who.certs[0]
+    let d = c.der.view_of()
+    let hash: Hash = match who.secret { .Rsa { .. } => .Sha256, .Ec { curve, .. } => if curve == .P256 { .Sha256 } else { .Sha384 }, .Ed25519(_) => .Sha512 }
+    let hash_id = made(OID, [match hash { .Sha256 => b"\x60\x86\x48\x01\x65\x03\x04\x02\x01", .Sha384 => b"\x60\x86\x48\x01\x65\x03\x04\x02\x02", _ => b"\x60\x86\x48\x01\x65\x03\x04\x02\x03" }])
+    let hash_alg = made(SEQUENCE, [hash_id.view_of()])
+    let own_hash = made(OCTETS, [digest(hash, d).view_of()])
+    // The certificate's digest is signed along, so that no other can take its place.
+    let cert_id = made(SEQUENCE, [hash_alg.view_of(), own_hash.view_of()])
+    let certs_said = made(SEQUENCE, [made(SEQUENCE, [cert_id.view_of()]).view_of()])
+    let told: Vec<Vec<u8>> = [
+        attribute(b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x03", made(OID, [ID_DATA]).view_of()),
+        attribute(b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x04", made(OCTETS, [digest(hash, data).view_of()]).view_of()),
+        attribute(b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x10\x02\x2f", certs_said.view_of()),
+    ]
+    // DER sorts the members of a set.
+    told.sort_by { a, b => std.bytes.cmp(a.view_of(), b.view_of()) }
+    let list: Vec<u8> = []
+    for t in told { list.push_bytes(t.view_of()) }
+    let (by, value) = secret_sign(who.secret, made(SET, [list.view_of()]).view_of())?
+    let method: Vec<u8> = match by {
+        .Rsa(_) => made(SEQUENCE, [b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b\x05\x00"]),
+        .Ecdsa(h) => made(SEQUENCE, [if h == .Sha256 { b"\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02" } else { b"\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x03" }]),
+        _ => made(SEQUENCE, [b"\x06\x03\x2b\x65\x70"]),
+    }
+    let id = made(SEQUENCE, [c.issuer.whole(d), c.serial.whole(d)])
+    let signer = made(SEQUENCE, [b"\x02\x01\x01", id.view_of(), hash_alg.view_of(), made(0xa0, [list.view_of()]).view_of(), method.view_of(), made(OCTETS, [value.view_of()]).view_of()])
+    let certs: Vec<u8> = []
+    let sorted: Vec<Vec<u8>> = []
+    for one in who.certs { sorted.push(one.der.clone()) }
+    sorted.sort_by { a, b => std.bytes.cmp(a.view_of(), b.view_of()) }
+    for one in sorted { certs.push_bytes(one.view_of()) }
+    let content = made(SEQUENCE, [made(OID, [ID_DATA]).view_of()])
+    let all = made(SEQUENCE, [b"\x02\x01\x01", made(SET, [hash_alg.view_of()]).view_of(), content.view_of(), made(0xa0, [certs.view_of()]).view_of(), made(SET, [signer.view_of()]).view_of()])
+    made(SEQUENCE, [made(OID, [ID_SIGNED]).view_of(), made(0xa0, [all.view_of()]).view_of()])
+}
+
+priv fn attribute(id: [u8], value: [u8]) -> Vec<u8> { made(SEQUENCE, [made(OID, [id]).view_of(), made(SET, [value]).view_of()]) }
