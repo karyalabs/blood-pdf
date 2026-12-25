@@ -100,9 +100,9 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 
 | Feature | Who has it | Ours | Order |
 | --- | --- | --- | --- |
-| Tagged text and reading order | A X F P M | engine and Rust | 1 |
-| Screen readers | A F (J) | no | 1 |
-| Links and fields by keyboard | A (X F O J) | fields only | 2 |
+| Tagged text and reading order | A X F P M | engine, Rust and GPUI view | 1 |
+| Screen readers | A F (J) | GPUI view, not yet tried with a real one | 1 |
+| Links and fields by keyboard | A (X F O J) | GPUI view; fields only in the Blood viewer | 2 |
 | Read aloud | A F (X O) | no | 3 |
 
 ## Drawing
