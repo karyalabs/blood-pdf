@@ -54,8 +54,8 @@ priv fn appearance_of(data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId) ->
     let rewrite = is_field && (form.rewrite || form.answered.contains(a)) && holds_text(data, mut doc, a)?
     if !rewrite {
         if own_stream(data, mut doc, form, a)? is .Some(found) { return placed_stream(data, mut doc, a, found)? }
-        // One that brings streams, but none for the state it is in, shows nothing.
-        if dict_find(data, mut doc, a, "AP")? is .Some(all) { if dict_find(data, mut doc, all, "N")?.is_some() { return .None } }
+        // One that brings streams, but none for the state it is in, shows nothing, unless the form asks for new ones.
+        if !(is_field && form.rewrite) && dict_find(data, mut doc, a, "AP")? is .Some(all) { if dict_find(data, mut doc, all, "N")?.is_some() { return .None } }
     }
     if !is_field { return markup_place(data, mut doc, a, kind)? }
     let .Some((place, _, _)) = field_place(data, mut doc, a)? else { return .None }

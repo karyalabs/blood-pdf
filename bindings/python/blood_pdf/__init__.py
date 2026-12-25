@@ -14,7 +14,7 @@ from typing import Callable, NamedTuple, Optional, Union
 
 from ._native import Native
 
-__all__ = ["open", "Document", "Error", "PasswordNeeded", "Bitmap", "Rect", "Char", "PageText", "Destination", "Link", "OutlineItem", "Info", "Field"]
+__all__ = ["open", "Document", "Error", "PasswordNeeded", "Bitmap", "Rect", "Char", "PageText", "Destination", "Link", "OutlineItem", "Info", "Field", "Layer"]
 
 _FONT_WANTED, _PASSWORD_NEEDED = -8, -9
 _REASONS = {
@@ -60,6 +60,11 @@ class Bitmap:
     width: int
     height: int
     rgba: bytearray
+
+    def recolor(self, paper, ink):
+        """Puts the page on paper of another color, with `ink` for black, both 0xRRGGBB."""
+        _native().lib.blood_thread_enter()
+        Document._check(_native().recolor((ctypes.c_uint8 * len(self.rgba)).from_buffer(self.rgba), paper, ink))
 
     def to_pil(self):
         from PIL import Image
@@ -109,6 +114,11 @@ class Info(NamedTuple):
     producer: str
     created: str
     modified: str
+
+
+class Layer(NamedTuple):
+    shown: bool
+    name: str
 
 
 class Field(NamedTuple):
@@ -304,6 +314,25 @@ class Document:
             self._call(self._native.text_copy, text, starts, boxes)
         raw, starts = bytes(text), [*starts, size[0]]
         return PageText(raw.decode(), [Char(raw[starts[i]:starts[i + 1]].decode(), Rect(*boxes[i * 4:i * 4 + 4])) for i in range(size[1])])
+
+    def export(self, first=0, last=None, format="markdown"):
+        """Pages `first` up to `last`, which is left out, as "text", "markdown" or "html"."""
+        last = self.page_count if last is None else last
+        return self._kept(self._native.export, first, last, ("text", "markdown", "html").index(format)).decode()
+
+    def layers(self):
+        reader = _Reader(self._kept(self._native.layers))
+        return reader.list(lambda: Layer(reader.take("?")[0], reader.string()))
+
+    def show_layer(self, index, shown):
+        """Shows or hides the layer at that place in `layers`, from now on."""
+        with self._lock:
+            self._call(self._native.show_layer, index, shown)
+
+    def turn_view(self, quarters):
+        """Turns every page clockwise by quarter turns, on top of those before. Sizes, text, links and fields turn along."""
+        with self._lock:
+            self._call(self._native.turn_view, quarters)
 
     def links(self, page):
         reader = _Reader(self._kept(self._native.links, page))

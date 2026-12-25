@@ -21,7 +21,15 @@ open class PdfException(val code: Long) : Exception(
 class PasswordNeeded : PdfException(-9)
 
 /** Premultiplied RGBA, `width * 4` bytes a row. On Android `Bitmap.copyPixelsFromBuffer(rgba)` takes it as it is (ARGB_8888). */
-class Pixels(val width: Int, val height: Int, val rgba: ByteBuffer)
+class Pixels(val width: Int, val height: Int, val rgba: ByteBuffer) {
+    /** Puts the page on paper of another color, with [ink] for black, both 0xRRGGBB. */
+    fun recolor(paper: Int, ink: Int) {
+        val code = Native.recolor(rgba, width * height * 4L, paper, ink)
+        if (code < 0) throw PdfException(code)
+    }
+}
+
+enum class Format { Text, Markdown, Html }
 
 /** What one character of a page reads as, and where it is. Spaces and line ends that the page only leaves room for have an empty box. */
 data class Char(val text: String, val box: Rect)
@@ -125,6 +133,24 @@ class Document(bytes: ByteArray, password: String = "", private val fonts: Fonts
             val end = if (i + 1 < count) starts.getInt(i * 4 + 4) else bytes
             Char(String(raw, start, end - start), Rect(boxes.getFloat(i * 16), boxes.getFloat(i * 16 + 4), boxes.getFloat(i * 16 + 8), boxes.getFloat(i * 16 + 12)))
         })
+    }
+
+    /** Pages [first] up to [last], which is left out, as text. */
+    fun export(first: Int = 0, last: Int = pageCount, format: Format = Format.Markdown): String =
+        String(kept { Native.export(handle, data, dataLen, first.toLong(), last.toLong(), format.ordinal) }.rest())
+
+    fun layers(): List<Layer> = kept { Native.layers(handle, data, dataLen) }.run { list { layer() } }
+
+    /** Shows or hides the layer at that place in [layers], from now on. */
+    @Synchronized
+    fun showLayer(index: Int, shown: Boolean) {
+        call { Native.showLayer(handle, data, dataLen, index.toLong(), if (shown) 1 else 0) }
+    }
+
+    /** Turns every page clockwise by quarter turns, on top of those before. Sizes, text, links and fields turn along. */
+    @Synchronized
+    fun turnView(quarters: Int) {
+        call { Native.turnView(handle, data, dataLen, quarters) }
     }
 
     fun links(page: Int): List<Link> = kept { Native.links(handle, data, dataLen, page.toLong()) }.run { list { link() } }

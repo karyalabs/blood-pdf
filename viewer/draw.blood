@@ -275,6 +275,7 @@ priv fn draw(a: App, mut v: ui.View<Msg>) {
     let vh = (a.layout.vh / a.layout.backing).to_f32()
     v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(t.bg) }) }) { mut v =>
         draw_bar(a, mut v)
+        draw_signed(a, mut v)
         v.row("body", ui.Box { h: .Fixed { pt: vh } }) { mut v =>
             if a.outline_open { draw_outline(a, mut v) }
             v.stack("pane", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>

@@ -32,7 +32,7 @@ priv fn read_parts(s: [u8], mut head: ScanHead, move part: ScanPart, mut j: Jpeg
     }
     for c in kept { if !c.begun { return false } }
     let short = short_quants(head)
-    for my in 0..j.down {
+    for my in j.first..(j.last + 1) {
         for k in 0..kept.len() {
             let c = head.channels[k]
             let q = head.quants.view_of()[(c.quant * 64)..(c.quant * 64 + 64)]
@@ -43,7 +43,7 @@ priv fn read_parts(s: [u8], mut head: ScanHead, move part: ScanPart, mut j: Jpeg
                     let block = kept[k].all.view_of()[((line + x) * 64)..((line + x) * 64 + 64)]
                     let last = 64 - kept[k].marks[line + x].leading_zeros()
                     let at = (v * c.row + x) * c.size
-                    if kept.len() == 1 { draw_block(block, q, q16, last, c.size, mut j.bytes.slice_mut(0, j.bytes.len()), at + my * c.row * c.size, c.row) }
+                    if kept.len() == 1 { draw_block(block, q, q16, last, c.size, mut j.bytes.slice_mut(0, j.bytes.len()), at + (my - j.first) * c.row * c.size, c.row) }
                     else { draw_block(block, q, q16, last, c.size, mut j.planes[k].slice_mut(0, j.planes[k].len()), at + c.row, c.row) }
                 }
             }

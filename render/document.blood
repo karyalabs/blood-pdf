@@ -56,6 +56,8 @@ pub struct Document {
 /// Keeps `bytes` for `copy_held`, and answers how many there are.
 pub fn Document.hold(mut d: Document, move bytes: Vec<u8>) -> u64 { d.held = move bytes; d.held.len() }
 
+pub fn Document.held_len(d: Document) -> u64 { d.held.len() }
+
 /// Copies out what `hold` kept. False when `out` is too short.
 pub fn Document.copy_held(d: Document, mut out: [u8]) -> bool {
     if out.len() < d.held.len() { return false }
@@ -298,10 +300,17 @@ priv fn put_on_white(mut c: svg.Canvas) {
     for i in 0..(c.width * c.height) { std.bytes.store_u32_le_slice(mut row, i * 4, over_px(std.bytes.load_u32_le(row, i * 4), 0xffff_ffffu32)) }
 }
 
-/// Whether page `p` names itself a transparency group and has something that may blend.
+/// Whether page `p` must be drawn on nothing first and put on white after: it names itself a transparency group and has
+/// something that may blend, or it surely blends.
 priv fn blends_alone(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo) -> bool fails { pdf.Error } {
     let page = pdf.get_obj(data, mut doc, p.obj_num)?
-    group_info(data, mut doc, page)?.is_some() && may_blend(data, mut doc, p.inh_resources)?
+    let .Some(given) = p.inh_resources else { return false }
+    let all = pdf.resolve_obj(data, mut doc, given)?
+    if group_info(data, mut doc, page)?.is_some() { return may_blend(data, mut doc, .Some(all))? }
+    for s in dict_values(data, mut doc, all, "ExtGState")? {
+        if dict_find(data, mut doc, s, "BM")? is .Some(m) && !(name_text(data, doc, m) == "Normal" || name_text(data, doc, m) == "Compatible") { return true }
+    }
+    false
 }
 
 /// The nearest resources above page `p` in the page tree, when it has its own as well.
@@ -345,12 +354,14 @@ pub fn Document.page_text(mut d: Document, data: [u8], index: u64) -> PageText f
     d.load(data, index)?
     let (w, h) = d.page_size(data, index)?
     d.r.sink = page_text_new(w, h)
+    d.r.sink.reserve(d.r.room)
     d.r.collect = true
     let nothing = svg.Canvas { width: 0, height: 0, pixels: [] }
     d.run_loaded(data, svg.tf_identity(), 1.0, mut nothing)
     d.r.collect = false
     text_in_reading_order(mut d.r.sink)
     let t = std.mem.replace(mut d.r.sink, page_text_new(w, h))
+    d.r.room = t.chars.len()
     if d.r.fonts.wanted.is_none() { arrange_text(mut d, data, index, mut t) }
     t
 }

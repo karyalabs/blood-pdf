@@ -15,6 +15,9 @@ priv struct JpxPicture {
     /// The channel that says how opaque pixels are.
     priv alpha: Option<u64> = .None,
     priv eighths: u32 = 8,
+    /// `px` has only `lines` lines, from line `top` on.
+    priv top: u64 = 0,
+    priv lines: u64 = 0,
 }
 
 /// What the boxes around the code stream say.
@@ -242,8 +245,8 @@ priv fn jpx_extent(area: JpxRect, p: JpxPart, cut: u64) -> JpxRect {
 }
 
 /// Decodes the image in `raw` at `need` eighths of its size, or more where it cannot be made smaller. `plain` leaves samples of
-/// fewer than 8 bits as they are, for a palette of the PDF's.
-priv fn jpx_decode(raw: [u8], need: u32, plain: bool) -> JpxPicture fails { pdf.Error } {
+/// fewer than 8 bits as they are, for a palette of the PDF's. Lines outside of `show` may be left out.
+priv fn jpx_decode(raw: [u8], need: u32, plain: bool, show: PictureSlice) -> JpxPicture fails { pdf.Error } {
     let boxes = Jp2 {}
     if raw.len() > 12 && std.bytes.eq(raw[4..8], "jP  ") { jp2_boxes(raw, 0, raw.len(), mut boxes, 0)? }
     if boxes.end == 0 {
@@ -274,7 +277,9 @@ priv fn jpx_decode(raw: [u8], need: u32, plain: bool) -> JpxPicture fails { pdf.
     let direct = j.parts.len() == 3 && boxes.columns == 0 && boxes.space != 18
     for p in j.parts { if p.dx != 1 || p.dy != 1 { direct = false } }
     let planes: Vec<Vec<u8>> = []
-    if direct { let e = jpx_extent(j.area, j.parts[0], cut); planes.push(Vec.filled<u8>((e.x1 - e.x0) * (e.y1 - e.y0) * 4, 0)) }
+    let e = jpx_extent(j.area, j.parts[0], cut)
+    let (top, end) = slice_lines(if direct { show } else { PictureSlice {} }, e.y1 - e.y0)
+    if direct { planes.push(Vec.filled<u8>((e.x1 - e.x0) * (end - top) * 4, 0)) }
     else { for p in j.parts { let e = jpx_extent(j.area, p, cut); planes.push(Vec.filled<u8>((e.x1 - e.x0) * (e.y1 - e.y0), 0)) } }
     let across = (j.area.x1 - j.tx + j.tw - 1) / j.tw
     let room = room_new()
@@ -282,25 +287,28 @@ priv fn jpx_decode(raw: [u8], need: u32, plain: bool) -> JpxPicture fails { pdf.
         let x = j.tx + tile % across * j.tw
         let y = j.ty + tile / across * j.th
         let at = JpxRect { x0: std.num.max<u64>(x, j.area.x0), y0: std.num.max<u64>(y, j.area.y0), x1: std.num.min<u64>(x + j.tw, j.area.x1), y1: std.num.min<u64>(y + j.th, j.area.y1) }
+        if direct { let mine = jpx_extent(at, j.parts[0], cut); if mine.y1 <= e.y0 + top || mine.y0 >= e.y0 + end { continue } }
         let .Some(params) = j.own.get_view(tile) else { continue }
         let .Some(list) = j.data.get_view(tile) else { continue }
         let bytes: Vec<u8> = []
         for part in list.view_of() { bytes.push_bytes(s[part.from..part.end]) }
-        jpx_tile(j, params, bytes.view_of(), at, cut, plain, direct, mut planes, mut room)?
+        jpx_tile(j, params, bytes.view_of(), at, cut, plain, direct, e.y0 + top, e.y0 + end, mut planes, mut room)?
     }
     if direct {
-        let e = jpx_extent(j.area, j.parts[0], cut)
-        return JpxPicture { w: e.x1 - e.x0, h: e.y1 - e.y0, channels: 3, step: 4, px: std.mem.take(mut planes[0]), alpha: boxes.alpha, eighths }
+        return JpxPicture { w: e.x1 - e.x0, h: e.y1 - e.y0, top, lines: end - top, channels: 3, step: 4, px: std.mem.take(mut planes[0]), alpha: boxes.alpha, eighths }
     }
-    jpx_join(j, boxes, mut planes, cut, eighths, plain)?
+    let out = jpx_join(j, boxes, mut planes, cut, eighths, plain)?
+    out.lines = out.h
+    out
 }
 
-/// Decodes one tile and puts it in its place in `planes`.
-priv fn jpx_tile(j: Jpx, p: JpxParams, s: [u8], at: JpxRect, cut: u64, plain: bool, direct: bool, mut planes: Vec<Vec<u8>>, mut room: BlockRoom) fails { pdf.Error } {
+/// Decodes one tile and puts it in its place in `planes`. If `direct`, that place has only the lines `from..to`.
+priv fn jpx_tile(j: Jpx, p: JpxParams, s: [u8], at: JpxRect, cut: u64, plain: bool, direct: bool, from: u64, to: u64, mut planes: Vec<Vec<u8>>, mut room: BlockRoom) fails { pdf.Error } {
     let spacing: Vec<(u64, u64)> = []
     let depths: Vec<u64> = []
     for part in j.parts { spacing.push((part.dx, part.dy)); depths.push(part.depth) }
     let t = jpx_layout(at, spacing.view_of(), depths.view_of(), p, cut)?
+    if direct { t.from = from; t.to = to }
     // A tile cut short shows what came before.
     let _ = (try jpx_packets(mut t, s, p)).is_ok()
     let made: Vec<Vec<f32>> = []
@@ -311,8 +319,8 @@ priv fn jpx_tile(j: Jpx, p: JpxParams, s: [u8], at: JpxRect, cut: u64, plain: bo
         let w = mine.x1 - mine.x0
         let wide = whole.x1 - whole.x0
         let levels = [jpx_scale(j.parts[0].depth, plain), jpx_scale(j.parts[1].depth, plain), jpx_scale(j.parts[2].depth, plain)]
-        for y in 0..(mine.y1 - mine.y0) {
-            let start = ((y + mine.y0 - whole.y0) * wide + mine.x0 - whole.x0) * 4
+        for y in from.saturating_sub(mine.y0)..std.num.min<u64>(mine.y1, to) - mine.y0 {
+            let start = ((y + mine.y0 - from) * wide + mine.x0 - whole.x0) * 4
             jpx_pixels(made[0].view_of()[(y * w)..((y + 1) * w)], made[1].view_of()[(y * w)..((y + 1) * w)], made[2].view_of()[(y * w)..((y + 1) * w)],
                 levels, p.mixed, p.codings[0].whole, mut planes[0].slice_mut(start, start + w * 4))
         }

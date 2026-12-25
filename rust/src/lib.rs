@@ -7,6 +7,8 @@ mod form;
 mod look;
 mod navigate;
 mod print;
+#[cfg(feature = "signatures")]
+mod sign;
 mod structure;
 mod text;
 
@@ -16,6 +18,8 @@ pub use form::{Field, FieldId, FieldKind, FieldValue};
 pub use look::{Layer, Opening, PageLayout, SidePanel};
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
 pub use print::Permissions;
+#[cfg(feature = "signatures")]
+pub use sign::{Check, Outcome, Permits, SignError, SignOptions, Signature, Trust, Verdict};
 pub use structure::{Break, Format, Part, Role, Structure, Style};
 pub use text::{find, find_with, FindOptions, PageText, Rect};
 
@@ -65,6 +69,17 @@ mod ffi {
         pub fn pdfr_delete_annotation(handle: u64, p: *const u8, n: usize, id: u64) -> i64;
         pub fn pdfr_undo_annotation(handle: u64, p: *const u8, n: usize, redo: u32) -> i64;
         pub fn pdfr_can_undo(handle: u64, p: *const u8, n: usize) -> i64;
+        #[cfg(feature = "signatures")]
+        pub fn pdfr_signatures(handle: u64, p: *const u8, n: usize, trusted: *const u8, trusted_len: usize, now: i64) -> i64;
+        #[cfg(feature = "signatures")]
+        #[allow(clippy::too_many_arguments)]
+        pub fn pdfr_sign(
+            handle: u64, p: *const u8, n: usize, key: *const u8, key_len: usize, password: *const u8, password_len: usize,
+            certs: *const u8, certs_len: usize, words: *const u8, words_len: usize, index: u64, area: *const f64, area_len: usize,
+            permits: u64, now: i64,
+        ) -> i64;
+        #[cfg(feature = "signatures")]
+        pub fn pdfr_refusal(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn blood_thread_enter() -> i32;
         pub fn blood_last_trap_code() -> i32;
     }
@@ -339,7 +354,7 @@ impl Document {
 
     /// Like [`Document::render_tile`], with `threads` threads, this one among them, each drawing strips of the tile. Every thread
     /// reads the page for itself, so this pays off on large bitmaps of pages that take long, and less on plain text. The first
-    /// time, each of them also opens the document and decodes its fonts and images.
+    /// time, each of them also opens the document and decodes its fonts, its images, and of large JPEG and JPEG 2000 images its part.
     pub fn render_tile_parallel(&self, page: usize, scale: f64, tile: Tile, threads: usize) -> Result<Bitmap, Error> {
         let Tile { x, y, width, height } = tile;
         let threads = threads.min(height as usize / 64);
@@ -347,8 +362,8 @@ impl Document {
         let len = u64::from(width) * u64::from(height) * 4;
         if len == 0 || len > 256 * 1024 * 1024 { return Err(Error::TooLarge); }
         let mut rgba = vec![0u8; len as usize];
-        // Some parts of a page take longer than others, so there are more strips than threads.
-        let rows = (height as usize).div_ceil(threads * 2);
+        // One strip for each thread: every strip costs a pass over the page's content, and one over a large image's data.
+        let rows = (height as usize).div_ceil(threads);
         let strips = Mutex::new(rgba.chunks_mut(rows * width as usize * 4).enumerate());
         let work = || loop {
             let next = strips.lock().unwrap_or_else(|e| e.into_inner()).next();
@@ -530,7 +545,7 @@ impl Document {
     }
 
     /// Runs `find`, which answers a length, and copies out what it found.
-    fn record(&self, find: impl Fn(u64, *const u8, usize) -> i64) -> Result<Vec<u8>, Error> {
+    fn record(&self, mut find: impl FnMut(u64, *const u8, usize) -> i64) -> Result<Vec<u8>, Error> {
         let (p, n) = (self.0.bytes.as_ptr(), self.0.bytes.len());
         let mut out = Vec::new();
         self.0.with_handle(|h| {
@@ -570,7 +585,7 @@ pub(crate) mod tests {
     }
 
     /// A one-page PDF with two shapes, one of them clipped.
-    fn sample() -> Vec<u8> {
+    pub(crate) fn sample() -> Vec<u8> {
         one_page("q 10 10 m 90 20 l 40 95 l h W n 0.2 0.5 0.9 rg 0 0 100 100 re f Q 3 w 5 5 m 95 60 l S")
     }
 

@@ -57,7 +57,12 @@ priv struct Glyph {
     /// How far the pen moves, for a font of size 1.
     priv width: f64,
     priv shape: Shape,
+    /// The characters it stands for, in `PdfFont.said`; `NOT_SAID` before anyone asked.
+    priv said: u32,
+    priv said_len: u32,
 }
+
+priv const NOT_SAID: u32 = std.u32.MAX
 
 priv struct PdfFont {
     priv kind: FontKind,
@@ -90,6 +95,9 @@ priv struct PdfFont {
     /// Codes (or CIDs) that move or hang otherwise.
     priv down: Vec<DownRun>,
     priv index: Map<u64, u64>,
+    /// The code seen last with each low byte, and one past its glyph, so that most need no look into `index`.
+    priv recent: Vec<(u64, u64)>,
+    priv said: Vec<u32>,
     priv glyphs: Vec<Glyph>,
     priv shapes: Vec<svg.PathBuf>,
     // Type 3 only.
@@ -232,6 +240,8 @@ priv fn load_font(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> PdfFont fail
         drop: -1.0,
         down: [],
         index: Map.new(),
+        recent: std.Vec.filled(256, (0u64, 0u64)),
+        said: [],
         glyphs: [],
         shapes: [],
         matrix: svg.tf_scale(0.001, 0.001),
@@ -499,6 +509,17 @@ priv fn is_made_up(name: str) -> bool {
 
 priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
+/// Finds out what glyph `g` of the font, which code `c` shows, stands for: characters that a reader would type.
+priv fn glyph_text(mut f: PdfFont, g: u64, c: Code, mut scratch: Vec<u32>) {
+    if f.glyphs[g].said != NOT_SAID { return }
+    scratch.clear()
+    if !code_text(f, c, mut scratch) { scratch.push(0xfffd) }
+    let from = f.said.len()
+    for s in scratch { push_plain(s, mut f.said) }
+    f.glyphs[g].said = from.to_u32()
+    f.glyphs[g].said_len = (f.said.len() - from).to_u32()
+}
+
 /// Appends the text a code stands for to `out`; false when nothing says.
 priv fn code_text(f: PdfFont, c: Code, mut out: Vec<u32>) -> bool {
     if unicode_push(f.unicode, c.value, mut out) { return true }
@@ -644,7 +665,10 @@ priv fn standard_width(f: PdfFont, c: u32) -> Option<f64> {
 /// stand-in the host has not been asked for; `wanted` then names it.
 priv fn glyph_number(mut st: FontStore, fi: u64, c: Code) -> Option<u64> {
     let key = range_key(c.size, c.value)
-    if st.fonts[fi].index.get_cloned(key) is .Some(g) { return .Some(g) }
+    let near = (c.value & 255).to_u64()
+    let (seen, one_past) = st.fonts[fi].recent[near]
+    if seen == key && one_past > 0 { return .Some(one_past - 1) }
+    if st.fonts[fi].index.get_cloned(key) is .Some(g) { st.fonts[fi].recent[near] = (key, g + 1); return .Some(g) }
     let cid = if st.fonts[fi].kind is .Composite { code_cid(st.fonts[fi].codes, c) ?? std.u32.MAX } else { c.value }
     let width: f64 = 0.0
     if listed_width(st.fonts[fi], cid) is .Some(w) {
@@ -664,7 +688,7 @@ priv fn glyph_number(mut st: FontStore, fi: u64, c: Code) -> Option<u64> {
         }
     }
     let n = st.fonts[fi].glyphs.len()
-    st.fonts[fi].glyphs.push(Glyph { width: if width.is_finite() { width } else { 0.0 }, shape: .Unbuilt })
+    st.fonts[fi].glyphs.push(Glyph { width: if width.is_finite() { width } else { 0.0 }, shape: .Unbuilt, said: NOT_SAID, said_len: 0 })
     st.fonts[fi].index.insert(key, n)
     .Some(n)
 }

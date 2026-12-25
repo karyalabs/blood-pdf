@@ -10,7 +10,7 @@ selection and search. Encrypted files open with their password. Scans open in ev
 | --- | --- | --- |
 | `font/` | `font` | Pure-Blood font engine: TrueType, CFF and Type1 outlines |
 | `render/` | `pdfrender` | Pages to pixels and a text layer, with a C ABI (`pdfr_*`) |
-| `script/` | `script` | What forms work out: number and date formats, checks and totals |
+| `script/` | `script` | What forms work out: number and date formats, checks, totals, and a small JavaScript interpreter that a program can leave out |
 | `viewer/` | `viewer` | The standalone viewer: a `pkg/ui` window with search, text selection, links, form filling, an outline and a password prompt |
 | `cli/` | `cli` | Draws one page to a PPM file or prints its text; needs no display |
 | `hostfonts/` | `hostfonts` | Finds system fonts for text whose font a PDF does not carry |
@@ -48,6 +48,9 @@ blood-pdf = { path = "...", default-features = false, features = ["jbig2", "jpeg
 | `brotli` | 75 KB | Brotli streams (new in 2025) are not read |
 | `jbig2` | 70 KB | JBIG2 scans are left out |
 | `east-asian` | 40 KB | Text in Shift-JIS, EUC, GBK, Big5 and UHC draws and copies only if its font and text map are in the file |
+
+Checking signatures and signing is the other way round: the feature `signatures` puts it in. From C, build `pdfrender.cabi` in place of
+`pdfrender` for a library that has both.
 
 Without the crate, set the same parts to `false` in `render/parts.blood`. Functions of the crate that an app does not call, such as filling in forms,
 are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.

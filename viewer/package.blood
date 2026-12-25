@@ -10,7 +10,10 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "pdfrender" }
+        Dep { name: "script" }
         Dep { name: "hostfonts", caps: [.Fs, .Env] }
+        Dep { name: "pdfsign", caps: [.Fs] }
+        Dep { name: "hosttrust", caps: [.Fs, .Env, .Clock] }
         Dep { name: "viewer.layout" }
     ]
 }
