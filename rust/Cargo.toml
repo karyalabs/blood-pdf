@@ -1,9 +1,10 @@
 [package]
 name = "blood-pdf"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2021"
 description = "Rust binding for the Blood PDF renderer (pdfrender): page count, page size, RGBA rendering."
 license = "MIT"
+publish = false
 links = "pdfrender"
 
 # Parts an app can leave out; see "Leaving parts out" in the README.
