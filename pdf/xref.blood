@@ -1,6 +1,9 @@
 /// `startxref`, classic xref tables, XRef streams, and trailer dictionary loading.
 namespace pdf
 
+/// 65535 is the highest there should be, but an old Ghostscript gives the first free object one more.
+priv const MAX_GENERATION: u64 = 65536
+
 /// A part of the table with this many rows is left in place, and its rows are read as they are asked for.
 priv const LAZY_ROWS: u64 = 1024
 
@@ -171,7 +174,7 @@ priv fn load_classic_xref(
                     if xref_has_ws_or_comment(data, p + 11u64, 5u64) { use_slow = true } else { gen0 = parse_fixed_digits(data, p + 11u64, 5u64)? }
                 }
                 if !use_slow {
-                    if gen0 > 65535u64 { fail .InvalidXref { at: p } }
+                    if gen0 > MAX_GENERATION { fail .InvalidXref { at: p } }
                     let kind: XrefKind = if data[p + 17u64] == 'n' { .InUse } else { .Free }
                     let q = p + 18u64
                     if q + 2u64 <= dlen && (data[q] == ' ' || data[q] == '\r') && data[q + 1u64] == '\n' {
@@ -207,7 +210,7 @@ priv fn load_classic_xref(
                     fail .InvalidXref { at: k_tok.tok_start }
                 }
                 let gi_u = gi.to_u64()
-                if gi_u > 65535u64 { fail .InvalidXref { at: o_tok.tok_start } }
+                if gi_u > MAX_GENERATION { fail .InvalidXref { at: o_tok.tok_start } }
                 if all_fresh || (xr[i].kind is .Unset) {
                     xr[i] = XrefEntry { kind: if is_in_use { .InUse } else { .Free }, field2: oi.to_u64(), field3: gi_u.to_u32() }
                 }
