@@ -563,7 +563,7 @@ priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hos
 
 /// Shows a file until its window closes, asking for its password first if it needs one that `password`
 /// is not. A filled-in form is saved next to `path`. Returns 2 when no window can open.
-pub fn show(title: str, path: str, data: [u8], password: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } fails { pdf.Error } {
+pub fn show(title: str, path: str, data: [u8], password: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { pdf.Error } {
     let opened: Option<pdfrender.Document> = .None
     try { opened = .Some(pdfrender.Document.open_with(data, std.bytes.of_str(password).view_of())?) } catch { e => if !pdfrender.needs_password(e) { fail e } }
     let sh = ui.Window.open(WINDOW_W, WINDOW_H, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
@@ -576,7 +576,14 @@ pub fn show(title: str, path: str, data: [u8], password: str) -> u8 needs { ui.W
     0
 }
 
-priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } fails { pdf.Error } {
+/// Milliseconds since 1970 on this computer's clock and in its time zone, for the scripts of a form.
+priv fn local_now() -> f64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    let zone = std.sys.Clock.zone_offset(t) catch { std.sys.IoError { .. } => 0 }
+    (t.ns / 1_000_000 + zone * 1000).to_f64()
+}
+
+priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { pdf.Error } {
     let sizes: Vec<(f64, f64)> = []
     for i in 0..doc.page_count() { sizes.push(doc.page_size(data, i)?) }
     // The document's own title, when it has one, says more than the file's name. Some programs write this one
@@ -586,6 +593,11 @@ priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut
     let _ = sh.set_title(shown)
     let a = App.new(move shown, move sizes, (try doc.outline(data)).ok() ?? [], (try doc.page_labels(data)).ok() ?? [])
     a.form.path = path.clone()
+    doc.set_clock(local_now())
+    doc.start_with(data, script.run_all)
+    // What a document does to itself when it is opened is no change by the reader.
+    let _ = doc.take_changed()
+    hear(mut a, mut doc, data)
     let w = ui.Scene.open<Msg>(256, WINDOW_W, WINDOW_H)
     let ev = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let fonts = hostfonts.HostFonts.new()
