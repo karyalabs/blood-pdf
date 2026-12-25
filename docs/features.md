@@ -76,8 +76,8 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 
 | Feature | Who has it | Ours | Order |
 | --- | --- | --- | --- |
-| Check signatures, and what changed after signing | (A) X (F) O P M | part: on the command line | 1 |
-| Sign with a certificate | (A) X (F) O M | part: on the command line | 2 |
+| Check signatures, and what changed after signing | (A) X (F) O P M | part: viewer, Rust, command line | 1 |
+| Sign with a certificate | (A) X (F) O M | part: Rust, command line | 2 |
 | Draw or type a signature | (A) X (F) J | no | 2 |
 | Show what the file permits | (A X F O) P | no | 2 |
 | Set or remove a password | X (M) | no | 3 |

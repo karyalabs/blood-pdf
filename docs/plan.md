@@ -223,6 +223,11 @@ also the old Triple DES and RC2 forms that a Mac's keychain writes. `render/sign
 gap; `sign/make.blood` fills the gap with a PAdES baseline (B-B) signature, after it has checked that signature itself. Signing is refused with a certificate that ran out or
 does not fit the key, and for a document that was certified as final. It puts no timestamp in, because that takes the network.
 
+The viewer checks once the first pages are drawn, and shows the result under its toolbar with every check behind "Details"
+(`viewer/signed.blood`). The document's line is that of its worst signature. The C interface for it is a package of its own, `signlib/`. Its name begins with that of the
+other part, so `blood build pdfrender.cabi --emit staticlib` puts both in one library, and `blood build pdfrender` has none of it. The Rust
+crate does the first with its feature `signatures`; a caller of C says whom it trusts and what time it is.
+
 `tools/check_signatures.py` makes throwaway certificates and compares both directions with pyHanko and pdfsig: 28 files that pyHanko
 signed, changed and tampered with, and 20 that blood-pdf signed, among them encrypted, turned, compressed and already signed ones. Poppler 24.02 cannot check
 Ed25519, and pyHanko calls a note added later a forbidden change where we say "unsure".

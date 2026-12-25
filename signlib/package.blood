@@ -1,0 +1,13 @@
+/// `pdfrender.cabi.signatures`: the part of the C interface for signatures, which a program may leave out. To have both parts in one
+/// library, build the name they share: `blood build pdfrender.cabi --emit staticlib`. `blood build pdfrender` leaves this one out.
+Package {
+    name: "pdfrender.cabi.signatures"
+    version: "0.0.1"
+    caps: [.Fs]
+    ffi: Ffi { symbols: ["pdfr_signatures", "pdfr_sign", "pdfr_refusal"] }
+    deps: [
+        Dep { name: "pdf", source: .Blood }
+        Dep { name: "pdfrender" }
+        Dep { name: "pdfsign", caps: [.Fs] }
+    ]
+}

@@ -12,11 +12,11 @@ blood=$(cd "$1" && pwd)
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp -R "$root/font" "$root/render" "$root/hostfonts" "$root/viewer" "$work"
+cp -R "$root/font" "$root/render" "$root/script" "$root/sign" "$root/hosttrust" "$root/hostfonts" "$root/viewer" "$work"
 cp -R "$blood/pkg" "$work"
 # Dependencies on Blood's own packages now mean the copies.
-find "$work/render" "$work/hostfonts" "$work/viewer" -name package.blood -exec \
+find "$work/render" "$work/script" "$work/sign" "$work/hosttrust" "$work/hostfonts" "$work/viewer" -name package.blood -exec \
     sed -i -E 's/, source: \.Blood//; s/, allow_callbacks: \[[^]]*\]//' {} +
-echo 'Workspace { members: ["font", "render", "hostfonts", "viewer", "viewer/layout", "pkg/**"] }' > "$work/workspace.blood"
+echo 'Workspace { members: ["font", "render", "script", "sign", "hosttrust", "hostfonts", "viewer", "viewer/layout", "pkg/**"] }' > "$work/workspace.blood"
 cd "$work"
 BLOOD_CC=${BLOOD_CC:-clang} blood build viewer.main --strip-blame -o "$out"

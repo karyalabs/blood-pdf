@@ -6,4 +6,9 @@ description = "Rust binding for the Blood PDF renderer (pdfrender): page count, 
 license = "MIT"
 links = "pdfrender"
 
+[features]
+# Checking signatures and signing. Without it, none of that is in the library.
+signatures = ["dep:rustls-native-certs"]
+
 [dependencies]
+rustls-native-certs = { version = "0.8", optional = true }

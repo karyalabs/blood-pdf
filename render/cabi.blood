@@ -17,7 +17,7 @@ priv const FONT_WANTED: i64 = -8
 /// The file is encrypted, and the password given, or none, does not open it.
 priv const PASSWORD_NEEDED: i64 = -9
 
-priv fn code_of(e: pdf.Error) -> i64 {
+pub fn code_of(e: pdf.Error) -> i64 {
     if pdfrender.needs_password(e) { return PASSWORD_NEEDED }
     match e {
         .Unsupported { .. } => UNSUPPORTED,
@@ -27,7 +27,7 @@ priv fn code_of(e: pdf.Error) -> i64 {
 }
 
 /// Runs `f` on the document behind `handle`, answering its result or a negative code.
-priv fn with_doc(handle: u64, data: [u8], f: (mut pdfrender.Document) -> i64) -> i64 {
+pub fn with_doc(handle: u64, data: [u8], f: (mut pdfrender.Document) -> i64) -> i64 {
     match std.hot.try_box_claim<pdfrender.Document>(handle) {
         .Claimed(d) => {
             let r = if d.matches(data) { f(mut d) } else { BAD_HANDLE }
