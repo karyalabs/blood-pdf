@@ -153,7 +153,7 @@ that are still wrong.
 
 **Speed.** `python3 bench/run.py` compares it with PDFium, MuPDF, Poppler, hayro, pdfboss and pdf.js, on public files chosen by a fixed rule and
 not by hand. The [first results](bench/RESULTS.md) are preliminary, from a virtual machine, so we don't quote speeds here yet. They also list
-where it loses: PDFium and hayro are ahead on opening a file and drawing its first page, and its use of memory is among the highest.
+where it loses: most of the others open a file faster, and some pages with pictures or damaged fonts take it up to three times as long as the best.
 
 ## Limits to know about
 

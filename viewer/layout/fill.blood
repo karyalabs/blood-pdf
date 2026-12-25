@@ -40,19 +40,21 @@ pub fn at_most(text: str, limit: u64) -> str {
     out
 }
 
-/// The name for the `n`th filled-in copy of a file, next to it. A copy of a copy does not pile the words up.
-pub fn copy_path(path: str, n: u64) -> str {
+/// The name for the `n`th copy of a file, next to it, with what was done to it: `filled` or `edited`. A copy of a copy does not pile
+/// the words up.
+pub fn copy_path(path: str, word: str, n: u64) -> str {
     let stem = path
     if stem.len > 4 && std.text.eq_fold(stem[stem.len - 4..stem.len], ".pdf") { stem = stem[0..stem.len - 4] }
-    if stem.ends_with(")") {
-        if (try stem.rfind(" (filled")).ok() is .Some(at) {
+    for w in ["filled", "edited"] {
+        if !stem.ends_with(")") { break }
+        if (try stem.rfind(" ($w")).ok() is .Some(at) {
             let inside = stem[at + 8..stem.len - 1]
             let counted = inside == "" || (inside.starts_with(" ") && inside.len > 1)
             for c in inside.trim().chars() { if c < '0' || c > '9' { counted = false } }
             if counted { stem = stem[0..at] }
         }
     }
-    if n < 2 { "$stem (filled).pdf" } else { "$stem (filled $n).pdf" }
+    if n < 2 { "$stem ($word).pdf" } else { "$stem ($word $n).pdf" }
 }
 
 /// Where a box of size `w` by `h` goes for something at `by`: under it, over it when there is no room under it, and inside the

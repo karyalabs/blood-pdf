@@ -113,6 +113,7 @@ priv fn ready_tint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, paint:
     let .Some(at) = shown_area(r.paint, gs.clip, shape, margin) else { return false }
     if r.patterns[paint.pattern - 1].kind is .Shade { shading } && !(r.paint.shadings[shading].kind is .Mesh) {
         let .Some(back) = r.patterns[paint.pattern - 1].place.invert() else { return false }
+        ready_plane(mut r, shading, back, at)
         r.paint.tint = Tint { pattern: paint.pattern, curve: gs.curve, px: r.paint.full, canvas: svg.Canvas { width: 0, height: 0, pixels: [] }, shade: shading + 1, back }
         return true
     }

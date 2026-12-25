@@ -251,21 +251,18 @@ priv fn eval_function(f: Function, input: [f64], mut out: Vec<f64>) {
                 low[i] = e.to_u64()
                 part[i] = e - low[i].to_f64()
             }
-            for k in 0..outputs {
-                let sum: f64 = 0.0
-                for corner in 0..(1u64 << inputs) {
-                    let weight: f64 = 1.0
-                    let at: u64 = 0
-                    let step: u64 = 1
-                    for i in 0..inputs {
-                        let up = (corner >> i) & 1
-                        weight *= if up == 1 { part[i] } else { 1.0 - part[i] }
-                        at += std.num.min<u64>(low[i] + up, sizes[i] - 1) * step
-                        step *= sizes[i]
-                    }
-                    if weight > 0.0 { sum += weight * values[at * outputs + k].to_f64() }
+            for _ in 0..outputs { out.push(0.0) }
+            for corner in 0..(1u64 << inputs) {
+                let weight: f64 = 1.0
+                let at: u64 = 0
+                let step: u64 = 1
+                for i in 0..inputs {
+                    let up = (corner >> i) & 1
+                    weight *= if up == 1 { part[i] } else { 1.0 - part[i] }
+                    at += std.num.min<u64>(low[i] + up, sizes[i] - 1) * step
+                    step *= sizes[i]
                 }
-                out.push(sum)
+                if weight > 0.0 { for k in 0..outputs { out[from + k] += weight * values[at * outputs + k].to_f64() } }
             }
         },
         .Power { c0, c1, n } => {
@@ -394,4 +391,137 @@ priv fn run_ops(ops: [Op], mut stack: Vec<f64>) {
             },
         }
     }
+}
+
+/// Points a program is run for at once.
+priv const LANES: u64 = 64
+
+/// `eval_function` for the first `n` of up to `LANES` points. `x` has all points' first inputs, `LANES` apart from their
+/// second ones and so on; `out` gets the outputs in the same order, after those it has. `spare` is room to work in.
+priv fn eval_lanes(f: Function, x: [f64], n: u64, mut out: Vec<f64>, mut spare: Vec<f64>) {
+    let inputs = f.domain.len() / 2
+    if n == 0 || n > LANES { return }
+    if f.rule is .Program(ops) {
+        spare.clear()
+        for i in 0..inputs {
+            for j in 0..LANES { spare.push(if j < n && (i + 1) * LANES <= x.len() { hold(x[i * LANES + j], f.domain[i * 2], f.domain[i * 2 + 1]) } else { hold(0.0, f.domain[i * 2], f.domain[i * 2 + 1]) }) }
+        }
+        let want = f.range.len() / 2
+        if run_lanes(ops.view_of(), n, mut spare) && spare.len() / LANES >= want {
+            let from = spare.len() / LANES - want
+            for i in 0..want { for j in 0..LANES { out.push(hold(spare[(from + i) * LANES + j], f.range[i * 2], f.range[i * 2 + 1])) } }
+            return
+        }
+    }
+    if f.rule is .Sampled { sizes, encode, values, outputs } && inputs == 2 && x.len() >= 2 * LANES {
+        let at = out.len()
+        for _ in 0..(outputs * LANES) { out.push(0.0) }
+        let (wide, high) = (sizes[0], sizes[1])
+        for j in 0..n {
+            let u = hold(between(hold(x[j], f.domain[0], f.domain[1]), f.domain[0], f.domain[1], encode[0], encode[1]), 0.0, (wide - 1).to_f64())
+            let v = hold(between(hold(x[LANES + j], f.domain[2], f.domain[3]), f.domain[2], f.domain[3], encode[2], encode[3]), 0.0, (high - 1).to_f64())
+            let (a, b) = (u.to_u64(), v.to_u64())
+            let (pu, pv) = (u - a.to_f64(), v - b.to_f64())
+            let (a1, b1) = (std.num.min<u64>(a + 1, wide - 1), std.num.min<u64>(b + 1, high - 1))
+            let (w0, w1, w2, w3) = ((1.0 - pu) * (1.0 - pv), pu * (1.0 - pv), (1.0 - pu) * pv, pu * pv)
+            for k in 0..outputs {
+                let sum = w0 * values[(b * wide + a) * outputs + k].to_f64() + w1 * values[(b * wide + a1) * outputs + k].to_f64() + w2 * values[(b1 * wide + a) * outputs + k].to_f64() + w3 * values[(b1 * wide + a1) * outputs + k].to_f64()
+                out[at + k * LANES + j] = if k * 2 + 1 < f.range.len() { hold(sum, f.range[k * 2], f.range[k * 2 + 1]) } else { sum }
+            }
+        }
+        return
+    }
+    // One by one. All give as many outputs, but for a program that goes wrong.
+    let at = out.len()
+    let one: [f64; 32] = [0.0; 32]
+    for j in 0..n {
+        for i in 0..std.num.min<u64>(inputs, 32) { one[i] = if (i + 1) * LANES <= x.len() { x[i * LANES + j] } else { 0.0 } }
+        spare.clear()
+        eval_function(f, one[0..std.num.min<u64>(inputs, 32)], mut spare)
+        while out.len() < at + spare.len() * LANES { out.push(0.0) }
+        for k in 0..spare.len() { out[at + k * LANES + j] = spare[k] }
+    }
+}
+
+/// Whether the first `n` of the lanes at `at` all hold the same, which is what a program needs to go one way for all.
+priv fn lanes_agree(stack: Vec<f64>, at: u64, n: u64) -> bool {
+    for j in 1..n { if stack[at + j] != stack[at] { return false } }
+    stack[at] == stack[at]
+}
+
+/// `run_ops` with `LANES` points in each place of the stack. False when the points part ways or the program goes wrong, and
+/// each has to be run by itself.
+priv fn run_lanes(ops: [Op], n: u64, mut stack: Vec<f64>) -> bool {
+    let i: u64 = 0
+    while i < ops.len() {
+        let op = ops[i]
+        i += 1
+        let deep = stack.len() / LANES
+        if deep > MAX_STACK { return false }
+        if op is .Num(v) { for _ in 0..LANES { stack.push(v) }; continue }
+        if op is .Jump(by) { i += by; continue }
+        if deep == 0 { return false }
+        let top = (deep - 1) * LANES
+        match op {
+            .JumpUnless(by) => {
+                if !lanes_agree(stack, top, n) { return false }
+                if stack[top] == 0.0 { i += by }
+                stack.truncate(top)
+            },
+            .Dup => { for j in 0..LANES { let v = stack[top + j]; stack.push(v) } },
+            .Pop => stack.truncate(top),
+            .Copy => {
+                if !lanes_agree(stack, top, n) { return false }
+                let k = whole(stack[top])
+                stack.truncate(top)
+                if k < 0 || k.to_u64() > deep - 1 { return false }
+                for j in ((deep - 1 - k.to_u64()) * LANES)..top { let v = stack[j]; stack.push(v) }
+            },
+            .Index => {
+                if !lanes_agree(stack, top, n) { return false }
+                let k = whole(stack[top])
+                if k < 0 || k.to_u64() + 2 > deep { return false }
+                let from = (deep - 2 - k.to_u64()) * LANES
+                for j in 0..LANES { stack[top + j] = stack[from + j] }
+            },
+            .Roll => {
+                if deep < 2 || !lanes_agree(stack, top, n) || !lanes_agree(stack, top - LANES, n) { return false }
+                let k = whole(stack[top - LANES])
+                let by = whole(stack[top])
+                stack.truncate(top - LANES)
+                if k < 0 || k.to_u64() > deep - 2 { return false }
+                if k == 0 { continue }
+                let size = k.to_u64() * LANES
+                let from = top - LANES - size
+                let turn = ((by % k + k) % k).to_u64() * LANES
+                let old = stack.view_of()[from..(top - LANES)].to_vec()
+                for j in 0..size { stack[from + (j + turn) % size] = old[j] }
+            },
+            .Exch => {
+                if deep < 2 { return false }
+                for j in 0..LANES { let v = stack[top + j]; stack[top + j] = stack[top - LANES + j]; stack[top - LANES + j] = v }
+            },
+            .Add | .Sub | .Mul => {
+                if deep < 2 { return false }
+                let both = stack.slice_mut(top - LANES, top + LANES)
+                if op is .Add { for j in 0..LANES { both[j] += both[LANES + j] } }
+                else if op is .Sub { for j in 0..LANES { both[j] -= both[LANES + j] } }
+                else { for j in 0..LANES { both[j] *= both[LANES + j] } }
+                stack.truncate(top)
+            },
+            _ => {
+                if unary(op, stack[top]) is .Some(_) {
+                    for j in 0..n { stack[top + j] = unary(op, stack[top + j]) ?? 0.0 }
+                    continue
+                }
+                if deep < 2 { return false }
+                for j in 0..n {
+                    let .Some(v) = binary(op, stack[top - LANES + j], stack[top + j]) else { return false }
+                    stack[top - LANES + j] = v
+                }
+                stack.truncate(top)
+            },
+        }
+    }
+    true
 }

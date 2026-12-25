@@ -16,7 +16,7 @@ takes all of them, and `--files FOLDER` takes yours.
 
 | Engine | Version | How it is built | How it is used |
 | --- | --- | --- | --- |
-| blood-pdf | this commit | `blood build --emit staticlib`, through the Rust crate | `Document::open`, `render` |
+| blood-pdf | this commit | The library that the Rust crate's own release build makes, for speed and size alike | `Document::open`, `render` |
 | PDFium | chromium/8230 | The [release builds](https://github.com/bblanchon/pdfium-binaries) most programs use, no JavaScript, no XFA | Page, annotations and form fields, as Chrome's viewer; the page stays loaded for a redraw |
 | MuPDF | 1.28.7 | From source, `make build=release` | `fz_run_page` as `mutool draw`; a redraw goes through a display list as in its viewer |
 | Poppler (Splash) | 26.12.0 | conda-forge's release build | One `SplashOutputDev` for the document, settings of `pdftoppm` |
