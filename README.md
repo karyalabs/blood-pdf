@@ -14,6 +14,7 @@ selection and search. Encrypted files open with their password. Scans open in ev
 | `cli/` | `cli` | Draws one page to a PPM file or prints its text; needs no display |
 | `hostfonts/` | `hostfonts` | Finds system fonts for text whose font a PDF does not carry |
 | `rust/` | `blood-pdf` crate | Safe Rust API that links `pdfrender` as a static library |
+| `rust/gpui/` | `blood-pdf-gpui` crate | `PdfView`, a view that shows PDFs in GPUI apps, and an example window |
 
 ## Build
 
@@ -26,6 +27,15 @@ python3 tools/make_test_pdfs.py /tmp/pdfs   # test PDFs are generated, never com
 python3 tools/check_fonts.py /usr/share/fonts   # every glyph against FreeType
 cd rust && cargo run --release --example render -- /tmp/pdfs/vector.pdf
 ```
+
+### In a GPUI app
+
+```sh
+cd rust/gpui && cargo run --release --example viewer -- /tmp/pdfs/text100.pdf
+```
+
+`PdfView` takes the bytes of a file and does the rest; `rust/gpui/src/lib.rs` shows how to put it in a window. It needs Rust 1.100
+and GPUI 0.3, and on Linux the xkbcommon development packages.
 
 ### Viewer
 

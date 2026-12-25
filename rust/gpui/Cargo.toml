@@ -1,0 +1,21 @@
+[package]
+name = "blood-pdf-gpui"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.100"
+description = "A GPUI view that shows PDFs, drawn by blood-pdf."
+license = "MIT"
+
+[dependencies]
+blood-pdf = { path = ".." }
+futures-channel = "0.3"
+gpui = { version = "0.3.0", default-features = false }
+image = { version = "0.25", default-features = false }
+unicode-segmentation = "1"
+
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
+
+[profile.dev]
+debug = "line-tables-only"
