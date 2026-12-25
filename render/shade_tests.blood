@@ -183,3 +183,29 @@ test "a program gives 64 points at once what it gives each" {
         }
     }
 }
+
+test "lines added first and then scaled across come out as the exact mean" {
+    let (w, h) = (237u64, 190u64)
+    for ch in [1u64, 4] {
+        let src: Vec<u8> = []
+        for y in 0..h { for x in 0..w { for c in 0..ch { src.push(if (x / 20 + y / 30) % 4 == 0 { 255 } else { ((x * 31 + y * 17 + c * 90 + x * y) % 256).to_u8() }) } } }
+        for (wide, tall) in [(80.0f64, 60.0f64), (31.0, 41.0), (100.0, 9.0), (237.0, 50.0), (3.0, 1.0)] {
+            // Part of the picture only, so that its columns do not start at the first.
+            let lo = wide.to_u64() / 3
+            let hi = wide.to_u64()
+            let x = axis_for(0.0, wide, w, lo, hi, false)
+            let y = axis_for(tall, 0.0, h, 0, tall.to_u64(), false)
+            let t = scaler_new()
+            let out: Vec<u8> = []
+            scale_to(mut t, src.view_of(), w, ch, x, y, mut out)
+            for j in 0..y.shares.len() { for i in 0..x.shares.len() { for c in 0..std.num.min<u64>(ch, 3) {
+                let sum = 0.0f64
+                for q in 0..y.shares[j].count.to_u64() { for p in 0..x.shares[i].count.to_u64() {
+                    let v = src[((y.shares[j].first.to_u64() + q) * w + x.shares[i].first.to_u64() + p) * ch + c].to_f64()
+                    sum += v * y.weights[y.shares[j].at.to_u64() + q].to_f64() * x.weights[x.shares[i].at.to_u64() + p].to_f64()
+                } }
+                assert std.f64.abs(out[(j * (hi - lo) + i) * ch + c].to_f64() - sum / 268_435_456.0) < 0.53
+            } } }
+        }
+    }
+}

@@ -1,0 +1,391 @@
+/// The new file that a document with taken-out content goes into. Beyond the marked pages it must not tell what was there either:
+/// only what a page still names is copied with it, and the places where a file keeps second copies of its content are left out:
+/// attachments, scripts of the whole document, the structure tree with its spoken texts, details in XML, thumbnails, and what programs
+/// left for themselves. A title or a detail that has the removed words in it goes too.
+namespace pdfrender
+
+/// Entries of any dictionary that may repeat what a page shows, or lead to the structure tree that is gone.
+priv const TELLTALES: [str; 12] = [
+    "PieceInfo", "Thumb", "Metadata", "Alternates", "OPI", "StructParent", "StructParents", "LastModified", "Measure", "PtData", "SeparationInfo", "Tabs",
+]
+
+/// What stays of a page and of the document's root, beside what is written anew. Programs keep notes of their own there, such as who
+/// signed, under any name they like. Places lose their names, which often are the words of a heading.
+priv const KEPT_IN_PAGE: [str; 10] = ["TrimBox", "BleedBox", "ArtBox", "MediaBox", "CropBox", "Resources", "Group", "Dur", "Trans", "UserUnit"]
+priv const KEPT_IN_ROOT: [str; 8] = ["Lang", "PageLayout", "PageMode", "ViewerPreferences", "OpenAction", "Version", "Extensions", "OutputIntents"]
+
+/// Adds the entries of `id` that are not in `kept` to `drop`.
+priv fn drop_all_but(mut drop: Vec<str>, data: [u8], doc: pdf.Doc, id: pdf.ObjId, kept: [str]) {
+    let .Dict { start, len } = pdf.arena_get(doc.arena, id) else { return }
+    for i in 0..len.to_u64() {
+        let key = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), doc.arena.entries()[start.to_u64() + i].key)
+        if !(for k in kept { if key == k { break true } } else { false }) { drop.push(key) }
+    }
+}
+
+/// What the pages of one document lose.
+priv struct Removal {
+    priv redaction: Redaction,
+    priv eraser: Eraser,
+}
+
+/// Goes through the marked pages of `d` that are taken, and leaves out what goes with the areas.
+priv fn find_removals(mut n: NewFile, mut d: Document, data: [u8], picks: [Pick]) -> Vec<Removal> fails { pdf.Error } {
+    let out: Vec<Removal> = []
+    if d.redactions.is_empty() { return out }
+    n.clean = true
+    let known: Set<pdf.ObjId> = Set.new()
+    let marked: Set<u64> = Set.new()
+    for r in d.redactions.clone() {
+        if !(for p in picks { if p.page == r.page { break true } } else { false }) { continue }
+        if r.turned != d.turned { fail .Unsupported { what: "turning the view after content was marked" } }
+        let e = erase_page(mut d, data, r.page, r.areas.view_of(), .None)?
+        if d.r.fonts.wanted.is_some() { fail .Unsupported { what: "a font that is still to come" } }
+        for id in e.wiped { let _ = known.insert(id) }
+        let _ = marked.insert(r.page)
+        note_words(mut n.gone, e.words)
+        out.push(Removal { redaction: r.clone(), eraser: move e })
+    }
+    for p in picks {
+        if !marked.insert(p.page) { continue }
+        // One that cannot be read shows nothing, and is copied as it is.
+        let .Some(e) = (try erase_page(mut d, data, p.page, [], .Some(known.clone()))).ok() else { continue }
+        if d.r.fonts.wanted.is_some() { fail .Unsupported { what: "a font that is still to come" } }
+        if e.cuts.is_empty() || e.cuts[0].hits == 0 { continue }
+        out.push(Removal { redaction: Redaction { page: p.page, areas: [], color: .None, turned: d.turned }, eraser: move e })
+    }
+    out
+}
+
+/// Annotations that reach into an area go, with their notes and answers, and fields that show nowhere else.
+priv fn drop_marked(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, infos: Vec<pdf.PageInfo>, root: pdf.ObjId, all: Vec<Removal>) fails { pdf.Error } {
+    for r in all {
+        let info = infos[r.redaction.page]
+        let page = pdf.get_obj(data, mut doc, info.obj_num)?
+        let view = page_view(data, mut doc, info)?
+        let .Some(list) = (try dict_find(data, mut doc, page, "Annots")).ok() ?? .None else { continue }
+        for i in 0..array_len(doc, list) {
+            let .Some(raw) = raw_item(doc, list, i) else { break }
+            let (num, _) = reference_of(doc, raw)
+            if num == 0 || t.map.get_cloned(num) == .Some(0) || !is_under(data, mut doc, view, r.redaction.areas, raw) { continue }
+            t.map.insert(num, 0)
+            let .Some(a) = (try pdf.get_obj(data, mut doc, num)).ok() else { continue }
+            for key in ["Contents", "RC", "V", "Subj"] { if (try string_at(data, mut doc, a, key)).ok() is .Some(s) { let words: Vec<u32> = []; for c: u32 in s.chars() { words.push(c) }; note_words(mut n.gone, words) } }
+            if raw_entry(data, doc, a, "Popup") is .Some(p) { let (note, _) = reference_of(doc, p); if note != 0 { t.map.insert(note, 0) } }
+        }
+        // Answers to one that went, and answers to those.
+        for _ in 0..8u64 {
+            let more = false
+            for i in 0..array_len(doc, list) {
+                let .Some(raw) = raw_item(doc, list, i) else { break }
+                let (num, _) = reference_of(doc, raw)
+                if num == 0 || t.map.get_cloned(num) == .Some(0) { continue }
+                let .Some(a) = (try pdf.get_obj(data, mut doc, num)).ok() else { continue }
+                for key in ["IRT", "Parent"] {
+                    if key == "Parent" && (try name_at(data, mut doc, a, "Subtype")).ok() != .Some("Popup") { continue }
+                    if raw_entry(data, doc, a, key) is .Some(to) && t.map.get_cloned(reference_of(doc, to).0) == .Some(0) { t.map.insert(num, 0); more = true }
+                }
+            }
+            if !more { break }
+        }
+    }
+    let seen: Set<u32> = Set.new()
+    if ((try dict_find(data, mut doc, root, "AcroForm")).ok() ?? .None) is .Some(form) && ((try dict_find(data, mut doc, form, "Fields")).ok() ?? .None) is .Some(list) {
+        for i in 0..array_len(doc, list) { if raw_item(doc, list, i) is .Some(f) { let _ = field_stays(mut t, data, mut doc, f, mut seen, 0) } }
+    }
+}
+
+/// Whether annotation `raw` reaches into one of `areas`. One that does not say where it is may be anywhere.
+priv fn is_under(data: [u8], mut doc: pdf.Doc, view: PageView, areas: Vec<Area>, raw: pdf.ObjId) -> bool {
+    let .Some(a) = (try pdf.resolve_obj(data, mut doc, raw)).ok() else { return true }
+    if (try name_at(data, mut doc, a, "Subtype")).ok() == .Some("Popup") { return false }
+    let .Some(given) = (try dict_find(data, mut doc, a, "Rect")).ok() ?? .None else { return true }
+    let .Some(b) = (try read_corners(data, mut doc, given)).ok() ?? .None else {
+        // Hidden fields have a place without a size.
+        return false
+    }
+    let at = area_on_page(view, b.x0, b.y0, b.x1, b.y1)
+    for m in areas { if at.x1 > m.x0 && at.x0 < m.x1 && at.y1 > m.y0 && at.y0 < m.y1 { return true } }
+    false
+}
+
+/// The entries of a page that its content decides: `Contents`, `Resources` and `Annots`.
+priv fn clean_page(mut out: std.bytes.Bytes, mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo, page: pdf.ObjId, removal: Option<u64>, all: Vec<Removal>, view: PageView, again: bool) fails { pdf.Error } {
+    let own = fresh_number(mut n)
+    if removal is .Some(k) {
+        let body = std.bytes.Bytes.new()
+        body.push_str("q\n")
+        body.push_bytes(all[k].eraser.cuts[0].body.view_of())
+        body.push_str("\nQ\n")
+        put_covers(mut body, all[k].redaction, view)
+        let packed = deflated(mut n, body.view_of())
+        put_stream(mut n, own, std.bytes.of_str("/Filter/FlateDecode").view_of(), packed.view_of())
+        out.push_str("/Contents $own 0 R/Resources")
+        put_resources(mut out, mut n, mut t, data, mut doc, all[k].eraser.cuts[0].resources, body.view_of(), all[k].eraser, 0, 0)
+    } else {
+        let body: Vec<u8> = []
+        page_contents(data, mut doc, p, mut body)?
+        if raw_entry(data, doc, page, "Contents") is .Some(c) { out.push_str("/Contents"); copy_value(mut out, mut n, mut t, data, mut doc, c, 0) }
+        out.push_str("/Resources")
+        put_resources(mut out, mut n, mut t, data, mut doc, p.inh_resources, body.view_of(), eraser_new([]), 0, 0)
+    }
+    if again { return }
+    let .Some(list) = dict_find(data, mut doc, page, "Annots")? else { return }
+    out.push_str("/Annots[")
+    for i in 0..array_len(doc, list) {
+        let .Some(raw) = raw_item(doc, list, i) else { break }
+        let (num, _) = reference_of(doc, raw)
+        if num != 0 { if refer(mut n, mut t, data, mut doc, num) == 0 { continue } }
+        else if removal is .Some(k) && is_under(data, mut doc, view, all[k].redaction.areas, raw) { continue }
+        copy_value(mut out, mut n, mut t, data, mut doc, raw, 0)
+    }
+    out.push_byte(']')
+}
+
+/// Paints the areas over, in the page's own space.
+priv fn put_covers(mut body: std.bytes.Bytes, r: Redaction, view: PageView) {
+    let .Some(color) = r.color else { return }
+    let back = onto_page(view)
+    let o = ops_new()
+    put_op(mut o, [], "q")
+    put_op(mut o, rgb_parts(color).view_of(), "rg")
+    for a in r.areas {
+        let p = back.apply(a.x0, a.y0)
+        let q = back.apply(a.x1, a.y1)
+        put_op(mut o, [std.num.min<f64>(p.x, q.x), std.num.min<f64>(p.y, q.y), std.f64.abs(q.x - p.x), std.f64.abs(q.y - p.y)], "re")
+    }
+    put_op(mut o, [], "f")
+    put_op(mut o, [], "Q")
+    body.push_bytes(o.out.view_of())
+}
+
+/// The names in content `s`: whatever follows a slash, wherever it stands. That may be too many, but never too few.
+priv fn names_in(s: [u8], mut out: Set<Vec<u8>>) {
+    let word: Vec<u8> = []
+    for i in 0..s.len() {
+        if s[i] != '/' { continue }
+        let _ = read_name(s, i, mut word)
+        let _ = out.insert(word.clone())
+    }
+}
+
+/// Adds the names used by what `names` lead to in `res` when that has no resources of its own, and so looks in `res` too.
+priv fn names_below(data: [u8], mut doc: pdf.Doc, res: pdf.ObjId, mut names: Set<Vec<u8>>) {
+    let seen: Set<pdf.ObjId> = Set.new()
+    for _ in 0..MAX_NESTING {
+        let more = false
+        for kind in ["XObject", "Pattern", "Font"] {
+            for id in things_named(data, mut doc, res, kind, names) {
+                if !seen.insert(id) { continue }
+                let dict = match pdf.arena_get(doc.arena, id) { .Stream { dict, .. } => dict, _ => id }
+                if ((try dict_find(data, mut doc, dict, "Resources")).ok() ?? .None).is_some() || (try name_at(data, mut doc, dict, "Subtype")).ok() == .Some("Image") { continue }
+                let count = names.len()
+                if kind == "Font" {
+                    for p in things_in(data, mut doc, dict, "CharProcs") { if move ((try stream_bytes(data, mut doc, p)).ok() ?? .None) is .Some(s) { names_in(s.view_of(), mut names) } }
+                } else if move ((try stream_bytes(data, mut doc, id)).ok() ?? .None) is .Some(s) { names_in(s.view_of(), mut names) }
+                if names.len() > count { more = true }
+            }
+        }
+        if !more { break }
+    }
+}
+
+/// What category `kind` of `res` has under one of `names`.
+priv fn things_named(data: [u8], mut doc: pdf.Doc, res: pdf.ObjId, kind: str, names: Set<Vec<u8>>) -> Vec<pdf.ObjId> {
+    let out: Vec<pdf.ObjId> = []
+    let .Some(all) = (try dict_find(data, mut doc, res, kind)).ok() ?? .None else { return out }
+    let .Dict { start, len } = pdf.arena_get(doc.arena, all) else { return out }
+    for i in 0..len.to_u64() {
+        let e = doc.arena.entries()[start.to_u64() + i]
+        if !names.contains(key_bytes(data, doc, e.key)) { continue }
+        if (try pdf.resolve_obj(data, mut doc, e.val)).ok() is .Some(id) { out.push(id) }
+    }
+    out
+}
+
+/// Writes the resources `given` for content `body`: only what it names, and what cut `c` of `e` made. Strings are encrypted for stream
+/// `num`, unless that is 0.
+priv fn put_resources(mut out: std.bytes.Bytes, mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, given: Option<pdf.ObjId>, body: [u8], e: Eraser, c: u64, num: u64) {
+    out.push_str("<<")
+    let made: Map<str, Vec<u8>> = Map.new()
+    // `e` has no cuts when nothing was taken out.
+    let cut = c < e.cuts.len()
+    if cut {
+        for m in e.cuts[c].made {
+            let kind = if m.kind == .State { "ExtGState" } else { "XObject" }
+            let text = std.bytes.Bytes.new()
+            text.push_str("/${m.name}")
+            match m.kind {
+                .Form => { let to = put_cut(mut n, mut t, data, mut doc, e, m.cut); text.push_str(" $to 0 R") },
+                .Image => { let to = put_image(mut n, mut t, data, mut doc, m); text.push_str(" $to 0 R") },
+                .State => put_state(mut text, mut n, mut t, data, mut doc, e, m, num),
+            }
+            let had = made.get_cloned(kind) ?? []
+            had.push_bytes(text.view_of())
+            made.insert(kind, move had)
+        }
+    }
+    let names: Set<Vec<u8>> = Set.new()
+    names_in(body, mut names)
+    let all: Option<pdf.ObjId> = if given is .Some(g) { (try pdf.resolve_obj(data, mut doc, g)).ok() } else { .None }
+    if all is .Some(res) { names_below(data, mut doc, res, mut names) }
+    for name in ["DefaultGray", "DefaultRGB", "DefaultCMYK"] { let _ = names.insert(std.bytes.of_str(name).view_of().to_vec()) }
+    for kind in ["Font", "XObject", "ExtGState", "ColorSpace", "Pattern", "Shading", "Properties"] {
+        out.push_str("/$kind<<")
+        if all is .Some(res) && ((try dict_find(data, mut doc, res, kind)).ok() ?? .None) is .Some(group) && pdf.arena_get(doc.arena, group) is .Dict { start, len } {
+            for i in 0..len.to_u64() {
+                let one = doc.arena.entries()[start.to_u64() + i]
+                let key = key_bytes(data, doc, one.key)
+                if !names.contains(key) { continue }
+                if kind == "Pattern" && cut && e.cuts[c].dropped.contains(key) {
+                    // An empty one in its place, since readers paint black where there is none.
+                    let blank = fresh_number(mut n)
+                    put_stream(mut n, blank, b"/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>", b" ")
+                    write_name(mut out, data, doc, one.key)
+                    out.push_str(" $blank 0 R")
+                    continue
+                }
+                write_name(mut out, data, doc, one.key)
+                copy_value(mut out, mut n, mut t, data, mut doc, one.val, num)
+            }
+        }
+        if made.get_cloned(kind) is .Some(more) { out.push_bytes(more.view_of()) }
+        out.push_str(">>")
+    }
+    out.push_str(">>")
+}
+
+/// Writes form `c` of `e` without what was taken out, and returns its number.
+priv fn put_cut(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, e: Eraser, c: u64) -> u64 {
+    let num = fresh_number(mut n)
+    let out = std.bytes.Bytes.new()
+    if e.cuts[c].source is .Some(id) && pdf.arena_get(doc.arena, id) is .Stream { dict, .. } {
+        // A cell of a pattern becomes a form of its own.
+        let cell = raw_entry(data, doc, dict, "PatternType").is_some()
+        if cell {
+            out.push_str("/Type/XObject/Subtype/Form")
+            if ((try dict_find(data, mut doc, dict, "BBox")).ok() ?? .None) is .Some(b) { out.push_str("/BBox"); copy_value(mut out, mut n, mut t, data, mut doc, b, num) }
+        } else { copy_entries(mut out, mut n, mut t, data, mut doc, dict, num, ["Length", "Filter", "DecodeParms", "Resources", "F", "FFilter", "FDecodeParms", "DL"]) }
+    }
+    out.push_str("/Resources")
+    put_resources(mut out, mut n, mut t, data, mut doc, e.cuts[c].resources, e.cuts[c].body.view_of(), e, c, num)
+    let packed = deflated(mut n, e.cuts[c].body.view_of())
+    out.push_str("/Filter/FlateDecode")
+    put_stream(mut n, num, out.view_of(), packed.view_of())
+    num
+}
+
+/// Writes a graphics state whose soft mask was cut.
+priv fn put_state(mut out: std.bytes.Bytes, mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, e: Eraser, m: Made, num: u64) {
+    let to = put_cut(mut n, mut t, data, mut doc, e, m.cut)
+    out.push_str("<<")
+    if m.from is .Some(state) {
+        copy_entries(mut out, mut n, mut t, data, mut doc, state, num, ["SMask"])
+        if ((try dict_find(data, mut doc, state, "SMask")).ok() ?? .None) is .Some(mask) {
+            out.push_str("/SMask<<")
+            copy_entries(mut out, mut n, mut t, data, mut doc, mask, num, ["G"])
+            out.push_str("/G $to 0 R>>")
+        }
+    }
+    out.push_str(">>")
+}
+
+priv fn put_image(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, m: Made) -> u64 {
+    let .Some(i) = m.image else { return 0 }
+    let num = fresh_number(mut n)
+    let out = std.bytes.Bytes.new()
+    out.push_str("/Type/XObject/Subtype/Image/Width ${i.w}/Height ${i.h}${i.kind}")
+    if i.smooth { out.push_str("/Interpolate true") }
+    if m.from is .Some(id) && pdf.arena_get(doc.arena, id) is .Stream { dict, .. } && raw_entry(data, doc, dict, "OC") is .Some(layer) {
+        out.push_str("/OC")
+        copy_value(mut out, mut n, mut t, data, mut doc, layer, num)
+    }
+    if i.mask is .Some(p) {
+        let own = fresh_number(mut n)
+        let about = std.bytes.Bytes.new()
+        about.push_str("/Type/XObject/Subtype/Image/Width ${p.w}/Height ${p.h}/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode")
+        if i.matte is .Some(c) && p.w == i.w && p.h == i.h {
+            let o = ops_new()
+            o.out.push_str("/Matte")
+            put_numbers(mut o, [c[0].to_f64() / 255.0, c[1].to_f64() / 255.0, c[2].to_f64() / 255.0])
+            about.push_bytes(o.out.view_of())
+        }
+        let packed = deflated(mut n, p.px.view_of())
+        put_stream(mut n, own, about.view_of(), packed.view_of())
+        out.push_str("/SMask $own 0 R")
+    }
+    if i.jpeg {
+        out.push_str("/Filter/DCTDecode")
+        put_stream(mut n, num, out.view_of(), i.body.view_of())
+    } else {
+        out.push_str("/Filter/FlateDecode")
+        let packed = deflated(mut n, i.body.view_of())
+        put_stream(mut n, num, out.view_of(), packed.view_of())
+    }
+    num
+}
+
+/// The resources of `owner`, a form, a pattern or a font of drawings, cut down to what it names. False when it is none of these.
+priv fn put_own_resources(mut out: std.bytes.Bytes, mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, owner: pdf.ObjId, given: pdf.ObjId, num: u64) -> bool {
+    let body = std.bytes.Bytes.new()
+    if pdf.arena_get(doc.arena, owner) is .Stream { .. } {
+        let .Some(s) = move ((try stream_bytes(data, mut doc, owner)).ok() ?? .None) else { return false }
+        body.push_bytes(s.view_of())
+    } else {
+        for p in things_in(data, mut doc, owner, "CharProcs") {
+            if move ((try stream_bytes(data, mut doc, p)).ok() ?? .None) is .Some(s) { body.push_bytes(s.view_of()); body.push_byte(' ') }
+        }
+        if body.is_empty() { return false }
+    }
+    put_resources(mut out, mut n, mut t, data, mut doc, .Some(given), body.view_of(), eraser_new([]), 0, num)
+    true
+}
+
+priv fn is_telltale(data: [u8], doc: pdf.Doc, key: pdf.ByteSpan) -> bool {
+    for l in TELLTALES { if pdf.span_eq(data, doc.arena.pool(), doc.objstm_pool.view_of(), key, l) { return true } }
+    false
+}
+
+/// The least letters of a word, or of all that was taken out in one go, that are looked for elsewhere.
+priv const MIN_TELLING: u64 = 4
+
+/// Letters and digits of `s`, in small letters, with one blank between words.
+priv fn plain_words(s: [u32]) -> str {
+    let out = std.bytes.Bytes.new()
+    let blank = false
+    for c in s {
+        if is_blank(c) || (c < 128 && !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) { blank = !out.is_empty(); continue }
+        if blank { out.push_byte(' '); blank = false }
+        let _ = out.push_scalar(small_letter(c))
+    }
+    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => "" }
+}
+
+/// The small letter for `c` in Latin, Greek and Cyrillic.
+priv fn small_letter(c: u32) -> u32 {
+    if (c >= 'A' && c <= 'Z') || (c >= 0xc0 && c <= 0xde && c != 0xd7) || (c >= 0x391 && c <= 0x3a9) || (c >= 0x410 && c <= 0x42f) { c + 32 }
+    else if c >= 0x400 && c <= 0x40f { c + 80 } else { c }
+}
+
+/// Whether `w` is long enough to look for. A character past Greek, Cyrillic and the like says as much as two letters.
+priv fn is_telling(w: str) -> bool {
+    let n: u64 = 0
+    for c: u32 in w.chars() { n += if c >= 0x1100 { 2 } else { 1 } }
+    n >= MIN_TELLING
+}
+
+/// Adds the words in `s` to those that must not stay.
+priv fn note_words(mut gone: Vec<str>, s: Vec<u32>) {
+    let all = plain_words(s.view_of())
+    for w in all.split(" ") { if is_telling(w) && !gone.contains(w) { gone.push(w.clone()) } }
+}
+
+/// Whether text `s` has a word in it that was taken out, also as a part of a longer word.
+priv fn tells(gone: Vec<str>, s: str) -> bool {
+    if gone.is_empty() { return false }
+    let scalars: Vec<u32> = []
+    for c: u32 in s.chars() { scalars.push(c) }
+    let all = plain_words(scalars.view_of())
+    for w in gone { if all.contains(w) { return true } }
+    false
+}

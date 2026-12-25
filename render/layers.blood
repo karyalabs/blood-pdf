@@ -126,6 +126,8 @@ priv fn mark_op(mut r: Renderer, data: [u8], mut doc: pdf.Doc, op: u8, mut depth
         return
     }
     depth += 1
+    // What is switched off is still there.
+    if r.erasing { return }
     if op != 'D' || off > 0 || r.layers.all.is_empty() || !std.bytes.eq(r.tag.view_of(), "OC") { return }
     let .Some(id) = resource(data, mut doc, f.resources, "Properties", r.name.view_of()) else { return }
     if (try layer_shows(r.layers, data, mut doc, id)).ok() ?? true { return }

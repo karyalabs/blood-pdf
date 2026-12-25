@@ -105,6 +105,9 @@ pub struct Renderer {
     /// Only the sizes of images are wanted, for `shrink.blood`, and go to `measured`.
     priv measuring: bool,
     priv measured: Map<pdf.ObjId, (f64, f64)>,
+    /// Content is gone through to take parts of it out, for `redact.blood`. `collect` is set too.
+    priv erasing: bool,
+    priv eraser: Eraser,
     priv sink: PageText,
     /// Characters on the page read last, as the next one mostly has about as many.
     priv room: u64,
@@ -149,6 +152,8 @@ pub fn Renderer.new() -> Renderer {
         collect: false,
         measuring: false,
         measured: Map.new(),
+        erasing: false,
+        eraser: eraser_new([]),
         sink: page_text_new(0.0, 0.0),
         room: 0,
         scalars: [],
@@ -215,14 +220,14 @@ priv fn op_is(s: [u8], a: u64, b: u64, lit: str) -> bool {
 }
 
 priv fn fill_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, rule: svg.FillRule, f: Frame) {
-    if r.hidden { return }
+    if r.hidden || r.erasing { return }
     r.stats.fills += 1
     if gs.fill.pattern > 0 && !ready_tint(mut r, data, mut doc, gs, gs.fill, device_box(r.path, gs.ctm), 1.0, f) { return }
     paint_fill(mut r.paint, mut canvas, canvas_w, gs.clip, r.path, gs.ctm, rule, fill_ink(r, gs))
 }
 
 priv fn stroke_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, f: Frame, fine: bool = false) {
-    if r.hidden { return }
+    if r.hidden || r.erasing { return }
     let scale = gs.ctm.max_scale()
     // The outline of letters that are filled as well may be thin: a whole pixel would make small text bold.
     let least = if fine { 0.1 } else { 1.0 }
@@ -285,7 +290,7 @@ priv fn plain_color(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame, kin
 
 /// `sc` and `scn`: the color of the operands in `space`, or the pattern a name picks.
 priv fn operand_paint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, space: u64, now: Paint, f: Frame) -> Paint {
-    if !r.name.is_empty() { return if r.collect { now } else { pattern_paint(mut r, data, mut doc, space, f) } }
+    if !r.name.is_empty() { return if r.erasing { erase_pattern(mut r, data, mut doc, f) } else if r.collect { now } else { pattern_paint(mut r, data, mut doc, space, f) } }
     match space_pick(r.spaces, space, r.nums.view_of()) { .Some(color) => Paint { color, spared: space_spares(r.spaces, space, r.nums.view_of()) }, .None => now }
 }
 
@@ -307,6 +312,9 @@ priv fn draw_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resour
     r.text_clip.clear()
     r.nested = 0
     r.open = 0
+    // Some files show text without `BT`.
+    r.pen = svg.tf_identity()
+    r.line_start = r.pen
     r.patterns.clear()
     r.tiles.clear()
     r.paint.start(canvas_w, rows_of(canvas, canvas_w))
@@ -358,7 +366,12 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], can
     while p < n {
         let c = s[p]
         if is_ws(c) { p += 1; continue }
-        if c == '%' { p = skip_until(s, p, '\n'); continue }
+        if c == '%' {
+            let from = p
+            p = skip_until(s, p, '\n')
+            if r.erasing { swap_text(mut r.eraser, from, std.num.min<u64>(p, n), " ") }
+            continue
+        }
         if (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' {
             let (v, e) = read_num(s, p)
             if in_array { r.items.push(.Shift(v)) } else { r.nums.push(v) }
@@ -393,6 +406,7 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], can
             continue
         }
         in_array = false
+        if r.erasing { erase_op(mut r, data, mut doc, gs, s, given, a, b, f) }
         if gs.mask >= LATER && paints(s, a, b) { gs = with_mask(mut r, data, mut doc, gs) }
         let k = r.nums.len()
         let o0 = s[a]
@@ -465,7 +479,11 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], can
                     r.text_clip.clear()
                 }
             }
-            else if o0 == 'g' && o1 == 's' { set_state(mut r, data, mut doc, mut gs, f) }
+            else if o0 == 'g' && o1 == 's' {
+                let state: Option<pdf.ObjId> = if r.erasing { resource(data, mut doc, f.resources, "ExtGState", r.name.view_of()) } else { .None }
+                set_state(mut r, data, mut doc, mut gs, f)
+                if state is .Some(id) { erase_state(mut r, data, mut doc, mut canvas, canvas_w, id, gs, f) }
+            }
             else if o0 == 'c' && o1 == 's' { set_space(mut r, data, mut doc, f, mut gs.fill_space, mut gs.fill) }
             else if o0 == 'C' && o1 == 'S' { set_space(mut r, data, mut doc, f, mut gs.stroke_space, mut gs.stroke) }
             else if o0 == 'D' && o1 == 'o' { do_xobject(mut r, data, mut doc, mut canvas, canvas_w, gs, f) }
@@ -489,6 +507,7 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], can
         r.name.clear()
         r.tag.clear()
     }
+    if r.erasing { end_cut(mut r, s, given, f) }
     if r.collect { r.sink.open.truncate(marked); r.sink.now = mark }
 }
 
