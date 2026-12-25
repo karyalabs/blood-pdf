@@ -14,7 +14,7 @@ actions!(
     pdf_input,
     [
         Backspace, Delete, DeleteWord, Left, Right, WordLeft, WordRight, SelectLeft, SelectRight, SelectWordLeft, SelectWordRight, SelectHome,
-        SelectEnd, SelectAll, Home, End, Paste, Cut, Copy, Submit, SubmitBack, Cancel,
+        SelectEnd, SelectAll, Home, End, Paste, Cut, Copy, Submit, SubmitBack, Tab, TabBack, Cancel,
     ]
 );
 
@@ -46,6 +46,8 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("x"), Cut, on),
         KeyBinding::new("enter", Submit, on),
         KeyBinding::new("shift-enter", SubmitBack, on),
+        KeyBinding::new("tab", Tab, on),
+        KeyBinding::new("shift-tab", TabBack, on),
         KeyBinding::new("escape", Cancel, on),
     ];
     if cfg!(target_os = "macos") {
@@ -62,6 +64,8 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
 pub(crate) enum InputEvent {
     Changed,
     Submitted { back: bool },
+    /// Tab was pressed.
+    Moved { back: bool },
     Cancelled,
 }
 
@@ -306,6 +310,8 @@ impl Render for Input {
             }))
             .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(InputEvent::Submitted { back: false })))
             .on_action(cx.listener(|_, _: &SubmitBack, _, cx| cx.emit(InputEvent::Submitted { back: true })))
+            .on_action(cx.listener(|_, _: &Tab, _, cx| cx.emit(InputEvent::Moved { back: false })))
+            .on_action(cx.listener(|_, _: &TabBack, _, cx| cx.emit(InputEvent::Moved { back: true })))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(InputEvent::Cancelled)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_up(MouseButton::Left, cx.listener(|t, _, _, _| t.selecting = false))

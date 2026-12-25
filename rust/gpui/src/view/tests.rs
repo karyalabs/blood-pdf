@@ -5,17 +5,21 @@ use gpui::{point, size, Modifiers, Point, ScrollDelta, ScrollEvent, TestAppConte
 
 /// A PDF with a page for each of `pages`: its content and its annotations. Pages are 200 by 200 points and have Helvetica
 /// as `/F`; object 3 + i is page i.
-fn pdf(pages: &[(&str, &str)], trailer: &str) -> Vec<u8> {
+fn pdf(pages: &[(&str, &str)], trailer: &str) -> Vec<u8> { pdf_of(pages, "", &[], trailer) }
+
+/// Like `pdf`, with more in its catalog and `more` objects, numbered from 3 + 2 * pages.
+fn pdf_of(pages: &[(&str, &str)], catalog: &str, more: &[&str], trailer: &str) -> Vec<u8> {
     let n = pages.len();
     let kids: String = (0..n).map(|i| format!("{} 0 R ", 3 + i)).collect();
     let mut objects = vec![
-        format!("<</Type/Catalog/Pages 2 0 R/PageLabels<</Nums[0<</S/r>>1<</S/D>>]>>/Outlines<</First<</Title(End)/Dest[{} 0 R/XYZ null null 0]>>>>>>", 2 + n),
+        format!("<</Type/Catalog/Pages 2 0 R/PageLabels<</Nums[0<</S/r>>1<</S/D>>]>>/Outlines<</First<</Title(End)/Dest[{} 0 R/XYZ null null 0]>>>>{catalog}>>", 2 + n),
         format!("<</Type/Pages/Kids[{kids}]/Count {n}/MediaBox[0 0 200 200]/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>"),
     ];
     for (i, (_, annots)) in pages.iter().enumerate() {
         objects.push(format!("<</Type/Page/Parent 2 0 R/Contents {} 0 R/Annots[{annots}]>>", 3 + n + i));
     }
     for (content, _) in pages { objects.push(format!("<</Length {}>>\nstream\n{content}\nendstream", content.len())); }
+    objects.extend(more.iter().map(|o| o.to_string()));
     let mut out = String::from("%PDF-1.4\n");
     let mut offsets = Vec::new();
     for (i, o) in objects.iter().enumerate() {
@@ -228,4 +232,82 @@ fn old_tiles_are_let_go(cx: &mut TestAppContext) {
         assert!(v.tiles.len() <= MAX_TILES + 12 && v.pages.len() <= MAX_PAGES, "{} {}", v.tiles.len(), v.pages.len());
         assert!(v.layout.tiles(0.0).iter().all(|k| v.tiles.contains_key(k)));
     });
+}
+
+/// Two pages: a text field, a check box and a list, and on the second page another text field.
+fn a_form() -> Vec<u8> {
+    pdf_of(
+        &[("", "7 0 R 8 0 R 9 0 R"), ("", "10 0 R")],
+        "/AcroForm<</Fields[7 0 R 8 0 R 9 0 R 10 0 R]>>",
+        &[
+            "<</Subtype/Widget/FT/Tx/T(name)/Rect[10 150 110 170]/DA(/Helv 12 Tf 0 g)>>",
+            "<</Subtype/Widget/FT/Btn/T(box)/Rect[10 120 30 140]/AS/Off/AP<</N<</Yes<<>>/Off<<>>>>>>>>",
+            "<</Subtype/Widget/FT/Ch/T(pick)/Rect[10 80 110 110]/DA(/Helv 12 Tf 0 g)/Opt[(One)(Two)(Three)]>>",
+            "<</Subtype/Widget/FT/Tx/T(last)/Rect[10 150 110 170]/DA(/Helv 12 Tf 0 g)>>",
+        ],
+        "",
+    )
+}
+
+#[gpui::test]
+fn a_form_is_filled_in_with_the_keyboard_and_saved(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(a_form(), cx);
+    let name = on_page(&view, cx, 0, 50.0, 40.0);
+    click(cx, name);
+    // The space bar types here.
+    cx.simulate_input("Zoe and Co");
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.form.open.as_ref().map(|o| o.page)), Some(1));
+    // Saving takes along what is still being typed.
+    cx.simulate_input("end");
+    let saved = cx.update(|window, cx| view.update(cx, |v, cx| v.save(window, cx)));
+    let saved = cx.foreground_executor().block_test(saved).unwrap();
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.is_edited()) && events.borrow().contains(&PdfEvent::Edited));
+    let doc = Document::open(saved).unwrap();
+    let (first, second) = (doc.fields(0).unwrap(), doc.fields(1).unwrap());
+    assert_eq!((first[0].value.as_str(), first[1].on, first[2].value.as_str()), ("Zoe and Co", true, "Two"));
+    assert_eq!(second[0].value, "end");
+}
+
+#[gpui::test]
+fn a_form_is_filled_in_with_the_pointer(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(a_form(), cx);
+    let state = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| { let f = &v.pages[&0].fields; (f[0].value.clone(), f[1].on, f[2].picked.clone()) })
+    };
+    let check = on_page(&view, cx, 0, 20.0, 70.0);
+    click(cx, check);
+    assert!(state(cx).1);
+    click(cx, check);
+    assert!(!state(cx).1);
+    let list = on_page(&view, cx, 0, 50.0, 100.0);
+    click(cx, list);
+    // The rows open under the field, 22 points each.
+    let row = on_page(&view, cx, 0, 50.0, 120.0) + point(px(0.0), px(22.0 * 2.0 + 11.0));
+    click(cx, row);
+    assert_eq!(state(cx).2, vec![2]);
+    assert!(view.read_with(cx, |v, _| v.form.open.is_none()));
+    // Escape leaves a field as it was.
+    let name = on_page(&view, cx, 0, 50.0, 40.0);
+    click(cx, name);
+    cx.simulate_input("no");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx).0, "");
+    // A click elsewhere keeps what was typed.
+    click(cx, name);
+    cx.simulate_input("yes");
+    let blank = on_page(&view, cx, 0, 180.0, 60.0);
+    click(cx, blank);
+    assert_eq!(state(cx).0, "yes");
 }

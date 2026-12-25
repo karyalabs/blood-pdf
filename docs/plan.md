@@ -190,7 +190,7 @@ Left out for now: push buttons, signing, sums and formats that a file's scripts 
 ## GPUI view
 
 `rust/gpui` is a crate of its own, `blood-pdf-gpui`, so that `blood-pdf` stays free of GPUI. `PdfView` is a GPUI view that fills the
-element it is put in: scrolling, zoom, selection and copy, search, links, Back, and the password box. The toolbar and the outline are up to
+element it is put in: scrolling, zoom, selection and copy, search, links, Back, the password box, and filling in forms. The toolbar and the outline are up to
 the host; `examples/viewer.rs` has both. It uses GPUI 0.3 from crates.io and needs Rust 1.100.
 
 The design follows the Blood viewer: `layout.rs`, `finder.rs` and `words.rs` need no window and have their tests, `view.rs` holds the state,
@@ -200,7 +200,11 @@ While a page is drawn at a new size, its old tiles are stretched into place. At 
 
 In tests, jobs run at once on the test's thread, because GPUI's test scheduler refuses to be woken by another.
 
-Left out for now: filling in forms, reaching links without a pointer, screen readers.
+`form.rs` fills in forms: text in a box over the page (lines of a longer text are parted by `↵` there), boxes and buttons by a click or the space
+bar, choices from a list of rows, Tab to the next field on any page. Edits queue up and go into the document in order; saving first puts in
+what still waits. The view hands the host the bytes of the new file, and the host stores them.
+
+Left out for now: reaching links without a pointer, screen readers, and what the Blood viewer leaves out of forms.
 
 ## Damaged files
 

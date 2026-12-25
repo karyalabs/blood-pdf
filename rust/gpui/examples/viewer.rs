@@ -1,6 +1,8 @@
 //! cargo run --release --example viewer -- FILE.pdf
 //!
-//! A window with a toolbar and the outline around a `PdfView`.
+//! A window with a toolbar and the outline around a `PdfView`. A filled-in form is saved next to the file, as "FILE (filled).pdf".
+
+use std::path::PathBuf;
 
 use blood_pdf_gpui::{actions, PdfEvent, PdfTheme, PdfView};
 use gpui::{
@@ -8,18 +10,21 @@ use gpui::{
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 
-gpui::actions!(viewer, [Quit]);
+gpui::actions!(viewer, [Quit, Save]);
 
 struct Viewer {
     pdf: Entity<PdfView>,
+    path: PathBuf,
     file: SharedString,
+    /// How saving went.
+    note: SharedString,
     outline: bool,
     dark: bool,
     _events: Subscription,
 }
 
 impl Viewer {
-    fn new(bytes: Vec<u8>, file: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(bytes: Vec<u8>, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pdf = cx.new(|cx| PdfView::new(bytes, window, cx));
         window.focus(&pdf.focus_handle(cx), cx);
         let events = cx.subscribe_in(&pdf, window, |viewer, pdf, event, window, cx| {
@@ -29,6 +34,8 @@ impl Viewer {
                     if !title.is_empty() { window.set_window_title(&title); }
                     viewer.outline = pdf.read(cx).outline().iter().any(|i| i.depth > 0);
                 }
+                PdfEvent::Edited => viewer.note = "".into(),
+                PdfEvent::NotFilled(e) => viewer.note = format!("The field did not take that: {e}").into(),
                 PdfEvent::Failed(e) => eprintln!("{}: {e}", viewer.file),
                 PdfEvent::FileLink { path, .. } => eprintln!("a link leads to another file: {path}"),
                 _ => {}
@@ -36,7 +43,33 @@ impl Viewer {
             // The toolbar shows the page and the zoom.
             cx.notify();
         });
-        Self { pdf, file: file.into(), outline: false, dark: true, _events: events }
+        let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned().into();
+        Self { pdf, path, file, note: "".into(), outline: false, dark: true, _events: events }
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let file = self.pdf.update(cx, |pdf, cx| pdf.save(window, cx));
+        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let names = (1..).map(|n| if n == 1 { format!("{stem} (filled).pdf") } else { format!("{stem} (filled {n}).pdf") });
+        // Never over a file that is there.
+        let Some((name, path)) = names.map(|n| (n.clone(), self.path.with_file_name(n))).find(|n| !n.1.exists()) else { return };
+        cx.spawn(async move |viewer, cx| {
+            let saved = match file.await {
+                Ok(bytes) => std::fs::write(&path, bytes).map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = viewer.update(cx, |viewer, cx| {
+                match saved {
+                    Ok(()) => {
+                        viewer.note = format!("Saved as {name}").into();
+                        viewer.pdf.update(cx, |pdf, cx| pdf.mark_saved(cx));
+                    }
+                    Err(e) => viewer.note = format!("Not saved: {e}").into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn button(&self, id: &'static str, label: &'static str, cx: &mut Context<Self>, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> impl IntoElement {
@@ -56,7 +89,7 @@ impl Render for Viewer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = if self.dark { PdfTheme::dark() } else { PdfTheme::light() };
         let pdf = self.pdf.read(cx);
-        let (pages, entries) = (pdf.page_count(), pdf.outline().len());
+        let (pages, entries, edited) = (pdf.page_count(), pdf.outline().len(), pdf.is_edited());
         let place = if pages == 0 { self.file.clone() } else { format!("Page {} ({} of {pages})", pdf.page_name(pdf.current_page()), pdf.current_page() + 1).into() };
         let zoom = format!("{:.0}%", pdf.zoom() * 100.0);
         let list = self.pdf.clone();
@@ -67,6 +100,7 @@ impl Render for Viewer {
             .bg(theme.panel)
             .text_color(theme.text)
             .text_sm()
+            .on_action(cx.listener(|v, _: &Save, window, cx| v.save(window, cx)))
             .child(
                 div()
                     .flex()
@@ -79,6 +113,8 @@ impl Render for Viewer {
                     .when(entries > 0, |d| d.child(self.button("outline", "Outline", cx, |v, _, cx| { v.outline = !v.outline; cx.notify(); })))
                     .child(self.button("back", "Back", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.go_back(cx))))
                     .child(div().flex_1().truncate().text_center().child(place))
+                    .child(self.note.clone())
+                    .when(edited, |d| d.child(self.button("save", "Save a copy", cx, |v, window, cx| v.save(window, cx))))
                     .child(self.button("out", "−", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.zoom_out(cx))))
                     .child(div().w(px(44.0)).text_center().child(zoom))
                     .child(self.button("in", "+", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.zoom_in(cx))))
@@ -139,18 +175,19 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let file = std::path::Path::new(&path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned());
+    let path = PathBuf::from(path);
+    let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     gpui_platform::application().run(move |cx: &mut App| {
         blood_pdf_gpui::init(cx);
-        cx.bind_keys([KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None), KeyBinding::new("n", actions::NextPage, Some("PdfPages")), KeyBinding::new("p", actions::PreviousPage, Some("PdfPages"))]);
+        cx.bind_keys([KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None), KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, Save, None), KeyBinding::new("n", actions::NextPage, Some("PdfPages")), KeyBinding::new("p", actions::PreviousPage, Some("PdfPages"))]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(80.0), px(80.0)), size: size(px(1000.0), px(800.0)) })),
-            titlebar: Some(TitlebarOptions { title: Some(file.clone().into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some(file.into()), ..Default::default() }),
             ..Default::default()
         };
-        let window = cx.open_window(options, |window, cx| cx.new(|cx| Viewer::new(bytes, file, window, cx)));
+        let window = cx.open_window(options, |window, cx| cx.new(|cx| Viewer::new(bytes, path, window, cx)));
         cx.spawn(async move |cx| {
             if let Err(e) = window.await {
                 eprintln!("no window: {e}");
