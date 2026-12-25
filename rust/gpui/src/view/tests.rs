@@ -814,6 +814,39 @@ fn properties_name_what_there_is(cx: &mut TestAppContext) {
     assert!(!view.read_with(cx, |v, _| v.about));
 }
 
+#[gpui::test]
+fn pages_move_by_themselves(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    cx.simulate_keystrokes("shift-f5");
+    let start = view.read_with(cx, |v, _| (v.auto_scroll().unwrap(), v.layout.y));
+    // Half a pixel at a time adds up.
+    view.update(cx, |v, cx| for _ in 0..200 { v.advance(0.5 / v.layout.backing, cx) });
+    assert!((view.read_with(cx, |v, _| v.layout.y) - start.1 - 100.0).abs() < 10.0);
+    cx.simulate_keystrokes("down");
+    assert!(view.read_with(cx, |v, _| v.auto_scroll().unwrap()) > start.0);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(view.read_with(cx, |v, _| v.auto_scroll()), None);
+    // It ends with the document.
+    view.update(cx, |v, cx| { v.set_auto_scroll(Some(1e9), cx); v.advance(1e6, cx); v.advance(10.0, cx) });
+    assert_eq!(view.read_with(cx, |v, _| (v.auto_scroll(), v.current_page())), (None, 2));
+
+    let second = Duration::from_secs(1);
+    cx.simulate_keystrokes("home");
+    view.update(cx, |v, cx| v.set_slide_time(Some(second), cx));
+    cx.executor().advance_clock(second * 2);
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.current_page()), 0);
+    cx.simulate_keystrokes("f5");
+    cx.executor().advance_clock(second);
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.current_page()), 1);
+    cx.executor().advance_clock(second);
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.current_page()), 2);
+    cx.simulate_keystrokes("escape");
+    assert!(!view.read_with(cx, |v, _| v.presenting()));
+}
+
 #[cfg(feature = "signatures")]
 #[gpui::test]
 fn signatures_are_checked_when_a_file_opens(cx: &mut TestAppContext) {
