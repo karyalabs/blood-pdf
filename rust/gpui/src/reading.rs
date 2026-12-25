@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::{
     access::link_ranges,
+    sentences::Sentence,
     view::{look::image_of, Paper, PdfView},
 };
 
@@ -20,6 +21,16 @@ struct Runs {
     styles: Vec<(Range<usize>, Style)>,
     /// The number of the page's link.
     links: Vec<(Range<usize>, usize)>,
+    /// Where it is in the page's text.
+    from: Range<usize>,
+}
+
+impl Runs {
+    /// Where a sentence that is read aloud is in here.
+    fn said(&self, s: Option<&Sentence>) -> Option<Range<usize>> {
+        let s = s.filter(|s| self.from.contains(&s.range.start) && !s.range.is_empty())?;
+        self.text.find(&s.text).map(|at| at..at + s.text.len())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,14 +100,14 @@ impl Setter<'_> {
         let mut marks: Vec<usize> = styles.iter().map(|s| &s.0).chain(links.iter().map(|l| &l.0)).flat_map(|r| [r.start, r.end]).collect();
         marks.sort_unstable();
         marks.dedup();
-        let (text, places) = self.parts.copied_with(range, &marks);
+        let (text, places) = self.parts.copied_with(range.clone(), &marks);
         let skipped = text.len() - text.trim_start().len();
         let text = text.trim().to_string();
         let to = |at: usize| places[marks.partition_point(|&m| m < at)].saturating_sub(skipped).min(text.len());
         let moved = |r: Range<usize>| to(r.start)..to(r.end);
         let styles = styles.into_iter().map(|s| (moved(s.0), s.1)).filter(|s| !s.0.is_empty()).collect();
         let links = links.into_iter().map(|l| (moved(l.0), l.1)).filter(|l| !l.0.is_empty()).collect();
-        Runs { styles, links, text }
+        Runs { styles, links, text, from: range }
     }
 
     fn put(&mut self, role: Part, range: Range<usize>, indent: usize) {
@@ -327,6 +338,9 @@ impl PdfView {
     fn block(&self, page: usize, i: usize, b: &Block, picture: Option<&(Arc<RenderImage>, f32)>, cx: &mut Context<Self>) -> AnyElement {
         let (_, ink) = self.sheet();
         let size = self.prose.as_ref().map_or(TEXT, |p| p.size);
+        let said = self.said_on(page);
+        // The sentence that is read aloud, to be brought into view.
+        let follow = |runs: &Runs| self.prose.as_ref().is_some_and(|p| p.chase == Some(page)) && runs.said(said).is_some();
         let line = div().id(i).w_full().max_w(px(COLUMN)).py(px(size * 0.35)).pl(px(size * 1.5 * b.indent.min(8) as f32));
         match &b.kind {
             Kind::Figure(alt, _) => {
@@ -339,6 +353,7 @@ impl PdfView {
                 .into_any_element()
             }
             Kind::Table(rows) => {
+                let followed = rows.iter().flatten().any(|c| follow(&c.2));
                 let columns = rows.iter().map(|r| r.iter().map(|c| c.0).sum::<usize>()).max().unwrap_or(1);
                 // Columns share the width by the length of what is in them.
                 let mut weights = vec![4.0f32; columns];
@@ -351,6 +366,7 @@ impl PdfView {
                 }
                 let all: f32 = weights.iter().sum();
                 let edge = ink.opacity(0.2);
+                let catch = followed.then(|| self.catch(cx));
                 let rows = rows.iter().enumerate().map(|(r, row)| {
                     let mut at = 0;
                     let cells: Vec<_> = row.iter().map(|(span, head, runs)| {
@@ -373,7 +389,9 @@ impl PdfView {
                     div().id(r).role(Role::Row).aria_row_index(r + 1).flex().w_full().border_b_1().border_color(edge).children(cells)
                 });
                 let count = rows.len();
-                line.role(Role::Table)
+                line.relative()
+                    .children(catch)
+                    .role(Role::Table)
                     .aria_row_count(count)
                     .aria_column_count(columns)
                     .child(div().w_full().text_size(px(size * 0.85)).border_t_1().border_l_1().border_color(edge).children(rows))
@@ -396,7 +414,7 @@ impl PdfView {
                 let here = self.stops.at.as_ref().is_some_and(|s| s.page == page && runs.links.iter().any(|l| l.1 == s.link));
                 let chased = here && self.prose.as_ref().is_some_and(|p| p.chase == Some(page));
                 line.relative()
-                    .when(chased, |d| d.child(self.catch(cx)))
+                    .when(chased || follow(runs), |d| d.child(self.catch(cx)))
                     .child(
                         div()
                             .flex()
@@ -436,7 +454,8 @@ impl PdfView {
     fn runs(&self, page: usize, runs: &Runs, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme();
         let hits = self.searched().map_or(Vec::new(), |(query, options)| find_with(&runs.text, query, options));
-        let mut cuts: Vec<usize> = runs.styles.iter().map(|s| &s.0).chain(runs.links.iter().map(|l| &l.0)).chain(&hits).flat_map(|r| [r.start, r.end]).collect();
+        let said = runs.said(self.said_on(page));
+        let mut cuts: Vec<usize> = runs.styles.iter().map(|s| &s.0).chain(runs.links.iter().map(|l| &l.0)).chain(&hits).chain(&said).flat_map(|r| [r.start, r.end]).collect();
         cuts.sort_unstable();
         cuts.dedup();
         let at_link = self.stops.at.as_ref().filter(|s| s.page == page).map(|s| s.link);
@@ -449,7 +468,7 @@ impl PdfView {
                 font_weight: style.bold.then_some(FontWeight::BOLD),
                 font_style: style.italic.then_some(FontStyle::Italic),
                 underline: link.map(|_| UnderlineStyle { thickness: px(1.0), ..Default::default() }),
-                background_color: if hits.iter().any(on) { Some(theme.hit) } else { link.filter(|l| Some(*l) == at_link).map(|_| theme.selection) },
+                background_color: if hits.iter().any(on) { Some(theme.hit) } else if said.as_ref().is_some_and(on) { Some(theme.selection) } else { link.filter(|l| Some(*l) == at_link).map(|_| theme.selection) },
                 ..Default::default()
             };
             (w[0]..w[1], look)

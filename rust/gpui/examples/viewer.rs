@@ -195,6 +195,7 @@ impl Render for Viewer {
                         });
                     }))
                     .child(self.button("text", "Text only", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.set_reading(!p.is_reading(), cx))))
+                    .child(self.button("aloud", "Read aloud", cx, |v, _, cx| v.pdf.update(cx, |p, cx| if p.reading_aloud() { p.stop_aloud(cx) } else { p.read_aloud(cx) })))
                     .child(self.button("present", "Present", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.present(window, cx))))
                     .child(self.button("tool", tool, cx, |v, _, cx| {
                         v.pdf.update(cx, |p, cx| {

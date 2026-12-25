@@ -102,6 +102,7 @@ impl PdfView {
             view.trash.extend(view.tiles.drain().map(|t| t.1.image));
             view.trash.extend(view.thumbs.drain().map(|t| t.1.image));
             if let Some(sizes) = sizes { view.layout.set_sizes(sizes); }
+            view.aloud_turned(cx);
             view.moved(cx);
         });
     }
