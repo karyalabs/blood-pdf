@@ -28,13 +28,14 @@ impl Next {
     }
 }
 
-/// The links and fields of a page, in the order Tab takes them.
-fn stops(doc: &blood_pdf::Document, page: usize) -> Vec<Next> {
+/// The links of a page and, unless `read_only`, its fields, in the order Tab takes them.
+fn stops(doc: &blood_pdf::Document, page: usize, read_only: bool) -> Vec<Next> {
     let links = doc.links(page).unwrap_or_default().into_iter().enumerate();
     let mut out: Vec<Next> = links
         .filter(|(_, l)| l.target != Target::Nothing && !l.areas.is_empty())
         .map(|(link, l)| Next::Link(Stop { page, link, areas: l.areas }))
         .collect();
+    if read_only { return out; }
     let links = out.len();
     out.extend(doc.fields(page).unwrap_or_default().into_iter().filter(can_fill).map(|f| Next::Field(page, f)));
     // Each kind comes in the document's own order, which is only given up to mix the two.
@@ -52,10 +53,11 @@ impl PdfView {
         let top = self.layout.mark_at(0.0, 0.0);
         let from = at.map_or(top.page, |a| a.0);
         let opened = self.opened;
+        let read_only = self.read_only();
         let next = self.workers.run(move || {
             let mut pages: Box<dyn Iterator<Item = usize>> = if forward { Box::new(from..doc.page_count()) } else { Box::new((0..=from).rev()) };
             pages.find_map(|page| {
-                let mut all = stops(&doc, page);
+                let mut all = stops(&doc, page, read_only);
                 if !forward { all.reverse(); }
                 let past = match at {
                     Some((p, link)) if p == page => all.iter().position(|s| matches!(s, Next::Link(s) if s.link == link)).map_or(0, |i| i + 1),

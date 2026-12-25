@@ -456,6 +456,28 @@ fn a_filled_in_form_is_never_given_up(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn nothing_can_be_changed_in_a_document_that_is_only_to_be_read(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(a_form(), cx);
+    view.update(cx, |v, cx| v.set_read_only(true, cx));
+    cx.run_until_parked();
+    let check = on_page(&view, cx, 0, 20.0, 70.0);
+    click(cx, check);
+    // Tab finds no field either.
+    cx.dispatch_action(actions::NextField);
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert!(v.pages[&0].fields.is_empty() && !v.in_field() && !v.is_edited());
+        assert!(!v.can_change_pages() && !v.can_edit_text() && !v.can_redact() && v.may_print());
+    });
+    // And back.
+    view.update(cx, |v, cx| v.set_read_only(false, cx));
+    cx.run_until_parked();
+    click(cx, check);
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.pages[&0].fields[1].on && v.can_change_pages()));
+}
+
+#[gpui::test]
 fn the_host_can_bring_its_own_words_and_boxes(cx: &mut TestAppContext) {
     let (view, _, cx) = show(sample(), cx);
     let words = PdfWords { matches: "{count} Treffer, hier {at}".into(), too_slow: "Zu langsam".into(), ..PdfWords::default() };
