@@ -276,7 +276,7 @@ visible part of a page goes too, since a page cut in two by cropping has all of 
 
 `tools/check_redaction.py` puts a box over the middle of some text on the first page of each file. Then it asks MuPDF and PDFium for letters
 in it, looks for the removed words in the unpacked file, and compares the drawing in and around the box. Of the 1,133 pdf.js files, 1,100 could be tried on
-2026-12-25 (the others need a password, or MuPDF can't open them). Neither reader found a removed letter: one hit is a letter that only touches the edge. 32 files still have a removed word somewhere, all
+2026-12-25 (the others need a password, or MuPDF can't open them). Neither reader found a removed letter: one hit is a letter that only touches the edge. 27 files still have a removed word somewhere, all
 looked at: they are PDF's own words ("Square", "MediaBox"), font names, the name of the program that made the file, or text elsewhere in the document. In about 100 files the page looks
 different outside the box too, from the limits below or from pictures that MuPDF reads differently than we do.
 

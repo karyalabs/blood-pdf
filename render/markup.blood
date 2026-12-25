@@ -71,7 +71,7 @@ priv fn markup_content(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form
             // Some notes give only the corner their icon hangs from.
             let at = list_at(data, mut doc, a, "Rect", 4)? ?? []
             if at.len() == 4 && rect.is_none() && kind == "Text" { rect = .Some(PageBox { x0: at[0], y0: at[3] - NOTE_SIZE, x1: at[0] + NOTE_SIZE, y1: at[3] }) }
-            let .Some(box) = rect else { return .None }
+            let .Some(box) = (if kind == "Caret" { inner_box(data, mut doc, a, rect, 0.0)? } else { rect }) else { return .None }
             icon(data, mut doc, a, kind, box, mut o)?
         },
     }
