@@ -126,8 +126,10 @@ priv fn copy_entries(mut out: std.bytes.Bytes, mut n: NewFile, mut t: Taking, da
     let .Dict { start, len } = pdf.arena_get(doc.arena, id) else { return }
     // Later documents and cleaned ones bring no names for places, so what leads to one by name has to say where it is.
     let leads = (!t.main || n.clean) && (try name_at(data, mut doc, id, "S")).ok() == .Some("GoTo")
+    let tag = if n.tagged.is_empty() { Option<str>.None } else { n.tagged.get_cloned(id) }
     for i in 0..len.to_u64() {
         let e = doc.arena.entries()[start.to_u64() + i]
+        if tag is .Some(letters) && copy_font_entry(mut out, data, mut doc, e, letters) { continue }
         if (for d in drop { if pdf.span_eq(data, doc.arena.pool(), doc.objstm_pool.view_of(), e.key, d) { break true } } else { false }) { continue }
         if !t.main || n.clean {
             let is = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), e.key)
@@ -155,6 +157,28 @@ priv fn copy_entries(mut out: std.bytes.Bytes, mut n: NewFile, mut t: Taking, da
             copy_list(mut out, mut n, mut t, data, mut doc, list, num)
         } else { copy_value(mut out, mut n, mut t, data, mut doc, e.val, num) }
     }
+}
+
+/// Writes an entry of a font that was cut down, when it says how much of it is there.
+priv fn copy_font_entry(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, e: pdf.DictEntry, letters: str) -> bool {
+    let key = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), e.key)
+    // These list the letters, and may be left out.
+    if key == "CharSet" || key == "CIDSet" { return true }
+    if key != "BaseFont" && key != "FontName" { return false }
+    let .Some(id) = (try pdf.resolve_obj(data, mut doc, e.val)).ok() else { return false }
+    let .Name(s) = pdf.arena_get(doc.arena, id) else { return false }
+    let name = std.bytes.Bytes.new()
+    write_name(mut name, data, doc, s)
+    let all = name.view_of()
+    out.push_str("/$key/")
+    // Six letters and a plus mean that some are missing already. Programs know the widths of the everyday fonts by their names, so those stay.
+    let marked = all.len() > 7 && all[7] == '+'
+    for known in ["Courier", "Helvetica", "Times", "Symbol", "ZapfDingbats", "Arial"] {
+        if all.len() > known.len() && all[1..known.len() + 1].eq(std.bytes.of_str(known).view_of()) { marked = true }
+    }
+    if !marked { out.push_str(letters); out.push_byte('+') }
+    out.push_bytes(all[1..all.len()])
+    true
 }
 
 /// Copies stream `id` as object `num`. Returns the number of one just like it when there is one already.
@@ -222,6 +246,7 @@ pub fn NewFile.take(mut n: NewFile, mut d: Document, data: [u8], picks: [Pick]) 
     let root = catalog(bytes, mut d.doc)?
     let infos = all_pages(bytes, mut d.doc, mut d.pages)?
     for p in picks { if p.page >= infos.len() { fail .InvalidPageRange { msg: "no page ${p.page + 1}" } } }
+    if n.smaller { cut_fonts(mut n, bytes, mut d.doc, infos, root, picks) }
     let main = !n.started
     if main { start_file(mut n, d.lock, d.locked, root)? }
     n.started = true
