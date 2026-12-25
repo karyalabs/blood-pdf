@@ -64,6 +64,8 @@ pub enum Msg {
     /// Shows or hides what was checked about the signatures.
     ToggleSigned
     ScrollChecks { dy: f32 }
+    /// Shows the text without its pages, or the pages again.
+    ToggleProse
     /// Goes to the next link or field, or the one before.
     NextStop { forward: bool }
     /// Follows the link the keyboard is at.
@@ -169,6 +171,7 @@ pub struct App {
     priv form: Filling,
     priv signed: Signed,
     priv marking: Marking,
+    priv prose: Prose,
     pub looks: Looks,
 }
 
@@ -183,7 +186,7 @@ priv fn App.new(move title: str, move sizes: Vec<(f64, f64)>, move items: Vec<pd
         layout: viewer.layout.Layout.new(move sizes), title: move title, labels: move labels, tiles: [], failed: [], words: [], plain: move plain,
         typing: .Nothing, page_field: ui.TextField {}, finding: false, query: ui.TextField {}, finder: viewer.layout.Finder.new(),
         reveal: false, selection: .None, drag: .None, over: .Nothing, stop: .None, stepping: .None, pressed: .None, address: .None, copying: false,
-        outline: viewer.layout.Outline { entries: move entries }, items: move items, outline_open: false, outline_y: 0.0, back: [], form: Filling.new(), marking: Marking {}, looks: Looks {},
+        outline: viewer.layout.Outline { entries: move entries }, items: move items, outline_open: false, outline_y: 0.0, back: [], form: Filling.new(), marking: Marking {}, looks: Looks {}, prose: Prose {},
         signed: Signed { looked: false, reports: [], open: false, first: 0 },
     }
 }
@@ -286,7 +289,9 @@ priv fn App.search(mut a: App) {
 
 priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let k = a.layout.backing
+    if update_prose(mut a, msg) { return move cmds }
     match move msg {
+        .ToggleProse => a.toggle_prose(),
         .Scroll { dx, dy } => a.wheel(dx.to_f64() * k, dy.to_f64() * k),
         .ZoomAt { up, x, y } => a.layout.zoom_to(a.layout.zoom * (if up { 1.1 } else { 1.0 / 1.1 }), x.to_f64() * k, y.to_f64() * k),
         .Zoom { up } => a.layout.zoom_to(a.layout.step(up), a.layout.vw / 2.0, a.layout.vh / 2.0),
@@ -381,7 +386,7 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Marks { msg } => update_marks(mut a, move msg, mut cmds),
         .Looks { msg } => update_looks(mut a, msg),
         .Save => { a.end_remark(true); a.leave_field(); a.focus_field(mut cmds); a.form.saving = true },
-        .Escape => if a.form.asking is .Some(_) { a.form.asking = .None } else if a.stop is .Some(_) { a.stop = .None } else if a.form.is_open() { a.drop_field(); a.focus_field(mut cmds) } else if a.marking.writing.is_some() { a.end_remark(false); cmds.focus(ui.Id.none()) } else {
+        .Escape => if a.form.asking is .Some(_) { a.form.asking = .None } else if a.stop is .Some(_) { a.stop = .None } else if a.prose.on && !a.finding && a.typing is .Nothing { a.toggle_prose() } else if a.form.is_open() { a.drop_field(); a.focus_field(mut cmds) } else if a.marking.writing.is_some() { a.end_remark(false); cmds.focus(ui.Id.none()) } else {
             if a.presenting() { a.toggle_present() } else if a.typing is .Page { cmds.focus(ui.Id.none()) } else if a.finding {
                 a.finding = false
                 a.typing = .Nothing
@@ -595,7 +600,8 @@ priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hos
         }
         return .Shown
     }
-    if load_one(mut a, mut doc, data, mut fonts, mut sh, turn) { return .Shown }
+    if a.prose.on && load_prose(mut a, mut doc, data, mut fonts, mut sh) { return .Shown }
+    if !a.prose.on && load_one(mut a, mut doc, data, mut fonts, mut sh, turn) { return .Shown }
     if !a.signed.looked { check_signed(mut a, mut doc, data); return .Shown }
     if load_thumb(mut a, mut doc, data, mut fonts, mut sh, turn) { return .Shown }
     let (first, end) = a.layout.visible_pages()
@@ -669,7 +675,7 @@ priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut
             let here = a.page_name(a.layout.current())
             if a.page_field.value != here { a.page_field.set(here); w.invalidate() }
         }
-        let scrolled = a.drag_scroll()
+        let scrolled = a.drag_scroll() || scroll_prose(mut a, mut w)
         let did = work(mut a, mut doc, data, mut fonts, mut sh, turn)
         if scrolled || did is .Shown { w.invalidate() }
         if a.form.refocus { a.form.refocus = false; ui.dispatch_with(mut w, mut a, Msg.Refocus, draw, update) }
