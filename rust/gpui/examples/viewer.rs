@@ -31,7 +31,8 @@ impl Viewer {
             match event {
                 PdfEvent::Opened => {
                     let title = pdf.read(cx).info().title.trim().to_string();
-                    if !title.is_empty() { window.set_window_title(&title); }
+                    // Some programs write "untitled" when nobody gave them a title.
+                    if !title.is_empty() && !title.eq_ignore_ascii_case("untitled") { window.set_window_title(&title); }
                     viewer.outline = pdf.read(cx).outline().iter().any(|i| i.depth > 0);
                 }
                 PdfEvent::Edited => viewer.note = "".into(),
