@@ -11,6 +11,16 @@ priv fn map_flate_err(err: std.compress.deflate.Error) -> Error {
     }
 }
 
+/// The data up to where it ends too early, or with a checksum that does not match. Some programs leave the end out, and whoever asks
+/// for more than there is finds out.
+@cold
+priv fn inflate_what_is_there(raw: [u8], opts: std.compress.deflate.Options) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    let status = std.compress.deflate.inflate_zlib_prefix_into(raw, opts, mut out) catch { e => fail map_flate_err(e) }
+    if status is .PrefixReached { .. } { fail .LimitExceeded { what: "stream decoded size" } }
+    out
+}
+
 priv fn apply_flate_parms(main: [u8], arena: ObjArena, objstm: [u8], parms_opt: Option<ObjId>, move inflated: Vec<u8>, limit: u64) -> Vec<u8> fails { Error } {
     if parms_opt is .Some(pid) {
         match arena_get(arena, pid) {
@@ -53,7 +63,7 @@ priv fn decode_stream_fast(
                 out_buf.clear()
                 let hint = if raw.len() <= 209_715u64 { std.num.min<u64>(limit, std.num.max<u64>(raw.len() * 5u64, 256u64)) } else { 0u64 }
                 let opts = std.compress.deflate.Options { max_out: limit, max_blocks: MAX_DEFLATE_BLOCKS, size_hint: hint }
-                let _ = std.compress.deflate.inflate_zlib_with_scratch_into(raw, opts, mut scratch, mut out_buf) catch { e => fail map_flate_err(e) }
+                if (try std.compress.deflate.inflate_zlib_with_scratch_into(raw, opts, mut scratch, mut out_buf)).is_err() { out_buf = inflate_what_is_there(raw, opts)? }
                 let parms = dict_get(main, arena, objstm, dict_id, "DecodeParms")
                 if parms is .Some(_) { out_buf = apply_flate_parms(main, arena, objstm, parms, std.mem.replace(mut out_buf, []), limit)? }
                 return if raw.len() > 209_715u64 { 2u8 } else { 0u8 }
@@ -147,7 +157,7 @@ priv fn apply_single_filter(
     let pool = arena.pool.view_of()
     if span_eq(main, pool, objstm, name_span, "FlateDecode") || span_eq(main, pool, objstm, name_span, "Fl") {
         let opts = std.compress.deflate.Options { max_out: limit, max_blocks: MAX_DEFLATE_BLOCKS }
-        let inflated = std.compress.deflate.inflate_zlib(raw, opts) catch { e => fail map_flate_err(e) }
+        let inflated = (try std.compress.deflate.inflate_zlib(raw, opts)).ok() ?? inflate_what_is_there(raw, opts)?
         return apply_flate_parms(main, arena, objstm, parms_opt, move inflated, limit)?
     }
     if span_eq(main, pool, objstm, name_span, "ASCIIHexDecode") || span_eq(main, pool, objstm, name_span, "AHx") {
