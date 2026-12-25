@@ -193,7 +193,8 @@ priv fn paints(s: [u8], a: u64, b: u64) -> bool {
 
 /// `gs` with its soft mask drawn, if that had been put off.
 priv fn with_mask(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs) -> Gs {
-    if gs.mask < LATER { return gs }
+    // What a mask hides or shows is gone through on its own when content is taken out.
+    if gs.mask < LATER || r.erasing { return gs }
     let dict = r.paint.mix.later[gs.mask - LATER].dict
     let frame = r.paint.mix.later[gs.mask - LATER].frame
     let as_set = gs

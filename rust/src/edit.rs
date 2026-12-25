@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::navigate::{Reader, Writer};
-use crate::{check, Edit, enter_thread, Document, Error, OutlineItem, Permissions, Source};
+use crate::{check, Edit, enter_thread, Document, Error, OutlineItem, Permissions, Rect, Source};
 
 mod ffi {
     extern "C" {
@@ -91,6 +91,7 @@ enum Lock { Same, Open, Fresh { user: String, owner: String, rights: Permissions
 pub struct NewFile {
     docs: Vec<Document>,
     left_out: Vec<(usize, usize)>,
+    redacted: Vec<(usize, usize, Vec<Rect>, Option<u32>)>,
     parts: Vec<Part>,
     attached: Vec<(String, String, String, Vec<u8>)>,
     details: Vec<(Detail, String)>,
@@ -122,7 +123,7 @@ fn done(code: i64) -> Result<i64, Error> {
 
 impl NewFile {
     pub fn new() -> Self {
-        Self { docs: vec![], left_out: vec![], parts: vec![], attached: vec![], details: vec![], outline: None, lock: Lock::Same, smaller: None }
+        Self { docs: vec![], left_out: vec![], redacted: vec![], parts: vec![], attached: vec![], details: vec![], outline: None, lock: Lock::Same, smaller: None }
     }
 
     fn doc(&mut self, doc: &Document) -> usize {
@@ -164,6 +165,18 @@ impl NewFile {
         self
     }
 
+    /// Takes everything in `areas` of `page` out for good: letters, pixels and pieces of drawings, whether they show or not, and annotations
+    /// that reach into them. Paints `color`, 0xRRGGBB, there, if given. `areas` are in points from the top left corner of the page as shown.
+    ///
+    /// Such a file also goes without what may repeat the content: attachments and scripts of the whole document, tags for screen
+    /// readers, details in XML, thumbnails, and outline titles and details that have a removed word in them. Pages of the document that
+    /// are not added are not in the file. What was removed is no longer there to find, but the space it took still tells its length.
+    pub fn redact(mut self, doc: &Document, page: usize, areas: impl IntoIterator<Item = Rect>, color: Option<u32>) -> Self {
+        let at = self.doc(doc);
+        self.redacted.push((at, page, areas.into_iter().collect(), color));
+        self
+    }
+
     /// Changes a detail, or takes it away when `value` is empty.
     pub fn detail(mut self, which: Detail, value: &str) -> Self {
         self.details.push((which, value.into()));
@@ -201,6 +214,20 @@ impl NewFile {
         self
     }
 
+    /// The areas to clear in document `d`: for each page all of them, as four numbers each, and a color.
+    fn redactions(&self, d: usize) -> Vec<(usize, Vec<f64>, i64)> {
+        let mut out: Vec<(usize, Vec<f64>, i64)> = vec![];
+        for (_, page, areas, color) in self.redacted.iter().filter(|r| r.0 == d) {
+            let areas = areas.iter().flat_map(|r| [r.x0, r.y0, r.x1, r.y1].map(f64::from));
+            let color = color.map_or(-1, |c| i64::from(c & 0xff_ffff));
+            match out.iter_mut().find(|o| o.0 == *page) {
+                Some(o) => { o.1.extend(areas); o.2 = color; }
+                None => out.push((*page, areas.collect(), color)),
+            }
+        }
+        out
+    }
+
     /// The bytes of the new file.
     pub fn save(&self) -> Result<Vec<u8>, Error> {
         enter_thread();
@@ -235,7 +262,21 @@ impl NewFile {
             for (_, index) in self.left_out.iter().filter(|(from, _)| *from == d) { done(unsafe { ffi::pdfr_edit_leave_out(h, *index as u64) })?; }
             let doc = &doc.saved()?;
             let bytes = &doc.0.bytes;
-            let first = doc.0.with_handle(|from| unsafe { ffi::pdfr_edit_take(h, from, bytes.as_ptr(), bytes.len(), picks.as_ptr(), picks.len()) })?;
+            let redacted = self.redactions(d);
+            let first = doc.0.with_handle(|from| {
+                // This handle may have been used for another file.
+                let redact = |page: usize, areas: &[f64], color: i64| unsafe {
+                    crate::ffi::pdfr_redact(from, bytes.as_ptr(), bytes.len(), page as u64, areas.as_ptr(), areas.len(), color)
+                };
+                for (page, areas, color) in &redacted {
+                    let code = redact(*page, areas, *color);
+                    // SAFETY: reads this thread's trap state.
+                    if code != 0 || unsafe { ffi::blood_last_trap_code() } != 0 { return code; }
+                }
+                let code = unsafe { ffi::pdfr_edit_take(h, from, bytes.as_ptr(), bytes.len(), picks.as_ptr(), picks.len()) };
+                if unsafe { ffi::blood_last_trap_code() } == 0 { for (page, ..) in &redacted { redact(*page, &[], -1); } }
+                code
+            })?;
             for (k, i) in places.into_iter().enumerate() { order[i] = first as u32 + k as u32; }
         }
         for (i, part) in self.parts.iter().enumerate() {
@@ -366,5 +407,22 @@ mod tests {
         assert_eq!(out.attachment(0).unwrap(), b"words");
         let open = NewFile::new().all(&out).without_attachment(&out, 0).unlock().save().unwrap();
         assert!(Document::open(open).unwrap().attachments().unwrap().is_empty());
+    }
+
+    #[test]
+    fn redacted_text_is_gone() {
+        let content = "BT /F 10 Tf 5 60 Td (SECRET) Tj 0 30 Td (public) Tj ET";
+        let doc = Document::open(crate::tests::file_of(&[
+            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Courier>>>>>>>>".into(),
+            format!("<</Length {}>>\nstream\n{content}\nendstream", content.len()),
+        ])).unwrap();
+        let area = Rect { x0: 0.0, y0: 30.0, x1: 100.0, y1: 45.0 };
+        let text = |file: NewFile| Document::open(file.save().unwrap()).unwrap().text(0).unwrap().text;
+        assert_eq!(text(NewFile::new().all(&doc).redact(&doc, 0, [area], Some(0))).trim(), "public");
+        // The document itself, and other files made of it, still have it.
+        assert!(text(NewFile::new().all(&doc)).contains("SECRET"));
+        assert_eq!(NewFile::new().all(&doc).redact(&doc, 3, [area], None).save().unwrap_err(), Error::NoSuchPage);
     }
 }

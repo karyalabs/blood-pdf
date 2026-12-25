@@ -46,6 +46,7 @@ SIGNATURES = {
     "press": [c_uint64, c_void_p, c_size_t, c_uint64],
     "print_copy": [c_uint64, c_void_p, c_size_t],
     "recolor": [c_void_p, c_size_t, c_uint32, c_uint32],
+    "redact": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t, c_int64],
     "render": [c_uint64, c_void_p, c_size_t, c_uint64, c_double, c_uint32, c_uint32, c_uint32, c_uint32, c_void_p, c_size_t],
     "requests": [c_uint64, c_void_p, c_size_t],
     "reset": [c_uint64, c_void_p, c_size_t],
@@ -202,6 +203,9 @@ class Native:
 
     def recolor(self, pixels, paper, ink):
         return self.checked(self.lib.pdfr_recolor(pixels, len(pixels), paper, ink))
+
+    def redact(self, handle, data, index, areas, color):
+        return self.checked(self.lib.pdfr_redact(handle, data, len(data), index, areas, len(areas), color))
 
     def render(self, handle, data, index, scale, x, y, w, h, out):
         return self.checked(self.lib.pdfr_render(handle, data, len(data), index, scale, x, y, w, h, out, len(out)))

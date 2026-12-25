@@ -51,6 +51,7 @@ commercial engines (Foxit, Apryse, Adobe), whose licenses or builds we can't put
 | Open | The file's bytes are in memory | The number of pages and the size of page 1 are known |
 | First draw | that | The pixels of page 1 are there. Fonts and images are read for the first time |
 | Open and first draw together | also counts the library's own start (`FPDF_InitLibrary`, a MuPDF context, `blood_pdf::start`) | what a person waits for |
+| The same in a running program | A process that has drawn another file three times opens this one | The pixels of page 1 are there. Without what an engine or the system does once per process, which on a Mac is much for some |
 | Draw again | Page 1 is drawn once more in the same process | the middle of 5. **Caches make this number small; it says how zooming and scrolling back feel, not how fast an engine draws** |
 | Whole document | The process has the bytes | Every page, up to the 50th, is drawn once |
 
@@ -87,6 +88,8 @@ by a program to test one rule, and hayro's own suite.
 - An engine draws text whose font the file does not carry with whatever font it has: PDFium, MuPDF, hayro, pdfboss and pdf.js bring some along; Poppler and
   ours use the system's. That changes the size and a little of the time.
 - Memory counts the pages of shared libraries that were touched. Don't compare it between machines. On Linux it is the peak resident size, on a Mac the peak footprint. pdf.js is not measured.
+- "Open and first draw together" charges an engine for loading itself: shared libraries, the system's font service, frameworks. That matters to a tool that starts for each file and
+  hardly to a viewer. Quote it with the running program's number beside it. pdf.js is warm in both, since a cold browser would say nothing about it.
 - A virtual machine is a poor clock. Published numbers should come from a real one with nothing else running; the report prints the machine's load.
 
 ## Sizes

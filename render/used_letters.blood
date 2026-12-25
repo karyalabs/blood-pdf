@@ -35,6 +35,8 @@ priv struct UsedLetters {
 priv fn cut_fonts(mut n: NewFile, data: [u8], mut doc: pdf.Doc, infos: Vec<pdf.PageInfo>, root: pdf.ObjId, picks: [Pick]) {
     n.cut.clear()
     n.tagged.clear()
+    // The original's pages are read here, so letters that only a removed text had would stay and tell of it.
+    if n.clean { return }
     // Pages and appearances that programs can put in later show letters nobody sees now.
     if part_of(data, mut doc, root, "Names") is .Some(names) {
         for key in ["Templates", "Pages", "AP"] { if raw_entry(data, doc, names, key).is_some() { return } }

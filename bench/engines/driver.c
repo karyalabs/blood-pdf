@@ -1,6 +1,7 @@
 /* Times one engine on one file, in a process of its own, and prints a line of JSON.
  *
  *   driver page FILE SCALE REDRAWS          open, first draw and redraws of page 1
+ *   driver warm FILE SCALE OTHER            open and first draw, after drawing OTHER three times
  *   driver doc FILE SCALE WORKERS PAGES     open and draw the first PAGES pages once each
  *   driver check FILE SCALE PAGES DIR       write pages (1,5,9) as DIR/N.ppm; not timed
  *
@@ -133,6 +134,29 @@ static int time_page(const uint8_t *bytes, size_t len, double scale, int redraws
         printf("%s%.4f", i ? "," : "", took);
     }
     printf("],\"redraws_same\":%s}\n", same ? "true" : "false");
+    return 0;
+}
+
+/* What a program that has been running for a while sees: the engine is loaded, and has drawn another file. */
+static int time_warm(const uint8_t *bytes, size_t len, double scale, const char *other) {
+    size_t other_len;
+    uint8_t *other_bytes = read_file(other, &other_len);
+    Bitmap b = {0};
+    engine_init();
+    for (int i = 0; other_bytes && i < 3; i++) {
+        void *doc = engine_open(other_bytes, other_len);
+        if (!doc || engine_pages(doc) <= 0 || !engine_draw(doc, 0, scale_for(doc, 0, scale), &b)) return fail("warm-up");
+    }
+    if (!other_bytes) return fail("read");
+    double start = now();
+    void *doc = engine_open(bytes, len);
+    double s = doc && engine_pages(doc) > 0 ? scale_for(doc, 0, scale) : 0;
+    double opened = now();
+    if (s <= 0) return fail("open");
+    int ok = engine_draw(doc, 0, s, &b);
+    double drawn = now();
+    if (!ok) return fail("draw");
+    printf("{\"ok\":true,\"open\":%.4f,\"first\":%.4f,\"hash\":\"%016llx\"}\n", opened - start, drawn - opened, (unsigned long long)hash(&b));
     return 0;
 }
 
@@ -279,6 +303,7 @@ int main(int argc, char **argv) {
     /* Leaving without cleaning up keeps an engine's teardown out of the results. */
     int code = 2;
     if (!strcmp(argv[1], "page")) code = time_page(bytes, len, scale, atoi(argv[4]));
+    if (!strcmp(argv[1], "warm")) code = time_warm(bytes, len, scale, argv[4]);
     if (!strcmp(argv[1], "doc") && argc > 5) code = time_doc(argv, bytes, len, scale, atoi(argv[4]), atoi(argv[5]));
     if (!strcmp(argv[1], "check") && argc > 5) code = check(bytes, len, scale, argv[4], argv[5]);
     if (!strcmp(argv[1], "worker") && argc > 5) code = worker(bytes, len, scale, atoi(argv[4]), argv[5]);

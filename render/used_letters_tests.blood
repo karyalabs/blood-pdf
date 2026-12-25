@@ -96,3 +96,13 @@ test "fonts stay whole when it is not known which letters are needed" {
     let templates = lettered_file("/Names<</Templates<</Names[]>>>>", "")
     for file in [typed, chosen, templates] { assert letters_left(smaller(file.view_of(), [0])?.view_of())?.ends_with("38 39") }
 }
+
+test "fonts tell nothing of the letters that were taken out" {
+    let file = lettered_file("", "")
+    let n = NewFile.new()
+    n.make_smaller(0.0, 0)
+    let d = Document.open(file.view_of())?
+    d.redact(file.view_of(), 0, [Area { x0: 0.0, y0: 0.0, x1: 99.0, y1: 99.0 }], .None)?
+    let first = n.take(mut d, file.view_of(), [Pick { page: 0 }, Pick { page: 1 }])?
+    assert letters_left(n.finish([first, first + 1])?.view_of())?.ends_with("38 39")
+}
