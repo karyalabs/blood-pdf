@@ -36,6 +36,8 @@ export declare class PdfDocument {
   showLayer(index: number, shown: boolean): void;
   turnView(quarters: number): void;
   recolor(bitmap: Bitmap, paper: number, ink: number): void;
+  attachments(): { name: string; description: string; type: string; created: string; modified: string; size: number; page: number | null }[];
+  attachment(index: number): Uint8Array;
   links(page: number): Link[];
   outline(): OutlineItem[];
   pageLabels(): string[];
@@ -44,4 +46,14 @@ export declare class PdfDocument {
   setField(field: Field, value: string | boolean | number[]): void;
   save(): Uint8Array;
 }
-export declare function load(wasm?: BufferSource | Response | URL | string | WebAssembly.Module): Promise<{ open(data: Uint8Array | ArrayBuffer, options?: OpenOptions): PdfDocument }>;
+export declare class NewFile {
+  constructor(module: WebAssembly.Module);
+  add(data: Uint8Array | ArrayBuffer, options?: { password?: string; pages?: number[]; turn?: number }): void;
+  addBlank(width?: number, height?: number): void;
+  attach(name: string, body: Uint8Array, options?: { type?: string; description?: string }): void;
+  setDetail(name: keyof Info, text: string): void;
+  unlock(): void;
+  makeSmaller(options?: { dotsPerInch?: number; quality?: number }): void;
+  save(): Uint8Array;
+}
+export declare function load(wasm?: BufferSource | Response | URL | string | WebAssembly.Module): Promise<{ open(data: Uint8Array | ArrayBuffer, options?: OpenOptions): PdfDocument; newFile(): NewFile }>;

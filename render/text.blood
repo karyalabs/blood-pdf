@@ -219,7 +219,7 @@ priv fn lay_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
     let left = std.f64.floor(tf.e)
     let k = n * 4 + ((tf.e - left) * LETTER_STEPS).to_u64()
     let size = letter_size(mut r.paint.letters, fi, tf)
-    while r.paint.letters.sizes[size].ids.len() <= k { r.paint.letters.sizes[size].ids.push(0) }
+    while r.paint.letters.sizes[size].ids.len() <= k { r.paint.letters.sizes[size].ids.push(0); r.paint.letters.ids += 1 }
     let id = r.paint.letters.sizes[size].ids[k]
     let all = svg.tf_mul(em, r.fonts.fonts[fi].matrix)
     let units = if id == NO_LETTER || id != 0 && gs.fill.pattern == 0 { 0.0 } else { stencil_reach(r.contents[n].body.view_of()) }
@@ -243,7 +243,7 @@ priv fn lay_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
         }
         // What the glyph shows may have been letters, and those may have thrown out all sizes.
         size = letter_size(mut r.paint.letters, fi, tf)
-        while r.paint.letters.sizes[size].ids.len() <= k { r.paint.letters.sizes[size].ids.push(0) }
+        while r.paint.letters.sizes[size].ids.len() <= k { r.paint.letters.sizes[size].ids.push(0); r.paint.letters.ids += 1 }
         r.paint.letters.sizes[size].ids[k] = id
     }
     if id == NO_LETTER { return false }

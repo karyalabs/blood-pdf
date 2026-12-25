@@ -18,7 +18,7 @@ test "a new window fits the widest page and starts at the top" {
 test "zooming keeps the point under the pointer still" {
     let l = letters(3)
     l.scroll(0.0, 1300.0)
-    let page = page_at(l, l.y + 200.0)
+    let page = page_near(l, l.x + 500.0, l.y + 200.0)
     let s = l.page_spot(page)
     let fx = (500.0 - s.x) / s.w
     let fy = (200.0 - s.y) / s.h
@@ -117,4 +117,44 @@ test "revealing a box scrolls only when it is out of sight" {
     let y = l.y
     l.reveal(1, low)
     assert(l.y == y)
+}
+
+test "pages lie side by side, and a cover alone on the right" {
+    let l = letters(4)
+    l.set_flow(Flow { across: .Two })
+    let a = l.page_spot(0)
+    let b = l.page_spot(1)
+    assert(a.x == 12.0 && b.x == a.x + a.w + 4.0 && b.y == a.y && l.page_spot(2).y > a.y + a.h)
+    assert(l.is_current(1) && !l.is_current(2) && l.visible_pages().1 == 4)
+    assert(l.mark_at(b.x + 5.0, 100.0).page == 1)
+    l.set_flow(Flow { across: .Book })
+    assert(l.page_spot(0).x == b.x && l.page_spot(1).x == a.x && l.page_spot(2).x == b.x && l.page_spot(3).x == a.x)
+    l.set_flow(Flow { across: .Two, right_to_left: true })
+    assert(l.page_spot(0).x == b.x && l.page_spot(1).x == a.x)
+}
+
+test "one row at a time" {
+    let l = letters(3)
+    l.set_flow(Flow { paged: true })
+    assert(l.visible_pages() == (0, 1) && l.current() == 0)
+    // To the end of the page first, then on to the next one, and back to the end of the first.
+    l.scroll_on(1.0e6)
+    assert(l.current() == 0)
+    l.scroll_on(10.0)
+    assert(l.current() == 1 && l.page_spot(1).y == 12.0)
+    l.scroll_on(-10.0)
+    let s = l.page_spot(0)
+    assert(l.current() == 0 && s.y + s.h + 12.0 == 600.0)
+    assert(!l.step_row(false) && l.step_row(true) && l.step_row(true) && !l.step_row(true) && l.current() == 2)
+    l.reveal(0, Area { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 })
+    assert(l.current() == 0)
+}
+
+test "turned pages keep the reader's place" {
+    let l = letters(5)
+    l.go_to(3)
+    let sizes: Vec<(f64, f64)> = []
+    for _ in 0..5u64 { sizes.push((792.0, 612.0)) }
+    l.set_sizes(move sizes)
+    assert(l.current() == 3 && l.page_spot(3).w == 776.0)
 }

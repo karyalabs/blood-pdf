@@ -239,8 +239,8 @@ the engine asks its host for those a PDF does not carry.
 | A small Brotli reader of our own with a packed dictionary (190 to 75 KB) | 2.20 MB | 2.15 MB |
 | Without the optional parts (README, "Leaving parts out") | 1.92 MB | |
 | Editing annotations and a lazy file reader landed (without the optional parts: 2.20 MB) | 2.48 MB | 2.47 MB |
-| Tags, export, form scripts, page editing and more landed | 2.90 MB | 3.09 MB |
-| Rarely run functions built for size (without the optional parts: 2.43 MB) | 2.70 MB | not done |
+| Tags, export, form scripts, page editing and more landed | 2.91 MB | 3.10 MB |
+| Rarely run functions built for size (without the optional parts: 2.44 MB) | 2.71 MB | not done |
 
 Page 1 of all 1,274 corpus files draws the same pixels and reads the same text as before each step. Built for size throughout (`--opt s`)
 the engine would be another 0.42 MB smaller, but draws up to 26% slower.
@@ -252,10 +252,10 @@ open, one after the other, best of two runs:
 
 | | All for speed | Mixed | Typical file |
 | --- | --- | --- | --- |
-| Open | 174 ms | 176 ms | 2.2% slower |
-| Draw the first time | 7,290 ms | 7,292 ms | 0.3% slower |
-| Draw again | 3,923 ms | 3,923 ms | 0.1% faster |
-| Read the text | 209 ms | 212 ms | 3.2% slower |
+| Open | 175 ms | 176 ms | 2.2% slower |
+| Draw the first time | 7,248 ms | 7,238 ms | 0.1% slower |
+| Draw again | 3,863 ms | 3,862 ms | 0.4% faster |
+| Read the text | 210 ms | 211 ms | 2.3% slower |
 
 The command line tool, the shared library and other systems do not have this yet.
 
