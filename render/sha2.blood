@@ -49,6 +49,14 @@ priv fn sha2_padded(data: [u8]) -> Vec<u8> {
     m
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn sha2_late(e: u64, f: u64, g: u64) -> u64 { (turn64(e, 14) ^ turn64(e, 18) ^ turn64(e, 41)) + (g ^ (e & (f ^ g))) }
+
+@inline(always)
+@overflow(wrap)
+priv fn sha2_early(a: u64, b: u64, c: u64) -> u64 { (turn64(a, 28) ^ turn64(a, 34) ^ turn64(a, 39)) + ((a & b) | (c & (a | b))) }
+
 /// The first `size` bytes of SHA-512 from the start values at `from`: 8 and 48 give SHA-384.
 @overflow(wrap)
 priv fn sha512(data: [u8], from: u64, size: u64) -> Vec<u8> {
@@ -64,13 +72,24 @@ priv fn sha512(data: [u8], from: u64, size: u64) -> Vec<u8> {
             let b = w[i - 2]
             w[i] = w[i - 16] + (turn64(a, 1) ^ turn64(a, 8) ^ (a >> 7)) + w[i - 7] + (turn64(b, 19) ^ turn64(b, 61) ^ (b >> 6))
         }
-        let v = h
-        for i in 0..80u64 {
-            let t = v[7] + (turn64(v[4], 14) ^ turn64(v[4], 18) ^ turn64(v[4], 41)) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + SHA2_ROUNDS[i] + w[i]
-            let u = (turn64(v[0], 28) ^ turn64(v[0], 34) ^ turn64(v[0], 39)) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]))
-            v = [t + u, v[0], v[1], v[2], v[3] + t, v[4], v[5], v[6]]
+        let (a, b, c, d) = (h[0], h[1], h[2], h[3])
+        let (e, f, g, z) = (h[4], h[5], h[6], h[7])
+        // Four rounds at a time, after which each of the eight has moved on by four places.
+        for k in 0..20u64 {
+            let i = k * 4
+            let t = sha2_late(e, f, g) + z + SHA2_ROUNDS[i] + w[i]
+            d += t; z = t + sha2_early(a, b, c)
+            t = sha2_late(d, e, f) + g + SHA2_ROUNDS[i + 1] + w[i + 1]
+            c += t; g = t + sha2_early(z, a, b)
+            t = sha2_late(c, d, e) + f + SHA2_ROUNDS[i + 2] + w[i + 2]
+            b += t; f = t + sha2_early(g, z, a)
+            t = sha2_late(b, c, d) + e + SHA2_ROUNDS[i + 3] + w[i + 3]
+            a += t; e = t + sha2_early(f, g, z)
+            let (p, q, r, s) = (a, b, c, d)
+            a = e; b = f; c = g; d = z
+            e = p; f = q; g = r; z = s
         }
-        for i in 0..8u64 { h[i] = h[i] + v[i] }
+        h = [h[0] + a, h[1] + b, h[2] + c, h[3] + d, h[4] + e, h[5] + f, h[6] + g, h[7] + z]
         at += 128
     }
     let out: Vec<u8> = []
