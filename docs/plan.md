@@ -243,7 +243,10 @@ file, as streams in memory, and writes them as objects of their own when the fil
 
 `rust/src/handwritten.rs` makes a signature from strokes, a typed name or a picture. Strokes become ink. A name is written with a font of the
 system that looks written by hand and becomes a picture, as does a photo, whose paper can be left out by how light it is around each spot.
-Names that need their letters joined or reordered, as in Hindi or Arabic, cannot be typed yet. `rust/gpui/src/view/handwriting.rs` is the
+With the feature `shaping`
+(`rust/src/shaping.rs`, HarfRust) the letters of scripts such as Devanagari and Arabic join and change places as they should, and names go from
+right to left or mix both directions. One font has to have all the letters. Few systems have a font for these scripts that looks written by
+hand, so upright ones of South and Southeast Asia are made to lean. `rust/gpui/src/view/handwriting.rs` is the
 box for all three. It keeps signatures for the next time only if the host says so, and leaves storing them to the host.
 
 Such a signature proves nothing, so it must never pass for one that was checked. The box says so in words, the list of comments calls it a

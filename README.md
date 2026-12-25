@@ -115,6 +115,9 @@ Checking signatures and signing is the other way round: the feature `signatures`
 480 KB for one that also signs. `blood-pdf-gpui` then has `PdfSignatures`, a line for above the pages. From C, build `pdfrender.cabi` in place of
 `pdfrender` for a library that has both.
 
+The feature `shaping`, about 700 KB, lets people type names for drawn signatures in scripts such as Devanagari and Arabic. It is on in
+`blood-pdf-gpui` and off in `blood-pdf`; pages with such text need nothing of it.
+
 Without the crate, set the same parts to `false` in `render/parts.blood`. Functions of the crate that an app does not call, such as filling in forms,
 are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.
 
