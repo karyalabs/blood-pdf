@@ -336,6 +336,11 @@ text, links, fields and destinations follow, so a viewer only asks again and dro
 of another color; with dark paper, light and dark trade places and hues stay. `Document.opening` says how the file asks to be opened:
 layout, side panel, full screen, reading direction, and where to start. In Rust these are `turn_view`, `Bitmap::recolor` and `opening`.
 
+`render/print.blood` holds what printing needs. `Document.permissions` is what the author allows: everything once the owner's password
+opened the file. `Document.print_copy` is the file as it is now without its encryption, since CUPS opens no encrypted PDF. In the GPUI view,
+`printer.rs` hands that copy to `lp`, with each choice as an argument of its own and never through a shell. Windows has no `lp`, so printing
+there is still to do. A file that allows printing only for drafts prints like any other.
+
 What other viewers can do and we can't yet is listed in `docs/features.md`.
 
 ## Font engine

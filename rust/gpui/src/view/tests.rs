@@ -506,3 +506,22 @@ fn the_sidebar_leads_around(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(side.read_with(cx, |s, cx| s.panels(cx)), vec![Panel::Pages, Panel::Outline]);
 }
+
+#[gpui::test]
+fn printing_checks_the_pages_first(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" });
+    cx.run_until_parked();
+    view.update(cx, |v, cx| {
+        assert!(v.may_print());
+        v.pretend_printer("Desk", cx);
+    });
+    cx.simulate_input("2-9");
+    cx.simulate_keystrokes("enter");
+    assert!(view.update(cx, |v, _| v.print_trouble()).is_some_and(|t| t.contains("1 to 3")));
+    cx.simulate_keystrokes("escape");
+    assert!(view.update(cx, |v, _| v.print_trouble()).is_none());
+    let copy = cx.update(|window, cx| view.update(cx, |v, cx| v.print_copy(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(cx.foreground_executor().block_test(copy).unwrap(), sample());
+}
