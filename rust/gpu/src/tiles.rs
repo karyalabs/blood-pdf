@@ -59,9 +59,16 @@ struct ClipTiles {
     parts: Vec<Option<Part>>,
 }
 
-fn row_of(v: f32) -> i32 { (v * (1.0 / TILE)).floor() as i32 }
+/// Which tile `v` is in, rounded down. `f32::floor` is a call into a library on some processors.
+#[inline]
+fn row_of(v: f32) -> i32 {
+    let t = v * (1.0 / TILE);
+    let whole = t as i32;
+    whole - i32::from(whole as f32 > t)
+}
 
 /// A place in a tile, in 4096ths of a pixel. 0 across is kept for lines that cross the tile's left edge.
+#[inline]
 fn pack(x: f32, y: f32) -> u32 {
     let unit = |v: f32| (v * 4096.0) as u32;
     unit(x).clamp(1, 65535) | (unit(y.max(0.0)).min(65535) << 16)
@@ -255,6 +262,7 @@ impl Band {
         !self.parts.is_empty()
     }
 
+    #[inline]
     fn note(&mut self, row: usize, column: usize, line: [u32; 2]) {
         let tile = row * self.across + column;
         self.counts[tile] += 1;
@@ -262,6 +270,7 @@ impl Band {
         self.reach(row, column);
     }
 
+    #[inline]
     fn reach(&mut self, row: usize, column: usize) {
         let s = &mut self.spans[row];
         *s = (s.0.min(column), s.1.max(column));
@@ -280,6 +289,16 @@ impl Band {
     /// The winding number of a tile's corner counts the lines left of it that reach it from above, those that end there too. Whatever
     /// crosses the tile's left edge below is noted with the tile, and the shader takes it from there.
     fn line(&mut self, a: [f32; 2], b: [f32; 2], top: f32, bottom: f32) {
+        // Most lines are short and stay in one tile.
+        let (column, row) = (row_of(a[0]), row_of(a[1]));
+        if column == row_of(b[0]) && row == row_of(b[1]) {
+            let inside = (0..self.across as i32).contains(&column) && (self.rows.0 as i32..self.rows.1 as i32).contains(&row);
+            if inside && a[1] != b[1] {
+                let (x, y) = (column as f32 * TILE, row as f32 * TILE);
+                self.note(row as usize - self.rows.0, column as usize, [pack(a[0] - x, a[1] - y), pack(b[0] - x, b[1] - y)]);
+            }
+            return;
+        }
         let down = if b[1] > a[1] { 1 } else { -1 };
         let ([x0, y0], [x1, y1]) = if down == 1 { (a, b) } else { (b, a) };
         if y1 < top || y0 >= bottom || x0.min(x1) >= self.across as f32 * TILE { return; }
