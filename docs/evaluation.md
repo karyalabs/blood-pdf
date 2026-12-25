@@ -204,43 +204,45 @@ This VM is slower than the one of the trial, where the dense page took
 
 ### Against the other engines, 25 December
 
-Page 1 of the test files at 2x, one thread, on the 4-core Linux VM, after PR 156. All engines ran in one pass, three files at a time, so
+Page 1 of the test files at 2x, one thread, on the 4-core Linux VM, after PR 162. All engines ran in one pass, three files at a time, so
 that they met the same machine: its speed drifts by tens of percent within an hour, and times from different runs cannot be
 compared. Each time is the best of 8. "First" is opening the file and drawing the page, "again" the second draw. Every engine, ours too, draws into a new
 bitmap each time. Files count where both engines gave a time. hayro was timed in steps of 0.01 ms, the others finer.
 
 | Files where ours is at least as fast | First | Again | Our time over theirs, median, first / again |
 | --- | --- | --- | --- |
-| PDFium 161 | 1,209 of 1,233 | 1,221 of 1,233 | 0.31 / 0.20 |
-| MuPDF 1.28 | 1,220 of 1,228 | 1,157 of 1,228 | 0.17 / 0.28 |
-| hayro 0.10 | 1,126 of 1,241 | 1,210 of 1,241 | 0.53 / 0.27 |
+| PDFium 161 | 1,212 of 1,233 | 1,222 of 1,233 | 0.31 / 0.20 |
+| MuPDF 1.28 | 1,218 of 1,228 | 1,157 of 1,228 | 0.18 / 0.28 |
+| hayro 0.10 | 1,126 of 1,241 | 1,209 of 1,241 | 0.53 / 0.27 |
 
-The fastest of the three beats us on 105 of 1,246 files again, 10 of them by more than 1 ms, and on 124 the first time, 32 by more
+The fastest of the three beats us on 105 of 1,246 files again, 12 of them by more than 1 ms, and on 126 the first time, 32 by more
 than 1 ms. After PR 95 these were 495, 73, 534 and 211. On about half of the files left, drawn again, the engines are within a tenth of each other, mostly on nearly empty pages.
 Many of the test files were used to find what to speed up, so these counts flatter us. For a claim, use `bench/`, which also has files that were not.
 
 | Page, drawn again, in ms | Ours | PDFium | MuPDF | hayro |
 | --- | --- | --- | --- | --- |
-| `issue16263` (one picture many times) | 1.7 | 1,295.1 | 6.5 | failed |
-| `perf_text_labels` (1,984 sizes) | 4.2 | 18.5 | 46.9 | 31.9 |
-| `perf_text_type3_vector` | 2.1 | 44.7 | 2.5 | 92.7 |
-| `perf_patterns_tiling_colored` | 17.9 | 22.8 | 25.5 | 23.2 |
-| `perf_patterns_tiling_images` | 19.9 | 33.7 | 19.9 | 50.4 |
-| `perf_shadings_axial_radial` | 15.4 | 153.0 | 63.3 | 14.4 |
-| `perf_shadings_mesh_patches` | 28.2 | 553.0 | 28.2 | 207.7 |
-| `perf_transparency_blend_modes` | 36.9 | 416.8 | 213.8 | 39.6 |
-| `perf_images_scan_gray` | 10.3 | 20.4 | 11.0 | 17.9 |
-| `perf_text_transformed` (rotated text) | 8.7 | 87.4 | 126.2 | 48.0 |
-| `issue12963` (full-page photo at 300 dpi) | 15.1 | 33.8 | 24.9 | 21.6 |
-| `issue1905` (knockout groups) | 114.5 | 235.2 | 504.0 | 77.4 |
-| `issue12810` | 87.4 | 117.6 | 197.2 | 80.9 |
+| `issue16263` (one picture many times) | 1.8 | 1,337.6 | 6.6 | failed |
+| `perf_text_labels` (1,984 sizes) | 4.0 | 18.0 | 44.2 | 29.4 |
+| `perf_text_type3_vector` | 1.9 | 43.3 | 2.5 | 87.8 |
+| `perf_patterns_tiling_colored` | 18.1 | 23.8 | 26.6 | 25.3 |
+| `perf_patterns_tiling_images` | 21.2 | 37.6 | 20.7 | 52.3 |
+| `perf_shadings_axial_radial` | 15.6 | 162.3 | 65.3 | 14.6 |
+| `perf_shadings_mesh_patches` | 31.3 | 585.5 | 29.8 | 216.8 |
+| `perf_transparency_blend_modes` | 33.3 | 411.1 | 215.8 | 39.2 |
+| `perf_images_scan_gray` | 11.5 | 20.6 | 11.4 | 18.1 |
+| `perf_text_transformed` (rotated text) | 8.0 | 85.4 | 120.7 | 44.0 |
+| `issue12963` (full-page photo at 300 dpi) | 15.8 | 34.3 | 24.9 | 22.8 |
+| `issue1905` (knockout groups) | 83.8 | 242.2 | 502.7 | 78.8 |
+| `issue12810` | 88.9 | 120.9 | 197.6 | 83.1 |
 
-Still clearly behind on the first draw: `bug1978317` (opening), `issue1905` (a knockout group as large as its 40 MB layer), `issue12810` and `issue12295` (dense
-lines), files with passwords, and Chinese or Japanese text whose font is not in the file. Tried without gain: memory pages of 2 MB, painting letters once
-without keeping them, coarser strokes.
+Still behind on the first draw: `issue1905` (its pictures; the large group is level now), `bug1978317` (16,384 graphics states), `issue12810` and `issue12295`
+(dense lines) and small files with AES-256 passwords, where other engines use the processor's AES instructions, which Blood does not offer. A fast time is
+not always the same work: on `perf_text_cjk_nonembedded`, where hayro takes 4.7 ms and ours 17.9, hayro as called here leaves out all Chinese and Japanese
+characters. It is counted as faster all the same. Tried without gain: memory pages of 2 MB, painting letters once without keeping them, coarser strokes, hashing for two
+password checks at once.
 
 A damaged file must not stop the engine. 232,000 copies of the test files with changed numbers and bytes, their streams unpacked first, were drawn on the code
-of PR 155: none crashed and none took longer than 12 seconds.
+of PR 155, and 44,500 on that of PR 162: none crashed and none took longer than 12 seconds.
 
 From the third draw on, a scan or photo that fills the page comes from a kept copy, which takes about 4 ms and up to 8 MB.
 
