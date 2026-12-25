@@ -109,12 +109,12 @@ pub fn Shading.along(s: Shading, u: f64) -> u32 { s.table[(hold(u, 0.0, 1.0) * (
 
 /// Draws the mesh `s` on the clear `canvas`, which stands for the page pixels `at`. `place` leads from shading space to the
 /// page. A pattern shows the background too.
-priv fn paint_shading(s: Shading, place: svg.Transform, mut canvas: svg.Canvas, at: Px, pattern: bool) {
+priv fn paint_shading(s: Shading, place: svg.Transform, mut canvas: [u8], canvas_w: u64, at: Px, pattern: bool) {
     let .Some(back) = place.invert() else { return }
-    if pattern && s.background != 0 { svg.canvas_clear(mut canvas, s.background) }
-    draw_mesh(s, place, mut canvas, at)
+    if pattern && s.background != 0 { paint_over(mut canvas, s.background) }
+    draw_mesh(s, place, mut canvas, canvas_w, at)
     for y in at.y0..at.y1 {
-        shade_box(s, back, y, at.x0, at.x1, mut canvas.pixels.slice_mut((y - at.y0) * canvas.width * 4, (y - at.y0 + 1) * canvas.width * 4))
+        shade_box(s, back, y, at.x0, at.x1, mut canvas[((y - at.y0) * canvas_w * 4)..((y - at.y0 + 1) * canvas_w * 4)])
     }
 }
 
@@ -303,8 +303,8 @@ priv fn radial_shows(s: Shading, u: f64, r0: f64, dr: f64) -> bool { r0 + u * dr
 priv fn lay_plain(mut row: [u8], color: u32) { for i in 0..(row.len / 4) { std.bytes.store_u32_le_slice(mut row, i * 4, color) } }
 
 /// `sh`: paints the shading the last name operand names over everything the clip lets show.
-priv fn do_shading(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame) {
-    if canvas.width == 0 || r.hidden { return }
+priv fn do_shading(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, f: Frame) {
+    if canvas_w == 0 || r.hidden { return }
     let at = r.paint.bounds(gs.clip)
     if at.is_empty() { return }
     let .Some(id) = resource(data, mut doc, f.resources, "Shading", r.name.view_of()) else { return }
@@ -314,18 +314,18 @@ priv fn do_shading(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     r.stats.fills += 1
     if r.paint.shadings[n].kind is .Mesh {
         let made = clear_canvas(at)
-        paint_shading(r.paint.shadings[n], gs.ctm, mut made, at, false)
-        return lay_canvas(mut r.paint, mut canvas, gs.clip, made, at, ink)
+        paint_shading(r.paint.shadings[n], gs.ctm, mut made.pixels, made.width, at, false)
+        return lay_canvas(mut r.paint, mut canvas, canvas_w, gs.clip, made, at, ink)
     }
     let .Some(back) = gs.ctm.invert() else { return }
-    r.paint.settle(mut canvas)
+    r.paint.settle(mut canvas, canvas_w)
     for y in at.y0..at.y1 {
         clip_cover(mut r.paint, gs.clip, y, at.x0, at.x1)
         let (a, z) = shown_run(r.paint.mix.cov.view_of())
         if a >= z { continue }
         if z - a < at.x1 - at.x0 { clip_cover(mut r.paint, gs.clip, y, at.x0 + a, at.x0 + z) }
         shade_line(r.paint.shadings[n], back, 0, y, at.x0 + a, at.x0 + z, mut r.paint.flat)
-        lay_row(mut r.paint.mix, mut canvas, y, at.x0 + a, at.x0 + z, r.paint.flat.view_of()[0..((z - a) * 4)], ink)
+        lay_row(mut r.paint.mix, mut canvas, canvas_w, y, at.x0 + a, at.x0 + z, r.paint.flat.view_of()[0..((z - a) * 4)], ink)
     }
 }
 

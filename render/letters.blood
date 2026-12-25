@@ -87,10 +87,10 @@ priv fn letter_size(mut l: Letters, font: u64, tf: svg.Transform) -> u64 {
 }
 
 /// Fills letter number `shape` of `font`, whose outline is `path`, like `paint_fill`. `tf` must come from `letter_place`.
-priv fn paint_letter(mut p: Painter, mut canvas: svg.Canvas, clip: u64, font: u64, shape: u64, path: svg.PathBuf, tf: svg.Transform, ink: Ink) {
+priv fn paint_letter(mut p: Painter, mut canvas: [u8], canvas_w: u64, clip: u64, font: u64, shape: u64, path: svg.PathBuf, tf: svg.Transform, ink: Ink) {
     if ink.color == 0 && !ink.tinted || ink.alpha == 0 { return }
     let far = 1.0e6
-    if std.f64.abs(tf.e) > far || std.f64.abs(tf.f) > far { return paint_fill(mut p, mut canvas, clip, path, tf, .NonZero, ink) }
+    if std.f64.abs(tf.e) > far || std.f64.abs(tf.f) > far { return paint_fill(mut p, mut canvas, canvas_w, clip, path, tf, .NonZero, ink) }
     let left = std.f64.floor(tf.e)
     let k = shape * 4 + ((tf.e - left) * LETTER_STEPS).to_u64()
     let size = letter_size(mut p.letters, font, tf)
@@ -100,13 +100,13 @@ priv fn paint_letter(mut p: Painter, mut canvas: svg.Canvas, clip: u64, font: u6
         id = draw_letter(mut p, path, svg.Transform { a: tf.a, b: tf.b, c: tf.c, d: tf.d, e: tf.e - left, f: 0.0 })
         p.letters.sizes[size].ids[k] = id
     }
-    if id == NO_LETTER { return paint_fill(mut p, mut canvas, clip, path, tf, .NonZero, ink) }
-    lay_kept(mut p, mut canvas, clip, id, left, tf.f, ink)
+    if id == NO_LETTER { return paint_fill(mut p, mut canvas, canvas_w, clip, path, tf, .NonZero, ink) }
+    lay_kept(mut p, mut canvas, canvas_w, clip, id, left, tf.f, ink)
 }
 
 /// Lays the kept letter `id`, which starts at the whole pixel (`left`, `top`), on `canvas`.
-priv fn lay_kept(mut p: Painter, mut canvas: svg.Canvas, clip: u64, id: u32, left: f64, top: f64, ink: Ink) {
-    p.settle(mut canvas)
+priv fn lay_kept(mut p: Painter, mut canvas: [u8], canvas_w: u64, clip: u64, id: u32, left: f64, top: f64, ink: Ink) {
+    p.settle(mut canvas, canvas_w)
     let g = p.letters.all[id.to_u64() - 1]
     let x = left.to_i64() + g.x
     let y = top.to_i64() + g.y
@@ -115,8 +115,8 @@ priv fn lay_kept(mut p: Painter, mut canvas: svg.Canvas, clip: u64, id: u32, lef
     let at = Px { x0: on_page(x), y0: on_page(y), x1: on_page(x + g.w.to_i64()), y1: on_page(y + g.h.to_i64()) }
     if whole && !ink.tinted && p.mix.is_plain(ink) && unclipped(p, clip, at) {
         let color = if ink.alpha == 255 { ink.color } else { scale_px(ink.color, ink.alpha.to_u32()) }
-        let origin = ((at.y0 - view.y0) * canvas.width + at.x0 - view.x0) * 4
-        lay_letter(mut canvas.pixels.slice_mut(0, canvas.pixels.len()), origin, canvas.width * 4, p.letters.cov.view_of()[g.start..(g.start + g.w * g.h)], g.w, color)
+        let origin = ((at.y0 - view.y0) * canvas_w + at.x0 - view.x0) * 4
+        lay_letter(mut canvas, origin, canvas_w * 4, p.letters.cov.view_of()[g.start..(g.start + g.w * g.h)], g.w, color)
         return
     }
     at = at.meet(p.bounds(clip))
@@ -131,7 +131,7 @@ priv fn lay_kept(mut p: Painter, mut canvas: svg.Canvas, clip: u64, id: u32, lef
         if clip > 0 { cut_row(p.clips[clip - 1], row, at.x0, mut p.mix.cov.slice_mut(0, w)) }
         if ink.tinted { shade_tint(mut p, row, at.x0, at.x1) }
         let src = if ink.tinted && p.tint.shade == 0 { p.tint.row(row, at.x0, at.x1) } else { p.flat.view_of()[0..(w * 4)] }
-        lay_row(mut p.mix, mut canvas, row, at.x0, at.x1, src, ink)
+        lay_row(mut p.mix, mut canvas, canvas_w, row, at.x0, at.x1, src, ink)
     }
 }
 
