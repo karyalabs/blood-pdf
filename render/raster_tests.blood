@@ -63,6 +63,8 @@ test "shapes that wait come out as those that do not" {
     for round in 0..300u64 {
         let ink = Ink { color: 0xff00_0000u32 | (round.to_u32() * 7919), alpha: if round % 3 == 0 { 255 } else { 90 } }
         let tf = svg.tf_translate((round % 11).to_f64() - 5.0, (round % 7).to_f64() - 3.0)
+        // Some are low enough to be drawn right away, on those that wait or beside them.
+        if round % 5 < 3 { tf = svg.tf_mul(tf, svg.Transform { a: 0.2, b: 0.0, c: 0.0, d: 0.2, e: (round % 13).to_f64() * 4.0, f: 0.0 }) }
         let rule: svg.FillRule = if round % 2 == 0 { .NonZero } else { .EvenOdd }
         paint_fill(mut p, mut a.pixels, a.width, 0, shape, tf, rule, ink)
         paint_fill(mut q, mut b.pixels, b.width, 0, shape, tf, rule, ink)

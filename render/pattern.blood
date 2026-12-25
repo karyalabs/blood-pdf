@@ -144,16 +144,17 @@ priv fn ready_tint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, paint:
     true
 }
 
-/// Draws one tile with its origin at the origin of `ctm`.
-priv fn draw_tile(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, p: Pattern, curve: u64, ctm: svg.Transform, f: Frame) {
+/// Draws one tile with its origin at the origin of `ctm`, through clip number `clip`.
+priv fn draw_tile(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, p: Pattern, curve: u64, ctm: svg.Transform, f: Frame, clip: u64 = 0) {
     let .Tiles { content, colored, .. } = p.kind else { return }
     let gs = gs_new(ctm)
     gs.curve = curve
+    gs.clip = clip
     if !colored { gs.fill.color = p.color; gs.stroke.color = p.color; gs.locked = true }
     let inner = gs
     if r.contents[content].bbox is .Some(b) {
         let square = box_path(b)
-        inner.clip = clip_to(mut r.paint, 0, 0, square, ctm, .NonZero)
+        inner.clip = clip_to(mut r.paint, clip, clip, square, ctm, .NonZero)
     }
     let resources = if r.contents[content].resources.is_some() { r.contents[content].resources } else { f.resources }
     run_nested(mut r, data, mut doc, mut canvas, canvas_w, content, gs, inner, Frame { resources, floor: 0, depth: f.depth + 1, content: 0, base: ctm })
@@ -165,18 +166,56 @@ priv fn box_path(b: PageBox) -> svg.PathBuf {
     out
 }
 
+/// The first and last column and row of the tiles that reach into `at`. `back` leads from the page to the pattern, `b` is the box
+/// of a tile.
+priv fn tiles_over(back: svg.Transform, b: PageBox, x_step: f64, y_step: f64, at: Px) -> Option<(i64, i64, i64, i64)> {
+    let seen = turned_box(back, at.x0.to_f64(), at.y0.to_f64(), at.x1.to_f64(), at.y1.to_f64())
+    if !seen.valid { return .None }
+    let i0 = whole(std.f64.floor((seen.min_x - b.x1) / x_step)) + 1
+    let i1 = whole(std.f64.ceil((seen.max_x - b.x0) / x_step)) - 1
+    let j0 = whole(std.f64.floor((seen.min_y - b.y1) / y_step)) + 1
+    let j1 = whole(std.f64.ceil((seen.max_y - b.y0) / y_step)) - 1
+    if i1 < i0 || j1 < j0 { .None } else { .Some((i0, i1, j0, j1)) }
+}
+
+/// Fills `r.path` with a pattern of which only one tile shows there, as many programs write a group of objects: draws the tile
+/// right on `canvas`, through the path. False when it has to be done the long way. That is also so for the second shape in a row
+/// with the pattern, since there may be many.
+priv fn fill_with_tile(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, rule: svg.FillRule, f: Frame) -> bool {
+    let number = gs.fill.pattern
+    if number == 0 || gs.fill_alpha != 255 || gs.mode != .Normal || gs.mask != 0 || r.paint.mix.knockout { return false }
+    if r.paint.tint.pattern == number && r.paint.tint.curve == gs.curve { return false }
+    let p = r.patterns[number - 1]
+    let .Tiles { content, x_step, y_step, .. } = p.kind else { return false }
+    let .Some(b) = r.contents[content].bbox else { return false }
+    let .Some(shape) = device_box(r.path, gs.ctm) else { return false }
+    let .Some(at) = shown_area(r.paint, gs.clip, shape, 1.0) else { return false }
+    let .Some(back) = p.place.invert() else { return false }
+    let .Some((i0, i1, j0, j1)) = tiles_over(back, b, x_step, y_step, at) else { return false }
+    if i0 != i1 || j0 != j1 { return false }
+    let clip = clip_to(mut r.paint, gs.clip, gs.clip, r.path, gs.ctm, rule)
+    let kept = set_aside(mut r)
+    // It is drawn on the page as it stands, not on something of its own.
+    std.mem.swap(mut r.paint.clips, mut kept.clips)
+    std.mem.swap(mut r.paint.mix.under, mut kept.under)
+    r.paint.waiting.open = kept.waits
+    r.stack.push(gs)
+    draw_tile(mut r, data, mut doc, mut canvas, canvas_w, p, gs.curve, svg.tf_mul(p.place, svg.tf_translate(i0.to_f64() * x_step, j0.to_f64() * y_step)), f, clip)
+    let _ = r.stack.pop() ?? gs
+    r.paint.clips.truncate(gs.clip)
+    std.mem.swap(mut r.paint.clips, mut kept.clips)
+    std.mem.swap(mut r.paint.mix.under, mut kept.under)
+    bring_back(mut r, move kept)
+    r.paint.tint = Tint { pattern: number, curve: gs.curve, px: Px { x0: 0, y0: 0, x1: 0, y1: 0 }, canvas: svg.Canvas { width: 0, height: 0, pixels: [] } }
+    true
+}
+
 /// Draws the tiles that reach into `at`, the page pixels `canvas` stands for. The pattern can show in `room`.
 priv fn draw_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, p: Pattern, number: u64, curve: u64, at: Px, room: Px, f: Frame) {
     let .Tiles { content, x_step, y_step, .. } = p.kind else { return }
     let .Some(b) = r.contents[content].bbox else { return }
     let .Some(back) = p.place.invert() else { return }
-    let seen = turned_box(back, at.x0.to_f64(), at.y0.to_f64(), at.x1.to_f64(), at.y1.to_f64())
-    if !seen.valid { return }
-    let i0 = whole(std.f64.floor((seen.min_x - b.x1) / x_step)) + 1
-    let i1 = whole(std.f64.ceil((seen.max_x - b.x0) / x_step)) - 1
-    let j0 = whole(std.f64.floor((seen.min_y - b.y1) / y_step)) + 1
-    let j1 = whole(std.f64.ceil((seen.max_y - b.y0) / y_step)) - 1
-    if i1 < i0 || j1 < j0 { return }
+    let .Some((i0, i1, j0, j1)) = tiles_over(back, b, x_step, y_step, at) else { return }
     let across = (i1 - i0 + 1).to_f64()
     let down = (j1 - j0 + 1).to_f64()
     let count = across * down

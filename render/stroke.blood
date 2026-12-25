@@ -11,9 +11,11 @@ priv struct Pen {
     priv left: Vec<svg.Pt>,
     priv right: Vec<svg.Pt>,
     priv curve_stack: Vec<f64>,
+    /// `round_step` of the stroke at hand.
+    priv step: f64,
 }
 
-priv fn pen_new() -> Pen { Pen { pts: [], left: [], right: [], curve_stack: [] } }
+priv fn pen_new() -> Pen { Pen { pts: [], left: [], right: [], curve_stack: [], step: 0.0 } }
 
 priv fn push_unique_pt(mut pts: Vec<svg.Pt>, x: f64, y: f64, eps: f64) {
     let n = pts.len()
@@ -62,39 +64,44 @@ priv fn flatten_cubic_pts(
     }
 }
 
-priv fn push_arc_fan(mut dst: Vec<svg.Pt>, cx: f64, cy: f64, hw: f64, a0: f64, sweep: f64, tol: f64) {
-    let abs_sw = std.f64.abs(sweep)
-    if !abs_sw.is_finite() || abs_sw < 1e-4 || !a0.is_finite() || !hw.is_finite() { return }
+/// The widest turn between two points of a round corner or end.
+priv fn round_step(hw: f64, tol: f64) -> f64 {
     let ratio = if hw > tol { 1.0 - tol / hw } else { 0.0 }
     let max_step = if ratio > 0.0 { 2.0 * std.f64.acos(fmin_fin(ratio, 1.0)) } else { 0.5 }
-    let step_lim = fmax_fin(fmin_fin(max_step, 0.7), 0.08)
-    let segs_f = std.f64.ceil(abs_sw / step_lim)
+    fmax_fin(fmin_fin(max_step, 0.7), 0.08)
+}
+
+/// Puts the points between the ends of an arc in `dst`. It starts at `n`, a direction of length 1, as seen from `c`.
+priv fn push_arc_fan(mut dst: Vec<svg.Pt>, c: svg.Pt, hw: f64, n: svg.Pt, sweep: f64, step: f64) {
+    let abs_sw = std.f64.abs(sweep)
+    if !abs_sw.is_finite() || abs_sw < 1e-4 || !hw.is_finite() { return }
+    let segs_f = std.f64.ceil(abs_sw / step)
     let segs = if !(segs_f >= 1.0) { 1u64 } else if segs_f > 256.0 { 256u64 } else { segs_f.to_u64() }
-    let da = sweep / segs.to_f64()
     if segs < 2 { return }
-    // Each point is the one before turned by `da`.
-    let (turn_x, turn_y) = (std.f64.cos(da), std.f64.sin(da))
-    let x = hw * std.f64.cos(a0)
-    let y = hw * std.f64.sin(a0)
+    // Each point is the one before turned by `da`, at most 0.7: these are the first terms of its cosine and sine, good to 13 digits.
+    let da = sweep / segs.to_f64()
+    let q = da * da
+    let turn_x = 1.0 - q / 2.0 * (1.0 - q / 12.0 * (1.0 - q / 30.0 * (1.0 - q / 56.0 * (1.0 - q / 90.0 * (1.0 - q / 132.0)))))
+    let turn_y = da * (1.0 - q / 6.0 * (1.0 - q / 20.0 * (1.0 - q / 42.0 * (1.0 - q / 72.0 * (1.0 - q / 110.0 * (1.0 - q / 156.0))))))
+    let x = hw * n.x
+    let y = hw * n.y
     for _ in 1..segs {
         if dst.len() >= MAX_STROKE_POINTS { break }
         let next = x * turn_x - y * turn_y
         y = x * turn_y + y * turn_x
         x = next
-        dst.push(svg.Pt { x: cx + x, y: cy + y })
+        dst.push(svg.Pt { x: c.x + x, y: c.y + y })
     }
 }
 
-priv fn push_round_join(mut dst: Vec<svg.Pt>, cx: f64, cy: f64, hw: f64, n0: svg.Pt, n1: svg.Pt, cw_pos: bool, tol: f64) {
-    let a0 = std.f64.atan2(n0.y, n0.x)
-    let a1 = std.f64.atan2(n1.y, n1.x)
-    let sweep = a1 - a0
+priv fn push_round_join(mut dst: Vec<svg.Pt>, p: svg.Pt, hw: f64, n0: svg.Pt, n1: svg.Pt, cw_pos: bool, step: f64) {
+    let sweep = std.f64.atan2(n0.x * n1.y - n0.y * n1.x, n0.x * n1.x + n0.y * n1.y)
     if cw_pos {
         if sweep < 0.0 { sweep += std.f64.TAU }
     } else {
         if sweep > 0.0 { sweep -= std.f64.TAU }
     }
-    push_arc_fan(mut dst, cx, cy, hw, a0, sweep, tol)
+    push_arc_fan(mut dst, p, hw, n0, sweep, step)
 }
 
 priv fn push_outer_join(
@@ -106,13 +113,13 @@ priv fn push_outer_join(
     join: svg.LineJoin,
     miter_limit: f64,
     cw_pos: bool,
-    tol: f64,
+    step: f64,
 ) {
     if dst.len() >= MAX_STROKE_POINTS { return }
     dst.push(svg.Pt { x: p.x + n0.x * hw, y: p.y + n0.y * hw })
     match join {
         .Bevel => {}
-        .Round => push_round_join(mut dst, p.x, p.y, hw, n0, n1, cw_pos, tol)
+        .Round => push_round_join(mut dst, p, hw, n0, n1, cw_pos, step)
         .Miter => {
             let dot = n0.x * n1.x + n0.y * n1.y
             let denom = 1.0 + dot
@@ -164,7 +171,7 @@ priv fn stretch(a: svg.Pt, b: svg.Pt) -> Stretch {
     if m < 1e-12 && m * r < 1e-12 { none } else { Stretch { n: svg.Pt { x: -uy / r, y: ux / r }, long: m * r / half } }
 }
 
-priv fn emit_cap(mut out: svg.PathBuf, p: svg.Pt, n_from: svg.Pt, hw: f64, cap: svg.LineCap, tol: f64, mut tmp: Vec<svg.Pt>) {
+priv fn emit_cap(mut out: svg.PathBuf, p: svg.Pt, n_from: svg.Pt, hw: f64, cap: svg.LineCap, step: f64, mut tmp: Vec<svg.Pt>) {
     // Outward tangent at endpoint: for d=(dx, dy), n=(-dy, dx), so d=(n.y, -n.x).
     let tx = n_from.y
     let ty = -n_from.x
@@ -178,8 +185,7 @@ priv fn emit_cap(mut out: svg.PathBuf, p: svg.Pt, n_from: svg.Pt, hw: f64, cap: 
         }
         .Round => {
             tmp.clear()
-            let a0 = std.f64.atan2(n_from.y, n_from.x)
-            push_arc_fan(mut tmp, p.x, p.y, hw, a0, -std.f64.PI, tol)
+            push_arc_fan(mut tmp, p, hw, n_from, -std.f64.PI, step)
             for q in tmp {
                 if out.cmds.len() + 1u64 >= MAX_STROKE_POINTS { break }
                 out.line_to(q.x, q.y)
@@ -220,9 +226,9 @@ priv fn emit_join_pair(mut sc: Pen, p: svg.Pt, from: Stretch, to: Stretch, hw: f
     let rn1 = svg.Pt { x: -n1.x, y: -n1.y }
     if l { sc.left.push(svg.Pt { x: p.x + mx, y: p.y + my }) }
     else if cw { push_inner_join(mut sc.left, p, hw, n0, n1) }
-    else { push_outer_join(mut sc.left, p, hw, n0, n1, st.join, st.miter_limit, false, tol) }
+    else { push_outer_join(mut sc.left, p, hw, n0, n1, st.join, st.miter_limit, false, sc.step) }
     if r { sc.right.push(svg.Pt { x: p.x - mx, y: p.y - my }) }
-    else if cw { push_outer_join(mut sc.right, p, hw, rn0, rn1, st.join, st.miter_limit, true, tol) }
+    else if cw { push_outer_join(mut sc.right, p, hw, rn0, rn1, st.join, st.miter_limit, true, sc.step) }
     else { push_inner_join(mut sc.right, p, hw, rn0, rn1) }
 }
 
@@ -379,7 +385,7 @@ priv fn emit_subpath_stroke(mut sc: Pen, closed: bool, st: svg.StrokeStyle, tol:
             out.line_to(sc.left[k].x, sc.left[k].y)
         }
         if out.cmds.len() + 1u64 < MAX_STROKE_POINTS {
-            emit_cap(mut out, end_pt, n_last.n, hw, st.cap, tol, mut sc.pts)
+            emit_cap(mut out, end_pt, n_last.n, hw, st.cap, sc.step, mut sc.pts)
         } else {
             emitted = MAX_STROKE_POINTS
         }
@@ -394,7 +400,7 @@ priv fn emit_subpath_stroke(mut sc: Pen, closed: bool, st: svg.StrokeStyle, tol:
         }
         let n_start_rev = svg.Pt { x: -n_first.n.x, y: -n_first.n.y }
         if out.cmds.len() + 1u64 < MAX_STROKE_POINTS {
-            emit_cap(mut out, start_pt, n_start_rev, hw, st.cap, tol, mut sc.pts)
+            emit_cap(mut out, start_pt, n_start_rev, hw, st.cap, sc.step, mut sc.pts)
         } else {
             emitted = MAX_STROKE_POINTS
         }
@@ -420,6 +426,7 @@ priv fn resume_stroke_sub(
 priv fn expand_stroke(src: svg.PathBuf, st: svg.StrokeStyle, tol: f64, mut sc: Pen, mut out: svg.PathBuf) {
     out.clear()
     if !st.width.is_finite() || st.width <= 1e-9 || !tol.is_finite() || tol <= 0.0 || src.cmds.len() == 0 { return }
+    sc.step = round_step(st.width * 0.5, tol)
     let emitted: u64 = 0
     let tol2 = tol * tol
     let eps = tol * 0.05

@@ -36,3 +36,16 @@ test "no more than so many bytes of tiles are kept" {
     for i in 0..40u64 { let _ = t.keep(i, 0, 0, 0, 0, clear_canvas(Px { x0: 0, y0: 0, x1: 512, y1: 512 })) }
     assert t.bytes <= MAX_TILES && t.find(39, 0, 0).is_some() && t.find(0, 0, 0).is_none() && t.has(39)
 }
+
+test "a shape that shows one tile only gets it drawn right on the page, and the rest of the page goes on as before" {
+    let tile = "1 0 0 rg 0 0 5 3 re f 0 0 1 rg 1 1 2 4 re f"
+    // The second fill with the pattern in a row has it drawn aside, and both leave the path, the clip and the color alone.
+    let after = "0 1 0 rg 1 14 18 3 re f"
+    let by_pattern = draw_with("/Pattern<</P 5 0 R>>", "q 0 0 12 20 re W n /Pattern cs /P scn 3 2 m 15 2 l 9 12 l h B 1 5 4 4 re f Q $after",
+        [("/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 6 6]/XStep 90/YStep 90/Resources<<>>/Matrix[2 0 0 2 2 1]", std.bytes.of_str(tile))])?
+    let direct = draw_with("", "q 0 0 12 20 re W n q 3 2 m 15 2 l 9 12 l h W n 2 0 0 2 2 1 cm $tile Q 3 2 m 15 2 l 9 12 l h S q 1 5 4 4 re W n 2 0 0 2 2 1 cm $tile Q Q $after", [])?
+    assert by_pattern.pixels.len() == direct.pixels.len()
+    for i in 0..direct.pixels.len() {
+        assert std.num.max<u8>(by_pattern.pixels[i], direct.pixels[i]) - std.num.min<u8>(by_pattern.pixels[i], direct.pixels[i]) <= 1
+    }
+}

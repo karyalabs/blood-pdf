@@ -116,16 +116,31 @@ priv fn show_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u
     r.strs = move strs
 }
 
+/// Whether nothing shows of letters `place`d on the page, wherever on their line they stand: it runs level, and passes above or
+/// below all that can be seen. Lists in forms can have thousands of such lines. Only holds for letters that have a shape by now.
+priv fn line_hidden(r: Renderer, gs: Gs, place: svg.Transform) -> bool {
+    let tf = svg.tf_mul(gs.ctm, place)
+    if gs.text.mode != 0 || gs.fill.pattern > 0 || tf.b != 0.0 || tf.c != 0.0 || !tf.is_finite() { return false }
+    let seen = r.paint.bounds(gs.clip)
+    let reach = r.fonts.fonts[gs.text.font - 1].tall * std.f64.abs(tf.d) + 2.0
+    tf.f + reach < seen.y0.to_f64() || tf.f - reach > seen.y1.to_f64()
+}
+
 priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, s: [u8], vertical: bool, f: Frame) {
     let t = gs.text
     let fi = t.font - 1
     let sized = svg.Transform { a: t.size * t.stretch, b: 0.0, c: 0.0, d: t.size, e: 0.0, f: t.rise }
+    let hidden = canvas_w > 0 && !r.collect && !vertical && !(r.fonts.fonts[fi].kind is .Type3) && line_hidden(r, gs, svg.tf_mul(r.pen, sized))
     let at: u64 = 0
     while at < s.len() {
         let c = font_code(r.fonts.fonts[fi], s, at)
         at += c.size
         let .Some(g) = glyph_number(mut r.fonts, fi, c) else { return }
         let width = r.fonts.fonts[fi].glyphs[g].width
+        if hidden && !(r.fonts.fonts[fi].glyphs[g].shape is .Unbuilt) {
+            move_pen(mut r, t, vertical, width * t.size + t.char_gap + (if c.size == 1 && c.value == ' ' { t.word_gap } else { 0.0 }))
+            continue
+        }
         let down = if vertical { hanging(r.fonts.fonts[fi], c, width) } else { DownRun { lo: 0, hi: 0, drop: 0.0, x: 0.0, y: 0.0 } }
         // From ems to user space.
         let place = svg.tf_mul(r.pen, if vertical { svg.tf_mul(sized, svg.tf_translate(0.0 - down.x, 0.0 - down.y)) } else { sized })
