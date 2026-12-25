@@ -274,6 +274,44 @@ priv fn cmyk_rgb(c0: f64, m0: f64, y0: f64, k0: f64) -> u32 {
     pack_rgb(rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0)
 }
 
+/// `cmyk_rgb` for a line of pixels with a byte for each ink in the first four of `step`. An ink of byte `v` is
+/// `low + v * gain`.
+@overflow(wrap)
+priv fn cmyk_line(from: [u8], step: u64, low: [f64], gain: [f64], mut to: [u8]) {
+    let one = std.simd.f32x8.splat(1.0f32)
+    let none = std.simd.f32x8.splat(0.0f32)
+    let part = [0u8; 32]
+    let out = [0u8; 32]
+    let n = to.len / 4
+    let x: u64 = 0
+    while x < n {
+        let take = std.num.min<u64>(n - x, 8)
+        if step == 4 && take == 8 { std.simd.u8x32.load(from, x * 4).store(mut part, 0) }
+        else { for i in 0..take { for k in 0..4u64 { part[i * 4 + k] = from[(x + i) * step + k] } } }
+        x += take
+        let words = std.simd.i32x8.load(part, 0)
+        let ink: [simd<f32, 8>; 4] = [none; 4]
+        for k in 0..4u64 {
+            let v = std.simd.i32x8.to_f32((words >> std.simd.i32x8.splat((k * 8).to_i32())) & std.simd.i32x8.splat(255))
+            ink[k] = std.simd.f32x8.min(std.simd.f32x8.max(v * std.simd.f32x8.splat(gain[k].to_f32()) + std.simd.f32x8.splat(low[k].to_f32()), none), one)
+        }
+        let color = std.simd.i32x8.splat(-0x100_0000)
+        for ch in 0..3u64 {
+            // Between each pair of mixes with and without black, then with and without yellow, and so on.
+            let mix: [simd<f32, 8>; 8] = [none; 8]
+            for i in 0..8u64 {
+                let a = INK_MIXES[i * 2][ch].to_f32()
+                mix[i] = std.simd.f32x8.splat(a) + ink[3] * std.simd.f32x8.splat(INK_MIXES[i * 2 + 1][ch].to_f32() - a)
+            }
+            for i in 0..4u64 { mix[i] = mix[i * 2] + ink[2] * (mix[i * 2 + 1] - mix[i * 2]) }
+            for i in 0..2u64 { mix[i] = mix[i * 2] + ink[1] * (mix[i * 2 + 1] - mix[i * 2]) }
+            color = color | (fp_round_8(mix[0] + ink[0] * (mix[1] - mix[0])) << std.simd.i32x8.splat((ch * 8).to_i32()))
+        }
+        color.store(mut out, 0)
+        for i in 0..(take * 4) { to[(x - take) * 4 + i] = out[i] }
+    }
+}
+
 priv fn lab_part(t: f64) -> f64 { if t > 0.206_896_551_724_137_93 { t * t * t } else { (t - 0.137_931_034_482_758_62) * 0.128_418_549_346_016_65 } }
 
 priv fn srgb_curve(v: f64) -> f64 { if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * std.f64.pow(v, 1.0 / 2.4) - 0.055 } }

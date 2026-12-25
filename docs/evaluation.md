@@ -103,9 +103,9 @@ Images, whole process, best of 3, against `pdftoppm`:
 
 | Page | Scale | Ours | Poppler |
 | --- | --- | --- | --- |
-| 12-megapixel JPEG | 1x / 2x / 8x | 31 / 67 / 363 ms | 75 / 86 / 394 ms |
-| 12-megapixel JPEG, slanted | 8x | 1,011 ms | 712 ms |
-| 12-megapixel CMYK JPEG | 1x / 2x / 8x | 95 / 197 / 1,591 ms | 414 / 338 / 718 ms |
+| 12-megapixel JPEG | 1x / 2x / 8x | 44 / 67 / 324 ms | 106 / 112 / 438 ms |
+| 12-megapixel JPEG, slanted | 1x / 2x / 8x | 47 / 117 / 630 ms | 118 / 161 / 898 ms |
+| 12-megapixel CMYK JPEG | 1x / 2x / 8x | 155 / 212 / 547 ms | 566 / 520 / 927 ms |
 | 12-megapixel uncompressed RGB | 1x / 2x | 315 / 351 ms | 587 / 596 ms |
 | One-bit scan | 2x | 95 ms | 59 ms |
 | Older TeX paper (`issue918.pdf`) | 2x | 23 ms | 39 ms |

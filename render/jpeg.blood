@@ -87,6 +87,7 @@ priv fn flatten_channels(s: [u8], at: JpegLayout, first: u64, end: u64) -> Vec<u
 /// Decodes to one, three or four samples for each pixel, at `need` eighths of full size.
 priv fn jpeg_samples(raw: [u8], transform: Option<u64>, need: u32) -> (Samples, u32) fails { pdf.Error } {
     let file = tidy_jpeg(raw, transform)?
+    if scan_samples(file.view_of(), need) is .Some(s) { return (move s, need) }
     let at = jpeg_layout(file.view_of())?
     if at.channels != 4 {
         let i = jpeg_pixels(file.view_of(), need)?
