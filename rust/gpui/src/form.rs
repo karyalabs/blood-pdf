@@ -65,6 +65,8 @@ impl PdfView {
     /// Whether something was filled in since the document was opened or [`PdfView::mark_saved`] was called.
     pub fn is_edited(&self) -> bool { self.form.edited }
 
+    pub(crate) fn mark_edited(&mut self) { self.form.edited = true; }
+
     /// Tells the view that the host has stored what [`PdfView::save`] gave it.
     pub fn mark_saved(&mut self, cx: &mut Context<Self>) {
         self.form.edited = false;

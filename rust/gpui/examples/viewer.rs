@@ -1,6 +1,6 @@
 //! cargo run --release --example viewer -- FILE.pdf
 //!
-//! A window with a toolbar and a sidebar around a `PdfView`. A filled-in form is saved next to the file, as "FILE (filled).pdf".
+//! A window with a toolbar and a sidebar around a `PdfView`. What was changed is saved next to the file, as "FILE (edited).pdf".
 
 use std::path::PathBuf;
 
@@ -39,6 +39,15 @@ impl Viewer {
                 }
                 PdfEvent::PictureCopied => viewer.note = "Copied as a picture".into(),
                 PdfEvent::Printed => viewer.note = "Sent to the printer".into(),
+                PdfEvent::PagesTaken(bytes) => viewer.keep(" (pages).pdf", bytes),
+                PdfEvent::AttachmentTaken { name, bytes } => {
+                    // Only the last part of the name, so that a document cannot choose the folder.
+                    let last = name.rsplit(['/', '\\']).next().unwrap_or_default().replace(|c: char| c.is_control() || c == ':', "_");
+                    viewer.keep(&format!(" - {}", if last.is_empty() { "attachment" } else { &last }), bytes);
+                }
+                PdfEvent::PagesNotChanged(e) => viewer.note = format!("The pages did not change: {e}").into(),
+                PdfEvent::AttachmentNotTaken(e) => viewer.note = format!("The attached file cannot be read: {e}").into(),
+                PdfEvent::PagesChanged => viewer.note = "".into(),
                 PdfEvent::Edited => viewer.note = "".into(),
                 PdfEvent::NotFilled(e) => viewer.note = format!("The field did not take that: {e}").into(),
                 PdfEvent::Failed(e) => eprintln!("{}: {e}", viewer.file),
@@ -53,10 +62,18 @@ impl Viewer {
         Self { pdf, sidebar, path, file, note: "".into(), beside: false, dark: true, _events: events }
     }
 
+    /// Stores a file next to the document, under its name with `end`, and never over one that is there.
+    fn keep(&mut self, end: &str, bytes: &[u8]) {
+        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let names = (1..).map(|n| if n == 1 { format!("{stem}{end}") } else { format!("{stem} {n}{end}") });
+        let Some((name, path)) = names.map(|n| (n.clone(), self.path.with_file_name(n))).find(|n| !n.1.exists()) else { return };
+        self.note = match std::fs::write(path, bytes) { Ok(()) => format!("Saved as {name}").into(), Err(e) => format!("Not saved: {e}").into() };
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let file = self.pdf.update(cx, |pdf, cx| pdf.save(window, cx));
         let stem = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let names = (1..).map(|n| if n == 1 { format!("{stem} (filled).pdf") } else { format!("{stem} (filled {n}).pdf") });
+        let names = (1..).map(|n| if n == 1 { format!("{stem} (edited).pdf") } else { format!("{stem} (edited {n}).pdf") });
         // Never over a file that is there.
         let Some((name, path)) = names.map(|n| (n.clone(), self.path.with_file_name(n))).find(|n| !n.1.exists()) else { return };
         cx.spawn(async move |viewer, cx| {

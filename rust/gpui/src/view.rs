@@ -3,6 +3,7 @@
 mod about;
 mod host;
 mod look;
+mod pages;
 mod print;
 mod tool;
 
@@ -13,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blood_pdf::{find_with, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Permissions, Rect, Target, Tile};
+use blood_pdf::{find_with, Attachment, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Permissions, Rect, Target, Tile};
 use gpui::{
     div, prelude::*, px, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, Pixels,
     RenderImage, Role, SharedString, Subscription, Task, Toggled, Window,
@@ -25,6 +26,7 @@ pub use host::PdfWords;
 pub use print::PrintWords;
 pub use tool::{PdfPlace, Tool};
 pub use look::Paper;
+pub use pages::Choose;
 
 use crate::{
     access::{tell, Said},
@@ -46,14 +48,15 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, Print, TextTool, HandTool, ZoomTool, PictureTool, Properties, EndPresentation, NextPaper, MatchCase, WholeWords,
+            Present, Print, TextTool, HandTool, ZoomTool, PictureTool, Properties, EndPresentation, NextPaper, MatchCase, WholeWords, DeletePages, UndoPages, RedoPages,
+            ChooseAllPages,
         ]
     );
 }
 
 pub(crate) fn key_bindings() -> Vec<KeyBinding> {
     use actions::*;
-    let (view, pages) = (Some("PdfView"), Some("PdfPages"));
+    let (view, pages, side) = (Some("PdfView"), Some("PdfPages"), Some("PdfSidebar"));
     vec![
         KeyBinding::new(command!("f"), Find, view),
         KeyBinding::new(command!("g"), FindNext, view),
@@ -78,6 +81,11 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("f5", Present, view),
         KeyBinding::new("pagedown", ScreenDown, view),
         KeyBinding::new("pageup", ScreenUp, view),
+        KeyBinding::new("delete", DeletePages, side),
+        KeyBinding::new("backspace", DeletePages, side),
+        KeyBinding::new(command!("z"), UndoPages, side),
+        KeyBinding::new(command!("shift-z"), RedoPages, side),
+        KeyBinding::new(command!("a"), ChooseAllPages, side),
         KeyBinding::new(command!("c"), Copy, pages),
         KeyBinding::new(command!("a"), SelectAll, pages),
         KeyBinding::new("space", Toggle, pages),
@@ -117,6 +125,16 @@ pub enum PdfEvent {
     PictureCopied,
     /// The document went to the printer that the reader chose.
     Printed,
+    /// Pages were deleted, turned, moved or put in, or attachments changed. [`PdfView::save`] gives the new file.
+    PagesChanged,
+    /// The pages could not be changed.
+    PagesNotChanged(Error),
+    /// The reader asked for pages as a file of their own, which is for the host to store.
+    PagesTaken(Arc<[u8]>),
+    /// The reader asked for an attached file. Its name comes from the document, so take care where it is stored.
+    AttachmentTaken { name: String, bytes: Arc<[u8]> },
+    /// The attached file cannot be read.
+    AttachmentNotTaken(Error),
     /// The reader filled in a field. [`PdfView::save`] gives the new file.
     Edited,
     /// A field did not take what the reader put in.
@@ -212,6 +230,7 @@ struct Opened {
     layers: Vec<Layer>,
     asked: Option<Opening>,
     rights: Permissions,
+    attachments: Vec<Attachment>,
 }
 
 impl Opened {
@@ -221,7 +240,8 @@ impl Opened {
         let (labels, outline, info) = (doc.page_labels().unwrap_or_default(), doc.outline().unwrap_or_default(), doc.info().unwrap_or_default());
         let (layers, asked) = (doc.layers().unwrap_or_default(), doc.opening().ok());
         let rights = doc.permissions().unwrap_or(Permissions::ALL);
-        Self { doc, sizes, labels, outline, info, layers, asked, rights }
+        let attachments = doc.attachments().unwrap_or_default();
+        Self { doc, sizes, labels, outline, info, layers, asked, rights, attachments }
     }
 }
 
@@ -337,6 +357,8 @@ pub struct PdfView {
     about: bool,
     /// Where to go once the view has a size.
     returning: Option<PdfPlace>,
+    rearranging: pages::Rearranging,
+    attachments: Vec<Attachment>,
     push: look::Push,
     thumbs: HashMap<usize, Drawn>,
     thumbs_wanted: (Range<usize>, f64, f64),
@@ -380,6 +402,7 @@ pub struct PdfView {
     pub(crate) hopping: Task<()>,
     opening: Task<()>,
     copying: Task<()>,
+    taking: Task<()>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -452,6 +475,8 @@ impl PdfView {
             tool: Tool::Text,
             about: false,
             returning: None,
+            rearranging: pages::Rearranging::default(),
+            attachments: Vec::new(),
             start: None,
             flow: Flow::default(),
             paper: Paper::default(),
@@ -492,6 +517,7 @@ impl PdfView {
             hopping: Task::ready(()),
             opening: Task::ready(()),
             copying: Task::ready(()),
+            taking: Task::ready(()),
             _subscriptions: subscriptions,
         }
     }
@@ -526,13 +552,7 @@ impl PdfView {
     fn opened(&mut self, opened: Result<Opened, Error>, cx: &mut Context<Self>) {
         match opened {
             Ok(o) => {
-                self.clear();
-                self.plain = vec![None; o.sizes.len()];
-                self.layout = Layout::new(o.sizes);
-                self.rights = o.rights;
-                (self.labels, self.outline, self.info, self.layers, self.asked) = (o.labels, o.outline, o.info, o.layers, o.asked);
-                self.begin();
-                self.state = State::Open(o.doc);
+                self.take_in(o);
                 self.password.update(cx, |input, cx| input.set_text("", cx));
                 if self.finding { self.search(cx); }
                 cx.emit(PdfEvent::Opened);
@@ -549,6 +569,17 @@ impl PdfView {
             }
         }
         cx.notify();
+    }
+
+    fn take_in(&mut self, o: Opened) {
+        self.clear();
+        self.plain = vec![None; o.sizes.len()];
+        self.layout = Layout::new(o.sizes);
+        self.rights = o.rights;
+        (self.labels, self.outline, self.info, self.layers, self.asked) = (o.labels, o.outline, o.info, o.layers, o.asked);
+        self.attachments = o.attachments;
+        self.begin();
+        self.state = State::Open(o.doc);
     }
 
     /// Forgets the document.
@@ -568,6 +599,8 @@ impl PdfView {
         self.rights = Permissions::ALL;
         self.print = None;
         self.returning = None;
+        self.rearranging = pages::Rearranging::default();
+        self.attachments.clear();
         self.about = false;
         self.drawing.clear();
         self.reading.clear();
