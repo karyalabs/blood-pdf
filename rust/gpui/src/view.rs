@@ -3,6 +3,7 @@
 mod about;
 mod host;
 pub(crate) mod look;
+mod motion;
 mod marks;
 mod print;
 mod tool;
@@ -50,7 +51,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, Print, TextTool, HandTool, ZoomTool, PictureTool, Properties, EndPresentation, NextPaper, Annotate, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow,
+            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, Properties, EndPresentation, NextPaper, Annotate, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow,
         ]
     );
 }
@@ -70,6 +71,7 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("2"), FitPage, view),
         KeyBinding::new("alt-c", MatchCase, view),
         KeyBinding::new("alt-w", WholeWords, view),
+        KeyBinding::new("alt-a", MatchAccents, view),
         KeyBinding::new(command!("4"), OneColumn, view),
         KeyBinding::new(command!("5"), TwoColumns, view),
         KeyBinding::new(command!("6"), BookColumns, view),
@@ -80,6 +82,7 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("p"), Print, view),
         KeyBinding::new(command!("d"), Properties, view),
         KeyBinding::new("f5", Present, view),
+        KeyBinding::new("shift-f5", AutoScroll, view),
         KeyBinding::new(command!("e"), Annotate, view),
         KeyBinding::new(command!("z"), Undo, pages),
         KeyBinding::new(command!("shift-z"), Redo, pages),
@@ -350,6 +353,7 @@ pub struct PdfView {
     /// Counts how often the pages were turned.
     turns: u64,
     tool: Tool,
+    motion: motion::Motion,
     /// The box that says what the document is shows.
     about: bool,
     /// Where to go once the view has a size.
@@ -471,6 +475,7 @@ impl PdfView {
             marking: marks::Marking::default(),
             turns: 0,
             tool: Tool::Text,
+            motion: Default::default(),
             about: false,
             returning: None,
             start: None,
@@ -1002,6 +1007,7 @@ impl PdfView {
         if let Some(to) = self.start.take() { self.layout.follow(to); }
         self.settle_in();
         self.drag_scroll(window);
+        self.roll(window, cx);
         if self.reveal {
             if let Some(hit) = self.finder.current().cloned() {
                 if let Some(data) = self.pages.get(&hit.page).filter(|p| p.epoch == self.epoch) {
@@ -1231,6 +1237,7 @@ impl PdfView {
         if self.leave_stop(window, cx) { return; }
         if self.finding { return self.close_search(window, cx); }
         if self.presenting() { return self.end_presentation(window, cx); }
+        if self.motion_stops(cx) { return; }
         if self.tool != Tool::Text { return self.set_tool(Tool::Text, cx); }
         // With nothing of its own to leave, the key is the host's.
         if self.selection.take().is_none() { cx.propagate(); }
@@ -1354,8 +1361,8 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &PreviousPage, _, cx| v.previous_page(cx)))
             .on_action(cx.listener(|v, _: &FirstPage, _, cx| v.go_to_page(0, cx)))
             .on_action(cx.listener(|v, _: &LastPage, _, cx| v.go_to_page(v.page_count().saturating_sub(1), cx)))
-            .on_action(cx.listener(|v, _: &LineUp, _, cx| if !v.move_row(false, cx) { v.scroll_points(0.0, -LINE, cx) }))
-            .on_action(cx.listener(|v, _: &LineDown, _, cx| if !v.move_row(true, cx) { v.scroll_points(0.0, LINE, cx) }))
+            .on_action(cx.listener(|v, _: &LineUp, _, cx| if !v.change_speed(false, cx) && !v.move_row(false, cx) { v.scroll_points(0.0, -LINE, cx) }))
+            .on_action(cx.listener(|v, _: &LineDown, _, cx| if !v.change_speed(true, cx) && !v.move_row(true, cx) { v.scroll_points(0.0, LINE, cx) }))
             .on_action(cx.listener(|v, _: &LineLeft, _, cx| if !v.flip(false, cx) { v.scroll_points(-LINE, 0.0, cx) }))
             .on_action(cx.listener(|v, _: &LineRight, _, cx| if !v.flip(true, cx) { v.scroll_points(LINE, 0.0, cx) }))
             .on_action(cx.listener(|v, _: &ScreenUp, _, cx| v.scroll_screens(-0.9, cx)))
@@ -1368,6 +1375,8 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &LeaveField, window, cx| if v.in_field() { v.leave_field(window, cx) } else if !v.follow_stop(window, cx) { cx.propagate() }))
             .on_action(cx.listener(|v, _: &MatchCase, _, cx| v.set_find_options(FindOptions { match_case: !v.find_options.match_case, ..v.find_options }, cx)))
             .on_action(cx.listener(|v, _: &WholeWords, _, cx| v.set_find_options(FindOptions { whole_words: !v.find_options.whole_words, ..v.find_options }, cx)))
+            .on_action(cx.listener(|v, _: &MatchAccents, _, cx| v.set_find_options(FindOptions { accents: !v.find_options.accents, ..v.find_options }, cx)))
+            .on_action(cx.listener(|v, _: &AutoScroll, _, cx| v.toggle_auto_scroll(cx)))
             .on_action(cx.listener(|v, _: &OneColumn, _, cx| v.set_flow(Flow { across: Across::One, ..v.flow() }, cx)))
             .on_action(cx.listener(|v, _: &TwoColumns, _, cx| v.set_flow(Flow { across: Across::Two, ..v.flow() }, cx)))
             .on_action(cx.listener(|v, _: &BookColumns, _, cx| v.set_flow(Flow { across: Across::Book, ..v.flow() }, cx)))

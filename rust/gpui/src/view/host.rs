@@ -12,6 +12,8 @@ pub struct PdfWords {
     /// Which match shows: `{at}` and `{count}`. A `+` follows the count while there may be more.
     pub matches: SharedString,
     pub whole_words: SharedString,
+    /// The switch that makes accents count in a search.
+    pub accents: SharedString,
     /// What a screen reader calls the search bar's buttons that only show a sign.
     pub previous_match: SharedString,
     pub next_match: SharedString,
@@ -60,6 +62,7 @@ impl Default for PdfWords {
             no_matches: "No matches".into(),
             matches: "{at} of {count}".into(),
             whole_words: "Whole words".into(),
+            accents: "Accents".into(),
             previous_match: "Previous match".into(),
             next_match: "Next match".into(),
             match_case: "Match case".into(),
