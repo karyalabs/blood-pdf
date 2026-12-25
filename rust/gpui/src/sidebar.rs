@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use gpui::{
-    div, img, prelude::*, px, uniform_list, AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, Role, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle,
+    div, img, prelude::*, px, uniform_list, AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, Role, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle,
     Window,
 };
 
@@ -64,6 +64,15 @@ impl Render for DraggedPages {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().px_2().py_1().rounded_md().bg(self.theme.panel).text_color(self.theme.text).text_sm().border_1().border_color(self.theme.border).child(self.name.clone())
     }
+}
+
+/// A button over a list.
+struct Tool {
+    id: &'static str,
+    name: SharedString,
+    /// Whether there is something for it to do.
+    on: bool,
+    act: fn(&mut PdfView, &mut Window, &mut Context<PdfView>),
 }
 
 /// The room for a small picture, in points.
@@ -131,7 +140,7 @@ impl PdfSidebar {
     /// The lists that have something in them now.
     pub fn panels(&self, cx: &App) -> Vec<Panel> {
         let pdf = self.pdf.read(cx);
-        let there = [(Panel::Pages, true), (Panel::Outline, !pdf.outline().is_empty()), (Panel::Layers, !pdf.layers().is_empty()), (Panel::Comments, pdf.annotating() || self.panel == Panel::Comments || pdf.has_comments()), (Panel::Files, !pdf.attachments().is_empty()), (Panel::Hits, pdf.hit_count() > 0)];
+        let there = [(Panel::Pages, true), (Panel::Outline, !pdf.outline().is_empty()), (Panel::Layers, !pdf.layers().is_empty()), (Panel::Comments, pdf.annotating() || self.panel == Panel::Comments || pdf.has_comments()), (Panel::Files, !pdf.attachments().is_empty() || pdf.can_change_pages()), (Panel::Hits, pdf.hit_count() > 0)];
         there.into_iter().filter(|p| p.1).map(|p| p.0).collect()
     }
 
@@ -180,6 +189,11 @@ impl PdfSidebar {
                         .on_drop(cx.listener(move |side, dragged: &DraggedPages, window, cx| {
                             let before = if dragged.go_behind(page) { page + 1 } else { page };
                             side.pdf.update(cx, |pdf, cx| pdf.move_pages(&dragged.pages, before, window, cx));
+                        }))
+                        // Files from elsewhere go in front of the page.
+                        .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(theme.text).border_t_2())
+                        .on_drop(cx.listener(move |side, files: &ExternalPaths, window, cx| {
+                            side.pdf.update(cx, |pdf, cx| pdf.insert_files(files.paths().to_vec(), page, window, cx));
                         }))
                 })
                 .child(
@@ -273,12 +287,23 @@ impl PdfSidebar {
                 .h(px(44.0))
                 .px_2()
                 .flex()
-                .flex_col()
-                .justify_center()
+                .items_center()
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.text.opacity(0.08)))
-                .child(div().truncate().child(file.name.clone()))
-                .child(div().text_xs().truncate().text_color(theme.text.opacity(0.7)).child(more))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(file.name.clone()))
+                        .child(div().text_xs().truncate().text_color(theme.text.opacity(0.7)).child(more)),
+                )
+                .when(pdf.can_change_pages(), |d| {
+                    let remove = div().id("remove").role(Role::Button).aria_label(pdf.words().remove_attachment.clone()).flex_none().px_2().rounded_md().hover(|s| s.bg(theme.text.opacity(0.16)));
+                    d.child(remove.child("×").on_click(cx.listener(move |side, _, window, cx| {
+                        cx.stop_propagation();
+                        side.pdf.update(cx, |pdf, cx| pdf.remove_attachment(i, window, cx));
+                    })))
+                })
                 .on_click(cx.listener(move |side, _, _, cx| side.pdf.update(cx, |pdf, cx| pdf.take_attachment(i, cx))));
             Some(row.into_any_element())
         })
@@ -288,18 +313,45 @@ impl PdfSidebar {
     /// The buttons over the list of pages.
     fn page_tools(&self, cx: &mut Context<Self>) -> AnyElement {
         let pdf = self.pdf.read(cx);
-        let theme = *pdf.theme();
         let words = pdf.words().clone();
         let (some, all) = (!pdf.chosen_pages().is_empty(), pdf.chosen_pages().len() == pdf.page_count());
-        type Act = fn(&mut PdfView, &mut Window, &mut Context<PdfView>);
-        let tools: [(&'static str, SharedString, bool, Act); 5] = [
-            ("turn-pages", words.turn_pages, some, |pdf, window, cx| pdf.turn_pages(&pdf.chosen_pages(), 1, window, cx)),
-            ("delete-pages", words.delete_pages, some && !all, |pdf, window, cx| pdf.delete_pages(&pdf.chosen_pages(), window, cx)),
-            ("take-pages", words.take_pages, some, |pdf, window, cx| pdf.take_pages(window, cx)),
-            ("undo-pages", words.undo, pdf.can_undo_pages(), |pdf, _, cx| pdf.undo_pages(cx)),
-            ("redo-pages", words.redo, pdf.can_redo_pages(), |pdf, _, cx| pdf.redo_pages(cx)),
+        let change = [
+            Tool { id: "turn-pages", name: words.turn_pages, on: some, act: |pdf, window, cx| pdf.turn_pages(&pdf.chosen_pages(), 1, window, cx) },
+            Tool { id: "delete-pages", name: words.delete_pages, on: some && !all, act: |pdf, window, cx| pdf.delete_pages(&pdf.chosen_pages(), window, cx) },
+            Tool { id: "take-pages", name: words.take_pages, on: some, act: |pdf, window, cx| pdf.take_pages(window, cx) },
         ];
-        let buttons = tools.into_iter().map(|(id, name, on, act)| {
+        let add = [
+            Tool { id: "insert-file", name: words.insert_file, on: true, act: PdfView::ask_to_insert },
+            Tool { id: "insert-blank", name: words.insert_blank, on: true, act: |pdf, window, cx| pdf.insert_blank_page(pdf.insertion_point(), window, cx) },
+        ];
+        let steps = self.step_tools(cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(self.tool_row(change.into_iter().chain(steps).collect(), cx))
+            .child(self.tool_row(add.into(), cx))
+            .into_any_element()
+    }
+
+    /// The buttons over the list of attached files.
+    fn file_tools(&self, cx: &mut Context<Self>) -> AnyElement {
+        let attach = Tool { id: "attach-file", name: self.pdf.read(cx).words().attach_file.clone(), on: true, act: PdfView::ask_to_attach };
+        let tools = std::iter::once(attach).chain(self.step_tools(cx)).collect();
+        self.tool_row(tools, cx).into_any_element()
+    }
+
+    fn step_tools(&self, cx: &App) -> [Tool; 2] {
+        let pdf = self.pdf.read(cx);
+        [
+            Tool { id: "undo-pages", name: pdf.words().undo.clone(), on: pdf.can_undo_pages(), act: |pdf, _, cx| pdf.undo_pages(cx) },
+            Tool { id: "redo-pages", name: pdf.words().redo.clone(), on: pdf.can_redo_pages(), act: |pdf, _, cx| pdf.redo_pages(cx) },
+        ]
+    }
+
+    fn tool_row(&self, tools: Vec<Tool>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = *self.pdf.read(cx).theme();
+        let buttons = tools.into_iter().map(|Tool { id, name, on, act }| {
             div()
                 .id(id)
                 .role(Role::Button)
@@ -315,7 +367,7 @@ impl PdfSidebar {
                     }))
                 })
         });
-        div().flex().flex_none().justify_between().px_1().border_b_1().border_color(theme.border).children(buttons).into_any_element()
+        div().flex().flex_none().justify_between().px_1().border_b_1().border_color(theme.border).children(buttons)
     }
 
     fn hit_rows(&self, rows: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -429,7 +481,12 @@ impl Render for PdfSidebar {
             Panel::Hits => pdf.hit_count(),
         };
         let none = pdf.words().marks.no_comments.clone();
-        let tools = (self.panel == Panel::Pages && pdf.can_change_pages()).then(|| self.page_tools(cx));
+        let changing = pdf.can_change_pages();
+        let tools = match self.panel {
+            Panel::Pages if changing => Some(self.page_tools(cx)),
+            Panel::Files if changing => Some(self.file_tools(cx)),
+            _ => None,
+        };
         let pdf = self.pdf.read(cx);
         let panel = self.panel;
         let tabs = panels.into_iter().map(|p| {
@@ -456,7 +513,14 @@ impl Render for PdfSidebar {
             .bg(theme.panel)
             .text_color(theme.text)
             .text_sm()
-            .child(div().flex().flex_none().border_b_1().border_color(theme.border).children(tabs))
+            // Files let go beside the rows go to the end of the list.
+            .when(changing && matches!(panel, Panel::Pages | Panel::Files), |d| {
+                d.on_drop(cx.listener(move |side, files: &ExternalPaths, window, cx| {
+                    let files = files.paths().to_vec();
+                    side.pdf.update(cx, |pdf, cx| if panel == Panel::Files { pdf.attach_files(files, window, cx) } else { pdf.insert_files(files, pdf.page_count(), window, cx) });
+                }))
+            })
+            .child(div().flex().flex_none().flex_wrap().border_b_1().border_color(theme.border).children(tabs))
             .children(tools)
             .when(panel == Panel::Comments && count == 0, |d| d.child(div().flex_none().p_2().text_color(theme.text.opacity(0.7)).child(none)))
             .child(

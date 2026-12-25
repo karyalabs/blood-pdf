@@ -346,7 +346,8 @@ text at a time, with figures drawn from the page; its links, bold and italic wor
 `rust/gpui` is a crate of its own, `blood-pdf-gpui`, so that `blood-pdf` stays free of GPUI. `PdfView` is a GPUI view that fills the
 element it is put in: scrolling, zoom, selection and copy, search, links, Back, the password box, and filling in forms. `PdfSidebar` is a second view,
 for beside it: small pictures of the pages, the outline, the layers, the attached files, and what a search found (`sidebar.rs`). Pages are chosen in the list, also with Shift and Command or Control, and
-then deleted, turned, dragged to another place or taken out as a file, with undo (`view/pages.rs`). Each change writes a new file in memory that takes the place of the one shown; the host
+then deleted, turned, dragged to another place or taken out as a file, with undo (`view/pages.rs`). Files are put in or attached with buttons that
+ask through the system's own window, or by letting go of them over the list. Each change writes a new file in memory that takes the place of the one shown; the host
 stores it with `save`, as it does a filled-in form. The toolbar is up to the host; `examples/viewer.rs` has both. It uses GPUI 0.3 from crates.io and needs Rust 1.100.
 
 The design follows the Blood viewer: `layout.rs`, `finder.rs` and `words.rs` need no window and have their tests, `view.rs` holds the state,
