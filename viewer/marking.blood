@@ -1,0 +1,473 @@
+/// Annotating: the tools over the pages, the annotation that is picked, what is written in it, and the list of comments.
+namespace viewer
+
+priv const TOOLS_PT: f32 = 76.0
+priv const REMARK_PT: f32 = 58.0
+priv const MARK_COLORS: [u32; 6] = [0xffd400, 0x4ade80, 0x60a5fa, 0xf472b6, 0xe02424, 0x18181b]
+
+/// What a drag on the page makes. `None` picks and moves what is there.
+@derive(Copy, Eq)
+pub enum Tool { None, Highlight, Underline, StrikeOut, Note, Text, Draw, Rectangle, Ellipse, Line, Arrow, Stamp }
+
+priv const TOOLS: [(Tool, str); 12] = [(.None, "Select"), (.Highlight, "Highlight"), (.Underline, "Underline"), (.StrikeOut, "Strike"), (.Note, "Note"), (.Text, "Text"),
+    (.Draw, "Draw"), (.Rectangle, "Box"), (.Ellipse, "Oval"), (.Line, "Line"), (.Arrow, "Arrow"), (.Stamp, "Stamp")]
+
+pub enum MarkMsg {
+    Open
+    Pick { tool: Tool }
+    Color { color: u32 }
+    Undo { redo: bool }
+    Delete
+    /// Opens the box for the text of the picked annotation, or for an answer to it.
+    Write { answer: bool }
+    Type { change: ui.FieldChange }
+    LineEnd
+    Done
+    List
+    ScrollList { dy: f32 }
+    Go { page: u64, id: u64 }
+}
+
+/// A change on its way into the document. `update` has no document at hand.
+priv enum MarkJob {
+    /// Marks the selected text.
+    Text { kind: pdfrender.AnnotationKind }
+    Add { page: u64, a: pdfrender.Annotation }
+    Change { page: u64, a: pdfrender.Annotation }
+    Delete { page: u64, id: u64 }
+    Undo { redo: bool }
+}
+
+/// A drag that draws, moves or resizes, in points on its page.
+@derive(Copy)
+priv struct Grab {
+    priv page: u64,
+    priv x: f64,
+    priv y: f64,
+    priv to_x: f64,
+    priv to_y: f64,
+    priv resize: bool,
+}
+
+pub struct Marking {
+    pub open: bool = false,
+    priv tool: Tool = .None,
+    priv color: u32 = 0xffd400,
+    /// The picked annotation and its page; 0 when none is.
+    priv picked: u64 = 0,
+    priv page: u64 = 0,
+    priv grab: Option<Grab> = .None,
+    priv stroke: Vec<f64> = [],
+    /// A click on marked text picks the mark, but a drag selects the text.
+    priv under: Option<(u64, u64, f32, f32)> = .None,
+    priv jobs: Vec<MarkJob> = [],
+    /// The annotations of each page read so far.
+    priv pages: Vec<Option<Vec<pdfrender.Annotation>>> = [],
+    /// What is being written in, new when its number is 0.
+    priv writing: Option<pdfrender.Annotation> = .None,
+    priv entry: ui.TextField = ui.TextField {},
+    priv can_undo: bool = false,
+    priv can_redo: bool = false,
+    pub listed: bool = false,
+    priv list_y: f32 = 0.0,
+}
+
+priv fn remark_id() -> ui.Id {
+    ui.key("root").child("body").child("pane").child("across").child("down").child("sheet").child("remark").child("text")
+}
+
+/// The number of an annotation in its page's list.
+pub fn App.mark_index(a: App, page: u64, id: u64) -> Option<u64> {
+    if id == 0 || page >= a.marking.pages.len() { return .None }
+    let .Some(list) = a.marking.pages[page] else { return .None }
+    for i in 0..list.len() { if list[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn App.picked_mark(a: App) -> Option<pdfrender.Annotation> {
+    let i = a.mark_index(a.marking.page, a.marking.picked)?
+    let .Some(list) = a.marking.pages[a.marking.page] else { return .None }
+    .Some(list[i].clone())
+}
+
+/// The topmost annotation at a point of the window, with its page.
+pub fn App.mark_under(a: App, x: f32, y: f32) -> Option<(u64, pdfrender.Annotation)> {
+    let m = a.mark_at(x, y)
+    if m.page >= a.marking.pages.len() { return .None }
+    let .Some(list) = a.marking.pages[m.page] else { return .None }
+    let n = list.len()
+    for k in 0..n { if viewer.layout.on_mark(list[n - 1 - k], m.x, m.y, 4.0 / a.layout.zoom) { return .Some((m.page, list[n - 1 - k].clone())) } }
+    .None
+}
+
+/// The corner that resizes the picked annotation, as a spot of the window.
+priv fn handle_spot(a: App, m: pdfrender.Annotation) -> viewer.layout.Spot {
+    let k = a.layout.backing
+    let s = a.layout.area_spot(a.marking.page, layout_area(m.area))
+    viewer.layout.Spot { x: s.x + s.w - 4.0 * k, y: s.y + s.h - 4.0 * k, w: 9.0 * k, h: 9.0 * k }
+}
+
+/// Takes a press on the pages when it is about an annotation. Returns whether it was.
+pub fn App.press_mark(mut a: App, x: f32, y: f32) -> bool {
+    let k = a.layout.backing
+    if a.marking.writing is .Some(w) {
+        if holds(a.remark_spot(w), x.to_f64() * k, y.to_f64() * k) { return true }
+        a.end_remark(true)
+    }
+    a.marking.under = .None
+    let m = a.mark_at(x, y)
+    let at = Grab { page: m.page, x: m.x, y: m.y, to_x: m.x, to_y: m.y, resize: false }
+    match a.marking.tool {
+        .None => {},
+        .Highlight | .Underline | .StrikeOut => { a.marking.picked = 0; return false },
+        _ => {
+            a.marking.picked = 0
+            a.selection = .None
+            a.marking.stroke = [m.x, m.y]
+            a.marking.grab = .Some(at)
+            a.drag = .Some((x, y))
+            return true
+        },
+    }
+    if a.picked_mark() is .Some(p) && viewer.layout.can_resize(p) && holds(handle_spot(a, p), x.to_f64() * k, y.to_f64() * k) {
+        a.marking.grab = .Some(Grab { page: a.marking.page, resize: true, ..at })
+        a.drag = .Some((x, y))
+        return true
+    }
+    let before = a.marking.picked
+    a.marking.picked = 0
+    let .Some(hit) = a.mark_under(x, y) else { return false }
+    if viewer.layout.marks_text(hit.1.kind) { a.marking.under = .Some((hit.0, hit.1.id, x, y)); return false }
+    a.selection = .None
+    a.marking.page = hit.0
+    a.marking.picked = hit.1.id
+    a.marking.open = true
+    // A second click on a note or a text box opens its text.
+    if before == hit.1.id && hit.1.kind is .Note | .FreeText { a.marking.under = .Some((hit.0, hit.1.id, x, y)) }
+    if !hit.1.locked { a.marking.grab = .Some(at) }
+    a.drag = .Some((x, y))
+    true
+}
+
+pub fn App.drag_mark(mut a: App, x: f32, y: f32) {
+    let .Some(g) = a.marking.grab else { return }
+    let k = a.layout.backing
+    let s = a.layout.page_spot(g.page)
+    let px = std.num.clamp<f64>((x.to_f64() * k - s.x) / a.layout.scale(), 0.0, s.w / a.layout.scale())
+    let py = std.num.clamp<f64>((y.to_f64() * k - s.y) / a.layout.scale(), 0.0, s.h / a.layout.scale())
+    a.marking.grab = .Some(Grab { to_x: px, to_y: py, ..g })
+    if a.marking.tool is .Draw { a.marking.stroke.push(px); a.marking.stroke.push(py) }
+}
+
+/// Ends a drag. Returns whether it was about an annotation.
+pub fn App.release_mark(mut a: App) -> bool {
+    let under = std.mem.take(mut a.marking.under)
+    if a.marking.tool is .Highlight | .Underline | .StrikeOut {
+        a.marking.jobs.push(.Text { kind: if a.marking.tool is .Highlight { .Highlight } else if a.marking.tool is .Underline { .Underline } else { .StrikeOut } })
+        return false
+    }
+    let .Some(g) = std.mem.take(mut a.marking.grab) else {
+        if under is .Some(u) && a.selection is .Some(s) && std.f64.abs(s.anchor.x - s.head.x) + std.f64.abs(s.anchor.y - s.head.y) < 3.0 {
+            a.marking.page = u.0
+            a.marking.picked = u.1
+            a.marking.open = true
+            a.selection = .None
+        }
+        return false
+    }
+    let far = std.f64.abs(g.to_x - g.x) + std.f64.abs(g.to_y - g.y) > 3.0
+    if a.marking.tool is .None {
+        if !far { if under.is_some() { a.write_remark(false) }; return true }
+        if a.picked_mark() is .Some(m) {
+            m.area = viewer.layout.dragged(m.area, g.to_x - g.x, g.to_y - g.y, g.resize)
+            a.marking.jobs.push(.Change { page: g.page, a: m })
+        }
+        return true
+    }
+    let made = viewer.layout.drawn(tool_kind(a.marking.tool), g.x, g.y, g.to_x, g.to_y, a.marking.stroke.view_of())
+    let .Some(m) = move made else { return true }
+    // What a click puts down has its own size, and must not stick out of the page.
+    let sheet = a.layout.page_spot(g.page)
+    let past_x = std.num.min<f64>(std.num.max<f64>(m.area.x1 - sheet.w / a.layout.scale(), 0.0), m.area.x0)
+    let past_y = std.num.min<f64>(std.num.max<f64>(m.area.y1 - sheet.h / a.layout.scale(), 0.0), m.area.y0)
+    if m.points.is_empty() { m.area = viewer.layout.dragged(m.area, 0.0 - past_x, 0.0 - past_y, false) }
+    m.color = .Some(a.marking.color)
+    if a.marking.tool is .Arrow { m.end = .OpenArrow }
+    if m.kind is .FreeText { m.color = .Some(if a.marking.color == 0xffd400 { 0x18181b } else { a.marking.color }) }
+    if m.kind is .Stamp { m.name = "Approved" }
+    a.marking.page = g.page
+    if m.kind is .Note | .FreeText {
+        a.marking.entry.set("")
+        a.marking.writing = .Some(move m)
+        a.form.refocus = true
+        // One at a time, so that a click beside the box does not start the next.
+        a.marking.tool = .None
+    } else { a.marking.jobs.push(.Add { page: g.page, a: move m }) }
+    true
+}
+
+priv fn tool_kind(t: Tool) -> pdfrender.AnnotationKind {
+    match t {
+        .Note => .Note,
+        .Text => .FreeText,
+        .Draw => .Ink,
+        .Rectangle => .Rectangle,
+        .Ellipse => .Ellipse,
+        .Stamp => .Stamp,
+        _ => .Line,
+    }
+}
+
+pub fn App.write_remark(mut a: App, answer: bool) {
+    let .Some(m) = a.picked_mark() else { return }
+    if m.locked && !answer { a.form.note = "This annotation is locked."; return }
+    if answer {
+        let r = pdfrender.Annotation.new(.Note, m.area)
+        r.color = m.color
+        r.reply_to = m.id
+        a.marking.entry.set("")
+        a.marking.writing = .Some(move r)
+    } else {
+        a.marking.entry.set(viewer.layout.one_line(m.text))
+        a.marking.writing = .Some(move m)
+    }
+    a.form.refocus = true
+}
+
+/// Closes the box for text, and keeps what was written when `keep` says so.
+pub fn App.end_remark(mut a: App, keep: bool) {
+    let .Some(w) = std.mem.take(mut a.marking.writing) else { return }
+    let text = viewer.layout.many_lines(a.marking.entry.value)
+    if !keep || text == w.text || (w.id == 0 && text.trim() == "") { return }
+    w.text = move text
+    if w.kind is .FreeText { w.area = viewer.layout.room_for(w) }
+    let page = a.marking.page
+    a.marking.jobs.push(if w.id == 0 { .Add { page, a: move w } } else { .Change { page, a: move w } })
+}
+
+pub fn App.remark_spot(a: App, w: pdfrender.Annotation) -> viewer.layout.Spot {
+    let k = a.layout.backing
+    a.layout.beside(a.layout.area_spot(a.marking.page, layout_area(w.area)), std.num.min<f64>(320.0 * k, a.layout.vw), 28.0 * k)
+}
+
+priv fn update_marks(mut a: App, move msg: MarkMsg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Open => { a.end_remark(true); a.marking.open = !a.marking.open; a.marking.tool = .None; a.marking.picked = 0 },
+        .Pick { tool } => {
+            a.end_remark(true)
+            a.marking.picked = 0
+            // Text that is selected already is marked at once.
+            let kind: Option<pdfrender.AnnotationKind> = match tool { .Highlight => .Some(.Highlight), .Underline => .Some(.Underline), .StrikeOut => .Some(.StrikeOut), _ => .None }
+            if kind is .Some(k) && a.selection is .Some(s) && (s.all || s.anchor.x != s.head.x || s.anchor.y != s.head.y || s.anchor.page != s.head.page) { a.marking.jobs.push(.Text { kind: k }) } else { a.marking.tool = tool }
+        },
+        .Color { color } => {
+            a.marking.color = color
+            if a.picked_mark() is .Some(m) && !m.locked { m.color = .Some(color); a.marking.jobs.push(.Change { page: a.marking.page, a: move m }) }
+        },
+        .Undo { redo } => { a.end_remark(false); a.marking.jobs.push(.Undo { redo }) },
+        .Delete => if a.picked_mark() is .Some(m) {
+            if m.locked { a.form.note = "This annotation is locked." } else { a.marking.jobs.push(.Delete { page: a.marking.page, id: m.id }) }
+        },
+        .Write { answer } => a.write_remark(answer),
+        .Type { change } => { let _ = a.marking.entry.apply_change(change) },
+        .LineEnd => { let _ = a.marking.entry.commit("↵", 0) },
+        .Done => { a.end_remark(true); cmds.focus(ui.Id.none()) },
+        .List => { a.marking.listed = !a.marking.listed; a.marking.list_y = 0.0 },
+        .ScrollList { dy } => {
+            let most = std.num.max<f32>(remarks(a).len().to_f32() * REMARK_PT + 40.0 - a.side_height(), 0.0)
+            a.marking.list_y = std.num.clamp<f32>(a.marking.list_y + dy, 0.0, most)
+        },
+        .Go { page, id } => {
+            a.marking.page = page
+            a.marking.picked = id
+            a.marking.open = true
+            if a.picked_mark() is .Some(m) { a.layout.reveal(page, layout_area(m.area)) }
+        },
+    }
+}
+
+/// Every annotation read so far, answers after what they answer: page, place in the page's list, and how deep an answer it is.
+priv fn remarks(a: App) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    for page in 0..a.marking.pages.len() {
+        let .Some(list) = a.marking.pages[page] else { continue }
+        for r in viewer.layout.threads(list.view_of()) { out.push((page, r.0, r.1)) }
+    }
+    out
+}
+
+/// Reads the annotations of the pages in the window, and of all others while the list shows. Returns whether there was one to read.
+priv fn read_marks(mut a: App, mut doc: pdfrender.Document, data: [u8]) -> Option<bool> {
+    let (first, end) = a.layout.visible_pages()
+    if a.marking.pages.is_empty() { for _ in 0..a.layout.page_count() { a.marking.pages.push(.None) } }
+    let page = for p in first..end { if a.marking.pages[p] is .None { break Option<u64>.Some(p) } } else { .None }
+    if page is .None && a.marking.listed { page = for p in 0..a.marking.pages.len() { if a.marking.pages[p] is .None { break Option<u64>.Some(p) } } else { .None } }
+    let .Some(p) = page else { return .None }
+    let list = (try doc.annotations(data, p)).ok() ?? []
+    let some = !list.is_empty()
+    a.marking.pages[p] = .Some(move list)
+    .Some(some || p % 64 == 0)
+}
+
+/// Puts one waiting change in the document and draws again what it touched.
+priv fn change_marks(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let now = std.time.format_rfc3339(std.time.Timestamp { ns: (std.time.wall_ns() / 1_000_000_000) * 1_000_000_000 })
+    for job in std.mem.take(mut a.marking.jobs) {
+        let touched: Vec<u64> = []
+        try {
+            match move job {
+                .Text { kind } => {
+                    let .Some(s) = a.selection else { continue }
+                    let first = if s.all { 0 } else { std.num.min<u64>(s.anchor.page, s.head.page) }
+                    let last = if s.all { a.layout.page_count().saturating_sub(1) } else { std.num.max<u64>(s.anchor.page, s.head.page) }
+                    for page in first..=last {
+                        let _ = need_words(mut a, mut doc, data, mut fonts, page, turn)
+                        let .Some(at) = a.find_words(page) else { continue }
+                        let run = a.selected(page)
+                        // A click that moved nothing has one letter at most under it.
+                        if run.from == run.to || (first == last && !s.all && s.anchor.x == s.head.x && s.anchor.y == s.head.y && s.unit is .Letter) { continue }
+                        let .Some(m) = viewer.layout.text_mark(kind, a.words[at].words.areas(run).view_of()) else { continue }
+                        m.color = .Some(a.marking.color)
+                        m.created = now.clone()
+                        m.modified = now.clone()
+                        let _ = doc.add_annotation(data, page, m)?
+                        touched.push(page)
+                    }
+                    a.selection = .None
+                },
+                .Add { page, a: m } => {
+                    m.created = now.clone()
+                    m.modified = now.clone()
+                    let id = doc.add_annotation(data, page, m)?
+                    if !(a.marking.tool is .Draw) && m.reply_to == 0 { a.marking.picked = id; a.marking.page = page }
+                    touched.push(page)
+                },
+                .Change { page, a: m } => { m.modified = now.clone(); doc.change_annotation(data, m)?; touched.push(page) },
+                .Delete { page, id } => { doc.delete_annotation(data, id)?; a.marking.picked = 0; touched.push(page) },
+                .Undo { redo } => if doc.undo_annotation(data, redo) is .Some(page) { touched.push(page); a.marking.picked = 0 },
+            }
+        } catch { e => a.form.note = "This can't be changed: ${pdf.format_pdf_error(e)}" }
+        for page in touched {
+            a.form.unsaved = true
+            a.form.warned = false
+            let areas: Vec<(u64, viewer.layout.Area)> = []
+            for k in 0..2u64 {
+                if page < a.marking.pages.len() && a.marking.pages[page] is .Some(list) { for m in list { areas.push((page, viewer.layout.Area { x0: m.area.x0 - 12.0, y0: m.area.y0 - 12.0, x1: m.area.x1 + 12.0, y1: m.area.y1 + 12.0 })) } }
+                if k == 0 && page < a.marking.pages.len() { a.marking.pages[page] = .Some((try doc.annotations(data, page)).ok() ?? []) }
+            }
+            draw_again(mut a, mut doc, data, mut fonts, mut sh, turn, areas.view_of(), false)
+        }
+    }
+    let (undo, redo) = doc.can_undo()
+    a.marking.can_undo = undo
+    a.marking.can_redo = redo
+}
+
+/// The picked annotation, and what a drag is making.
+priv fn draw_marking(a: App, mut v: ui.View<Msg>) {
+    let blue = ui.Color.from_rgb(0x2563eb, 1.0)
+    let k = a.layout.backing
+    let page = a.marking.page
+    if a.picked_mark() is .Some(m) {
+        let shift = if a.marking.grab is .Some(g) { viewer.layout.dragged(m.area, g.to_x - g.x, g.to_y - g.y, g.resize) } else { m.area }
+        let s = a.layout.area_spot(page, layout_area(shift))
+        if a.layout.shows(s) {
+            let r = rect_of(s, k)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: r.x - 2.0, y: r.y - 2.0, w: r.w + 4.0, h: r.h + 4.0 }, fill: ui.Color.clear(), border_w: 1.5, border_color: blue, radius: 2.0 })
+            if viewer.layout.can_resize(m) && a.marking.grab.is_none() { let _ = v.paint_rect(ui.PaintRect { at: rect_of(handle_spot(a, m), k), fill: blue, radius: 2.0 }) }
+        }
+    }
+    if a.marking.writing is .Some(w) && w.id == 0 && w.reply_to == 0 {
+        let _ = v.paint_rect(ui.PaintRect { at: rect_of(a.layout.area_spot(page, layout_area(w.area)), k), fill: ui.Color.clear(), border_w: 1.5, border_color: blue, radius: 2.0 })
+    }
+    let .Some(g) = a.marking.grab else { return }
+    let ink = ui.Color.from_rgb(a.marking.color, 1.0)
+    let box = viewer.layout.Area { x0: std.num.min<f64>(g.x, g.to_x), y0: std.num.min<f64>(g.y, g.to_y), x1: std.num.max<f64>(g.x, g.to_x), y1: std.num.max<f64>(g.y, g.to_y) }
+    match a.marking.tool {
+        .Rectangle | .Ellipse | .Text | .Stamp => {
+            let r = rect_of(a.layout.area_spot(g.page, box), k)
+            let _ = v.paint_rect(ui.PaintRect { at: r, fill: ui.Color.clear(), border_w: 1.5, border_color: ink, radius: if a.marking.tool is .Ellipse { std.num.min<f32>(r.w, r.h) / 2.0 } else { 0.0 } })
+        },
+        .Draw | .Line | .Arrow => {
+            let path: Vec<f64> = if a.marking.tool is .Draw { a.marking.stroke.clone() } else { [g.x, g.y, g.to_x, g.to_y] }
+            for p in viewer.layout.dots(path.view_of(), 2.0 / a.layout.zoom, 2000) {
+                let s = rect_of(a.layout.area_spot(g.page, viewer.layout.Area { x0: p.0, y0: p.1, x1: p.0, y1: p.1 }), k)
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: s.x - 1.0, y: s.y - 1.0, w: 2.0, h: 2.0 }, fill: ink, radius: 1.0 })
+            }
+        },
+        _ => {},
+    }
+}
+
+/// The box for the text of an annotation, under it.
+priv fn draw_remark(a: App, mut v: ui.View<Msg>) {
+    let .Some(w) = a.marking.writing else { return }
+    let k = a.layout.backing
+    let s = a.remark_spot(w)
+    let z = size_of(s, k)
+    let look = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), color: .Some(ui.Color.from_rgb(0x18181b, 1.0)), border_w: 1.0, border: .Some(ui.Color.from_rgb(0x2563eb, 1.0)), pressed_border: .Some(ui.Color.from_rgb(0x2563eb, 1.0)), radius: 2.0, pad: ui.Insets.xy(4.0, 0.0) })
+    v.col("remark", at_spot(s, k)) { mut v =>
+        v.text_field("text", if w.reply_to != 0 { "Answer" } else { "Write here" }, a.marking.entry,
+            ui.FieldSpec { w: .Fixed { pt: z.w }, h: .Fixed { pt: z.h }, font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR)), style: look }) { move change => Msg.Marks { msg: .Type { change } } }
+    }
+}
+
+priv fn draw_tools(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let bar = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(12.0, 0.0) })
+    let on = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x2563eb, 1.0)), color: .Some(ui.Color.from_rgb(0xffffff, 1.0)), pad: ui.Insets.xy(7.0, 3.0), radius: 5.0, font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let off = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.08)), color: .Some(t.text), pad: ui.Insets.xy(7.0, 3.0), radius: 5.0, font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    v.row("tools", ui.Box { h: .Fixed { pt: TOOLS_PT / 2.0 }, align: .Center, gap: 5.0, style: bar }) { mut v =>
+        for i in 0..12u64 { v.button_box(TOOLS[i].1, TOOLS[i].1, .Hug, .Fixed { pt: 26.0 }, if a.marking.tool == TOOLS[i].0 { on } else { off }, .Marks { msg: .Pick { tool: TOOLS[i].0 } }) }
+    }
+    v.row("looks", ui.Box { h: .Fixed { pt: TOOLS_PT / 2.0 }, align: .Center, gap: 6.0, style: bar }) { mut v =>
+        for i in 0..6u64 {
+            let edge = if a.marking.color == MARK_COLORS[i] { t.text } else { ui.Color.over_srgb(t.surface, t.text, 0.2) }
+            let dot = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(MARK_COLORS[i], 1.0)), border_w: 2.0, border: .Some(edge), radius: 10.0 })
+            v.row_at("color", i, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: dot }) { mut v => v.on_click(.Marks { msg: .Color { color: MARK_COLORS[i] } }) }
+        }
+        v.spacer("gap", .Fixed { pt: 8.0 }, .Hug)
+        if a.marking.can_undo { v.button_box("undo", "Undo", .Hug, .Fixed { pt: 26.0 }, off, .Marks { msg: .Undo { redo: false } }) }
+        if a.marking.can_redo { v.button_box("redo", "Redo", .Hug, .Fixed { pt: 26.0 }, off, .Marks { msg: .Undo { redo: true } }) }
+        if a.picked_mark() is .Some(m) {
+            v.button_box("write", if m.kind is .FreeText { "Edit text" } else { "Edit comment" }, .Hug, .Fixed { pt: 26.0 }, off, .Marks { msg: .Write { answer: false } })
+            v.button_box("answer", "Answer", .Hug, .Fixed { pt: 26.0 }, off, .Marks { msg: .Write { answer: true } })
+            v.button_box("delete", "Delete", .Hug, .Fixed { pt: 26.0 }, off, .Marks { msg: .Delete })
+        }
+        v.spacer("push", .Fill, .Hug)
+        v.button_box("list", "Comments", .Hug, .Fixed { pt: 26.0 }, if a.marking.listed { on } else { off }, .Marks { msg: .List })
+    }
+}
+
+priv fn draw_remarks(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let height = a.side_height()
+    let rows = remarks(a)
+    let first = (a.marking.list_y / REMARK_PT).to_u64()
+    let end = std.num.min<u64>(first + (height / REMARK_PT).to_u64() + 2, rows.len())
+    let cut = a.marking.list_y - first.to_f32() * REMARK_PT
+    let small = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let words = v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.stack("remarks", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height }, style: v.style(ui.Style { bg: .Some(t.surface), clip_children: true }) }) { mut v =>
+        v.col("frame", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height }, justify: .End }) { mut v =>
+            v.col("rows", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height + cut } }) { mut v =>
+                if rows.is_empty() { v.text("none", "No comments", v.style(ui.Style { color: .Some(t.muted), pad: ui.Insets.all(16.0) })) }
+                for n in first..end {
+                    let (page, i, depth) = rows[n]
+                    let .Some(list) = a.marking.pages[page] else { continue }
+                    let m = list[i]
+                    let bg = if m.id == a.marking.picked && page == a.marking.page { ui.Color.over_srgb(t.surface, t.text, 0.14) } else { t.surface }
+                    let row = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.08)) })
+                    let left = 12.0 + std.num.min<u64>(depth, 5).to_f32() * 14.0
+                    v.col_ix(n, ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: REMARK_PT }, justify: .Center, gap: 4.0, pad: ui.Insets { left, top: 0.0, right: 10.0, bottom: 0.0 }, style: row }) { mut v =>
+                        v.on_click(.Marks { msg: .Go { page, id: m.id } })
+                        let who = if m.author == "" { "" } else { " · ${m.author}" }
+                        v.text_box("what", if depth > 0 { "Answer$who" } else { "Page ${a.page_name(page)} · ${viewer.layout.mark_title(m.kind)}$who" }, .Fill, .Fixed { pt: 16.0 }, small)
+                        v.text_box("text", if m.text == "" { "No text" } else { viewer.layout.one_line(m.text) }, .Fill, .Fixed { pt: 18.0 }, if m.text == "" { small } else { words })
+                    }
+                }
+            }
+        }
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { ui.Reply.Send(Msg.Marks { msg: .ScrollList { dy } }) } else { .Pass } }
+}
