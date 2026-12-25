@@ -109,6 +109,10 @@ blood-pdf = { git = "https://github.com/karyalabs/blood-pdf", default-features =
 | `jbig2` | 70 KB | JBIG2 scans are left out |
 | `east-asian` | 40 KB | Text in Shift-JIS, EUC, GBK, Big5 and UHC draws and copies only if its font and text map are in the file |
 
+Checking signatures and signing is the other way round: the feature `signatures` puts it in, at about 170 KB for an app that checks and
+480 KB for one that also signs. `blood-pdf-gpui` then has `PdfSignatures`, a line for above the pages. From C, build `pdfrender.cabi` in place of
+`pdfrender` for a library that has both.
+
 Without the crate, set the same parts to `false` in `render/parts.blood`. Functions of the crate that an app does not call, such as filling in forms,
 are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.
 

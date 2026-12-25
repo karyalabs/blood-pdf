@@ -46,3 +46,24 @@ test "letters start on a whole row, and a quarter pixel across unless they are l
     let large = letter_place(svg.Transform { a: 60.0, b: 0.0, c: 0.0, d: -60.0, e: 5.6, f: -0.1 })
     assert large.e == 5.0 && large.f == -1.0
 }
+
+test "a letter looks the same every time, however large, and many sizes are kept" {
+    let shape = svg.path_buf_new(4)
+    shape.move_to(0.1, 0.0)
+    shape.cubic_to(0.9, 0.05, 0.8, 0.7, 0.45, 0.73)
+    shape.cubic_to(0.3, 0.6, 0.05, 0.4, 0.1, 0.0)
+    shape.close()
+    let p = Painter.new()
+    p.start(160, 160)
+    let first: Vec<Vec<u8>> = []
+    for turn in 0..2u64 {
+        for i in 0..300u64 {
+            let size = 6.0 + i.to_f64() * 0.37
+            let page = svg.Canvas { width: 160, height: 160, pixels: Vec.filled<u8>(160 * 160 * 4, 255) }
+            let tf = letter_place(svg.Transform { a: size, b: size * 0.1, c: size * 0.1, d: 0.0 - size, e: 13.3 + size * 0.03, f: 140.0 })
+            paint_letter(mut p, mut page, 0, 0, 3, shape, tf, Ink { color: 0xff00_0000 })
+            if turn == 0 { first.push(std.mem.take(mut page.pixels)) } else { assert std.bytes.eq(page.pixels.view_of(), first[i].view_of()) }
+        }
+        assert p.letters.sizes.len() == 300 && p.letters.all.len() == 300
+    }
+}

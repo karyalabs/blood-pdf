@@ -3,7 +3,9 @@
 mod about;
 mod host;
 pub(crate) mod look;
+mod motion;
 mod marks;
+mod pages;
 mod print;
 mod tool;
 
@@ -14,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blood_pdf::{find_with, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Permissions, Rect, Source, Target, Tile};
+use blood_pdf::{find_with, Attachment, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Permissions, Rect, Source, Target, Tile};
 use gpui::{
     div, prelude::*, px, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, Pixels,
     RenderImage, Role, SharedString, Subscription, Task, Toggled, Window,
@@ -28,6 +30,7 @@ pub(crate) use marks::Sketch;
 pub use print::PrintWords;
 pub use tool::{PdfPlace, Tool};
 pub use look::Paper;
+pub use pages::Choose;
 
 use crate::{
     access::{tell, Said},
@@ -50,14 +53,15 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, Print, TextTool, HandTool, ZoomTool, PictureTool, Properties, EndPresentation, NextPaper, Annotate, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow,
+            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, Properties, EndPresentation, NextPaper, Annotate, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow,
+            DeletePages, UndoPages, RedoPages, ChooseAllPages,
         ]
     );
 }
 
 pub(crate) fn key_bindings() -> Vec<KeyBinding> {
     use actions::*;
-    let (view, pages) = (Some("PdfView"), Some("PdfPages"));
+    let (view, pages, side) = (Some("PdfView"), Some("PdfPages"), Some("PdfSidebar"));
     vec![
         KeyBinding::new(command!("f"), Find, view),
         KeyBinding::new(command!("g"), FindNext, view),
@@ -70,6 +74,7 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("2"), FitPage, view),
         KeyBinding::new("alt-c", MatchCase, view),
         KeyBinding::new("alt-w", WholeWords, view),
+        KeyBinding::new("alt-a", MatchAccents, view),
         KeyBinding::new(command!("4"), OneColumn, view),
         KeyBinding::new(command!("5"), TwoColumns, view),
         KeyBinding::new(command!("6"), BookColumns, view),
@@ -80,6 +85,7 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("p"), Print, view),
         KeyBinding::new(command!("d"), Properties, view),
         KeyBinding::new("f5", Present, view),
+        KeyBinding::new("shift-f5", AutoScroll, view),
         KeyBinding::new(command!("e"), Annotate, view),
         KeyBinding::new(command!("z"), Undo, pages),
         KeyBinding::new(command!("shift-z"), Redo, pages),
@@ -88,6 +94,11 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("8"), Reflow, view),
         KeyBinding::new("pagedown", ScreenDown, view),
         KeyBinding::new("pageup", ScreenUp, view),
+        KeyBinding::new("delete", DeletePages, side),
+        KeyBinding::new("backspace", DeletePages, side),
+        KeyBinding::new(command!("z"), UndoPages, side),
+        KeyBinding::new(command!("shift-z"), RedoPages, side),
+        KeyBinding::new(command!("a"), ChooseAllPages, side),
         KeyBinding::new(command!("c"), Copy, pages),
         KeyBinding::new(command!("a"), SelectAll, pages),
         KeyBinding::new("space", Toggle, pages),
@@ -127,6 +138,16 @@ pub enum PdfEvent {
     PictureCopied,
     /// The document went to the printer that the reader chose.
     Printed,
+    /// Pages were deleted, turned, moved or put in, or attachments changed. [`PdfView::save`] gives the new file.
+    PagesChanged,
+    /// The pages could not be changed.
+    PagesNotChanged(Error),
+    /// The reader asked for pages as a file of their own, which is for the host to store.
+    PagesTaken(Arc<[u8]>),
+    /// The reader asked for an attached file. Its name comes from the document, so take care where it is stored.
+    AttachmentTaken { name: String, bytes: Arc<[u8]> },
+    /// The attached file cannot be read.
+    AttachmentNotTaken(Error),
     /// The reader filled in a field or changed an annotation. [`PdfView::save`] gives the new file.
     Edited,
     /// An annotation could not be changed.
@@ -224,6 +245,7 @@ struct Opened {
     layers: Vec<Layer>,
     asked: Option<Opening>,
     rights: Permissions,
+    attachments: Vec<Attachment>,
 }
 
 impl Opened {
@@ -233,7 +255,8 @@ impl Opened {
         let (labels, outline, info) = (doc.page_labels().unwrap_or_default(), doc.outline().unwrap_or_default(), doc.info().unwrap_or_default());
         let (layers, asked) = (doc.layers().unwrap_or_default(), doc.opening().ok());
         let rights = doc.permissions().unwrap_or(Permissions::ALL);
-        Self { doc, sizes, labels, outline, info, layers, asked, rights }
+        let attachments = doc.attachments().unwrap_or_default();
+        Self { doc, sizes, labels, outline, info, layers, asked, rights, attachments }
     }
 }
 
@@ -350,10 +373,13 @@ pub struct PdfView {
     /// Counts how often the pages were turned.
     turns: u64,
     tool: Tool,
+    motion: motion::Motion,
     /// The box that says what the document is shows.
     about: bool,
     /// Where to go once the view has a size.
     returning: Option<PdfPlace>,
+    rearranging: pages::Rearranging,
+    attachments: Vec<Attachment>,
     push: look::Push,
     thumbs: HashMap<usize, Drawn>,
     thumbs_wanted: (Range<usize>, f64, f64),
@@ -399,6 +425,7 @@ pub struct PdfView {
     pub(crate) hopping: Task<()>,
     opening: Task<()>,
     copying: Task<()>,
+    taking: Task<()>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -471,8 +498,11 @@ impl PdfView {
             marking: marks::Marking::default(),
             turns: 0,
             tool: Tool::Text,
+            motion: Default::default(),
             about: false,
             returning: None,
+            rearranging: pages::Rearranging::default(),
+            attachments: Vec::new(),
             start: None,
             flow: Flow::default(),
             paper: Paper::default(),
@@ -514,6 +544,7 @@ impl PdfView {
             hopping: Task::ready(()),
             opening: Task::ready(()),
             copying: Task::ready(()),
+            taking: Task::ready(()),
             _subscriptions: subscriptions,
         }
     }
@@ -548,14 +579,7 @@ impl PdfView {
     fn opened(&mut self, opened: Result<Opened, Error>, cx: &mut Context<Self>) {
         match opened {
             Ok(o) => {
-                self.clear();
-                self.plain = vec![None; o.sizes.len()];
-                self.layout = Layout::new(o.sizes);
-                if self.prose.is_some() { self.restart_reading(self.layout.page_count()); }
-                self.rights = o.rights;
-                (self.labels, self.outline, self.info, self.layers, self.asked) = (o.labels, o.outline, o.info, o.layers, o.asked);
-                self.begin();
-                self.state = State::Open(o.doc);
+                self.take_in(o);
                 self.password.update(cx, |input, cx| input.set_text("", cx));
                 if self.finding { self.search(cx); }
                 cx.emit(PdfEvent::Opened);
@@ -572,6 +596,18 @@ impl PdfView {
             }
         }
         cx.notify();
+    }
+
+    fn take_in(&mut self, o: Opened) {
+        self.clear();
+        self.plain = vec![None; o.sizes.len()];
+        self.layout = Layout::new(o.sizes);
+        if self.prose.is_some() { self.restart_reading(self.layout.page_count()); }
+        self.rights = o.rights;
+        (self.labels, self.outline, self.info, self.layers, self.asked) = (o.labels, o.outline, o.info, o.layers, o.asked);
+        self.attachments = o.attachments;
+        self.begin();
+        self.state = State::Open(o.doc);
     }
 
     /// Forgets the document.
@@ -593,6 +629,8 @@ impl PdfView {
         self.print = None;
         self.marking.forget();
         self.returning = None;
+        self.rearranging = pages::Rearranging::default();
+        self.attachments.clear();
         self.about = false;
         self.drawing.clear();
         self.reading.clear();
@@ -1002,6 +1040,7 @@ impl PdfView {
         if let Some(to) = self.start.take() { self.layout.follow(to); }
         self.settle_in();
         self.drag_scroll(window);
+        self.roll(window, cx);
         if self.reveal {
             if let Some(hit) = self.finder.current().cloned() {
                 if let Some(data) = self.pages.get(&hit.page).filter(|p| p.epoch == self.epoch) {
@@ -1231,6 +1270,7 @@ impl PdfView {
         if self.leave_stop(window, cx) { return; }
         if self.finding { return self.close_search(window, cx); }
         if self.presenting() { return self.end_presentation(window, cx); }
+        if self.motion_stops(cx) { return; }
         if self.tool != Tool::Text { return self.set_tool(Tool::Text, cx); }
         // With nothing of its own to leave, the key is the host's.
         if self.selection.take().is_none() { cx.propagate(); }
@@ -1354,8 +1394,8 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &PreviousPage, _, cx| v.previous_page(cx)))
             .on_action(cx.listener(|v, _: &FirstPage, _, cx| v.go_to_page(0, cx)))
             .on_action(cx.listener(|v, _: &LastPage, _, cx| v.go_to_page(v.page_count().saturating_sub(1), cx)))
-            .on_action(cx.listener(|v, _: &LineUp, _, cx| if !v.move_row(false, cx) { v.scroll_points(0.0, -LINE, cx) }))
-            .on_action(cx.listener(|v, _: &LineDown, _, cx| if !v.move_row(true, cx) { v.scroll_points(0.0, LINE, cx) }))
+            .on_action(cx.listener(|v, _: &LineUp, _, cx| if !v.change_speed(false, cx) && !v.move_row(false, cx) { v.scroll_points(0.0, -LINE, cx) }))
+            .on_action(cx.listener(|v, _: &LineDown, _, cx| if !v.change_speed(true, cx) && !v.move_row(true, cx) { v.scroll_points(0.0, LINE, cx) }))
             .on_action(cx.listener(|v, _: &LineLeft, _, cx| if !v.flip(false, cx) { v.scroll_points(-LINE, 0.0, cx) }))
             .on_action(cx.listener(|v, _: &LineRight, _, cx| if !v.flip(true, cx) { v.scroll_points(LINE, 0.0, cx) }))
             .on_action(cx.listener(|v, _: &ScreenUp, _, cx| v.scroll_screens(-0.9, cx)))
@@ -1368,6 +1408,8 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &LeaveField, window, cx| if v.in_field() { v.leave_field(window, cx) } else if !v.follow_stop(window, cx) { cx.propagate() }))
             .on_action(cx.listener(|v, _: &MatchCase, _, cx| v.set_find_options(FindOptions { match_case: !v.find_options.match_case, ..v.find_options }, cx)))
             .on_action(cx.listener(|v, _: &WholeWords, _, cx| v.set_find_options(FindOptions { whole_words: !v.find_options.whole_words, ..v.find_options }, cx)))
+            .on_action(cx.listener(|v, _: &MatchAccents, _, cx| v.set_find_options(FindOptions { accents: !v.find_options.accents, ..v.find_options }, cx)))
+            .on_action(cx.listener(|v, _: &AutoScroll, _, cx| v.toggle_auto_scroll(cx)))
             .on_action(cx.listener(|v, _: &OneColumn, _, cx| v.set_flow(Flow { across: Across::One, ..v.flow() }, cx)))
             .on_action(cx.listener(|v, _: &TwoColumns, _, cx| v.set_flow(Flow { across: Across::Two, ..v.flow() }, cx)))
             .on_action(cx.listener(|v, _: &BookColumns, _, cx| v.set_flow(Flow { across: Across::Book, ..v.flow() }, cx)))

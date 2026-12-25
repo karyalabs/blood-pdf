@@ -1,6 +1,6 @@
 //! cargo run --release --example viewer -- FILE.pdf
 //!
-//! A window with a toolbar and a sidebar around a `PdfView`. A filled-in form is saved next to the file, as "FILE (filled).pdf".
+//! A window with a toolbar and a sidebar around a `PdfView`. What was changed is saved next to the file, as "FILE (edited).pdf".
 
 use std::path::PathBuf;
 
@@ -15,6 +15,8 @@ gpui::actions!(viewer, [Quit, Save]);
 struct Viewer {
     pdf: Entity<PdfView>,
     sidebar: Entity<PdfSidebar>,
+    #[cfg(feature = "signatures")]
+    signatures: Entity<blood_pdf_gpui::PdfSignatures>,
     path: PathBuf,
     file: SharedString,
     /// How saving went.
@@ -39,6 +41,15 @@ impl Viewer {
                 }
                 PdfEvent::PictureCopied => viewer.note = "Copied as a picture".into(),
                 PdfEvent::Printed => viewer.note = "Sent to the printer".into(),
+                PdfEvent::PagesTaken(bytes) => viewer.keep(" (pages).pdf", bytes),
+                PdfEvent::AttachmentTaken { name, bytes } => {
+                    // Only the last part of the name, so that a document cannot choose the folder.
+                    let last = name.rsplit(['/', '\\']).next().unwrap_or_default().replace(|c: char| c.is_control() || c == ':', "_");
+                    viewer.keep(&format!(" - {}", if last.is_empty() { "attachment" } else { &last }), bytes);
+                }
+                PdfEvent::PagesNotChanged(e) => viewer.note = format!("The pages did not change: {e}").into(),
+                PdfEvent::AttachmentNotTaken(e) => viewer.note = format!("The attached file cannot be read: {e}").into(),
+                PdfEvent::PagesChanged => viewer.note = "".into(),
                 PdfEvent::Edited => viewer.note = "".into(),
                 PdfEvent::NotAnnotated(e) => viewer.note = format!("The annotation did not change: {e}").into(),
                 PdfEvent::NotFilled(e) => viewer.note = format!("The field did not take that: {e}").into(),
@@ -51,13 +62,46 @@ impl Viewer {
         });
         let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned().into();
         let sidebar = cx.new(|cx| PdfSidebar::new(pdf.clone(), cx));
-        Self { pdf, sidebar, path, file, note: "".into(), beside: false, dark: true, _events: events }
+        #[cfg(feature = "signatures")]
+        let signatures = {
+            // More to trust than this computer does: a certificate in DER.
+            let more = std::env::var_os("BLOOD_PDF_TRUST").and_then(|path| std::fs::read(path).ok());
+            cx.new(|cx| match more {
+                Some(der) => {
+                    let mut trust = blood_pdf_gpui::blood_pdf::Trust::system();
+                    trust.add(&der);
+                    blood_pdf_gpui::PdfSignatures::with_trust(pdf.clone(), trust, cx)
+                }
+                None => blood_pdf_gpui::PdfSignatures::new(pdf.clone(), cx),
+            })
+        };
+        Self {
+            #[cfg(feature = "signatures")]
+            signatures,
+            pdf, sidebar, path, file, note: "".into(), beside: false, dark: true, _events: events,
+        }
+    }
+
+    /// What the signatures are worth, above the pages.
+    fn signature_line(&self, presenting: bool) -> Option<gpui::AnyElement> {
+        #[cfg(feature = "signatures")]
+        if !presenting { return Some(self.signatures.clone().into_any_element()); }
+        let _ = presenting;
+        None
+    }
+
+    /// Stores a file next to the document, under its name with `end`, and never over one that is there.
+    fn keep(&mut self, end: &str, bytes: &[u8]) {
+        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let names = (1..).map(|n| if n == 1 { format!("{stem}{end}") } else { format!("{stem} {n}{end}") });
+        let Some((name, path)) = names.map(|n| (n.clone(), self.path.with_file_name(n))).find(|n| !n.1.exists()) else { return };
+        self.note = match std::fs::write(path, bytes) { Ok(()) => format!("Saved as {name}").into(), Err(e) => format!("Not saved: {e}").into() };
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let file = self.pdf.update(cx, |pdf, cx| pdf.save(window, cx));
         let stem = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let names = (1..).map(|n| if n == 1 { format!("{stem} (filled).pdf") } else { format!("{stem} (filled {n}).pdf") });
+        let names = (1..).map(|n| if n == 1 { format!("{stem} (edited).pdf") } else { format!("{stem} (edited {n}).pdf") });
         // Never over a file that is there.
         let Some((name, path)) = names.map(|n| (n.clone(), self.path.with_file_name(n))).find(|n| !n.1.exists()) else { return };
         cx.spawn(async move |viewer, cx| {
@@ -160,6 +204,7 @@ impl Render for Viewer {
                         cx.notify();
                     })),
             ))
+            .children(self.signature_line(presenting))
             .child(
                 div()
                     .flex()

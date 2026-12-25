@@ -12,6 +12,8 @@ pub struct PdfWords {
     /// Which match shows: `{at}` and `{count}`. A `+` follows the count while there may be more.
     pub matches: SharedString,
     pub whole_words: SharedString,
+    /// The switch that makes accents count in a search.
+    pub accents: SharedString,
     /// What a screen reader calls the search bar's buttons that only show a sign.
     pub previous_match: SharedString,
     pub next_match: SharedString,
@@ -41,6 +43,13 @@ pub struct PdfWords {
     pub outline: SharedString,
     pub layers: SharedString,
     pub results: SharedString,
+    pub attachments: SharedString,
+    /// What a screen reader calls the buttons over the list of pages.
+    pub turn_pages: SharedString,
+    pub delete_pages: SharedString,
+    pub take_pages: SharedString,
+    pub undo: SharedString,
+    pub redo: SharedString,
     /// Where a link or a search result leads: `{page}`.
     pub to_page: SharedString,
     /// A link to an `{address}` that the view does not follow.
@@ -60,6 +69,7 @@ impl Default for PdfWords {
             no_matches: "No matches".into(),
             matches: "{at} of {count}".into(),
             whole_words: "Whole words".into(),
+            accents: "Accents".into(),
             previous_match: "Previous match".into(),
             next_match: "Next match".into(),
             match_case: "Match case".into(),
@@ -82,6 +92,12 @@ impl Default for PdfWords {
             outline: "Outline".into(),
             layers: "Layers".into(),
             results: "Results".into(),
+            attachments: "Files".into(),
+            turn_pages: "Turn".into(),
+            delete_pages: "Delete".into(),
+            take_pages: "Extract".into(),
+            undo: "Undo".into(),
+            redo: "Redo".into(),
             to_page: "Page {page}".into(),
             not_opened: "Not opened from here: {address}".into(),
             other_file: "In another file: {path}".into(),

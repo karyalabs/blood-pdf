@@ -246,7 +246,7 @@ What was filled in or annotated has to be saved first; `NewFile` in Rust does th
 
 `tools/check_edits.py` puts files through eight edits, compares pages with the original as PDFium and MuPDF draw them, and has Poppler read the result.
 
-Left out for now: files both damaged and encrypted keep no password, and fonts are not cut down to the letters used.
+The Blood viewer has no controls for this yet. Left out for now: files both damaged and encrypted keep no password, and fonts are not cut down to the letters used.
 
 ## Encryption
 
@@ -285,10 +285,15 @@ The viewer checks once the first pages are drawn, and shows the result under its
 (`viewer/signed.blood`). The document's line is that of its worst signature. The C interface for it is a package of its own, `signlib/`. Its name begins with that of the
 other part, so `blood build pdfrender.cabi --emit staticlib` puts both in one library, and `blood build pdfrender` has none of it. The Rust
 crate does the first with its feature `signatures`; a caller of C says whom it trusts and what time it is.
+In the GPUI view it is an element of its own, `PdfSignatures`, which the host puts above the pages.
 
 `tools/check_signatures.py` makes throwaway certificates and compares both directions with pyHanko and pdfsig: 28 files that pyHanko
 signed, changed and tampered with, and 20 that blood-pdf signed, among them encrypted, turned, compressed and already signed ones. Poppler 24.02 cannot check
 Ed25519, and pyHanko calls a note added later a forbidden change where we say "unsure".
+
+6,000 randomly altered copies of signed files and key files crashed nothing, and no signature whose signed part had changed came out as
+valid. Those still valid had changes only after the signed part, or in parts of the signature that nobody signs; pyHanko accepts these too
+where it can read the file.
 
 Left out: other curves such as P-521 and Brainpool, limits on names in certificates, changes to encrypted files after signing (reported
 as not known), and several signers in one signature.
@@ -317,13 +322,20 @@ Lists open a list of rows. A value goes into the document when the reader leaves
 fields of that name are drawn again. Tab follows the order the fields have in the file. The copy goes next to the original under
 a name that is free, because `ui` has no save dialog on Linux.
 
-Left out for now: signing, links to other files, and reaching links without a pointer.
+Tab goes to the next link or field on any page and Enter follows a link (`access.blood`). Copied text runs on within a paragraph. For screen
+readers the parts of the pages in the window lie under them as unseen text, in reading order. `ui` has no roles for headings, table cells
+or links on a page, so what a part is follows its text as a value, and a link is not told apart. `ui` passes this on on a Mac but not
+on Linux, where it is left out; nobody has listened to it yet.
+
+Left out for now: signing, links to other files, and a reading view like the one of the GPUI view.
 
 ## GPUI view
 
 `rust/gpui` is a crate of its own, `blood-pdf-gpui`, so that `blood-pdf` stays free of GPUI. `PdfView` is a GPUI view that fills the
 element it is put in: scrolling, zoom, selection and copy, search, links, Back, the password box, and filling in forms. `PdfSidebar` is a second view,
-for beside it: small pictures of the pages, the outline, the layers, and what a search found (`sidebar.rs`). The toolbar is up to the host; `examples/viewer.rs` has both. It uses GPUI 0.3 from crates.io and needs Rust 1.100.
+for beside it: small pictures of the pages, the outline, the layers, the attached files, and what a search found (`sidebar.rs`). Pages are chosen in the list, also with Shift and Command or Control, and
+then deleted, turned, dragged to another place or taken out as a file, with undo (`view/pages.rs`). Each change writes a new file in memory that takes the place of the one shown; the host
+stores it with `save`, as it does a filled-in form. The toolbar is up to the host; `examples/viewer.rs` has both. It uses GPUI 0.3 from crates.io and needs Rust 1.100.
 
 The design follows the Blood viewer: `layout.rs`, `finder.rs` and `words.rs` need no window and have their tests, `view.rs` holds the state,
 `paint.rs` paints and listens to the pointer. Pages are drawn and read on up to three threads of the view's own, with 8 MB of stack, since macOS
