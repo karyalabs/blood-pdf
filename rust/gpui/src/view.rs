@@ -2,6 +2,7 @@
 
 mod about;
 mod host;
+mod lens;
 pub(crate) mod look;
 mod motion;
 mod marks;
@@ -55,7 +56,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, Properties, EndPresentation, NextPaper, Annotate, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow,
+            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, MagnifyTool, Properties, EndPresentation, NextPaper, Annotate, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow,
             DeletePages, UndoPages, RedoPages, ChooseAllPages,
         ]
     );
@@ -383,6 +384,7 @@ pub struct PdfView {
     tool: Tool,
     motion: motion::Motion,
     measuring: measure::Measuring,
+    lens: lens::Lens,
     /// The box that says what the document is shows.
     about: bool,
     /// The fonts of the page they were last asked for.
@@ -511,6 +513,7 @@ impl PdfView {
             tool: Tool::Text,
             motion: Default::default(),
             measuring: Default::default(),
+            lens: Default::default(),
             about: false,
             fonts: None,
             returning: None,
@@ -643,6 +646,7 @@ impl PdfView {
         self.print = None;
         self.marking.forget();
         self.measuring.turned();
+        self.drop_lens();
         self.returning = None;
         self.rearranging = pages::Rearranging::default();
         self.attachments.clear();
@@ -1210,7 +1214,7 @@ impl PdfView {
             }
             Drag::Mark => self.drag_mark(x, y, cx),
             Drag::None => {
-                if self.measure_to(x, y, cx) { return; }
+                if self.measure_to(x, y, cx) || self.move_lens(x, y, inside, cx) { return; }
                 let over = if inside { self.under(x, y) } else { Over::Nothing };
                 if over != self.over { self.over = over; cx.notify(); }
             }
@@ -1445,6 +1449,7 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &HandTool, _, cx| v.set_tool(Tool::Hand, cx)))
             .on_action(cx.listener(|v, _: &ZoomTool, _, cx| v.set_tool(Tool::Zoom, cx)))
             .on_action(cx.listener(|v, _: &MeasureTool, _, cx| v.set_tool(Tool::Measure, cx)))
+            .on_action(cx.listener(|v, _: &MagnifyTool, _, cx| v.set_tool(Tool::Magnify, cx)))
             .on_action(cx.listener(|v, _: &PictureTool, _, cx| v.set_tool(Tool::Picture, cx)))
             .on_action(cx.listener(|v, _: &Properties, _, cx| if v.host_controls { cx.propagate() } else { v.show_properties(!v.about, cx) }))
             .on_action(cx.listener(|v, _: &Print, window, cx| if v.host_controls { cx.propagate() } else { v.show_print(window, cx) }))

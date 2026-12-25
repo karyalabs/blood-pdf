@@ -383,7 +383,7 @@ once something has asked the window for them. Page numbers and other decoration 
 VoiceOver, NVDA or Orca.
 
 `view/tool.rs` and `view/measure.rs` have what the pointer does besides selecting text: moving pages, zooming to a box, copying a box as a picture,
-and measuring from click to click. `render/measure.blood` reads the scales a drawing states for parts of its pages (`Document.scales`); a page
+and measuring from click to click. `view/lens.rs` is the magnifier, which draws what is under the pointer anew at three times the size. `render/measure.blood` reads the scales a drawing states for parts of its pages (`Document.scales`); a page
 without one is measured in millimeters of paper, and a host can set a scale of its own. Maps with coordinates are not read.
 `view/motion.rs` scrolls the pages by themselves and times the slides of a presentation.
 
