@@ -118,8 +118,9 @@ priv fn scale_px_8(px: simd<u32, 8>, cov: simd<u32, 8>) -> simd<u32, 8> {
 @inline(always)
 @overflow(wrap)
 priv fn lanes_of(s: [u8], at: u64) -> simd<u32, 8> {
-    let b = s[at..(at + 8)]
-    std.simd.u32x8.from_array([b[0].to_u32(), b[1].to_u32(), b[2].to_u32(), b[3].to_u32(), b[4].to_u32(), b[5].to_u32(), b[6].to_u32(), b[7].to_u32()])
+    let all = std.bytes.load_u64_le(s, at)
+    let (low, high) = (all.to_u32(), (all >> 32).to_u32())
+    (std.simd.u32x8.from_array([low, low, low, low, high, high, high, high]) >> std.simd.u32x8.from_array([0, 8, 16, 24, 0, 8, 16, 24])) & std.simd.u32x8.splat(255)
 }
 
 @overflow(wrap)
