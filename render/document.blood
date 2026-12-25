@@ -328,8 +328,10 @@ pub fn Document.whole_page(mut d: Document, data: [u8], index: u64, scale: f64) 
 /// Draws `tile` of page `index` at `scale` pixels per point, on white. Check `font_wanted` after: when
 /// it names a font, the drawing is not finished.
 pub fn Document.render(mut d: Document, data: [u8], index: u64, scale: f64, tile: Tile) -> svg.Canvas fails { pdf.Error } {
-    let canvas = svg.canvas_try_new(tile.w, tile.h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
-    d.render_into(data, index, scale, tile, mut canvas.pixels)?
+    let n = svg.validate_canvas_size(tile.w, tile.h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
+    let alone = d.load_alone(data, index)?
+    let canvas = svg.Canvas { width: tile.w, height: tile.h, pixels: Vec.filled<u8>(n, if alone { 0 } else { 255 }) }
+    d.draw_tile(data, scale, tile, alone, mut canvas.pixels)
     canvas
 }
 
@@ -337,11 +339,21 @@ pub fn Document.render(mut d: Document, data: [u8], index: u64, scale: f64, tile
 pub fn Document.render_into(mut d: Document, data: [u8], index: u64, scale: f64, tile: Tile, mut out: [u8]) fails { pdf.Error } {
     let _ = svg.validate_canvas_size(tile.w, tile.h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
     let n = tile.w * tile.h * 4
-    d.load(data, index)?
-    let alone = if d.loaded is .Some(l) { l.alone } else { false }
+    let alone = d.load_alone(data, index)?
     paint_over(mut out[0..n], if alone { 0 } else { 0xffff_ffff })
-    d.run_loaded(data, svg.tf_translate(0.0 - tile.x.to_f64(), 0.0 - tile.y.to_f64()), scale, mut out[0..n], tile.w)
-    if alone { put_on_white(mut out[0..n]) }
+    d.draw_tile(data, scale, tile, alone, mut out[0..n])
+}
+
+/// Loads page `index`, and tells whether it must be drawn on nothing first and put on white after.
+priv fn Document.load_alone(mut d: Document, data: [u8], index: u64) -> bool fails { pdf.Error } {
+    d.load(data, index)?
+    if d.loaded is .Some(l) { l.alone } else { false }
+}
+
+/// Draws `tile` of the loaded page on `out`, which is white, or holds nothing for a page that is drawn `alone`.
+priv fn Document.draw_tile(mut d: Document, data: [u8], scale: f64, tile: Tile, alone: bool, mut out: [u8]) {
+    d.run_loaded(data, svg.tf_translate(0.0 - tile.x.to_f64(), 0.0 - tile.y.to_f64()), scale, mut out, tile.w)
+    if alone { put_on_white(mut out) }
 }
 
 /// How many rows of `canvas_w` pixels a canvas has. None when the page is only measured.
