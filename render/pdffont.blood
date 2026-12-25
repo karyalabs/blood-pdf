@@ -131,6 +131,19 @@ priv fn font_store_new() -> FontStore {
     FontStore { fonts: [], by_id: Map.new(), standins: move standins, wanted: .None, outline: font.Outline.new(), scalars: [] }
 }
 
+/// Whether there is any stand-in the host has not been asked for.
+priv fn any_unasked(st: FontStore) -> bool {
+    for s in st.standins { if s is .Unasked { return true } }
+    false
+}
+
+/// The stand-in that every code of font `fi` needs, when the host has not been asked for it.
+priv fn unasked_standin(st: FontStore, fi: u64) -> Option<u64> {
+    if st.fonts[fi].program.is_some() || !(st.fonts[fi].kind is .Simple) { return .None }
+    let slot = st.fonts[fi].slot
+    if slot < st.standins.len() && st.standins[slot] is .Unasked { .Some(slot) } else { .None }
+}
+
 /// Answers a request for stand-in `slot`. Bytes that are not a readable font count as not having one.
 priv fn add_standin(mut st: FontStore, slot: u64, bytes: [u8]) {
     if slot >= STANDIN_FONTS { return }

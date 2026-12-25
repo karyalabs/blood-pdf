@@ -331,15 +331,17 @@ pub fn Document.render(mut d: Document, data: [u8], index: u64, scale: f64, tile
     let n = svg.validate_canvas_size(tile.w, tile.h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
     let alone = d.load_alone(data, index)?
     let canvas = svg.Canvas { width: tile.w, height: tile.h, pixels: Vec.filled<u8>(n, if alone { 0 } else { 255 }) }
+    if d.asks_first(data) { return canvas }
     d.draw_tile(data, scale, tile, alone, mut canvas.pixels)
     canvas
 }
 
-/// Like `render`, into the first `tile.w * tile.h * 4` bytes of `out`, whatever they hold.
+/// Like `render`, into the first `tile.w * tile.h * 4` bytes of `out`, whatever they hold. When it names a font, they may still hold that.
 pub fn Document.render_into(mut d: Document, data: [u8], index: u64, scale: f64, tile: Tile, mut out: [u8]) fails { pdf.Error } {
     let _ = svg.validate_canvas_size(tile.w, tile.h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
     let n = tile.w * tile.h * 4
     let alone = d.load_alone(data, index)?
+    if d.asks_first(data) { return }
     paint_over(mut out[0..n], if alone { 0 } else { 0xffff_ffff })
     d.draw_tile(data, scale, tile, alone, mut out[0..n])
 }
@@ -348,6 +350,43 @@ pub fn Document.render_into(mut d: Document, data: [u8], index: u64, scale: f64,
 priv fn Document.load_alone(mut d: Document, data: [u8], index: u64) -> bool fails { pdf.Error } {
     d.load(data, index)?
     if d.loaded is .Some(l) { l.alone } else { false }
+}
+
+/// Whether the loaded page names a font of its own that needs a stand-in the host has not been asked for. It is asked for before
+/// anything is drawn, because drawing starts over once it is there.
+priv fn Document.asks_first(mut d: Document, data: [u8]) -> bool {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let .Some(l) = d.loaded else { return false }
+    let slot = (try page_standin(bytes, mut d.doc, mut d.r.fonts, l)).ok() ?? .None
+    if slot is .None { return false }
+    d.r.fonts.wanted = slot
+    true
+}
+
+/// Fonts on one page's list that are looked at for `asks_first`.
+priv const MAX_ASKS: u64 = 32
+
+priv fn page_standin(data: [u8], mut doc: pdf.Doc, mut fonts: FontStore, l: LoadedPage) -> Option<u64> fails { pdf.Error } {
+    let content = l.content.view_of()
+    // Text that is not shown, as on a scan that was read by a program, needs no font.
+    if !any_unasked(fonts) || std.bytes.find(content, 0, content.len(), "3 Tr") < content.len() { return .None }
+    let .Some(given) = l.resources else { return .None }
+    let all = pdf.resolve_obj(data, mut doc, given)?
+    let .Some(list) = dict_find(data, mut doc, all, "Font")? else { return .None }
+    let .Dict { start, len } = pdf.arena_get(doc.arena, list) else { return .None }
+    let name: Vec<u8> = []
+    for i in 0..std.num.min<u64>(len.to_u64(), MAX_ASKS) {
+        let e = doc.arena.entries()[start.to_u64() + i]
+        name.clear()
+        name.push('/')
+        name.append_copy(key_bytes(data, doc, e.key))
+        name.push(' ')
+        if std.bytes.find(content, 0, content.len(), name.view_of()) >= content.len() { continue }
+        let dict = pdf.resolve_obj(data, mut doc, e.val)?
+        let .Some(fi) = font_number(mut fonts, data, mut doc, dict) else { continue }
+        if unasked_standin(fonts, fi) is .Some(slot) { return .Some(slot) }
+    }
+    .None
 }
 
 /// Draws `tile` of the loaded page on `out`, which is white, or holds nothing for a page that is drawn `alone`.
@@ -366,8 +405,20 @@ priv fn paint_over(mut c: [u8], color: u32) {
     for i in 0..(c.len() / 4) { std.bytes.store_u32_le_slice(mut c, i * 4, color) }
 }
 
+@overflow(wrap)
 priv fn put_on_white(mut c: [u8]) {
-    for i in 0..(c.len() / 4) { std.bytes.store_u32_le_slice(mut c, i * 4, over_px(std.bytes.load_u32_le(c, i * 4), 0xffff_ffffu32)) }
+    let n = c.len() / 4
+    let from = n - n % 8
+    let white = std.simd.u32x8.splat(0xffff_ffff)
+    // White shows through a pixel by what its alpha lacks, the same in every channel.
+    for i in 0..(from / 8) {
+        let px = std.simd.u32x8.load(c, i * 32)
+        let a = px >> 24u32
+        let lack = std.simd.u32x8.splat(255) - a
+        let two = lack | (lack << 8u32)
+        std.simd.u32x8.store(std.simd.u32x8.select(a == std.simd.u32x8.splat(0), white, px + (two | (two << 16u32))), mut c, i * 32)
+    }
+    for i in from..n { std.bytes.store_u32_le_slice(mut c, i * 4, over_px(std.bytes.load_u32_le(c, i * 4), 0xffff_ffffu32)) }
 }
 
 /// Whether page `p` must be drawn on nothing first and put on white after: it names itself a transparency group and has

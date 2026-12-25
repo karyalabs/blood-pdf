@@ -39,10 +39,10 @@ priv fn print_times(path: str, password: [u8], page: u64, scale: f64, runs: u64)
         if page == 0 || page > doc.page_count() { fail .LimitExceeded { what: "page number" } }
         let t1 = std.perf.now_ns()
         let whole = doc.whole_page(data, page - 1, scale)?
-        let _ = doc.render(data, page - 1, scale, whole)?
-        while fonts.supply(mut doc) { let _ = doc.render(data, page - 1, scale, whole)? }
+        let canvas = doc.render(data, page - 1, scale, whole)?
+        while fonts.supply(mut doc) { doc.render_into(data, page - 1, scale, whole, mut canvas.pixels)? }
         let t2 = std.perf.now_ns()
-        let _ = doc.render(data, page - 1, scale, whole)?
+        doc.render_into(data, page - 1, scale, whole, mut canvas.pixels)?
         let t3 = std.perf.now_ns()
         best = [std.num.min<u64>(best[0], t1 - t0), std.num.min<u64>(best[1], t2 - t1), std.num.min<u64>(best[2], t3 - t2)]
     }
@@ -255,7 +255,7 @@ priv fn run(a: [str], bytes: [u8]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sy
         canvas = try {
             let whole = doc.whole_page(bytes, i, scale)?
             let c = doc.render(bytes, i, scale, whole)?
-            while fonts.supply(mut doc) { c = doc.render(bytes, i, scale, whole)? }
+            while fonts.supply(mut doc) { doc.render_into(bytes, i, scale, whole, mut c.pixels)? }
             c
         } catch { e => { std.sys.Stdio.eprintln("render failed: ${pdf.format_pdf_error(e)}"); return 1 } }
     }
