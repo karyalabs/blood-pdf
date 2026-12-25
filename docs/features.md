@@ -29,19 +29,14 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Full screen presentation | (A) X F O J | n/a | yes | yes | 1 |
 | Open the way the file asks (layout, page, panel) | (A X F O J) | yes | yes | yes | 1 |
 | Print | A X F (O) J | yes | yes, not on Windows | yes, not on Windows | 1 |
-| Document properties | A X F (O J) | yes | yes, fonts for the page shown | yes, not its fonts | 2 |
+| Document properties | A X F (O J) | yes | yes, not its fonts | yes, fonts for the page shown | 2 |
 | Find with match case, whole word, accents | (A X F J) | yes | case and words | yes | 2 |
 | List of all hits | (A) X F | yes | no | yes | 2 |
 | Zoom to a box (marquee), magnifier | X F (A O) | n/a | no | the box | 2 |
 | Hand tool | (A X) F (O) J | n/a | no | yes | 2 |
 | Copy part of a page as an image | X F (A O) | yes | no | yes | 2 |
-<<<<<<< HEAD
-| Remember the last page of a file | (A X F O J) | n/a | no | the host keeps it | 2 |
-| Page transitions, timed advance | X F (O) | no | no | timed only, also by the file | 3 |
-=======
 | Remember the last page of a file | (A X F O J) | n/a | yes | the host keeps it | 2 |
-| Page transitions, timed advance | X F (O) | no | no | timed only | 3 |
->>>>>>> origin/main
+| Page transitions, timed advance | X F (O) | times | no | timed only, also by the file | 3 |
 | Automatic scrolling | X F (A O) | n/a | no | yes | 3 |
 | Split window, several files in tabs | X F (A O) | n/a | no | no | 3 |
 | Reflow into one column | A (F M) | yes | yes | yes | 3 |

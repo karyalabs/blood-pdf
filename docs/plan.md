@@ -198,9 +198,13 @@ hide their totals there.
 Scripts are untrusted. They see a copy of the fields and can only ask the host for anything else. Each may take 3 million steps, 48 MB and 240
 levels, which fits in a stack of 512 KB, and after three that had to be stopped none run any more. `js_tests.blood` compares some 300
 expressions with what Node gives. Left out: classes, spread, destructuring, generators, promises, getters, and characters outside the
-basic plane count as one, not two. Of Acrobat's side: colors and pictures set by scripts, timers, templates, sounds and databases.
+basic plane count as one, not two. Of Acrobat's side: pictures set by scripts, colors on boxes and buttons (text fields and lists do take them), timers, templates, sounds and databases.
 
 A typed number may have the marks and the currency its field shows, which Acrobat refuses. An empty field counts as 0 in a sum or an average.
+
+From C it is `pdfr_start`, `pdfr_press`, `pdfr_reset`, `pdfr_requests` and `pdfr_submission` (`render/cabi_work.blood`), and from Rust
+`Document::{start, press, reset, take_requests, submission}`. The GPUI view hands requests to its app as `PdfEvent::Asked`. The `scripts`
+feature of the crate leaves the interpreter out.
 
 Left out for now: rich text styles, cloudy borders, icons on push buttons, signing, and saving a file that was both damaged and encrypted.
 

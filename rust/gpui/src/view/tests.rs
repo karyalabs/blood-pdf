@@ -1,6 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use super::*;
+use blood_pdf::Request;
 use gpui::{point, size, Modifiers, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
 
 /// A PDF with a page for each of `pages`: its content and its annotations. Pages are 200 by 200 points and have Helvetica
@@ -277,6 +278,30 @@ fn a_form_is_filled_in_with_the_keyboard_and_saved(cx: &mut TestAppContext) {
     let (first, second) = (doc.fields(0).unwrap(), doc.fields(1).unwrap());
     assert_eq!((first[0].value.as_str(), first[1].on, first[2].value.as_str()), ("Zoe and Co", true, "Two"));
     assert_eq!(second[0].value, "end");
+}
+
+#[gpui::test]
+fn a_button_clears_the_form_and_asks_to_send_it(cx: &mut TestAppContext) {
+    let form = pdf_of(
+        &[("", "5 0 R 6 0 R")],
+        "/AcroForm<</Fields[5 0 R 6 0 R]>>/OpenAction<</S/JavaScript/JS(getField\\('name'\\).value = 'Zoe')>>",
+        &[
+            "<</Subtype/Widget/FT/Tx/T(name)/V(Ann)/Rect[10 150 110 170]/DA(/Helv 12 Tf 0 g)>>",
+            "<</Subtype/Widget/FT/Btn/Ff 65536/T(send)/Rect[10 120 30 140]/A<</S/SubmitForm/F(https://example.org/)/Next[<</S/ResetForm>><</S/JavaScript/JS(app.alert\\('hello'\\))>>]>>>>",
+        ],
+        "",
+    );
+    let (view, events, cx) = show(form, cx);
+    let hello = |e: &PdfEvent| matches!(e, PdfEvent::Asked(Request::Alert(s)) if s == "hello");
+    let opened = view.read_with(cx, |v, _| v.pages[&0].fields[0].value.clone());
+    assert_eq!(opened, if cfg!(feature = "scripts") { "Zoe" } else { "Ann" });
+    let button = on_page(&view, cx, 0, 20.0, 70.0);
+    click(cx, button);
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.pages[&0].fields[0].value.clone()), "");
+    assert!(!cfg!(feature = "scripts") || events.borrow().iter().any(hello));
+    let send = |e: &PdfEvent| matches!(e, PdfEvent::Asked(Request::Submit(s)) if s.url == "https://example.org/" && s.fields == ["name"]);
+    assert_eq!(events.borrow().iter().filter(|e| send(e)).count(), 1);
 }
 
 #[gpui::test]

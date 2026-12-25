@@ -1,0 +1,61 @@
+/// What a form does by itself, over the C interface: scripts on opening, clicks on buttons, and what the form asks the host for.
+namespace pdfrender.cabi
+
+/// Runs scripts of any kind, or only calls of the standard functions when the interpreter is left out.
+priv fn runner(mut w: script.World, source: str) -> bool {
+    if !pdfrender.has_scripts() { return script.run_plain(mut w, source) }
+    script.run_all(mut w, source)
+}
+
+/// Gives the form's scripts the time, as milliseconds since 1970 on the reader's clock and in their time zone, and runs those for the
+/// moment a document is opened. Call it once, before the first field is filled in. Returns 0.
+@export("pdfr_start")
+pub fn c_start(handle: u64, data: [u8], now: f64) -> i64 {
+    with_doc(handle, data) { mut d =>
+        d.set_clock(if now.is_finite() { now } else { 0.0 })
+        d.start_with(data, runner)
+        0
+    }
+}
+
+/// Does what a click on the push button with the number `id` asks for. Ask `pdfr_requests` what is left to the host. Returns as
+/// `pdfr_set_text`.
+@export("pdfr_press")
+pub fn c_press(handle: u64, data: [u8], id: u64) -> i64 {
+    with_doc(handle, data) { mut d => try { d.press_with(data, id, runner)?; 0 } catch { e => code_of(e) } }
+}
+
+/// Puts every field back to what the form started with. Returns 0.
+@export("pdfr_reset")
+pub fn c_reset(handle: u64, data: [u8]) -> i64 {
+    with_doc(handle, data) { mut d =>
+        d.reset_with(data, runner)
+        0
+    }
+}
+
+/// Like `pdfr_links`, for what the form asked for since the last call and `requests_record`; 0 when that is nothing. Ask the reader before
+/// opening or sending anything.
+@export("pdfr_requests")
+pub fn c_requests(handle: u64, data: [u8]) -> i64 {
+    with_doc(handle, data) { mut d =>
+        let all = d.take_requests()
+        if all.is_empty() { 0 } else { d.hold(pdfrender.requests_record(all)).to_i64() }
+    }
+}
+
+/// Makes the data of a form for `pdfr_copy`, as a request to send it asks: `format` 0 for HTML, 1 FDF, 2 XFDF, 3 PDF; `names` has the
+/// fields, each with a zero byte behind it; `empty` 1 takes those without a value too. Returns its length or a negative code; -8 asks for
+/// a font.
+@export("pdfr_submission")
+pub fn c_submission(handle: u64, data: [u8], format: u32, names: [u8], empty: u32) -> i64 {
+    let all: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..names.len() { if names[i] == 0 { all.push(std.text.from_utf8_lossy(names[from..i])); from = i + 1 } }
+    with_doc(handle, data) { mut d =>
+        try {
+            let s = d.submission(data, "", match format { 0 => "HTML", 2 => "XFDF", 3 => "PDF", _ => "FDF" }, all.view_of(), empty != 0)?
+            if format == 3 && d.font_wanted().is_some() { FONT_WANTED } else { d.hold(s.body).to_i64() }
+        } catch { e => code_of(e) }
+    }
+}

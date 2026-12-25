@@ -241,9 +241,6 @@ pub fn run_all(mut w: World, source: str) -> bool {
     good
 }
 
-/// Has the scripts of the document run, for what they do when it is opened.
-pub fn start_all(mut w: World) { if w.vm.is_none() && !w.library.is_empty() { let vm = start_vm(mut w); w.vm = .Some(move vm) } }
-
 priv fn start_vm(mut w: World) -> Vm {
     let vm = vm_new()
     let event = std.mem.replace(mut w.event, Event { name: "Open" })

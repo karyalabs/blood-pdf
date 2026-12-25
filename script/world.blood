@@ -5,6 +5,13 @@ namespace script
 @derive(Copy, Eq, Show)
 pub enum Kind { Text, Check, Radio, Button, List, Combo, Signature }
 
+/// Colors of a field: none, or 0, 1, 3 or 4 components from 0 to 1, where 0 components are clear.
+pub struct Paint {
+    pub fill: Option<Vec<f64>> = .None,
+    pub ink: Option<Vec<f64>> = .None,
+    pub line: Option<Vec<f64>> = .None,
+}
+
 /// One field. Several places on the pages that share a name are one.
 pub struct Item {
     pub name: str,
@@ -28,6 +35,9 @@ pub struct Item {
     /// A script set `value`, `display` or `read_only`.
     pub set: bool = false,
     pub redrawn: bool = false,
+    /// Colors that a script gave the field, as `Paint` has them, and whether that is new.
+    pub paint: Paint = Paint {},
+    pub painted: bool = false,
     /// A script set `read_only`.
     pub locked: bool = false,
 }

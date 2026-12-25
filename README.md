@@ -108,6 +108,7 @@ blood-pdf = { git = "https://github.com/karyalabs/blood-pdf", default-features =
 | `brotli` | 75 KB | Brotli streams (new in 2025) are not read |
 | `jbig2` | 70 KB | JBIG2 scans are left out |
 | `east-asian` | 40 KB | Text in Shift-JIS, EUC, GBK, Big5 and UHC draws and copies only if its font and text map are in the file |
+| `scripts` | 320 KB | Forms keep the standard formats, checks and totals; other JavaScript in them does not run |
 
 Checking signatures and signing is the other way round: the feature `signatures` puts it in, at about 170 KB for an app that checks and
 480 KB for one that also signs. `blood-pdf-gpui` then has `PdfSignatures`, a line for above the pages. From C, build `pdfrender.cabi` in place of
