@@ -16,6 +16,8 @@ priv struct Content {
     priv group: Option<GroupInfo>,
     /// Whether anything in a group may look at what is behind it.
     priv blends: bool,
+    /// Whether it has an operator that may show something. Drawing programs leave many empty forms behind.
+    priv shows: bool,
 }
 
 /// Where content runs: its resources, the saved graphics states that belong to whoever ran it, and how
@@ -56,6 +58,7 @@ priv fn load_content(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<Cont
     let bbox = dict_find(data, mut doc, id, "BBox")?
     let group = group_info(data, mut doc, id)?
     let resources = dict_find(data, mut doc, id, "Resources")?
+    let shows = content_shows(body.view_of())
     .Some(Content {
         body: move body,
         matrix: matrix_at(data, mut doc, id, "Matrix")? ?? svg.tf_identity(),
@@ -63,8 +66,38 @@ priv fn load_content(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<Cont
         resources,
         group,
         blends: group.is_some() && may_blend(data, mut doc, resources)?,
+        shows,
     })
 }
+
+/// Longer content is taken to show something without a look.
+priv const MAX_EMPTY: u64 = 1024
+
+/// Whether content `s` may show something: whether it holds anything but numbers, names and operators that only
+/// set up what follows.
+priv fn content_shows(s: [u8]) -> bool {
+    if s.len > MAX_EMPTY { return true }
+    let p: u64 = 0
+    while p < s.len {
+        let a = p
+        while p < s.len && !is_ws(s[p]) { p += 1 }
+        if p == a { p += 1; continue }
+        let c = s[a]
+        if c == '/' || (c >= '0' && c <= '9') || c == '-' || c == '.' {
+            // A delimiter inside may start something else.
+            for i in (a + 1)..p { if is_delim(s[i]) { return true } }
+            continue
+        }
+        let quiet = false
+        for w in QUIET { if op_is(s, a, p, w) { quiet = true; break } }
+        if !quiet { return true }
+    }
+    false
+}
+
+/// Operators that show nothing by themselves.
+priv const QUIET: [str; 32] = ["q", "Q", "cm", "w", "J", "j", "M", "i", "ri", "gs", "cs", "CS", "sc", "SC", "scn", "SCN", "g", "G", "rg", "RG", "k", "K",
+    "re", "W", "W*", "n", "TL", "Tc", "Tw", "BMC", "BDC", "EMC"]
 
 /// Runs content `n` from state `inner`, and leaves `outer` as it was.
 priv fn run_nested(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, n: u64, outer: Gs, inner: Gs, f: Frame) {
@@ -87,8 +120,10 @@ priv fn do_xobject(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     let .Some(id) = resource(data, mut doc, f.resources, "XObject", r.name.view_of()) else { return }
     if r.hidden || switched_off(r.layers, data, mut doc, id) { return }
     let kind = (try dict_find(data, mut doc, id, "Subtype")).ok() ?? .None
-    if kind is .Some(k) && pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), k, "Image") { if r.collect && !r.measuring { note_image(mut r, gs.ctm); return }; do_image(mut r, data, mut doc, mut canvas, id, gs, f); return }
-    do_form(mut r, data, mut doc, mut canvas, id, gs, f)
+    if kind is .Some(k) && pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), k, "Image") { if r.collect && !r.measuring { note_image(mut r, gs.ctm); return }; let ready = with_mask(mut r, data, mut doc, gs); do_image(mut r, data, mut doc, mut canvas, id, ready, f); return }
+    if !r.collect && content_number(mut r, data, mut doc, id) is .Some(n) && !r.contents[n].shows { return }
+    let ready = with_mask(mut r, data, mut doc, gs)
+    do_form(mut r, data, mut doc, mut canvas, id, ready, f)
 }
 
 /// Draws form `id` in the space of `gs.ctm`.
