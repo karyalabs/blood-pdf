@@ -181,6 +181,24 @@ impl PdfView {
         cx.notify();
     }
 
+    /// With `true` nothing in the document can be changed: its fields take nothing, and pages, annotations, words and pictures stay as they
+    /// are. For a host that has no way to save it. Set it before anything is edited.
+    pub fn set_read_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.read_only { return; }
+        self.read_only = on;
+        // What the document itself allows is asked again when one comes back from this.
+        if let (false, State::Open(doc)) = (on, &self.state) { self.rights = doc.permissions().unwrap_or(Permissions::ALL); }
+        self.hold_rights();
+        self.refresh(cx);
+    }
+
+    pub fn read_only(&self) -> bool { self.read_only }
+
+    /// Takes the rights to change something away from a document that is only to be read.
+    pub(super) fn hold_rights(&mut self) {
+        if self.read_only { self.rights = Permissions { change: false, annotate: false, fill_in: false, assemble: false, ..self.rights }; }
+    }
+
     /// How far the search is, in words; empty without one.
     pub fn search_summary(&self) -> String { if self.finding { self.finder.summary(&self.words) } else { String::new() } }
 

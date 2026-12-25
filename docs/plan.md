@@ -550,7 +550,8 @@ list. A file's own wish for a layout and a first page is followed, but not its z
 `view/host.rs` has what a host such as Matty sets or takes over. `set_words` puts the view's texts in another language. With
 `set_host_controls` the host draws the search and password boxes with its own controls and feeds them through `search_for`, `search_summary`,
 `unlock` and `notice`. `set_time_limit` gives up a file that keeps a thread busy for too long: a thread cannot be stopped, so the view leaves it
-behind and drops the document, unless something was filled in. Memory has no such limit. Escape and Find go on to the host when the view has no use for them.
+behind and drops the document, unless something was filled in. Memory has no such limit. `set_read_only` is for a host
+that only shows files and has nowhere to store a changed one: fields, scripts, notes and page changes are off, everything for reading stays. Escape and Find go on to the host when the view has no use for them.
 
 `stops.rs` reaches links with the keyboard: Tab goes to the next link or field on any page, Enter follows a link, Escape leaves it, and past
 the last one the keyboard goes on to what follows the view. In a field, Tab stays with the fields.

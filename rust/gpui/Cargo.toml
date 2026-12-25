@@ -1,6 +1,6 @@
 [package]
 name = "blood-pdf-gpui"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2021"
 rust-version = "1.100"
 description = "A GPUI view that shows PDFs, drawn by blood-pdf."
