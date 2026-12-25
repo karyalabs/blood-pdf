@@ -258,6 +258,12 @@ JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_recolor(JNIEnv *env, 
     return checked(pdfr_recolor(at(env, pixels), (size_t)pixels_len, (uint32_t)paper, (uint32_t)ink));
 }
 
+JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_redact(JNIEnv *env, jclass type, jlong handle, jobject data, jlong data_len, jlong index, jobject areas, jlong areas_len, jlong color) {
+    (void)env, (void)type;
+    blood_thread_enter();
+    return checked(pdfr_redact((uint64_t)handle, at(env, data), (size_t)data_len, (uint64_t)index, at(env, areas), (size_t)areas_len, (int64_t)color));
+}
+
 JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_render(JNIEnv *env, jclass type, jlong handle, jobject data, jlong data_len, jlong index, jdouble scale, jint x, jint y, jint w, jint h, jobject out, jlong out_len) {
     (void)env, (void)type;
     blood_thread_enter();

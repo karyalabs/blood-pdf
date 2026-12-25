@@ -1,0 +1,173 @@
+/// Takes areas out of images: the pixels are made white and the image is written anew.
+namespace pdfrender
+
+/// An image for the new file.
+priv struct NewImage {
+    priv w: u64,
+    priv h: u64,
+    /// What its dictionary says of its samples.
+    priv kind: str,
+    priv body: Vec<u8>,
+    /// `body` is a JPEG and not plain samples.
+    priv jpeg: bool,
+    priv mask: Option<Plane>,
+    priv matte: Option<[u8; 3]>,
+    priv smooth: bool,
+}
+
+/// Color images of more pixels than this that came as JPEGs become JPEGs again.
+priv const PLAIN_PIXELS: u64 = 256 * 256
+priv const FINE_JPEG: u32 = 92
+
+/// For each line of an image of `w` by `h` that `m` puts on the page, the pixels that touch an area: the line, the first and one past
+/// the last.
+priv fn spans_under(e: Eraser, m: svg.Transform, w: u64, h: u64) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let (fw, fh) = (w.to_f64(), h.to_f64())
+    let (dx, dy) = (m.a / fw, m.b / fw)
+    let gx = (std.f64.abs(m.a) / fw + std.f64.abs(m.c) / fh) / 2.0
+    let gy = (std.f64.abs(m.b) / fw + std.f64.abs(m.d) / fh) / 2.0
+    for a in e.areas {
+        for y in 0..h {
+            let v = 1.0 - (y.to_f64() + 0.5) / fh
+            // The middle of the first pixel.
+            let px = m.c * v + m.e + dx * 0.5
+            let py = m.d * v + m.f + dy * 0.5
+            let lo: f64 = 0.0
+            let hi = fw - 1.0
+            let any = true
+            // One more to each side where that hardly shows, for what decoding smears.
+            let more = if w > 64 { 1.0 } else { 0.01 }
+            for (p, d, from, to) in [(px, dx, a.x0 - gx, a.x1 + gx), (py, dy, a.y0 - gy, a.y1 + gy)] {
+                if std.f64.abs(d) < 1e-12 { if p < from || p > to { any = false }; continue }
+                let s = (from - p) / d
+                let t = (to - p) / d
+                lo = std.num.max<f64>(lo, std.num.min<f64>(s, t))
+                hi = std.num.min<f64>(hi, std.num.max<f64>(s, t))
+            }
+            if !any || hi < lo { continue }
+            let first = std.num.max<f64>(std.f64.ceil(lo - more), 0.0).to_u64()
+            let end = std.num.min<u64>(std.f64.floor(hi + more).to_u64() + 1, w)
+            if end > first { out.push((y, first, end)) }
+        }
+    }
+    out
+}
+
+/// Sets the samples in `spans` to `value`: single bits when `packed`, else `size` bytes each.
+priv fn wipe(mut px: Vec<u8>, w: u64, spans: Vec<(u64, u64, u64)>, packed: bool, size: u64, value: u8) {
+    let row = (w + 7) / 8
+    for (y, from, to) in spans {
+        if packed {
+            for x in from..to {
+                let bit = 0x80u8 >> (x % 8).to_u8()
+                let at = y * row + x / 8
+                if at < px.len() { px[at] = if value != 0 { px[at] | bit } else { px[at] & (255 - bit) } }
+            }
+        } else { for i in (y * w + from) * size..(y * w + to) * size { if i < px.len() { px[i] = value } } }
+    }
+}
+
+/// Picture `p`, which `m` puts on the page, without what lies under the areas.
+priv fn wiped_image(e: Eraser, move p: Picture, m: svg.Transform, lossy: bool) -> Option<NewImage> {
+    if p.w == 0 || p.h == 0 { return .None }
+    let spans = spans_under(e, m, p.w, p.h)
+    let given = std.mem.take(mut p.alpha)
+    let mask: Option<Plane> = .None
+    if move given is .Some(found) {
+        let a = move found
+        let there = spans_under(e, m, a.w, a.h)
+        wipe(mut a.px, a.w, there, a.packed, 1, 255)
+        if a.packed { a = Plane { w: a.w, h: a.h, px: unpacked(a.px.view_of(), a.w, a.h) } }
+        mask = .Some(a)
+    }
+    let out = NewImage { w: p.w, h: p.h, kind: "", body: [], jpeg: false, mask: move mask, matte: p.matte, smooth: p.smooth }
+    if p.stencil {
+        wipe(mut p.px, p.w, spans, p.packed, 1, 0)
+        out.kind = "/ImageMask true/BitsPerComponent 1/Decode[1 0]"
+        out.body = if p.packed { std.mem.take(mut p.px) } else { packed_bits(p.px.view_of(), p.w, p.h) }
+        out.mask = .None
+        return .Some(move out)
+    }
+    if p.packed {
+        let (zero, one) = (p.ends[0] & 0xff_ffff, p.ends[1] & 0xff_ffff)
+        if (zero == 0 && one == 0xff_ffff) || (zero == 0xff_ffff && one == 0) {
+            wipe(mut p.px, p.w, spans, true, 1, if one == 0 { 0 } else { 1 })
+            out.kind = if one == 0 { "/ColorSpace/DeviceGray/BitsPerComponent 1/Decode[1 0]" } else { "/ColorSpace/DeviceGray/BitsPerComponent 1" }
+            out.body = std.mem.take(mut p.px)
+            return .Some(move out)
+        }
+        let bits = unpacked(p.px.view_of(), p.w, p.h)
+        let all = Vec.filled<u8>(p.w * p.h * 4, 255)
+        for i in 0..bits.len() { let c = p.ends[if bits[i] != 0 { 1 } else { 0 }]; for k in 0..3u64 { all[i * 4 + k] = ((c >> (k * 8).to_u32()) & 255).to_u8() } }
+        p.px = move all
+        p.packed = false
+    }
+    if p.gray && p.ends[0] & 0xff_ffff == 0 && p.ends[1] & 0xff_ffff == 0xff_ffff {
+        wipe(mut p.px, p.w, spans, false, 1, 255)
+        out.kind = "/ColorSpace/DeviceGray/BitsPerComponent 8"
+        out.body = std.mem.take(mut p.px)
+        return .Some(move out)
+    }
+    color_picture(mut p)
+    if p.px.len() != p.w * p.h * 4 { return .None }
+    wipe(mut p.px, p.w, spans, false, 4, 255)
+    out.kind = "/ColorSpace/DeviceRGB/BitsPerComponent 8"
+    if lossy && p.w * p.h > PLAIN_PIXELS && p.w < 65535 && p.h < 65535 {
+        for i in 0..(p.w * p.h) { p.px[i * 4 + 3] = 255 }
+        let whole = image.Image { w: p.w.to_u32(), h: p.h.to_u32(), pixels: std.mem.take(mut p.px) }
+        out.body = (try image.jpeg_encode_420(whole, FINE_JPEG)).ok()?
+        out.jpeg = true
+        return .Some(move out)
+    }
+    let rgb = Vec.with_capacity<u8>(p.w * p.h * 3)
+    for i in 0..(p.w * p.h) { rgb.push(p.px[i * 4]); rgb.push(p.px[i * 4 + 1]); rgb.push(p.px[i * 4 + 2]) }
+    out.body = move rgb
+    .Some(move out)
+}
+
+/// Single bits as bytes of 0 and 255.
+priv fn unpacked(px: [u8], w: u64, h: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(w * h)
+    let row = (w + 7) / 8
+    for y in 0..h { for x in 0..w { out.push(if px[y * row + x / 8] & (0x80u8 >> (x % 8).to_u8()) != 0 { 255 } else { 0 }) } }
+    out
+}
+
+priv fn packed_bits(px: [u8], w: u64, h: u64) -> Vec<u8> {
+    let row = (w + 7) / 8
+    let out = Vec.filled<u8>(row * h, 0)
+    for y in 0..h { for x in 0..w { if px[y * w + x] > 127 { out[y * row + x / 8] |= 0x80u8 >> (x % 8).to_u8() } } }
+    out
+}
+
+/// Whether one area has all of `b` in it.
+priv fn is_buried(e: Eraser, b: svg.BBox) -> bool {
+    if !b.valid { return true }
+    for a in e.areas { if b.min_x >= a.x0 && b.max_x <= a.x1 && b.min_y >= a.y0 && b.max_y <= a.y1 { return true } }
+    false
+}
+
+/// `Do` on an image.
+priv fn erase_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, gs: Gs, f: Frame) {
+    let b = turned_box(gs.ctm, 0.0, 0.0, 1.0, 1.0)
+    if !is_marked(r.eraser, b, 0.0) { return }
+    if r.eraser.margin && !r.eraser.known.contains(id) { return }
+    r.eraser.wiped.push(id)
+    if gs.fill.pattern > 0 { drop_pattern(mut r.eraser, gs.fill, b) }
+    if is_buried(r.eraser, b) { swap_hit(mut r.eraser, " "); return }
+    let loaded = (try load_picture(mut r.spaces, data, mut doc, id, 8, PictureSlice {}, f.resources)).ok() ?? .None
+    let .Some(p) = move loaded else { swap_hit(mut r.eraser, " "); return }
+    let dict = match pdf.arena_get(doc.arena, id) { .Stream { dict, .. } => dict, _ => id }
+    let lossy = false
+    if (try stages_of(data, mut doc, dict)).ok() is .Some(stages) { for s in stages { if s.filter == .Jpeg || s.filter == .Jpx { lossy = true } } }
+    keep_image(mut r, data, mut doc, .Some(id), wiped_image(r.eraser, move p, gs.ctm, lossy), f)
+}
+
+/// Puts the wiped image in place of the operator that drew it, or nothing when there is none.
+priv fn keep_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, from: Option<pdf.ObjId>, move image: Option<NewImage>, f: Frame) {
+    if image.is_none() { swap_hit(mut r.eraser, " "); return }
+    let name = fresh_name(mut r, data, mut doc, "XObject", f)
+    r.eraser.cuts[r.eraser.now].made.push(Made { kind: .Image, name: name.clone(), from, cut: 0, image: move image })
+    swap_hit(mut r.eraser, std.bytes.of_str("/$name Do").view_of())
+}

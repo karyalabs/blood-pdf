@@ -275,6 +275,12 @@ func nativeRecolor(pixels []byte, paper uint32, ink uint32) int64 {
 	})
 }
 
+func nativeRedact(handle uint64, data []byte, index uint64, areas []float64, color int64) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_redact(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index), (*C.double)(unsafe.SliceData(areas)), C.size_t(len(areas)), C.int64_t(color))
+	})
+}
+
 func nativeRender(handle uint64, data []byte, index uint64, scale float64, x uint32, y uint32, w uint32, h uint32, out []byte) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_render(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index), C.double(scale), C.uint32_t(x), C.uint32_t(y), C.uint32_t(w), C.uint32_t(h), (*C.uint8_t)(unsafe.SliceData(out)), C.size_t(len(out)))

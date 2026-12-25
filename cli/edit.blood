@@ -12,6 +12,9 @@ A page or range may end in +90, +180 or +270 to turn it, and !4-6 takes all page
   smaller[=DPI]        compress everything again, and bring images down to DPI
   quality=1-100        how good those images stay (75)
   title= author= subject= keywords= creator= producer= created= modified=
+  redact=P:L,T,R,B     take everything out of this area on page P of the next file, in points from the
+                       top left; may be repeated. Attachments, scripts and tags are left out then too
+  cover=RRGGBB         the color to paint over such areas (000000), or none
   attach=FILE          attach a file; detach=N leaves attachment N of the next file out
   outline=FILE         a line for each entry: a tab for each level, the title, a tab, the page
 """
@@ -93,6 +96,28 @@ priv fn parse_outline(text: str) -> Option<Vec<pdfrender.OutlineItem>> {
     .Some(move out)
 }
 
+/// `P:L,T,R,B`, with pages counted from 1.
+priv fn parse_area(s: str) -> Option<(u64, pdfrender.Area)> {
+    let cut = (try s.find(":")).ok()?
+    let page = (try std.num.parse_u64(s[0..cut])).ok()?
+    let v: Vec<f64> = []
+    let rest = s[(cut + 1)..s.len()].clone()
+    for one in rest.split(",") { v.push((try std.num.parse_f64(one)).ok()?) }
+    if page == 0 || v.len() != 4 { return .None }
+    .Some((page, pdfrender.Area { x0: v[0], y0: v[1], x1: v[2], y1: v[3] }))
+}
+
+priv fn color_of(s: str) -> Option<u32> {
+    if s.len() != 6 { return .None }
+    let out: u32 = 0
+    for i in 0..6u64 {
+        let c = s.byte(i) | 32
+        let v = if s.byte(i) >= '0' && s.byte(i) <= '9' { s.byte(i) - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { return .None }
+        out = out * 16 + v.to_u32()
+    }
+    .Some(out)
+}
+
 priv fn complain(s: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s); 1 }
 
 /// Runs `edit`, `a` being what follows that word.
@@ -106,6 +131,9 @@ priv fn run_edit(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
     let quality: u32 = 75
     let smaller = false
     let outline: Option<Vec<pdfrender.OutlineItem>> = .None
+    let cover: Option<u32> = .Some(0)
+    let marked: Vec<(u64, pdfrender.Area)> = []
+    let fonts = hostfonts.HostFonts.new()
     // What holds for the whole file has to be known before the first page.
     for one in a[1..a.len()] {
         let cut = one.find("=") ?? one.len()
@@ -152,6 +180,8 @@ priv fn run_edit(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
             "password" => { password = value; continue },
             "attach" => { later.push(value); continue },
             "detach" => { let v = std.num.parse_u64(value) ?? 0; if v == 0 { return complain("no such attachment: $value") }; n.leave_out(v - 1); continue },
+            "cover" => { cover = if value == "none" { .None } else { let .Some(c) = color_of(value) else { return complain("not a color: $value") }; .Some(c) }; continue },
+            "redact" => { let .Some(m) = parse_area(value) else { return complain("not a page and an area: $value") }; marked.push(m); continue },
             "outline" => {
                 let text = std.sys.Fs.read_text(value) catch { _ => return complain("could not read $value") }
                 outline = parse_outline(text)
@@ -171,9 +201,24 @@ priv fn run_edit(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
         let doc = pdfrender.Document.open_with(data.view_of(), std.bytes.of_str(password).view_of()) catch { e => return complain("$one: ${pdf.format_pdf_error(e)}") }
         let spec = if i < a.len() && looks_like_pages(a[i]) { i += 1; a[i - 1].clone() } else { "1-" }
         let .Some(picks) = parse_picks(spec, doc.page_count()) else { return complain("$one has ${doc.page_count()} pages, not $spec") }
-        let first = n.take(mut doc, data.view_of(), picks.view_of()) catch { e => return complain("$one: ${pdf.format_pdf_error(e)}") }
+        let refused = try {
+            for (page, _) in marked {
+                if page > doc.page_count() { return complain("$one has no page $page") }
+                let areas: Vec<pdfrender.Area> = []
+                for (p, a) in marked { if p == page { areas.push(a) } }
+                doc.redact(data.view_of(), page - 1, areas.view_of(), cover)?
+                while fonts.supply(mut doc) { doc.redact(data.view_of(), page - 1, areas.view_of(), cover)? }
+            }
+            ""
+        } catch { e => pdf.format_pdf_error(e) }
+        if !refused.is_empty() { return complain("$one: $refused") }
+        marked.clear()
+        let taken = try n.take(mut doc, data.view_of(), picks.view_of())
+        while taken.is_err() && doc.is_redacted() && fonts.supply(mut doc) { taken = try n.take(mut doc, data.view_of(), picks.view_of()) }
+        let first = match taken { .Ok(v) => v, .Err(e) => return complain("$one: ${pdf.format_pdf_error(e)}") }
         for k in 0..picks.len() { order.push(first + k) }
     }
+    if !marked.is_empty() { return complain("redact comes before the file it is for") }
     for path in later {
         let body = std.sys.Fs.read(path) catch { _ => return complain("could not read $path") }
         n.attach(base_name(path), "", "", body.view_of())

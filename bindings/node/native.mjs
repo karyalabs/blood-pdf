@@ -43,6 +43,7 @@ export const permissions = (e, handle, data) => Number(e.pdfr_permissions(BigInt
 export const press = (e, handle, data, id) => Number(e.pdfr_press(BigInt(handle), data.ptr, data.len, BigInt(id)));
 export const printCopy = (e, handle, data) => Number(e.pdfr_print_copy(BigInt(handle), data.ptr, data.len));
 export const recolor = (e, pixels, paper, ink) => Number(e.pdfr_recolor(pixels.ptr, pixels.len, paper, ink));
+export const redact = (e, handle, data, index, areas, color) => Number(e.pdfr_redact(BigInt(handle), data.ptr, data.len, BigInt(index), areas.ptr, areas.len, BigInt(color)));
 export const render = (e, handle, data, index, scale, x, y, w, h, out) => Number(e.pdfr_render(BigInt(handle), data.ptr, data.len, BigInt(index), scale, x, y, w, h, out.ptr, out.len));
 export const requests = (e, handle, data) => Number(e.pdfr_requests(BigInt(handle), data.ptr, data.len));
 export const reset = (e, handle, data) => Number(e.pdfr_reset(BigInt(handle), data.ptr, data.len));

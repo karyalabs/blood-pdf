@@ -584,7 +584,7 @@ impl PdfView {
 
     /// What to draw over the pages: the frame of the picked annotation, and what a drag is making.
     pub(crate) fn sketches(&self) -> Vec<Sketch> {
-        let mut out: Vec<Sketch> = self.measured_line().into_iter().collect();
+        let mut out: Vec<Sketch> = self.measured_line().into_iter().chain(self.redaction_frames()).collect();
         let frame = self.theme.selection.alpha(1.0);
         let grab = self.marking.grab;
         if let Some((page, a)) = self.picked_annotation() {

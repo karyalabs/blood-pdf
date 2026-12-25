@@ -73,6 +73,7 @@ mod ffi {
         pub fn pdfr_print_copy(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_layers(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_show_layer(handle: u64, p: *const u8, n: usize, i: u64, shown: u32) -> i64;
+        pub fn pdfr_redact(handle: u64, p: *const u8, n: usize, page: u64, areas: *const f64, areas_len: usize, color: i64) -> i64;
         pub fn pdfr_turn_view(handle: u64, p: *const u8, n: usize, quarters: i32) -> i64;
         pub fn pdfr_scales(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
         pub fn pdfr_fonts(handle: u64, p: *const u8, n: usize, index: u64) -> i64;

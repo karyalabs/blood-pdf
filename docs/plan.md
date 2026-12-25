@@ -255,6 +255,40 @@ to the original as "NAME (edited).pdf". `ui` has no window to choose files with,
 
 Left out for now: files both damaged and encrypted keep no password, and fonts are not cut down to the letters used.
 
+### Taking content out for good
+
+`Document.redact` marks boxes on a page, and the new file is written without what lies under them: `pdfr_redact` in C, `NewFile::redact` in Rust,
+`blood-pdf edit OUT.pdf redact=PAGE:L,T,R,B FILE.pdf` on the command line, and boxes, selected text or all search results in the GPUI view. The
+document that is open keeps its content.
+
+A marked page is drawn once with an eraser listening (`redact.blood`), which notes what each piece of the content stream puts under a box, and the
+stream is then written anew without it:
+
+- A letter goes when its box touches an area, seen or not. The rest of its line stays where it was.
+- Drawings are cut at the edge (`redact_shapes.blood`), and fills with a repeated pattern are drawn cell by cell around it.
+- Pixels turn white in the picture and in its mask, and the picture is packed again (`redact_image.blood`).
+- Forms, patterns, masks and letters that are drawings themselves are gone through the same way, as often as it takes.
+
+Nothing else in the file may repeat it (`redact_file.blood`). Only what a page still names is copied, comments and fields under an area go with
+their answers, and titles and details that have a removed word in them lose their text. Left out as a whole are earlier versions, attachments, scripts
+of the document, tags, XML details, thumbnails, names of places, and whatever programs keep for themselves in a page or in the root. What lies outside the
+visible part of a page goes too, since a page cut in two by cropping has all of its content in both halves.
+
+`tools/check_redaction.py` puts a box over the middle of some text on the first page of each file. Then it asks MuPDF and PDFium for letters
+in it, looks for the removed words in the unpacked file, and compares the drawing in and around the box. Of the 1,133 pdf.js files, 1,100 could be tried on
+2026-12-25 (the others need a password, or MuPDF can't open them). Neither reader found a removed letter: one hit is a letter that only touches the edge. 32 files still have a removed word somewhere, all
+looked at: they are PDF's own words ("Square", "MediaBox"), font names, the name of the program that made the file, or text elsewhere in the document. In about 100 files the page looks
+different outside the box too, from the limits below or from pictures that MuPDF reads differently than we do.
+
+What it does not do:
+
+- The space a removed word took stays, so its length can be guessed, and the fonts keep the shapes of all letters they had.
+- Meshes under an area go as a whole, and so do letters, lines and stencils painted with a pattern.
+- A smooth gradient that runs on behind an area may stay visible in the file's numbers.
+- Text in a scan is only pixels here: a box has to be drawn around it, since search doesn't find it.
+- Pictures in CMYK or with a color profile become RGB when they are changed, and JPEGs are compressed once more.
+- The same picture or words elsewhere in the document stay, as they were not marked.
+
 ## Encryption
 
 An encrypted file is read where it is, and nothing is copied. `render/unlock.blood` makes the key from the password and gives it to
