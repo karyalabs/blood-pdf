@@ -93,6 +93,9 @@ pub struct Renderer {
     priv tiles: Tiles,
     priv shading_ids: Map<pdf.ObjId, u64>,
     priv curve_ids: Map<pdf.ObjId, u64>,
+    /// Resources given for a whole branch of pages, behind the page's own.
+    priv shared: Option<pdf.ObjId>,
+    priv plain_font: Option<pdf.ObjId>,
     /// Bytes of the group canvases open now.
     priv open: u64,
     /// Bytes of nested content run so far.
@@ -134,6 +137,8 @@ pub fn Renderer.new() -> Renderer {
         tiles: tiles_new(),
         shading_ids: Map.new(),
         curve_ids: Map.new(),
+        shared: .None,
+        plain_font: .None,
         open: 0,
         nested: 0,
         collect: false,
