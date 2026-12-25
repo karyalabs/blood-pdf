@@ -1,6 +1,7 @@
 //! Safe Rust API over the Blood PDF renderer.
 
 mod annotate;
+mod compare;
 mod edit;
 mod facts;
 mod fonts;
@@ -16,6 +17,7 @@ mod structure;
 mod text;
 
 pub use annotate::{Annotation, AnnotationId, AnnotationKind, LineEnd};
+pub use compare::{compare, Change, ChangeKind, CompareOptions, Comparison, Place, Version};
 pub use edit::{Attachment, Detail, NewFile, Pick};
 pub use facts::FontInfo;
 pub use form::{Field, FieldId, FieldKind, FieldValue, Request, Submit, SubmitFormat};

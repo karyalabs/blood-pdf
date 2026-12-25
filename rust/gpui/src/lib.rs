@@ -25,6 +25,7 @@ macro_rules! word {
 }
 
 mod access;
+mod compare;
 mod finder;
 mod form;
 mod input;
@@ -41,6 +42,7 @@ mod words;
 mod workers;
 
 pub use blood_pdf;
+pub use compare::{CompareWords, PdfCompare};
 pub use layout::{Across, Fit, Flow};
 pub use sidebar::{Panel, PdfSidebar};
 #[cfg(feature = "signatures")]

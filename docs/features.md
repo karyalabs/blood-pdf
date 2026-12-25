@@ -58,7 +58,7 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Move, restyle, delete, undo | (A) X (F) O J | yes | 1 |
 | List of comments, replies | (A) X (F) J | yes | 2 |
 | Bring in and write out comments (FDF, XFDF) | X F (A) | no | 3 |
-| Compare two documents | X | no | 4 |
+| Compare two documents: words, looks, drawings, pages | X | yes: Rust, GPUI view | 4 |
 
 ## Forms
 
