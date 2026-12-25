@@ -38,7 +38,8 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Remember the last page of a file | (A X F O J) | n/a | yes | the host keeps it | 2 |
 | Page transitions, timed advance | X F (O) | times | no | timed only, also by the file | 3 |
 | Automatic scrolling | X F (A O) | n/a | no | yes | 3 |
-| Split window, several files in tabs | X F (A O) | n/a | no | no | 3 |
+| Several files in tabs | X F (A O) | n/a | no | yes | 3 |
+| Split window | X F (A O) | n/a | no | no | 3 |
 | Reflow into one column | A (F M) | yes | yes | yes | 3 |
 | Rulers, guides, grid, line weights | X F | n/a | no | no | 3 |
 | Measure distance, perimeter, area | X (A F) | its scale | no | yes | 3 |

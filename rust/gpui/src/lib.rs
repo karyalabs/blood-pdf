@@ -12,7 +12,7 @@
 //! ```
 //!
 //! The view fills the element it is in. It has a search bar and asks for a password itself; a toolbar is up to the
-//! host, and so is where to put a [`PdfSidebar`], which lists pages, bookmarks, layers, comments and hits. The host which calls the view's methods or dispatches its [`actions`], and hears of changes through [`PdfEvent`].
+//! host, and so is where to put a [`PdfSidebar`], which lists pages, bookmarks, layers, comments and hits. [`PdfTabs`] holds several documents. The host which calls the view's methods or dispatches its [`actions`], and hears of changes through [`PdfEvent`].
 
 /// A key held down with Command on macOS and Control elsewhere.
 macro_rules! command {
@@ -38,6 +38,7 @@ mod sidebar;
 #[cfg(feature = "signatures")]
 mod signed;
 mod stops;
+mod tabs;
 mod view;
 pub mod voices;
 mod words;
@@ -49,6 +50,7 @@ pub use layout::{Across, Fit, Flow};
 pub use sidebar::{Panel, PdfSidebar};
 #[cfg(feature = "signatures")]
 pub use signed::PdfSignatures;
+pub use tabs::{PdfTabs, TabWords, TabsEvent};
 pub use view::{actions, Choose, AboutWords, AloudWords, FoundText, HandwritingWords, LineWords, MarkTool, MarkWords, Measured, PageLineWords, Paper, PdfEvent, PdfPlace, PdfTheme, PdfView, PdfWords, PictureWords, PrintWords, RedactWords, ScanWords, Tool};
 
 /// Binds the keys. They only work while a view, or something in it, has the focus. Bind the same keys to other
