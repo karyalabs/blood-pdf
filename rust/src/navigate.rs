@@ -112,7 +112,7 @@ impl Reader<'_> {
 
     pub fn rect(&mut self) -> Option<Rect> { Some(Rect { x0: self.f32()?, y0: self.f32()?, x1: self.f32()?, y1: self.f32()? }) }
 
-    fn target(&mut self) -> Option<Target> {
+    pub fn target(&mut self) -> Option<Target> {
         Some(match self.u8()? {
             0 => Target::Nothing,
             1 => {

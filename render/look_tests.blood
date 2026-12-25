@@ -1,0 +1,51 @@
+namespace pdfrender
+
+test "turning the view turns sizes, links and where they lead" {
+    let file = nav_file("", ["/Annots[${link("/Dest[4 0 R/XYZ 10 150 2]")}]", "/Rotate 270"], [])
+    let bytes = file.view_of()
+    let d = Document.open(bytes)?
+    let flat = d.links(bytes, 0)?[0].areas[0]
+    assert d.page_size(bytes, 0)? == (100.0, 200.0)
+    d.turn_view(1)
+    assert d.page_size(bytes, 0)? == (200.0, 100.0) && d.page_size(bytes, 1)? == (100.0, 200.0)
+    // What was at the left is now at the top.
+    let l = d.links(bytes, 0)?
+    assert l[0].areas[0] == Area { x0: 200.0 - flat.y1, y0: flat.x0, x1: 200.0 - flat.y0, y1: flat.x1 }
+    assert l[0].target == to_page(1, .Zoom(2.0), .Some(10.0), .Some(50.0))
+    d.turn_view(-6)
+    assert d.view_turns() == 3
+    d.turn_view(5)
+    assert d.view_turns() == 0 && d.links(bytes, 0)?[0].areas[0] == flat
+}
+
+test "a turned page draws turned" {
+    let file = one_page("/MediaBox[0 0 20 10]", "", "1 0 0 rg 0 0 5 5 re f")
+    let bytes = file.view_of()
+    let d = Document.open(bytes)?
+    d.turn_view(1)
+    // Bottom left goes to top left.
+    let c = d.render(bytes, 0, 1.0, Tile { x: 0, y: 0, w: 10, h: 20 })?
+    assert at(c, 2, 2) == 0xff0000 && at(c, 7, 2) == 0xffffff && at(c, 2, 17) == 0xffffff
+}
+
+test "paper takes its color, and night keeps the hues" {
+    let px: [u8; 16] = [255, 255, 255, 255, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 90, 255]
+    let night = px
+    recolor(mut night[0..16], 0x000000, 0xffffff)
+    assert night == [0u8, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 255, 165, 165, 255, 255]
+    let sepia = px
+    recolor(mut sepia[0..16], 0xf4ecd8, 0x5b4636)
+    assert sepia[0] == 0xf4 && sepia[1] == 0xec && sepia[2] == 0xd8 && sepia[4] == 0x5b && sepia[5] == 0x46 && sepia[6] == 0x36
+}
+
+test "a document says how to open it" {
+    let file = nav_file("/PageLayout/TwoColumnRight/PageMode/FullScreen/ViewerPreferences<</NonFullScreenPageMode/UseOC/Direction/R2L/DisplayDocTitle true>>/OpenAction[4 0 R/Fit]", ["", ""], [])
+    let d = Document.open(file.view_of())?
+    assert d.opening(file.view_of())? == Opening { layout: .BookColumns, panel: .Layers, full_screen: true, show_title: true, right_to_left: true, start: to_page(1, .Page, .None, .None) }
+    let acts = nav_file("/OpenAction<</S/GoTo/D[4 0 R/Fit]>>", ["", ""], [])
+    let e = Document.open(acts.view_of())?
+    assert e.opening(acts.view_of())?.start == to_page(1, .Page, .None, .None)
+    let plain = nav_file("", [""], [])
+    let f = Document.open(plain.view_of())?
+    assert f.opening(plain.view_of())? == Opening { layout: .Any, panel: .Any, full_screen: false, show_title: false, right_to_left: false, start: .Nothing }
+}

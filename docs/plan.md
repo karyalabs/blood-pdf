@@ -236,8 +236,16 @@ read the document goes over to a clean copy, once.
 
 `render/layers.blood` reads which layers (optional content) the document switches on, and skips marked content, forms, images and
 annotations of the ones that are off, in the text layer too. Membership dictionaries and visibility expressions work.
-`Document.layers` lists the layers and `Document.show_layer` switches one. The C interface, the Rust crate and the viewer do not
-offer that yet.
+`Document.layers` lists the layers and `Document.show_layer` switches one, by the same names in Rust.
+
+## Ways to look at a document
+
+`render/look.blood` holds what changes how pages look but not the file. `Document.turn_view` turns all pages by quarter turns; sizes,
+text, links, fields and destinations follow, so a viewer only asks again and drops its tiles. `recolor` puts drawn pixels on paper
+of another color; with dark paper, light and dark trade places and hues stay. `Document.opening` says how the file asks to be opened:
+layout, side panel, full screen, reading direction, and where to start. In Rust these are `turn_view`, `Bitmap::recolor` and `opening`.
+
+What other viewers can do and we can't yet is listed in `docs/features.md`.
 
 ## Font engine
 
