@@ -72,6 +72,52 @@ priv fn matrixed_rgb(p: Matrixed, light: [u8], v: [f64]) -> u32 {
     out
 }
 
+/// `Matrixed` made ready for a picture of bytes.
+priv struct MatrixedTable {
+    /// What each byte of red, green and blue adds to the light of the three on the page: four numbers for each, the last unused.
+    priv adds: Vec<f64>,
+    priv light: [u8; 4096],
+}
+
+/// Byte `b` for color `k` stands for `low[k] + b * gain[k]`.
+priv fn matrixed_table(p: Matrixed, light: [u8], low: [f64], gain: [f64]) -> MatrixedTable {
+    let out = MatrixedTable { adds: Vec.with_capacity(3072), light: [0; 4096] }
+    let _ = std.slice.copy_bytes(mut out.light, light)
+    for k in 0..3u64 {
+        let curve = p.curves.view_of()[(k * CURVE_SIZE)..((k + 1) * CURVE_SIZE)]
+        for b in 0..256u64 {
+            let v = looked_up(curve, low[k] + b.to_f64() * gain[k])
+            for i in 0..3u64 { out.adds.push(p.m[i * 3 + k] * v) }
+            out.adds.push(0.0)
+        }
+    }
+    out
+}
+
+/// `matrixed_rgb` for the pixels of `to`, from the first three bytes of every `step` in `line`.
+@overflow(wrap)
+priv fn matrixed_line(t: MatrixedTable, line: [u8], step: u64, mut to: [u8]) {
+    let n = to.len / 4
+    let adds = t.adds.view_of()
+    if step < 3 || line.len < n * step || adds.len != 3072 { return }
+    let none = std.simd.f64x4.splat(0.0)
+    let one = std.simd.f64x4.splat(1.0)
+    let top = std.simd.f64x4.splat((LIGHT_SIZE - 1).to_f64())
+    // Added to 2^52, a number leaves its whole part in the low bits.
+    let round = std.simd.f64x4.splat(4_503_599_627_370_496.0)
+    let bits: [u8; 32] = [0; 32]
+    for x in 0..n {
+        let at = x * step
+        let sum = std.simd.f64x4.load_slice(adds, line[at].to_u64() * 4) + std.simd.f64x4.load_slice(adds, 1024 + line[at + 1].to_u64() * 4)
+            + std.simd.f64x4.load_slice(adds, 2048 + line[at + 2].to_u64() * 4)
+        std.simd.f64x4.store(std.simd.f64x4.min(std.simd.f64x4.max(sum, none), one) * top + round, mut bits, 0)
+        let r = t.light[(std.bytes.load_u32_le(bits, 0) & 4095).to_u64()].to_u32()
+        let g = t.light[(std.bytes.load_u32_le(bits, 8) & 4095).to_u64()].to_u32()
+        let b = t.light[(std.bytes.load_u32_le(bits, 16) & 4095).to_u64()].to_u32()
+        std.bytes.store_u32_le_slice(mut to, x * 4, 0xff00_0000 | r | (g << 8) | (b << 16))
+    }
+}
+
 /// sRGB for evenly spread amounts of light. Dark tones need the finer steps near 0 less than the table is off by there.
 priv fn light_table() -> Vec<u8> {
     let out: Vec<u8> = []
