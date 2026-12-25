@@ -1,4 +1,4 @@
-//! Safe Rust API over the Blood PDF renderer. `unsafe` is here, in `sign.rs` and in `source.rs` only.
+//! Safe Rust API over the Blood PDF renderer.
 
 mod annotate;
 mod edit;
