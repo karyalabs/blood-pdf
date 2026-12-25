@@ -12,6 +12,8 @@ Package {
         Dep { name: "pdfrender" }
         Dep { name: "script" }
         Dep { name: "hostfonts", caps: [.Fs, .Env] }
+        Dep { name: "pdfsign", caps: [.Fs] }
+        Dep { name: "hosttrust", caps: [.Fs, .Env, .Clock] }
         Dep { name: "viewer.layout" }
     ]
 }

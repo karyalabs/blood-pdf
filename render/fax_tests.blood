@@ -23,3 +23,8 @@ test "an inline fax image reads its parameters" {
     let c = draw_with("", "20 0 0 20 0 0 cm BI /W 24 /H 4 /BPC 1 /CS /G /F [/AHx /CCF] /DP [null <</K -1 /Columns 24 /BlackIs1 false>>] ID 986682af2a85fc004004> EI", [])?
     assert channel(c, 16, 8) == 0 && channel(c, 16, 2) == 255 && channel(c, 10, 8) == 255
 }
+
+test "a line end may start a line that fills whole bytes" {
+    let got = fax_decode(hex("00198a00198a").view_of(), FaxParms { k: 0, columns: 16, rows: 2, black: true, align: true }, 1000)?
+    assert std.bytes.eq(got.view_of(), hex("00ff00ff").view_of())
+}
