@@ -201,16 +201,23 @@ priv fn code_next(m: CodeMap, s: [u8], at: u64) -> Code {
         let size: u64 = if left < 2 { 1 } else if m.kind is .Ranges || m.kind is .Identity || m.kind is .Utf16 || m.kind is .Unknown { 2 } else { legacy_size(m.kind, s[at]) }
         return Code { value: code_value(s[at..at + size]), size }
     }
-    let shortest: u64 = 4
     for size in 1u64..=4 {
         if size > left { break }
         let value = code_value(s[at..at + size])
         for r in m.spaces {
-            if r.size >= 1 && r.size < shortest { shortest = r.size }
             if r.size == size && in_space(r, value) { return Code { value, size } }
         }
     }
-    let size = if shortest < left { shortest } else { left }
+    // Not a code: it is as long as the codes that start with the same byte, or else as the shortest.
+    let shortest: u64 = 4
+    let alike: u64 = 5
+    for r in m.spaces {
+        if r.size == 0 || r.size > 4 { continue }
+        shortest = std.num.min<u64>(shortest, r.size)
+        let sh = ((r.size - 1) * 8).to_u32()
+        if s[at].to_u32() >= (r.lo >> sh) & 0xff && s[at].to_u32() <= (r.hi >> sh) & 0xff { alike = std.num.min<u64>(alike, r.size) }
+    }
+    let size = std.num.min<u64>(if alike < 5 { alike } else { shortest }, left)
     Code { value: code_value(s[at..at + size]), size }
 }
 
