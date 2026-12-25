@@ -107,18 +107,23 @@ priv fn device_box(path: svg.PathBuf, tf: svg.Transform) -> Option<PageBox> {
 /// The device rectangle `path` draws, when it is a single upright rectangle and nothing else.
 priv fn device_rect(path: svg.PathBuf, tf: svg.Transform) -> Option<PageBox> {
     if path.cmds.len() < 4 || path.cmds.len() > 6 { return .None }
-    let xs: Vec<f64> = []
-    let ys: Vec<f64> = []
+    let xs: [f64; 5] = [0.0; 5]
+    let ys: [f64; 5] = [0.0; 5]
+    let n: u64 = 0
     for i in 0..path.cmds.len() {
-        match path.cmds[i] {
-            .Move { x, y } if i == 0 => { let p = tf.apply(x, y); xs.push(p.x); ys.push(p.y) },
-            .Line { x, y } if i > 0 => { let p = tf.apply(x, y); xs.push(p.x); ys.push(p.y) },
-            .Close if i + 1 == path.cmds.len() => {},
+        let at = match path.cmds[i] {
+            .Move { x, y } if i == 0 => tf.apply(x, y),
+            .Line { x, y } if i > 0 => tf.apply(x, y),
+            .Close if i + 1 == path.cmds.len() => break,
             _ => return .None,
         }
+        if n == 5 { return .None }
+        xs[n] = at.x
+        ys[n] = at.y
+        n += 1
     }
-    if xs.len() == 5 && near(xs[4], xs[0]) && near(ys[4], ys[0]) { xs.truncate(4); ys.truncate(4) }
-    if xs.len() != 4 { return .None }
+    if n == 5 && near(xs[4], xs[0]) && near(ys[4], ys[0]) { n = 4 }
+    if n != 4 { return .None }
     let flat_first = near(ys[0], ys[1]) && near(xs[1], xs[2]) && near(ys[2], ys[3]) && near(xs[3], xs[0])
     let tall_first = near(xs[0], xs[1]) && near(ys[1], ys[2]) && near(xs[2], xs[3]) && near(ys[3], ys[0])
     if !flat_first && !tall_first { return .None }
@@ -218,6 +223,13 @@ priv fn shape_of(mut p: Painter, path: svg.PathBuf, tf: svg.Transform, rule: svg
 /// Writes the coverage of clip number `clip` for row `y`, columns `x0..x1`, where rows are joined.
 priv fn clip_cover(mut p: Painter, clip: u64, y: u64, x0: u64, x1: u64) {
     p.mix.cov.clear()
+    if clip > 0 {
+        if p.clips[clip - 1].mask is .Some(m) {
+            let from = (y - p.clips[clip - 1].px.y0) * (p.clips[clip - 1].px.x1 - p.clips[clip - 1].px.x0) + x0 - p.clips[clip - 1].px.x0
+            p.mix.cov.push_bytes(m.view_of()[from..(from + x1 - x0)])
+            return
+        }
+    }
     p.mix.cov.resize_u8(x1 - x0, 255)
     if clip > 0 { cut_row(p.clips[clip - 1], y, x0, mut p.mix.cov.slice_mut(0, x1 - x0)) }
 }
@@ -246,6 +258,7 @@ priv fn paint_fill(mut p: Painter, mut canvas: [u8], canvas_w: u64, clip: u64, p
         // The clip may still cut nothing of the part that is left.
         plain = plain && unclipped(p, clip, at)
     }
+    if !plain && !ink.tinted && device_rect(path, tf) is .Some(r) { return paint_rect(mut p, mut canvas, canvas_w, clip, r, at, ink) }
     if !trace(mut p, path, tf, at) { return }
     let w = at.x1 - at.x0
     if plain {
@@ -269,6 +282,19 @@ priv fn paint_fill(mut p: Painter, mut canvas: [u8], canvas_w: u64, clip: u64, p
         if ink.tinted { shade_tint(mut p, y, at.x0 + a, at.x0 + z) }
         let src = if ink.tinted && p.tint.shade == 0 { p.tint.row(y, at.x0 + a, at.x0 + z) } else { p.flat.view_of()[0..((z - a) * 4)] }
         lay_row(mut p.mix, mut canvas, canvas_w, y, at.x0 + a, at.x0 + z, src, ink)
+    }
+}
+
+/// `paint_fill` for the rectangle `r`, which only its clip gives any other shape. `at` is the part of it that may show.
+priv fn paint_rect(mut p: Painter, mut canvas: [u8], canvas_w: u64, clip: u64, r: PageBox, at: Px, ink: Ink) {
+    p.settle(mut canvas, canvas_w)
+    let w = at.x1 - at.x0
+    flat_row(mut p.flat, ink.color, w)
+    let shape = Clip { px: at, rect: r, mask: .None }
+    for y in at.y0..at.y1 {
+        clip_cover(mut p, clip, y, at.x0, at.x1)
+        cut_row(shape, y, at.x0, mut p.mix.cov.slice_mut(0, w))
+        lay_row(mut p.mix, mut canvas, canvas_w, y, at.x0, at.x1, p.flat.view_of()[0..(w * 4)], ink)
     }
 }
 

@@ -262,6 +262,10 @@ priv fn scale_line(src: [u8], ch: u64, x: Axis, mut line: Vec<u32>) {
             continue
         }
         let from = s.first.to_u64() * 4
+        if count == 1 && j > 0 && x.shares[j - 1].count == 1 && x.shares[j - 1].first == s.first && w[x.shares[j - 1].at.to_u64()] == k[0] {
+            for c in 0..3u64 { out[j * 4 + c] = out[j * 4 + c - 4] }
+            continue
+        }
         if count <= 4 && count > 1 && from + 16 <= src.len {
             // Four pixels at once, those past the share with no weight.
             let px = std.simd.u8x16.load(src, from)
@@ -450,7 +454,15 @@ priv fn scale_to(mut t: Scaler, src: [u8], w: u64, ch: u64, x: Axis, y: Axis, mu
     let rows = if ch == PACKED || w == 0 { 1 } else { std.num.max<u64>(src.len() / (w * ch), 1) }
     if ch == PACKED { bit_spans(x, mut t.spans) }
     t.held = [std.u64.MAX, std.u64.MAX]
+    let last = Share { first: 0, count: 0, at: 0, inner: 0.0 }
     for s in y.shares {
+        // Enlarged, one line of the picture covers many of the page.
+        if s.count == 1 && last.count == 1 && s.first == last.first && y.weights[s.at.to_u64()] == y.weights[last.at.to_u64()] {
+            out.copy_within(done, done - n, n)
+            done += n
+            continue
+        }
+        last = s
         let few = s.count <= 2
         let count = s.count.to_u64()
         if ch != PACKED && count >= SQUASH_FROM && count <= SQUASH_TO && s.first.to_u64() >= t.top && s.first.to_u64() + count <= t.top + rows {

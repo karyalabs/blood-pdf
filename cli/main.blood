@@ -25,6 +25,11 @@ priv fn print_text(mut doc: pdfrender.Document, data: [u8], page: u64) needs { s
     }
 }
 
+priv fn first_draw(mut doc: pdfrender.Document, mut fonts: hostfonts.HostFonts, data: [u8], index: u64, scale: f64, tile: pdfrender.Tile) needs { std.sys.Fs, std.sys.Env } fails { pdf.Error } {
+    let canvas = doc.render(data, index, scale, tile)?
+    while fonts.supply(mut doc) { doc.render_into(data, index, scale, tile, mut canvas.pixels)? }
+}
+
 /// Prints how long page `page` takes at `scale`, best of `runs`, in milliseconds: opening the file from its path, drawing the page
 /// for the first time, and drawing it again with its fonts and images at hand.
 priv fn print_times(path: str, password: [u8], page: u64, scale: f64, runs: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { pdf.Error } {
@@ -39,10 +44,10 @@ priv fn print_times(path: str, password: [u8], page: u64, scale: f64, runs: u64)
         if page == 0 || page > doc.page_count() { fail .LimitExceeded { what: "page number" } }
         let t1 = std.perf.now_ns()
         let whole = doc.whole_page(data, page - 1, scale)?
-        let canvas = doc.render(data, page - 1, scale, whole)?
-        while fonts.supply(mut doc) { doc.render_into(data, page - 1, scale, whole, mut canvas.pixels)? }
+        // Each draw takes a canvas of its own, as it does with the libraries this is compared to.
+        first_draw(mut doc, mut fonts, data, page - 1, scale, whole)?
         let t2 = std.perf.now_ns()
-        doc.render_into(data, page - 1, scale, whole, mut canvas.pixels)?
+        let _ = doc.render(data, page - 1, scale, whole)?
         let t3 = std.perf.now_ns()
         best = [std.num.min<u64>(best[0], t1 - t0), std.num.min<u64>(best[1], t2 - t1), std.num.min<u64>(best[2], t3 - t2)]
     }
