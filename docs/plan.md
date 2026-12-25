@@ -170,6 +170,26 @@ work, with the user's or the owner's password, and streams may name a crypt filt
 the password. A missing or wrong one gives its own error, so a host can ask for it. Left out: files
 locked to certificates, passwords that need Unicode normalization (type them as they normalize).
 
+## Signatures
+
+`sign/` checks signatures. It is a package of its own, which neither `render/` nor the static library needs, so a program that does not
+use it does not grow. `render/signed.blood` finds the signatures and tells what each covers and what was done to the document later. It
+compares the document as it was signed with the document as it is, object by object from the catalog on, and tells apart data for
+checking, more signatures, filled-in fields, notes, and everything else.
+
+`sign/check.blood` puts the result in plain words. A signature is valid only when each of these passed: the signed part is unchanged,
+nothing but signatures and data for checking was added later (or what a certifying signature allows), the method is sound (no SHA-1, no
+short RSA keys), someone trusted vouches for the signer, the time holds, and the certificate was not revoked. If one could not be made,
+the result is "unsure" and says which. So a signature whose file does not bring proof about revocation is never shown as valid.
+
+Trust and the time come from the host (`hosttrust/`): the system's certificates, and the files that `BLOOD_PDF_TRUST` names. Nothing is
+asked over the network. RSA is in `sign/rsa.blood`, because Blood's `pkg/tls` has it only as TLS allows it; it passes the 1,349 Wycheproof
+vectors that `tools/wycheproof.py` runs. The elliptic curves P-256 and P-384 are Blood's own, and so are Ed25519 and the digests. None of
+this has been audited.
+
+Left out: other curves such as P-521 and Brainpool, limits on names in certificates, changes to encrypted files after signing (reported
+as not known), and several signers in one signature.
+
 ## Viewer
 
 `viewer/window.blood` holds the state and the loop, `draw.blood` what the window shows, `password.blood` the

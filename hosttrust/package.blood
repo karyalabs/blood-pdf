@@ -1,0 +1,7 @@
+/// `hosttrust`: whom this computer trusts, and what time it is, for `pdfsign`, which cannot ask for either.
+Package {
+    name: "hosttrust"
+    version: "0.0.1"
+    caps: [.Fs, .Env, .Clock]
+    deps: [Dep { name: "pdfsign", caps: [.Fs] }]
+}

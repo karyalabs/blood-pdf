@@ -133,11 +133,13 @@ priv fn print_line(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s
 /// blood-pdf FILE PAGE text           (0 prints every page)
 /// blood-pdf FILE PAGE links          (0 prints every page)
 /// blood-pdf FILE 0 outline|info
+/// blood-pdf FILE 0 signatures
 /// blood-pdf FILE PAGE fields         (0 prints every page)
 /// blood-pdf FILE 0 fill OUT.pdf NAME=VALUE ...
 /// The password of an encrypted file comes from BLOOD_PDF_PASSWORD.
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.TlsRoots, std.sys.Random } {
     let a = std.os.args()
+    if signing(a) is .Some(code) { return code }
     let text = a.len() == 3 && a[2] == "text"
     let links = a.len() == 3 && a[2] == "links"
     let outline = a.len() == 3 && a[2] == "outline"
