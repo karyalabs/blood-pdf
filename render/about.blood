@@ -97,7 +97,7 @@ priv fn numberings(data: [u8], mut doc: pdf.Doc, top: pdf.ObjId) -> Vec<Numberin
             if move ((try numbering(data, mut doc, pairs, i * 2)).ok() ?? .None) is .Some(n) { out.push(move n) }
         }
     }
-    out.sort_by { a, b => a.first.cmp(b.first) }
+    pdf.arrange(mut out) { a, b => a.first.cmp(b.first) }
     out
 }
 

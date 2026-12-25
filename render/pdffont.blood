@@ -129,9 +129,9 @@ priv fn font_store_new() -> FontStore {
 }
 
 /// Answers a request for stand-in `slot`. Bytes that are not a readable font count as not having one.
-priv fn add_standin(mut st: FontStore, slot: u64, move bytes: Vec<u8>) {
+priv fn add_standin(mut st: FontStore, slot: u64, bytes: [u8]) {
     if slot >= STANDIN_FONTS { return }
-    st.standins[slot] = match (try font.Font.parse(move bytes)).ok() {
+    st.standins[slot] = match (try font.Font.parse_copy(bytes)).ok() {
         .Some(f) => .Have(move f),
         .None => .Absent,
     }
@@ -200,8 +200,8 @@ priv fn matrix_at(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Op
 /// The decoded bytes of a stream object; `None` when `id` is something else.
 priv fn stream_bytes(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<Vec<u8>> fails { pdf.Error } {
     let .Stream { dict, data_src: .Main, data_start, data_len } = pdf.arena_get(doc.arena, id) else { return .None }
-    let open = unsealed(data, doc, data_start)
-    .Some(decode_stream(data, mut doc, dict, if open.is_empty() { data[data_start..(data_start + data_len)] } else { open.view_of() })?)
+    let (sealed, open) = unsealed(data, mut doc, data_start, data_len)
+    .Some(decode_stream(data, mut doc, dict, if sealed { open.view_of() } else { data[data_start..(data_start + data_len)] })?)
 }
 
 /// The number of the font whose dictionary is `dict`, read on first use. `None` when it is unusable.
@@ -433,7 +433,7 @@ priv fn load_composite(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, holder: pd
             i += 3
         }
     }
-    f.widths.sort_by { a, b => a.lo.cmp(b.lo) }
+    pdf.arrange(mut f.widths) { a, b => a.lo.cmp(b.lo) }
 }
 
 /// Reads `/W2`, how far glyphs of vertical text move and where they hang from.
@@ -458,7 +458,7 @@ priv fn load_down(data: [u8], mut doc: pdf.Doc, holder: pdf.ObjId, mut f: PdfFon
             i += 5
         }
     }
-    f.down.sort_by { a, b => a.lo.cmp(b.lo) }
+    pdf.arrange(mut f.down) { a, b => a.lo.cmp(b.lo) }
 }
 
 /// How far glyph `c`, `width` ems wide, moves the pen down in vertical text, and where in it the pen is.

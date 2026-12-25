@@ -93,10 +93,10 @@ priv fn places_new(data: [u8], mut doc: pdf.Doc, mut pages: pdf.Pages) -> Places
     let _ = try pages.walk(data, mut doc)
     let all = pages.list()
     for i in 0..all.len() { by_object.push((all[i].obj_num, i)) }
-    by_object.sort_by { a, b => a.0.cmp(b.0) }
+    pdf.arrange(mut by_object) { a, b => a.0.cmp(b.0) }
     let out = Places { pages: move by_object, named: [], base: "" }
     let _ = try read_named(data, mut doc, mut out.named)
-    out.named.sort_by { a, b => std.bytes.cmp(a.name.view_of(), b.name.view_of()) }
+    pdf.arrange(mut out.named) { a, b => std.bytes.cmp(a.name.view_of(), b.name.view_of()) }
     out.base = (try base_address(data, mut doc)).ok() ?? ""
     out
 }

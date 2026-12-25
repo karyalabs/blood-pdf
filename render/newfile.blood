@@ -373,7 +373,7 @@ priv fn put_names(mut n: NewFile, mut root: std.bytes.Bytes) {
     root.push_str("/Names<<")
     root.push_bytes(n.names_text.view_of())
     if !n.files.is_empty() {
-        n.files.sort_by { a, b => std.bytes.cmp(a.name.view_of(), b.name.view_of()) }
+        pdf.arrange(mut n.files) { a, b => std.bytes.cmp(a.name.view_of(), b.name.view_of()) }
         root.push_str("/EmbeddedFiles<</Names[")
         for f in n.files { put_literal(mut root, f.name.view_of()); root.push_bytes(f.text.view_of()) }
         root.push_str("]>>")

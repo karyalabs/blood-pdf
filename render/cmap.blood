@@ -162,7 +162,7 @@ priv fn cmap_parse(s: [u8]) -> CodeMap {
         }
     }
     if m.ranges.is_empty() { m.kind = .Identity }
-    m.ranges.sort_by { a, b => range_key(a.size, a.lo).cmp(range_key(b.size, b.lo)) }
+    pdf.arrange(mut m.ranges) { a, b => range_key(a.size, a.lo).cmp(range_key(b.size, b.lo)) }
     m
 }
 
