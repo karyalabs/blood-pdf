@@ -230,7 +230,8 @@ priv fn fax_decode(s: [u8], p: FaxParms, limit: u64) -> Vec<u8> fails { pdf.Erro
             if bits_from(s, d.bit) >> 20 == 1 { break }
         } else {
             let marks: u64 = 0
-            while fax_line_end(s, d.bit) is .Some(end) && (!p.align || marks > 0 || end & 7 == 0 || d.bit & 7 == 0) {
+            // With lines that fill whole bytes, a line end starts or stops at a byte.
+            while fax_line_end(s, d.bit) is .Some(end) && (!p.align || marks > 0 || end & 3 == 0 || d.bit & 7 == 0) {
                 d.bit = end
                 marks += 1
                 if p.k > 0 { flat = bits_from(s, d.bit) >> 31 == 1; d.bit += 1 }

@@ -1,0 +1,568 @@
+/// Reads a script into nodes.
+namespace script
+
+priv struct Parser {
+    priv toks: Vec<Tok>,
+    priv templates: Vec<Vec<str>>,
+    priv at: u64,
+    priv depth: u64,
+    /// What the functions around this point declare, the innermost last.
+    priv open: Vec<Code>,
+    /// `in` ends an expression, in the head of a loop.
+    priv no_in: bool,
+}
+
+/// How deep a script may nest.
+priv const MAX_NESTED: u64 = 100
+
+priv fn blank_code(name: u32) -> Code { Code { name, params: [], vars: [], inner: [], body: List { from: 0, len: 0 }, arrow: false, uses_arguments: false } }
+
+/// Reads `source`, and answers the number of its code.
+priv fn parse(mut vm: Vm, source: str) -> u32 fails { BadScript } {
+    let l = lex(mut vm, source)?
+    let p = Parser { toks: std.mem.take(mut l.toks), templates: std.mem.take(mut l.templates), at: 0, depth: 0, open: [blank_code(0)], no_in: false }
+    let body: Vec<u32> = []
+    while !(peek(p).kind is .End) { body.push(statement(mut vm, mut p)?) }
+    let list = keep(mut vm, body)
+    close_code(mut vm, mut p, list)
+}
+
+priv fn close_code(mut vm: Vm, mut p: Parser, body: List) -> u32 {
+    let c = (try p.open.pop()).ok() ?? blank_code(0)
+    c.body = body
+    vm.codes.push(move c)
+    (vm.codes.len() - 1).to_u32()
+}
+
+priv fn keep(mut vm: Vm, all: Vec<u32>) -> List {
+    let from = vm.kids.len().to_u32()
+    for n in all { vm.kids.push(n) }
+    List { from, len: all.len().to_u32() }
+}
+
+priv fn put_node(mut vm: Vm, n: Node) -> u32 { vm.nodes.push(n); (vm.nodes.len() - 1).to_u32() }
+
+priv fn peek(p: Parser) -> Tok { p.toks[p.at] }
+
+priv fn is_sign(vm: Vm, p: Parser, s: str) -> bool { let t = p.toks[p.at]; t.kind is .Sign && vm.names[t.text.to_u64()] == s }
+
+priv fn is_word(vm: Vm, p: Parser, s: str) -> bool { let t = p.toks[p.at]; t.kind is .Word && vm.names[t.text.to_u64()] == s }
+
+priv fn take_sign(vm: Vm, mut p: Parser, s: str) -> bool { if is_sign(vm, p, s) { p.at += 1; true } else { false } }
+
+priv fn take_word(vm: Vm, mut p: Parser, s: str) -> bool { if is_word(vm, p, s) { p.at += 1; true } else { false } }
+
+priv fn bad<T>(p: Parser, why: str) -> T fails { BadScript } { fail BadScript { why: why.clone(), at: p.toks[p.at].at } }
+
+priv fn want(vm: Vm, mut p: Parser, s: str) fails { BadScript } { if !take_sign(vm, mut p, s) { bad<()>(p, "missing $s")? } }
+
+priv fn ends_statement(vm: Vm, mut p: Parser) fails { BadScript } {
+    if take_sign(vm, mut p, ";") || is_sign(vm, p, "}") || peek(p).fresh { return }
+    bad<()>(p, "missing ;")?
+}
+
+priv fn a_name(vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    let t = peek(p)
+    if !(t.kind is .Word) || is_reserved(vm.names[t.text.to_u64()]) { return bad<u32>(p, "missing a name")? }
+    p.at += 1
+    t.text
+}
+
+priv fn is_reserved(s: str) -> bool {
+    match s {
+        "var" | "function" | "if" | "else" | "for" | "while" | "do" | "return" | "break" | "continue" | "new" | "delete" | "typeof" | "void" | "in" | "instanceof" | "this" | "null" | "true" | "false" | "switch"
+        | "case" | "default" | "throw" | "try" | "catch" | "finally" | "class" | "const" | "with" => true,
+        _ => false,
+    }
+}
+
+priv fn deeper(mut p: Parser) fails { BadScript } { p.depth += 1; if p.depth > MAX_NESTED { bad<()>(p, "nested too deep")? } }
+
+priv fn add_var(mut p: Parser, name: u32) { let n = p.open.len() - 1; if !p.open[n].vars.contains(name) { p.open[n].vars.push(name) } }
+
+priv fn statement(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    deeper(mut p)?
+    let n = one_statement(mut vm, mut p)?
+    p.depth -= 1
+    n
+}
+
+priv fn one_statement(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    if is_sign(vm, p, "{") { return block(mut vm, mut p)? }
+    if take_sign(vm, mut p, ";") { return 0 }
+    let t = peek(p)
+    if t.kind is .Word {
+        let word = vm.names[t.text.to_u64()].clone()
+        let next = p.toks[std.num.min<u64>(p.at + 1, p.toks.len() - 1)]
+        match word {
+            "var" | "let" | "const" => if word != "let" || next.kind is .Word { p.at += 1; let n = declarations(mut vm, mut p, word != "var")?; ends_statement(vm, mut p)?; return n },
+            "function" => {
+                p.at += 1
+                let name = a_name(vm, mut p)?
+                let code = function(mut vm, mut p, name)?
+                let n = p.open.len() - 1
+                p.open[n].inner.push((name, code))
+                return 0
+            },
+            "if" => {
+                // `else if` goes on here instead of deeper, since some forms have long chains of them.
+                let tests: Vec<(u32, u32)> = []
+                let last: u32 = 0
+                loop {
+                    p.at += 1
+                    let cond = in_parens(mut vm, mut p)?
+                    let yes = statement(mut vm, mut p)?
+                    tests.push((cond, yes))
+                    if !take_word(vm, mut p, "else") { break }
+                    if !is_word(vm, p, "if") { last = statement(mut vm, mut p)?; break }
+                }
+                while (try tests.pop()).ok() is .Some(t) { last = put_node(mut vm, .If(t.0, t.1, last)) }
+                return last
+            },
+            "for" => { p.at += 1; return for_loop(mut vm, mut p)? },
+            "while" => { p.at += 1; let cond = in_parens(mut vm, mut p)?; let body = statement(mut vm, mut p)?; return put_node(mut vm, .While(cond, body)) },
+            "do" => {
+                p.at += 1
+                let body = statement(mut vm, mut p)?
+                if !take_word(vm, mut p, "while") { bad<()>(p, "missing while")? }
+                let cond = in_parens(mut vm, mut p)?
+                let _ = take_sign(vm, mut p, ";")
+                return put_node(mut vm, .Until(cond, body))
+            },
+            "return" => {
+                p.at += 1
+                let v = if is_sign(vm, p, ";") || is_sign(vm, p, "}") || peek(p).fresh { 0u32 } else { expression(mut vm, mut p)? }
+                ends_statement(vm, mut p)?
+                return put_node(mut vm, .Return(v))
+            },
+            "break" | "continue" => {
+                p.at += 1
+                let label = if !peek(p).fresh && peek(p).kind is .Word { a_name(vm, mut p)? } else { 0 }
+                ends_statement(vm, mut p)?
+                return put_node(mut vm, if word == "break" { .Break(label) } else { .Continue(label) })
+            },
+            "throw" => { p.at += 1; let v = expression(mut vm, mut p)?; ends_statement(vm, mut p)?; return put_node(mut vm, .Throw(v)) },
+            "try" => {
+                p.at += 1
+                let body = block(mut vm, mut p)?
+                let (name, caught, last) = (0u32, 0u32, 0u32)
+                let any = false
+                if take_word(vm, mut p, "catch") {
+                    if take_sign(vm, mut p, "(") { name = a_name(vm, mut p)?; want(vm, mut p, ")")? }
+                    caught = block(mut vm, mut p)?
+                    any = true
+                }
+                if take_word(vm, mut p, "finally") { last = block(mut vm, mut p)?; any = true }
+                if !any { bad<()>(p, "missing catch")? }
+                return put_node(mut vm, .Try(body, name, caught, last))
+            },
+            "switch" => { p.at += 1; return switch_on(mut vm, mut p)? },
+            _ => if next.kind is .Sign && vm.names[next.text.to_u64()] == ":" && !is_reserved(word) {
+                p.at += 2
+                let body = statement(mut vm, mut p)?
+                return put_node(mut vm, .Label(t.text, body))
+            },
+        }
+    }
+    let n = expression(mut vm, mut p)?
+    ends_statement(vm, mut p)?
+    n
+}
+
+priv fn block(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    want(vm, mut p, "{")?
+    let all: Vec<u32> = []
+    let own = false
+    while !is_sign(vm, p, "}") {
+        if peek(p).kind is .End { bad<()>(p, "missing }")? }
+        let n = statement(mut vm, mut p)?
+        if declares(vm, n) { own = true }
+        all.push(n)
+    }
+    p.at += 1
+    let list = keep(mut vm, all)
+    put_node(mut vm, .Block(list, own))
+}
+
+/// Whether statement `n` declares something of its block.
+priv fn declares(vm: Vm, n: u32) -> bool {
+    match vm.nodes[n.to_u64()] { .Declare(own, _, _) => own, .Several(l) => l.len > 0 && declares(vm, vm.kids[l.from.to_u64()]), _ => false }
+}
+
+priv fn declarations(mut vm: Vm, mut p: Parser, own: bool) -> u32 fails { BadScript } {
+    let all: Vec<u32> = []
+    loop {
+        let name = a_name(vm, mut p)?
+        if !own { add_var(mut p, name) }
+        let v = if take_sign(vm, mut p, "=") { assignment(mut vm, mut p)? } else { 0 }
+        all.push(put_node(mut vm, .Declare(own, name, v)))
+        if !take_sign(vm, mut p, ",") { break }
+    }
+    if all.len() == 1 { return all[0] }
+    let list = keep(mut vm, all)
+    put_node(mut vm, .Several(list))
+}
+
+priv fn in_parens(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    want(vm, mut p, "(")?
+    let n = expression(mut vm, mut p)?
+    want(vm, mut p, ")")?
+    n
+}
+
+priv fn for_loop(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    want(vm, mut p, "(")?
+    let first: u32 = 0
+    p.no_in = true
+    if is_word(vm, p, "var") || is_word(vm, p, "let") || is_word(vm, p, "const") {
+        let own = !is_word(vm, p, "var")
+        p.at += 1
+        first = declarations(mut vm, mut p, own)?
+    } else if !is_sign(vm, p, ";") { first = expression(mut vm, mut p)? }
+    p.no_in = false
+    let values = is_word(vm, p, "of")
+    if first != 0 && (values || is_word(vm, p, "in")) {
+        p.at += 1
+        let over = expression(mut vm, mut p)?
+        want(vm, mut p, ")")?
+        let body = statement(mut vm, mut p)?
+        return put_node(mut vm, .Each(values, first, over, body))
+    }
+    want(vm, mut p, ";")?
+    let cond = if is_sign(vm, p, ";") { 0u32 } else { expression(mut vm, mut p)? }
+    want(vm, mut p, ";")?
+    let step = if is_sign(vm, p, ")") { 0u32 } else { expression(mut vm, mut p)? }
+    want(vm, mut p, ")")?
+    let body = statement(mut vm, mut p)?
+    let head = keep(mut vm, [first, cond, step])
+    put_node(mut vm, .For(head, body))
+}
+
+priv fn switch_on(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    let on = in_parens(mut vm, mut p)?
+    want(vm, mut p, "{")?
+    let all: Vec<u32> = []
+    while !take_sign(vm, mut p, "}") {
+        let cond: u32 = 0
+        if take_word(vm, mut p, "case") { cond = expression(mut vm, mut p)? } else if !take_word(vm, mut p, "default") { bad<()>(p, "missing case")? }
+        want(vm, mut p, ":")?
+        let body: Vec<u32> = []
+        while !is_word(vm, p, "case") && !is_word(vm, p, "default") && !is_sign(vm, p, "}") {
+            if peek(p).kind is .End { bad<()>(p, "missing }")? }
+            body.push(statement(mut vm, mut p)?)
+        }
+        let list = keep(mut vm, body)
+        all.push(cond)
+        all.push(put_node(mut vm, .Block(list, false)))
+    }
+    let list = keep(mut vm, all)
+    put_node(mut vm, .Switch(on, list))
+}
+
+/// Reads the parameters and the body of a function, after its name.
+priv fn function(mut vm: Vm, mut p: Parser, name: u32) -> u32 fails { BadScript } {
+    p.open.push(blank_code(name))
+    want(vm, mut p, "(")?
+    parameters(mut vm, mut p)?
+    function_body(mut vm, mut p)?
+}
+
+priv fn parameters(mut vm: Vm, mut p: Parser) fails { BadScript } {
+    while !take_sign(vm, mut p, ")") {
+        let name = a_name(vm, mut p)?
+        let v = if take_sign(vm, mut p, "=") { assignment(mut vm, mut p)? } else { 0 }
+        let n = p.open.len() - 1
+        p.open[n].params.push((name, v))
+        if !is_sign(vm, p, ")") { want(vm, mut p, ",")? }
+    }
+}
+
+priv fn function_body(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    let no_in = p.no_in
+    p.no_in = false
+    want(vm, mut p, "{")?
+    let body: Vec<u32> = []
+    while !take_sign(vm, mut p, "}") {
+        if peek(p).kind is .End { bad<()>(p, "missing }")? }
+        body.push(statement(mut vm, mut p)?)
+    }
+    p.no_in = no_in
+    let list = keep(mut vm, body)
+    close_code(mut vm, mut p, list)
+}
+
+priv fn expression(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    let n = assignment(mut vm, mut p)?
+    while take_sign(vm, mut p, ",") { let next = assignment(mut vm, mut p)?; n = put_node(mut vm, .Comma(n, next)) }
+    n
+}
+
+/// Whether an arrow's parameters start here.
+priv fn arrow_ahead(vm: Vm, p: Parser) -> bool {
+    let i = p.at
+    let arrow = { let k = i + 1; k < p.toks.len() && p.toks[k].kind is .Sign && vm.names[p.toks[k].text.to_u64()] == "=>" }
+    if p.toks[i].kind is .Word { return arrow }
+    if !is_sign(vm, p, "(") { return false }
+    let deep: u64 = 0
+    while i < p.toks.len() {
+        if p.toks[i].kind is .Sign {
+            let s = vm.names[p.toks[i].text.to_u64()]
+            if s == "(" { deep += 1 } else if s == ")" {
+                deep -= 1
+                if deep == 0 { return i + 1 < p.toks.len() && p.toks[i + 1].kind is .Sign && vm.names[p.toks[i + 1].text.to_u64()] == "=>" }
+            }
+            else if s == "{" || s == ";" { return false }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn assignment(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    deeper(mut p)?
+    if arrow_ahead(vm, p) {
+        let c = blank_code(0)
+        c.arrow = true
+        p.open.push(move c)
+        if take_sign(vm, mut p, "(") { parameters(mut vm, mut p)? } else { let name = a_name(vm, mut p)?; let n = p.open.len() - 1; p.open[n].params.push((name, 0)) }
+        want(vm, mut p, "=>")?
+        let code = if is_sign(vm, p, "{") { function_body(mut vm, mut p)? } else {
+            let v = assignment(mut vm, mut p)?
+            let back = put_node(mut vm, .Return(v))
+            let list = keep(mut vm, [back])
+            close_code(mut vm, mut p, list)
+        }
+        p.depth -= 1
+        return put_node(mut vm, .Func(code))
+    }
+    let left = conditional(mut vm, mut p)?
+    let t = peek(p)
+    p.depth -= 1
+    if !(t.kind is .Sign) { return left }
+    let sign = vm.names[t.text.to_u64()].clone()
+    let op: Op = match sign {
+        "=" => .Assign, "+=" => .Add, "-=" => .Sub, "*=" => .Mul, "/=" => .Div, "%=" => .Mod, "**=" => .Pow, "<<=" => .Shl, ">>=" => .Shr, ">>>=" => .Ushr, "&=" => .And, "|=" => .Or, "^=" => .Xor,
+        _ => return left,
+    }
+    if !(vm.nodes[left.to_u64()] is .Name(_) | .Member(_, _) | .Index(_, _)) { return bad<u32>(p, "nothing to assign to")? }
+    p.at += 1
+    p.depth += 1
+    let right = assignment(mut vm, mut p)?
+    p.depth -= 1
+    put_node(mut vm, .Assign(op, left, right))
+}
+
+priv fn conditional(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    let cond = binary(mut vm, mut p, 0)?
+    if !take_sign(vm, mut p, "?") { return cond }
+    let no_in = p.no_in
+    p.no_in = false
+    let yes = assignment(mut vm, mut p)?
+    p.no_in = no_in
+    want(vm, mut p, ":")?
+    let no = assignment(mut vm, mut p)?
+    put_node(mut vm, .Cond(cond, yes, no))
+}
+
+/// How tightly an operator binds; 0 when it is none.
+priv fn strength(s: str) -> u64 {
+    match s {
+        "??" => 1, "||" => 2, "&&" => 3, "|" => 4, "^" => 5, "&" => 6, "==" | "!=" | "===" | "!==" => 7, "<" | ">" | "<=" | ">=" | "in" | "instanceof" => 8, "<<" | ">>" | ">>>" => 9,
+        "+" | "-" => 10, "*" | "/" | "%" => 11, "**" => 12, _ => 0,
+    }
+}
+
+priv fn binary(mut vm: Vm, mut p: Parser, least: u64) -> u32 fails { BadScript } {
+    let left = unary(mut vm, mut p)?
+    loop {
+        let t = peek(p)
+        if !(t.kind is .Sign | .Word) { return left }
+        let s = vm.names[t.text.to_u64()].clone()
+        let k = strength(s)
+        if k == 0 || k <= least || (s == "in" && p.no_in) { return left }
+        p.at += 1
+        deeper(mut p)?
+        let right = binary(mut vm, mut p, if s == "**" { k - 1 } else { k })?
+        p.depth -= 1
+        left = put_node(mut vm, match s {
+            "??" => .Nullish(left, right), "||" => .Or(left, right), "&&" => .And(left, right),
+            _ => .Binary(match s {
+                "|" => .Or, "^" => .Xor, "&" => .And, "==" => .Eq, "!=" => .Ne, "===" => .Same, "!==" => .NotSame, "<" => .Lt, ">" => .Gt, "<=" => .Le, ">=" => .Ge, "in" => .In, "instanceof" => .Instance,
+                "<<" => .Shl, ">>" => .Shr, ">>>" => .Ushr, "+" => .Add, "-" => .Sub, "*" => .Mul, "/" => .Div, "%" => .Mod, _ => .Pow,
+            }, left, right),
+        })
+    }
+}
+
+priv fn unary(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    let t = peek(p)
+    if t.kind is .Sign | .Word {
+        let s = vm.names[t.text.to_u64()].clone()
+        let op: Option<Op> = match s { "!" => .Some(.Not), "~" => .Some(.Flip), "+" => .Some(.Plus), "-" => .Some(.Minus), "typeof" => .Some(.Typeof), "void" => .Some(.Void), "delete" => .Some(.Delete), _ => .None }
+        if op is .Some(o) {
+            p.at += 1
+            deeper(mut p)?
+            let v = unary(mut vm, mut p)?
+            p.depth -= 1
+            return put_node(mut vm, .Unary(o, v))
+        }
+        if s == "++" || s == "--" {
+            p.at += 1
+            deeper(mut p)?
+            let v = unary(mut vm, mut p)?
+            p.depth -= 1
+            return put_node(mut vm, .Step(true, if s == "++" { 1.0 } else { -1.0 }, v))
+        }
+    }
+    let n = postfix(mut vm, mut p)?
+    if !peek(p).fresh {
+        if take_sign(vm, mut p, "++") { return put_node(mut vm, .Step(false, 1.0, n)) }
+        if take_sign(vm, mut p, "--") { return put_node(mut vm, .Step(false, -1.0, n)) }
+    }
+    n
+}
+
+priv fn arguments(mut vm: Vm, mut p: Parser) -> List fails { BadScript } {
+    let all: Vec<u32> = []
+    while !take_sign(vm, mut p, ")") {
+        all.push(assignment(mut vm, mut p)?)
+        if !is_sign(vm, p, ")") { want(vm, mut p, ",")? }
+    }
+    keep(mut vm, all)
+}
+
+priv fn postfix(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    let n: u32 = 0
+    let no_in = p.no_in
+    if take_word(vm, mut p, "new") {
+        // `new a.b(c)`: the arguments go to `new`.
+        let f = if is_word(vm, p, "new") { deeper(mut p)?; let inner = postfix(mut vm, mut p)?; p.depth -= 1; inner } else { primary(mut vm, mut p)? }
+        loop {
+            if take_sign(vm, mut p, ".") { let name = peek(p).text; p.at += 1; f = put_node(mut vm, .Member(f, name)) }
+            else if take_sign(vm, mut p, "[") { let i = expression(mut vm, mut p)?; want(vm, mut p, "]")?; f = put_node(mut vm, .Index(f, i)) }
+            else { break }
+        }
+        p.no_in = false
+        let args = if take_sign(vm, mut p, "(") { arguments(mut vm, mut p)? } else { List { from: 0, len: 0 } }
+        n = put_node(mut vm, .New(f, args))
+    } else { n = primary(mut vm, mut p)? }
+    p.no_in = false
+    loop {
+        let maybe = is_sign(vm, p, "?.")
+        if maybe || is_sign(vm, p, ".") {
+            p.at += 1
+            let t = peek(p)
+            if !(t.kind is .Word) { return bad<u32>(p, "missing a name")? }
+            p.at += 1
+            n = put_node(mut vm, if maybe { .Maybe(n, t.text) } else { .Member(n, t.text) })
+        } else if take_sign(vm, mut p, "[") {
+            let i = expression(mut vm, mut p)?
+            want(vm, mut p, "]")?
+            n = put_node(mut vm, .Index(n, i))
+        } else if take_sign(vm, mut p, "(") {
+            let args = arguments(mut vm, mut p)?
+            n = put_node(mut vm, .Call(n, args))
+        } else { break }
+    }
+    p.no_in = no_in
+    n
+}
+
+priv fn primary(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    let t = peek(p)
+    p.at += 1
+    match t.kind {
+        .Num => return put_node(mut vm, .Num(t.num)),
+        .Str => return put_node(mut vm, .Str(t.text)),
+        .Regex => return put_node(mut vm, .Regex(t.text, t.flags)),
+        .Template => return template(mut vm, mut p, t.text.to_u64())?,
+        .Word => {
+            let word = vm.names[t.text.to_u64()].clone()
+            match word {
+                "this" => return put_node(mut vm, .This), "true" => return put_node(mut vm, .True), "false" => return put_node(mut vm, .False), "null" => return put_node(mut vm, .Null),
+                "function" => {
+                    let name = if peek(p).kind is .Word { a_name(vm, mut p)? } else { 0 }
+                    let code = function(mut vm, mut p, name)?
+                    return put_node(mut vm, .Func(code))
+                },
+                "arguments" => { let n = p.open.len() - 1; p.open[n].uses_arguments = true },
+                _ => {},
+            }
+            if !is_reserved(word) { return put_node(mut vm, .Name(t.text)) }
+        },
+        .Sign => {
+            let sign = vm.names[t.text.to_u64()].clone()
+            let no_in = p.no_in
+            p.no_in = false
+            if sign == "(" { let n = expression(mut vm, mut p)?; want(vm, mut p, ")")?; p.no_in = no_in; return n }
+            if sign == "[" {
+                let all: Vec<u32> = []
+                while !take_sign(vm, mut p, "]") {
+                    if take_sign(vm, mut p, ",") { all.push(0); continue }
+                    all.push(assignment(mut vm, mut p)?)
+                    if !is_sign(vm, p, "]") { want(vm, mut p, ",")? }
+                }
+                p.no_in = no_in
+                let list = keep(mut vm, all)
+                return put_node(mut vm, .Array(list))
+            }
+            if sign == "{" { let n = object(mut vm, mut p)?; p.no_in = no_in; return n }
+        },
+        .End => {},
+    }
+    p.at -= 1
+    bad<u32>(p, if t.kind is .End { "the script ends too early" } else { "${if t.kind is .Word | .Sign { vm.names[t.text.to_u64()].clone() } else { "that" }} does not belong here" })?
+}
+
+priv fn object(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
+    let all: Vec<u32> = []
+    while !take_sign(vm, mut p, "}") {
+        let t = peek(p)
+        p.at += 1
+        let key: u32 = 0
+        if t.kind is .Word | .Str { key = put_node(mut vm, .Str(t.text)) }
+        else if t.kind is .Num { let name = atom(mut vm, number_text(t.num)); key = put_node(mut vm, .Str(name)) }
+        else {
+            p.at -= 1
+            want(vm, mut p, "[")?
+            key = assignment(mut vm, mut p)?
+            want(vm, mut p, "]")?
+        }
+        all.push(key)
+        if take_sign(vm, mut p, ":") { all.push(assignment(mut vm, mut p)?) }
+        else if is_sign(vm, p, "(") { let code = function(mut vm, mut p, t.text)?; all.push(put_node(mut vm, .Func(code))) }
+        else if t.kind is .Word { all.push(put_node(mut vm, .Name(t.text))) }
+        else { bad<()>(p, "missing :")? }
+        if !is_sign(vm, p, "}") { want(vm, mut p, ",")? }
+    }
+    let list = keep(mut vm, all)
+    put_node(mut vm, .Object(list))
+}
+
+/// A template is a sum that starts with text.
+priv fn template(mut vm: Vm, mut p: Parser, n: u64) -> u32 fails { BadScript } {
+    let parts = p.templates[n].clone()
+    let first = atom(mut vm, parts[0])
+    let sum = put_node(mut vm, .Str(first))
+    let i: u64 = 1
+    while i + 1 < parts.len() {
+        let l = lex(mut vm, parts[i])?
+        // The expression is read in place of what follows, with the functions around it as they are.
+        let toks = std.mem.replace(mut p.toks, std.mem.take(mut l.toks))
+        let templates = std.mem.replace(mut p.templates, std.mem.take(mut l.templates))
+        let at = std.mem.replace(mut p.at, 0)
+        deeper(mut p)?
+        let v = expression(mut vm, mut p)?
+        if !(peek(p).kind is .End) { bad<()>(p, "a template that does not end")? }
+        p.depth -= 1
+        p.toks = move toks
+        p.templates = move templates
+        p.at = at
+        let text = atom(mut vm, parts[i + 1])
+        let tail = put_node(mut vm, .Str(text))
+        sum = put_node(mut vm, .Binary(.Add, sum, v))
+        sum = put_node(mut vm, .Binary(.Add, sum, tail))
+        i += 2
+    }
+    sum
+}
