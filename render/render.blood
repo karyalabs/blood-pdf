@@ -91,7 +91,6 @@ pub struct Renderer {
     priv content_ids: Map<pdf.ObjId, u64>,
     priv patterns: Vec<Pattern>,
     priv tiles: Tiles,
-    priv shadings: Vec<Shading>,
     priv shading_ids: Map<pdf.ObjId, u64>,
     priv curve_ids: Map<pdf.ObjId, u64>,
     /// Bytes of the group canvases open now.
@@ -133,7 +132,6 @@ pub fn Renderer.new() -> Renderer {
         content_ids: Map.new(),
         patterns: [],
         tiles: tiles_new(),
-        shadings: [],
         shading_ids: Map.new(),
         curve_ids: Map.new(),
         open: 0,
