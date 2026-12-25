@@ -1,17 +1,25 @@
 //! Apple's Vision, which is part of the system and works on the device.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{sync::atomic::{AtomicBool, Ordering}, time::Duration};
 
 use objc2::{rc::autoreleasepool, runtime::{AnyObject, NSObjectProtocol}, sel, AnyThread};
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSRange, NSString};
 use objc2_vision::{VNImageOption, VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedText, VNRequest, VNRequestTextRecognitionLevel};
 
-use super::part_paragraphs;
+use super::{once_ready, part_paragraphs};
 use crate::{Bitmap, Rect, ScanError, ScannedLine, ScannedWord};
 
 pub fn largest() -> u32 { 8000 }
 
+/// On a Mac that never read a picture before, Vision failed until the system had its model ready, which took about 40 seconds.
+const WAITS: [Duration; 6] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(10), Duration::from_secs(20), Duration::from_secs(30)];
+
 pub fn read(picture: &Bitmap, languages: &[String], stop: &AtomicBool) -> Result<Vec<ScannedLine>, ScanError> {
+    static READY: AtomicBool = AtomicBool::new(false);
+    once_ready(&READY, stop, &WAITS, || read_now(picture, languages, stop))
+}
+
+fn read_now(picture: &Bitmap, languages: &[String], stop: &AtomicBool) -> Result<Vec<ScannedLine>, ScanError> {
     autoreleasepool(|_| {
         let request = VNRecognizeTextRequest::new();
         request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);

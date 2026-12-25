@@ -1,7 +1,7 @@
 //! Text that pages only have as a picture, such as scans: which pages those are, and the words that a reader of the system found there, which then
 //! count as the page's text.
 
-use std::{collections::BTreeMap, ops::Range, sync::{atomic::{AtomicBool, Ordering}, Mutex, MutexGuard}};
+use std::{collections::BTreeMap, ops::Range, sync::{atomic::{AtomicBool, Ordering}, Mutex, MutexGuard}, time::{Duration, Instant}};
 
 use super::{look::Look, structure::{wide, Break, Part, Role, Structure}, Bitmap, Document, Edit, Error, PageText, Rect};
 
@@ -251,6 +251,23 @@ fn part_paragraphs(lines: &mut [ScannedLine]) {
     }
 }
 
+/// Tries again after each of `waits` while a reader that has never worked in this program, which `ready` tells, fails: a system may still be getting it ready.
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+fn once_ready<T>(ready: &AtomicBool, stop: &AtomicBool, waits: &[Duration], mut read: impl FnMut() -> Result<T, ScanError>) -> Result<T, ScanError> {
+    let mut waits = waits.iter();
+    loop {
+        let answer = read();
+        if answer.is_ok() { ready.store(true, Ordering::Relaxed); }
+        if !matches!(answer, Err(ScanError::Failed(_))) || ready.load(Ordering::Relaxed) { return answer; }
+        let Some(wait) = waits.next() else { return answer };
+        let begun = Instant::now();
+        while begun.elapsed() < *wait {
+            if stop.load(Ordering::Relaxed) { return Err(ScanError::Stopped); }
+            std::thread::sleep(Duration::from_millis(20).min(*wait));
+        }
+    }
+}
+
 impl Document {
     /// How many quarters clockwise the pages show turned.
     pub(crate) fn view_turns(&self) -> i32 {
@@ -376,6 +393,21 @@ mod tests {
         doc.set_scanned_text(0, Some(Vec::new())).unwrap();
         doc.undo_annotation().unwrap();
         assert!(!doc.has_scanned_text(0));
+    }
+
+    #[test]
+    fn a_reader_that_is_not_ready_is_asked_again() {
+        let (ready, stop) = (AtomicBool::new(false), AtomicBool::new(false));
+        let short = [Duration::from_millis(1); 3];
+        let failing = |times: usize| {
+            let mut asked = 0;
+            move || { asked += 1; if asked > times { Ok(asked) } else { Err(ScanError::Failed("not yet".into())) } }
+        };
+        assert!(once_ready(&ready, &stop, &short, failing(4)).is_err() && !ready.load(Ordering::Relaxed));
+        assert_eq!(once_ready(&ready, &stop, &short, failing(2)), Ok(3));
+        // It worked before, so this is the picture's fault.
+        assert!(once_ready(&ready, &stop, &short, failing(1)).is_err());
+        assert_eq!(once_ready(&AtomicBool::new(false), &AtomicBool::new(true), &[Duration::from_secs(60)], failing(1)), Err(ScanError::Stopped));
     }
 
     #[test]
