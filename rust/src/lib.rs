@@ -212,6 +212,13 @@ fn enter_thread() {
     ENTERED.with(|_| {});
 }
 
+/// Starts the engine, which the first call would do otherwise: up to a third of a millisecond, once for each process. A program can do
+/// it on another thread before anyone opens a file.
+pub fn start() {
+    // No file is this short, and the answer does not matter.
+    let _ = open_handle(&[], &[]);
+}
+
 fn open_handle(bytes: &[u8], password: &[u8]) -> Result<(u64, usize), Error> {
     enter_thread();
     let mut handle = 0u64;

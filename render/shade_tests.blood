@@ -123,3 +123,30 @@ test "a picture as large as the page is kept from the second time on, within the
         assert bytes <= SCALED_TOTAL && t.kept.len() <= SCALED_COPIES && t.kept[t.kept.len() - 1].key.mark == i
     }
 }
+
+test "runs of blank and of full bits scale like bits looked at one by one" {
+    // Paper, a black bar, paper and noise, and a last line that is not whole bytes.
+    let w: u64 = 1003
+    let h: u64 = 90
+    let packed: Vec<u8> = []
+    let bytes: Vec<u8> = []
+    for y in 0..h {
+        for i in 0..((w + 7) / 8) {
+            let v = if i > 30 && i < 70 { 255u64 } else if i > 100 && y % 3 == 0 { (i * 37 + y * 11) % 256 } else { 0 }
+            packed.push(v.to_u8())
+            for k in 0..8u64 { if i * 8 + k < w { bytes.push(if (v >> (7 - k)) & 1 == 1 { 255 } else { 0 }) } }
+        }
+    }
+    for wide in [77.0f64, 240.0, 600.0, 1003.0, 1900.0] {
+        let u = Upright { x0: 0.0, x1: wide, y0: 40.0, y1: 0.0, turned: false }
+        let at = Px { x0: 0, y0: 0, x1: wide.to_u64(), y1: 40 }
+        let t = scaler_new()
+        let a: Vec<u8> = []
+        let b: Vec<u8> = []
+        let spare: Vec<u8> = []
+        place_upright(mut t, packed.view_of(), w, h, PACKED, u, at, false, mut a, mut spare)
+        place_upright(mut scaler_new(), bytes.view_of(), w, h, 1, u, at, false, mut b, mut spare)
+        assert a.len() == b.len() && a.len() > 0
+        for i in 0..a.len() { assert std.num.max<u8>(a[i], b[i]) - std.num.min<u8>(a[i], b[i]) <= 1 }
+    }
+}
