@@ -186,6 +186,7 @@ priv fn keep_drawn(mut l: Letters, drawn: svg.Canvas, x: i64, y: i64) -> u32 {
 priv fn lay_letter(mut pixels: [u8], origin: u64, stride: u64, cov: [u8], w: u64, color: u32) {
     let all = std.simd.u32x8.splat(color)
     let full = std.simd.u32x8.splat(255)
+    let black = color == 0xff00_0000
     if w == 0 || pixels.len < 32 { return }
     let last = pixels.len - 32
     let row = origin
@@ -194,7 +195,10 @@ priv fn lay_letter(mut pixels: [u8], origin: u64, stride: u64, cov: [u8], w: u64
         let to = row
         for _ in 0..(w / 8) {
             let share = std.bytes.load_u64_le(cov, i)
-            if share != 0 && to <= last {
+            if share != 0 && to <= last && black {
+                let k = lanes_of(cov, i)
+                std.simd.u32x8.store((k << 24u32) + scale_px_8(std.simd.u32x8.load(pixels, to), full - k), mut pixels, to)
+            } else if share != 0 && to <= last {
                 let s = if share == 0xffff_ffff_ffff_ffff { all } else { scale_px_8(all, lanes_of(cov, i)) }
                 std.simd.u32x8.store(s + scale_px_8(std.simd.u32x8.load(pixels, to), full - (s >> 24u32)), mut pixels, to)
             }
