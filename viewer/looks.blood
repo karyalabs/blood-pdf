@@ -131,6 +131,7 @@ pub fn App.toggle_present(mut a: App) {
     }
     a.leave_field()
     a.finding = false
+    a.prose.on = false
     a.selection = .None
     a.looks.before = .Some(Before { flow: a.layout.flow(), fit: a.layout.fit, zoom: a.layout.zoom, side: a.outline_open })
     a.outline_open = false
@@ -184,6 +185,7 @@ priv fn change_looks(mut a: App, mut doc: pdfrender.Document, data: [u8], mut sh
         a.selection = .None
         a.over = .Nothing
     }
+    drop_prose(mut a, mut sh)
     for t in std.mem.take(mut a.tiles) { sh.release_image(t.image) }
     for t in std.mem.take(mut a.looks.thumbs) { sh.release_image(t.image) }
     a.failed.clear()
@@ -262,6 +264,7 @@ priv fn draw_look_bar(a: App, mut v: ui.View<Msg>) {
         v.spacer("space", .Fixed { pt: 10.0 }, .Hug)
         for p in papers { v.button_box(p.1, p.1, .Hug, .Fixed { pt: 26.0 }, if a.looks.paper == p.0 { on } else { off }, .Looks { msg: .Paper { to: p.0 } }) }
         v.spacer("push", .Fill, .Hug)
+        v.button_box("prose", "Text only", .Hug, .Fixed { pt: 26.0 }, if a.prose.on { on } else { off }, .ToggleProse)
         v.button_box("present", "Present", .Hug, .Fixed { pt: 26.0 }, off, .Looks { msg: .Present })
     }
 }
