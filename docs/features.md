@@ -52,11 +52,11 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Feature | Who has it | Ours | Order |
 | --- | --- | --- | --- |
 | Show every kind of annotation, also without its own drawing | A X F O J P M | yes | |
-| Highlight, underline, strike out | (A) X (F) O J P M | engine and Blood viewer, GPUI view next | 1 |
-| Notes, text on the page, ink | (A) X (F) O J P M | engine and Blood viewer, GPUI view next | 1 |
-| Shapes, lines, arrows, stamps, callouts | (A) X (F O) P M | engine and Blood viewer, GPUI view next; callouts show only | 1 |
-| Move, restyle, delete, undo | (A) X (F) O J | engine and Blood viewer, GPUI view next | 1 |
-| List of comments, replies | (A) X (F) J | engine and Blood viewer, GPUI view next | 2 |
+| Highlight, underline, strike out | (A) X (F) O J P M | yes | 1 |
+| Notes, text on the page, ink | (A) X (F) O J P M | yes | 1 |
+| Shapes, lines, arrows, stamps, callouts | (A) X (F O) P M | yes; callouts show only | 1 |
+| Move, restyle, delete, undo | (A) X (F) O J | yes | 1 |
+| List of comments, replies | (A) X (F) J | yes | 2 |
 | Bring in and write out comments (FDF, XFDF) | X F (A) | no | 3 |
 | Compare two documents | X | no | 4 |
 

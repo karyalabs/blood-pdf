@@ -223,6 +223,10 @@ In the viewer, `viewer/marking.blood` has the tools, the picked annotation, the 
 comes up, and the tiles under what changed are drawn again. Marking uses the text selection, so it follows words and lines. No author is
 written, since the viewer does not ask for a name.
 
+In the GPUI view, `rust/gpui/src/view/marks.rs` does the same, with a bar of tools that a host can replace by calling the view's methods.
+Edits wait in one queue with those to form fields, and the job that puts them in also reads the changed pages' annotations again, so
+saving never misses one. The sidebar lists the comments, and reads the pages a slice at a time once it does. The host sets the author.
+
 Left out for now: attaching files, pictures as stamps, rich text, callouts, and cloudy borders.
 
 ## Changing pages

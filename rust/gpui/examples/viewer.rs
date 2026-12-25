@@ -40,6 +40,7 @@ impl Viewer {
                 PdfEvent::PictureCopied => viewer.note = "Copied as a picture".into(),
                 PdfEvent::Printed => viewer.note = "Sent to the printer".into(),
                 PdfEvent::Edited => viewer.note = "".into(),
+                PdfEvent::NotAnnotated(e) => viewer.note = format!("The annotation did not change: {e}").into(),
                 PdfEvent::NotFilled(e) => viewer.note = format!("The field did not take that: {e}").into(),
                 PdfEvent::Failed(e) => eprintln!("{}: {e}", viewer.file),
                 PdfEvent::FileLink { path, .. } => eprintln!("a link leads to another file: {path}"),
@@ -111,6 +112,7 @@ impl Render for Viewer {
                 div()
                     .flex()
                     .flex_none()
+                    .flex_wrap()
                     .items_center()
                     .gap_1()
                     .p_1()
@@ -149,6 +151,7 @@ impl Render for Viewer {
                     }))
                     .child(self.button("about", "About", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.show_properties(true, cx))))
                     .child(self.button("print", "Print", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_print(window, cx))))
+                    .child(self.button("annotate", "Annotate", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.set_annotating(!p.annotating(), window, cx))))
                     .child(self.button("find", "Find", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_search(window, cx))))
                     .child(self.button("theme", "Light or dark", cx, |v, _, cx| {
                         v.dark = !v.dark;
