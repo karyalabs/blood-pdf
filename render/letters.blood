@@ -29,11 +29,15 @@ priv struct LetterSize {
     priv font: u64,
     priv tf: svg.Transform,
     /// By four times the shape's number, plus the quarter pixel it starts at: one past its number in `Letters.all`.
-    /// 0 is not drawn yet, and `NO_LETTER` is too large to keep.
+    /// 0 is not drawn yet, `DRAWN_ONCE` only drawn, and `NO_LETTER` is too large to keep.
     priv ids: Vec<u32>,
 }
 
 priv const NO_LETTER: u32 = 0xffff_ffff
+/// Drawn before, but not kept.
+priv const DRAWN_ONCE: u32 = 0xffff_fffe
+/// Pixels in an em past which a letter is only kept when it comes a second time. Large ones often come just once.
+priv const ONCE: f64 = 400.0
 
 priv struct Letters {
     priv sizes: Vec<LetterSize>,
@@ -75,15 +79,24 @@ priv fn paint_letter(mut p: Painter, mut canvas: svg.Canvas, clip: u64, font: u6
     let size = letter_size(mut p.letters, font, tf)
     while p.letters.sizes[size].ids.len() <= k { p.letters.sizes[size].ids.push(0) }
     let id = p.letters.sizes[size].ids[k]
-    if id == 0 {
+    if id == 0 && std.f64.abs(tf.a * tf.d - tf.b * tf.c) > ONCE {
+        p.letters.sizes[size].ids[k] = DRAWN_ONCE
+        return paint_fill(mut p, mut canvas, clip, path, tf, .NonZero, ink)
+    }
+    if id == 0 || id == DRAWN_ONCE {
         id = draw_letter(mut p, path, svg.Transform { a: tf.a, b: tf.b, c: tf.c, d: tf.d, e: tf.e - left, f: 0.0 })
         p.letters.sizes[size].ids[k] = id
     }
     if id == NO_LETTER { return paint_fill(mut p, mut canvas, clip, path, tf, .NonZero, ink) }
+    lay_kept(mut p, mut canvas, clip, id, left, tf.f, ink)
+}
+
+/// Lays the kept letter `id`, which starts at the whole pixel (`left`, `top`), on `canvas`.
+priv fn lay_kept(mut p: Painter, mut canvas: svg.Canvas, clip: u64, id: u32, left: f64, top: f64, ink: Ink) {
     p.settle(mut canvas)
     let g = p.letters.all[id.to_u64() - 1]
     let x = left.to_i64() + g.x
-    let y = tf.f.to_i64() + g.y
+    let y = top.to_i64() + g.y
     let view = p.mix.view
     let whole = x >= view.x0.to_i64() && y >= view.y0.to_i64() && x + g.w.to_i64() <= view.x1.to_i64() && y + g.h.to_i64() <= view.y1.to_i64()
     let at = Px { x0: on_page(x), y0: on_page(y), x1: on_page(x + g.w.to_i64()), y1: on_page(y + g.h.to_i64()) }
@@ -127,6 +140,29 @@ priv fn draw_letter(mut p: Painter, path: svg.PathBuf, tf: svg.Transform) -> u32
     p.letters.all.push(Letter { x: x.to_i64(), y: y.to_i64(), w, h, start: p.letters.cov.len() })
     p.letters.cov.push_bytes(cov.view_of())
     p.letters.all.len().to_u32()
+}
+
+/// Keeps the opacity of `drawn`, whose corner is `x` and `y` pixels from where the letter starts, as a letter. One that reaches
+/// the edge may have been cut there and is not kept.
+priv fn keep_drawn(mut l: Letters, drawn: svg.Canvas, x: i64, y: i64) -> u32 {
+    let w = drawn.width
+    let h = drawn.height
+    let (x0, x1, y0, y1) = (w, 0u64, h, 0u64)
+    for j in 0..h {
+        for i in 0..w {
+            if drawn.pixels[(j * w + i) * 4 + 3] == 0 { continue }
+            x0 = std.num.min<u64>(x0, i)
+            x1 = std.num.max<u64>(x1, i + 1)
+            y0 = std.num.min<u64>(y0, j)
+            y1 = j + 1
+        }
+    }
+    if x1 == 0 { x0 = 1; x1 = 1; y0 = 1; y1 = 1 }
+    if x0 == 0 || y0 == 0 || x1 == w || y1 == h { return NO_LETTER }
+    let wide = (x1 - x0 + 7) / 8 * 8
+    l.all.push(Letter { x: x + x0.to_i64(), y: y + y0.to_i64(), w: wide, h: y1 - y0, start: l.cov.len() })
+    for j in y0..y1 { for i in x0..(x0 + wide) { l.cov.push(if i < x1 { drawn.pixels[(j * w + i) * 4 + 3] } else { 0 }) } }
+    l.all.len().to_u32()
 }
 
 /// Lays `color` on `pixels` from byte `origin` on, where `cov`, rows of `w` pixels, lets it show.
