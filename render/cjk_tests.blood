@@ -72,8 +72,8 @@ test "vertical metrics of single glyphs win over the usual ones" {
     let file = text_page(font, "BT /F 10 Tf 50 90 Td <002400250026> Tj ET", "", [])
     let d = Document.open(file.view_of())?
     let _ = d.page_text(file.view_of(), 0)?
-    let own = hanging(d.r.fonts.fonts[0], Code { value: 36, size: 2 }, 0.5)
-    let usual = hanging(d.r.fonts.fonts[0], Code { value: 37, size: 2 }, 0.5)
+    let own = hanging(d.r[0].fonts.fonts[0], Code { value: 36, size: 2 }, 0.5)
+    let usual = hanging(d.r[0].fonts.fonts[0], Code { value: 37, size: 2 }, 0.5)
     assert own.drop == -3.0 && own.x == 0.0 && usual.drop == -1.0 && usual.x == 0.25
 }
 

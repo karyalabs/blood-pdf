@@ -29,9 +29,9 @@ pub fn code_of(e: pdf.Error) -> i64 {
 
 /// Runs `f` on the document behind `handle`, answering its result or a negative code.
 pub fn with_doc(handle: u64, data: [u8], f: (mut pdfrender.Document) -> i64) -> i64 {
-    match std.hot.try_box_claim<pdfrender.Document>(handle) {
+    match std.hot.try_box_claim<Vec<pdfrender.Document>>(handle) {
         .Claimed(d) => {
-            let r = if d.matches(data) { f(mut d) } else { BAD_HANDLE }
+            let r = if d[0].matches(data) { f(mut d[0]) } else { BAD_HANDLE }
             std.hot.box_put(handle, move d)
             r
         },
@@ -48,7 +48,9 @@ pub fn c_open(data: [u8], password: [u8], mut handle: u64) -> i64 {
     try {
         let d = pdfrender.Document.open_with(data, password)?
         let n = d.page_count().to_i64()
-        match std.hot.try_box_new_shared(move d) {
+        // In a list of one, so that a call moves the list's address and not the whole document.
+        let kept: Vec<pdfrender.Document> = [move d]
+        match std.hot.try_box_new_shared(move kept) {
             .Ok(h) => { handle = h; n },
             .Err(_) => LIMIT,
         }
@@ -58,7 +60,7 @@ pub fn c_open(data: [u8], password: [u8], mut handle: u64) -> i64 {
 /// Frees a handle. Returns 0, or -7 when it is unknown or in use.
 @export("pdfr_close")
 pub fn c_close(handle: u64) -> i64 {
-    if std.hot.try_box_drop<pdfrender.Document>(handle) { 0 } else { BAD_HANDLE }
+    if std.hot.try_box_drop<Vec<pdfrender.Document>>(handle) { 0 } else { BAD_HANDLE }
 }
 
 /// Writes page `index`'s width and height in points, after rotation, into `size`. Returns 0 or a

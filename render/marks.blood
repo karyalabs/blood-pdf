@@ -365,7 +365,7 @@ priv fn Document.show_marks(mut d: Document, data: [u8], index: u64) {
     if d.loaded is .Some(l) { if l.index != index { return } } else { return }
     need_form(mut d.form, bytes, mut d.doc)
     let .Some(info) = (try d.pages.at(bytes, mut d.doc, index)).ok() else { return }
-    let annots = page_appearances(bytes, mut d.doc, d.form, d.marks, info, d.r.layers)
+    let annots = page_appearances(bytes, mut d.doc, d.form, d.marks, info, d.r[0].layers)
     if move std.mem.take(mut d.loaded) is .Some(l) { l.annots = move annots; d.loaded = .Some(move l) }
 }
 

@@ -149,7 +149,7 @@ priv fn load_classic_xref(
         if count == 0u64 { continue }
         skip_ws_comments(data, mut lex)
         doc.numbers = std.num.max<u64>(doc.numbers, first + count)
-        if count >= LAZY_ROWS && even_rows(data, lex.pos, count) {
+        if (count >= LAZY_ROWS || first > doc.xref.len() + LAZY_ROWS) && even_rows(data, lex.pos, count) {
             doc.runs.push(XrefRun { first, count, at: lex.pos, packed: false, w1: 0, w2: 0, w3: 0 })
             lex.pos += count * 20
             continue
@@ -390,7 +390,7 @@ priv fn load_xref_stream(data: [u8], mut doc: Doc, off: u64, is_primary: bool, m
             fail .InvalidXref { at: off }
         }
         doc.numbers = std.num.max<u64>(doc.numbers, first + count)
-        if count >= LAZY_ROWS {
+        if count >= LAZY_ROWS || first > doc.xref.len() + LAZY_ROWS {
             doc.runs.push(XrefRun { first, count, at: kept + pos, packed: true, w1, w2, w3 })
             pos += count * stride
             keep = true

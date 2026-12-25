@@ -115,14 +115,16 @@ pub struct Renderer {
     pub stats: RenderStats,
 }
 
+priv const NO_STATS: RenderStats = RenderStats { ops: 0, fills: 0, strokes: 0, glyphs: 0, images: 0, skipped_images: 0 }
+
 pub fn Renderer.new() -> Renderer {
     Renderer {
-        path: svg.path_buf_new(256),
-        stroked: svg.path_buf_new(256),
+        path: svg.path_buf_new(0),
+        stroked: svg.path_buf_new(0),
         paint: Painter.new(),
         ssc: pen_new(),
         stack: [],
-        nums: Vec.with_capacity<f64>(16),
+        nums: [],
         pending_clip: .None,
         name: [],
         tag: [],
@@ -157,7 +159,7 @@ pub fn Renderer.new() -> Renderer {
         sink: page_text_new(0.0, 0.0),
         room: 0,
         scalars: [],
-        stats: RenderStats { ops: 0, fills: 0, strokes: 0, glyphs: 0, images: 0, skipped_images: 0 },
+        stats: NO_STATS,
     }
 }
 
