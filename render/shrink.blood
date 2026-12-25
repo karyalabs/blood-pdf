@@ -89,7 +89,7 @@ priv fn shrunk_image(n: NewFile, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, di
     if dict_find(data, mut doc, dict, "SMaskInData")?.is_some() { return .None }
     if dict_find(data, mut doc, dict, "SMask")? is .Some(m) && dict_find(data, mut doc, m, "Matte")?.is_some() { return .None }
     let spaces = spaces_new()
-    let .Some(p) = load_picture(mut spaces, data, mut doc, id, 8, .None)? else { return .None }
+    let .Some(p) = load_picture(mut spaces, data, mut doc, id, 8, PictureSlice {}, .None)? else { return .None }
     if p.packed || p.stencil || p.px.len() != p.w * p.h * 4 { return .None }
     let nw = std.num.max<u64>((p.w.to_f64() / over + 0.5).to_u64(), 1)
     let nh = std.num.max<u64>((p.h.to_f64() / over + 0.5).to_u64(), 1)
