@@ -213,6 +213,11 @@ for name, verdicts in EXPECTED.items():
     ours = [t == "ok" for t in re.findall(r"^  (ok|FAILED|not checked): The signed part", text, re.M)]
     say(got == verdicts.split(), name, "is", ", ".join(got))
     if name != "t_p521": say(ours[:len(theirs)] == theirs, name, "intact: ours", ours, "pyHanko", theirs)
+    if shutil.which("pdfsig"):
+        # Its NSS does not know Ed25519, and it does not check timestamps of the whole document.
+        text = run("pdfsig", "-nocert", name + ".pdf").stdout
+        good = [l.endswith("Signature is Valid.") for l in re.findall(r"Signature Validation: .*", text)]
+        if name != "t_ed": say(good[:len(theirs)] == theirs, name, "intact: pdfsig", good)
 
 print("Signed by blood-pdf, read by pyHanko and pdfsig")
 MADE = [("base.pdf", f"s_{k}.pdf", f"{k}.p12", ["at=20,20,180,70", "reason=Größe ✓", "place=Pune"]) for k in ("rsa", "p256", "p384", "ed", "legacy")]
