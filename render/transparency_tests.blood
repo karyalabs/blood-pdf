@@ -70,11 +70,11 @@ test "in a knockout group each object replaces the one before" {
     }
 }
 
-test "on a page that is a group, blending sees nothing where the page is blank" {
-    // The entry closes the resources and gives the page itself a group.
-    for (more, want) in [("", 0x00ffffu32), (">>/Group<</S/Transparency", 0xff0000)] {
+test "blending sees nothing where the page is blank" {
+    // The second entry closes the resources and gives the page itself a group. Every page is one, with or without it.
+    for more in ["", ">>/Group<</S/Transparency"] {
         let c = draw_with("/ExtGState<</D<</BM/Difference>>>>$more", "/D gs 1 0 0 rg 0 0 20 10 re f", [])?
-        assert is_near(c, 10, 15, want)
+        assert is_near(c, 10, 15, 0xff0000)
         assert dot(c, 10, 4) == 0xffffff
     }
 }
