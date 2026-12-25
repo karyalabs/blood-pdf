@@ -32,8 +32,8 @@ test "a kept letter lands like its outline: inside, over an edge, and through a 
             let b = svg.Canvas { width: 40, height: 30, pixels: Vec.filled<u8>(40 * 30 * 4, 255) }
             let tf = letter_place(svg.Transform { a: 12.0, b: 0.0, c: 2.0, d: -12.0, e, f })
             let ink = Ink { color: 0xff20_4060, alpha: 200 }
-            paint_letter(mut p, mut a, clip, 0, 3, shape, tf, ink)
-            paint_fill(mut q, mut b, clip, shape, tf, .NonZero, ink)
+            paint_letter(mut p, mut a.pixels, a.width, clip, 0, 3, shape, tf, ink)
+            paint_fill(mut q, mut b.pixels, b.width, clip, shape, tf, .NonZero, ink)
             for i in 0..a.pixels.len() { assert std.num.max<u8>(a.pixels[i], b.pixels[i]) - std.num.min<u8>(a.pixels[i], b.pixels[i]) <= 2 }
         }
         assert p.letters.all.len() == 4
@@ -61,7 +61,7 @@ test "a letter looks the same every time, however large, and many sizes are kept
             let size = 6.0 + i.to_f64() * 0.37
             let page = svg.Canvas { width: 160, height: 160, pixels: Vec.filled<u8>(160 * 160 * 4, 255) }
             let tf = letter_place(svg.Transform { a: size, b: size * 0.1, c: size * 0.1, d: 0.0 - size, e: 13.3 + size * 0.03, f: 140.0 })
-            paint_letter(mut p, mut page, 0, 0, 3, shape, tf, Ink { color: 0xff00_0000 })
+            paint_letter(mut p, mut page.pixels, page.width, 0, 0, 3, shape, tf, Ink { color: 0xff00_0000 })
             if turn == 0 { first.push(std.mem.take(mut page.pixels)) } else { assert std.bytes.eq(page.pixels.view_of(), first[i].view_of()) }
         }
         assert p.letters.sizes.len() == 300 && p.letters.all.len() == 300

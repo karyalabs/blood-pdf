@@ -79,7 +79,7 @@ pub fn c_page_size(handle: u64, data: [u8], index: u64, mut size: [f64]) -> i64 
 
 /// Renders the `w` by `h` pixels at `x`, `y` of page `index`, drawn at `scale` pixels per point, into
 /// `out` as premultiplied RGBA8. Returns the bytes written, or a negative code; -8 asks
-/// for a font.
+/// for a font. It draws in `out` itself, so after a negative code `out` may hold part of a page.
 @export("pdfr_render")
 pub fn c_render(handle: u64, data: [u8], index: u64, scale: f64, x: u32, y: u32, w: u32, h: u32, mut out: [u8]) -> i64 {
     if out.len() / 4 < w.to_u64() * h.to_u64() { return OUT_TOO_SMALL }
@@ -87,8 +87,8 @@ pub fn c_render(handle: u64, data: [u8], index: u64, scale: f64, x: u32, y: u32,
     with_doc(handle, data) { mut d =>
         if index >= d.page_count() { NO_SUCH_PAGE } else {
             try {
-                let canvas = d.render(data, index, scale, tile)?
-                if d.font_wanted().is_some() { FONT_WANTED } else { std.slice.copy_bytes(mut out, canvas.pixels.view_of()).to_i64() }
+                d.render_into(data, index, scale, tile, mut out)?
+                if d.font_wanted().is_some() { FONT_WANTED } else { (w.to_u64() * h.to_u64() * 4).to_i64() }
             } catch { e => code_of(e) }
         }
     }

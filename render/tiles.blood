@@ -82,13 +82,13 @@ priv fn tile_at(mut r: Renderer, data: [u8], mut doc: pdf.Doc, p: Pattern, numbe
     let one = clear_canvas(cell)
     r.paint.start(cell.x1, cell.y1)
     r.paint.clips.clear()
-    draw_tile(mut r, data, mut doc, mut one, p, curve, ctm, f)
+    draw_tile(mut r, data, mut doc, mut one.pixels, one.width, p, curve, ctm, f)
     if r.fonts.wanted.is_some() { return .None }
     .Some(r.tiles.keep(number, curve, eighth, x.to_i64(), y.to_i64(), move one))
 }
 
 /// Lays tiles `i0..=i1` across and `j0..=j1` down on `canvas`, which stands for the page pixels `at`.
-priv fn lay_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, p: Pattern, number: u64, curve: u64, at: Px, i0: i64, i1: i64, j0: i64, j1: i64, x_step: f64, y_step: f64, b: PageBox, f: Frame) {
+priv fn lay_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, p: Pattern, number: u64, curve: u64, at: Px, i0: i64, i1: i64, j0: i64, j1: i64, x_step: f64, y_step: f64, b: PageBox, f: Frame) {
     // Numbers of the drawings by eighth, until one is made.
     let known: [u64; 64] = [std.u64.MAX; 64]
     let t = turned_box(p.place, b.x0, b.y0, b.x1, b.y1)
@@ -105,13 +105,13 @@ priv fn lay_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
                 known[eighth] = k
             }
             let t = r.tiles.kept[known[eighth]]
-            lay_tile(mut canvas, at, t, (qx >> 3) + t.x, (qy >> 3) + t.y)
+            lay_tile(mut canvas, canvas_w, at, t, (qx >> 3) + t.x, (qy >> 3) + t.y)
         }
     }
 }
 
 /// Lays `t` on `canvas` with its corner at (`x`, `y`) of the page.
-priv fn lay_tile(mut canvas: svg.Canvas, at: Px, t: KeptTile, x: i64, y: i64) {
+priv fn lay_tile(mut canvas: [u8], canvas_w: u64, at: Px, t: KeptTile, x: i64, y: i64) {
     let x0 = std.num.max<i64>(x, at.x0.to_i64())
     let x1 = std.num.min<i64>(x + t.canvas.width.to_i64(), at.x1.to_i64())
     let y0 = std.num.max<i64>(y, at.y0.to_i64())
@@ -119,12 +119,11 @@ priv fn lay_tile(mut canvas: svg.Canvas, at: Px, t: KeptTile, x: i64, y: i64) {
     if x0 >= x1 || y0 >= y1 { return }
     let n = (x1 - x0).to_u64() * 4
     let from = ((y0 - y).to_u64() * t.canvas.width + (x0 - x).to_u64()) * 4
-    let to = ((y0.to_u64() - at.y0) * canvas.width + x0.to_u64() - at.x0) * 4
+    let to = ((y0.to_u64() - at.y0) * canvas_w + x0.to_u64() - at.x0) * 4
     for _ in y0..y1 {
         let src = t.canvas.pixels.view_of()[from..(from + n)]
-        let dst = canvas.pixels.slice_mut(to, to + n)
-        if t.solid { dst.copy_from(src) } else { over_row(mut dst, src) }
+        if t.solid { let _ = std.slice.copy_bytes(mut canvas[to..(to + n)], src) } else { over_row(mut canvas[to..(to + n)], src) }
         from += t.canvas.width * 4
-        to += canvas.width * 4
+        to += canvas_w * 4
     }
 }

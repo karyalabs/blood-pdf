@@ -308,6 +308,23 @@ four (`rust/examples/search.rs`).
 A 95 MB file of 200 scans under AES-256 opens in 57 ms, before 580, and PDFium takes 3.4: we still copy the file, look through all of it and decrypt the small
 streams and strings at once. Only streams of 4 KB or more wait until they are read.
 
+## Drawing in the host's buffer
+
+A page is drawn in the buffer the host gives, not on a canvas of the engine's that is copied there after. On the Linux VM, page 1 at 2x through
+the Rust crate, against the same commit with the copy, best of 2 runs in turns:
+
+| | With the copy | Without |
+| --- | --- | --- |
+| Draw the first time, 1,252 files together | 6,778 ms | 5,847 ms |
+| the same, typical file | | 27% less time |
+| Draw again, together | 3,966 ms | 3,135 ms |
+| the same, typical file | | 39% less time |
+| Peak memory after opening and one draw, middle of 208 files | 20.0 MB | 12.2 MB |
+| the same, most | 112.6 MB | 86.4 MB |
+
+All 1,274 files give the same pixels as before, also in a buffer full of other bytes. The second draw is the same as the first in all but
+`perf_transparency_group_stacks`, which differed before too.
+
 ## Size
 
 `python3 tools/size.py` measures what the engine adds to a stripped Rust program that uses all of it, on Linux x86-64. No fonts are in it:

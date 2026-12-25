@@ -536,7 +536,7 @@ priv fn square_shows(p: Painter, clip: u64, m: svg.Transform) -> bool {
 
 /// Draws `pic` on the unit square of `m`. A stencil is painted in the color or tint of `ink`, and slivers of one are
 /// thickened when `thick` is set.
-priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Picture, m: svg.Transform, ink: Ink, thick: bool) {
+priv fn paint_picture(mut p: Painter, mut canvas: [u8], canvas_w: u64, clip: u64, pic: Picture, m: svg.Transform, ink: Ink, thick: bool) {
     let color = ink.color
     let tinted = pic.stencil && ink.tinted
     if pic.stencil && color == 0 && !tinted || ink.alpha == 0 { return }
@@ -582,7 +582,7 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
     if (pic.packed || pic.gray) && !pic.stencil { color_tones(p.placed.tones.view_of(), pic.ends, mut p.placed.colors) }
     let w = at.x1 - at.x0
     let covered = pic.stencil || pic.alpha.is_some()
-    p.settle(mut canvas)
+    p.settle(mut canvas, canvas_w)
     if pic.stencil {
         flat_row(mut p.flat, color, w)
     }
@@ -593,7 +593,7 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
         if pic.stencil {
             mul_row(mut p.mix.cov.slice_mut(0, w), p.placed.cover.view_of()[from..(from + w)])
             if tinted { shade_tint(mut p, y, at.x0, at.x1) }
-            lay_row(mut p.mix, mut canvas, y, at.x0, at.x1, if tinted && p.tint.shade == 0 { p.tint.row(y, at.x0, at.x1) } else { p.flat.view_of()[0..(w * 4)] }, ink)
+            lay_row(mut p.mix, mut canvas, canvas_w, y, at.x0, at.x1, if tinted && p.tint.shade == 0 { p.tint.row(y, at.x0, at.x1) } else { p.flat.view_of()[0..(w * 4)] }, ink)
             continue
         }
         let line = p.placed.colors.slice_mut(from * 4, (from + w) * 4)
@@ -613,7 +613,7 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
             for x in 0..w { line[x * 4 + 3] = 255 }
             if covered { mul_row(mut p.mix.cov.slice_mut(0, w), p.placed.cover.view_of()[from..(from + w)]) }
         }
-        lay_row(mut p.mix, mut canvas, y, at.x0, at.x1, line, ink)
+        lay_row(mut p.mix, mut canvas, canvas_w, y, at.x0, at.x1, line, ink)
     }
 }
 
