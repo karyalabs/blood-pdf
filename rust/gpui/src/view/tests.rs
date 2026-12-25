@@ -858,6 +858,29 @@ fn slides_keep_the_times_of_the_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_magnifier_follows_the_pointer(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    view.update(cx, |v, cx| v.set_tool(Tool::Magnify, cx));
+    let spot = view.read_with(cx, |v, _| v.layout.page_spot(0));
+    let mut look = |x: f64, y: f64| {
+        view.update(cx, |v, cx| { v.point(spot.x + x, spot.y + y, true, cx); v.lens(cx) });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| v.lens(cx).unwrap())
+    };
+    for (x, y) in [(50.0, 50.0), (60.0, 50.0), (90.0, 90.0)] {
+        let shown = look(x, y);
+        let (at, _) = shown.picture.unwrap();
+        // The point under the pointer is three times as far from the page's corner, and the lens is full of page where there is any.
+        let left = (shown.lens.x).max(spot.x + x - 3.0 * x);
+        assert!(at.x <= left + 1.0 && at.x + at.w >= shown.lens.x + shown.lens.w - 3.0, "{at:?} {:?}", shown.lens);
+    }
+    view.update(cx, |v, cx| v.point(1.0, 1.0, false, cx));
+    assert!(view.update(cx, |v, cx| v.lens(cx)).is_none());
+    cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
+    assert_eq!(view.read_with(cx, |v, _| v.tool()), Tool::Text);
+}
+
+#[gpui::test]
 fn measures_from_click_to_click(cx: &mut TestAppContext) {
     let (view, _, cx) = show(sample(), cx);
     view.update(cx, |v, cx| v.set_tool(Tool::Measure, cx));

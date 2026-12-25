@@ -32,7 +32,7 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Document properties | A X F (O J) | yes | yes, not its fonts | yes, fonts for the page shown | 2 |
 | Find with match case, whole word, accents | (A X F J) | yes | case and words | yes | 2 |
 | List of all hits | (A) X F | yes | no | yes | 2 |
-| Zoom to a box (marquee), magnifier | X F (A O) | n/a | no | the box | 2 |
+| Zoom to a box (marquee), magnifier | X F (A O) | n/a | no | yes | 2 |
 | Hand tool | (A X) F (O) J | n/a | no | yes | 2 |
 | Copy part of a page as an image | X F (A O) | yes | no | yes | 2 |
 | Remember the last page of a file | (A X F O J) | n/a | yes | the host keeps it | 2 |
