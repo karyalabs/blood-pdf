@@ -32,6 +32,25 @@ python3 tools/check_fonts.py /usr/share/fonts   # every glyph against FreeType
 cd rust && cargo run --release --example render -- /tmp/pdfs/vector.pdf
 ```
 
+### Leaving parts out
+
+An app that will never meet some kinds of file can be smaller. Everything is in by default; the Rust crate (and `blood-pdf-gpui`) has a Cargo
+feature for each part, so list the ones to keep:
+
+```toml
+blood-pdf = { path = "...", default-features = false, features = ["jbig2", "jpeg2000"] }
+```
+
+| Feature | Saves about | Without it |
+| --- | --- | --- |
+| `jpeg2000` | 100 KB | JPEG 2000 images are left out |
+| `brotli` | 75 KB | Brotli streams (new in 2025) are not read |
+| `jbig2` | 70 KB | JBIG2 scans are left out |
+| `east-asian` | 40 KB | Text in Shift-JIS, EUC, GBK, Big5 and UHC draws and copies only if its font and text map are in the file |
+
+Without the crate, set the same parts to `false` in `render/parts.blood`. Functions of the crate that an app does not call, such as filling in forms,
+are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.
+
 ### In a GPUI app
 
 ```sh
@@ -67,7 +86,10 @@ wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
 | Click a link; Ctrl with `[` | Follow it; go back |
 | Click a field, Tab, Shift Tab | Fill in a form: open a field, the next one, the one before |
 | Enter, Space, arrows up and down in a field | End a line or finish the field; change a check box; pick from a list |
-| Ctrl with `S` | Save a filled-in copy |
+| Ctrl with `E` | Show or hide the annotation tools |
+| Click an annotation; Delete | Pick it, then drag, resize, recolor or answer it; delete it |
+| Ctrl with `Z` / Shift and `Z` | Undo, redo a change to an annotation |
+| Ctrl with `S` | Save a copy with what was filled in and annotated |
 | Escape | Leave a field as it was, leave the search, or drop the selection |
 
 Web and mail links open in the system's own programs, and the window shows an address before you click it.
