@@ -137,6 +137,7 @@ impl Render for Viewer {
                             p.set_paper(next, cx);
                         });
                     }))
+                    .child(self.button("text", "Text only", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.set_reading(!p.is_reading(), cx))))
                     .child(self.button("present", "Present", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.present(window, cx))))
                     .child(self.button("print", "Print", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_print(window, cx))))
                     .child(self.button("find", "Find", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_search(window, cx))))
