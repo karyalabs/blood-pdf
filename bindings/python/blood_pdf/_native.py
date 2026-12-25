@@ -6,6 +6,7 @@ TRAPPED = -100
 SIGNATURES = {
     "add_annotation": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
     "add_font": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
+    "add_picture": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t, c_uint64, c_uint64, c_void_p, c_size_t],
     "annotations": [c_uint64, c_void_p, c_size_t, c_uint64],
     "attachment": [c_uint64, c_void_p, c_size_t, c_uint64],
     "attachments": [c_uint64, c_void_p, c_size_t],
@@ -83,6 +84,9 @@ class Native:
 
     def add_font(self, handle, data, slot, font):
         return self.checked(self.lib.pdfr_add_font(handle, data, len(data), slot, font, len(font)))
+
+    def add_picture(self, handle, data, index, record, width, height, pixels):
+        return self.checked(self.lib.pdfr_add_picture(handle, data, len(data), index, record, len(record), width, height, pixels, len(pixels)))
 
     def annotations(self, handle, data, index):
         return self.checked(self.lib.pdfr_annotations(handle, data, len(data), index))

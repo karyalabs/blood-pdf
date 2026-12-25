@@ -20,7 +20,7 @@ signatures = ["blood-pdf/signatures"]
 blood-pdf = { path = "..", default-features = false }
 futures-channel = "0.3"
 gpui = { version = "0.3.0", default-features = false }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 unicode-segmentation = "1"
 
 [dev-dependencies]

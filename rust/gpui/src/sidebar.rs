@@ -412,7 +412,7 @@ impl PdfSidebar {
         rows.filter_map(|i| {
             let &(page, a, depth) = comments.get(i)?;
             let id = a.id?;
-            let what = if depth > 0 { words.answer.to_string() } else { format!("{} · {}", pdf.words().page(&pdf.page_name(page)), words.kind(a.kind)) };
+            let what = if depth > 0 { words.answer.to_string() } else { format!("{} · {}", pdf.words().page(&pdf.page_name(page)), words.name(a, &pdf.words().handwriting.title)) };
             let head = if a.author.is_empty() { what } else { format!("{what} · {}", a.author) };
             let row = div()
                 .id(i)

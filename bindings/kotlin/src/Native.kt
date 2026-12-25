@@ -9,6 +9,7 @@ internal object Native {
 
     @JvmStatic external fun addAnnotation(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long, record: ByteBuffer?, recordLen: Long): Long
     @JvmStatic external fun addFont(handle: Long, data: ByteBuffer?, dataLen: Long, slot: Long, font: ByteBuffer?, fontLen: Long): Long
+    @JvmStatic external fun addPicture(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long, record: ByteBuffer?, recordLen: Long, width: Long, height: Long, pixels: ByteBuffer?, pixelsLen: Long): Long
     @JvmStatic external fun annotations(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
     @JvmStatic external fun attachment(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
     @JvmStatic external fun attachments(handle: Long, data: ByteBuffer?, dataLen: Long): Long

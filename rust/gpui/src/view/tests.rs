@@ -1196,3 +1196,87 @@ fn selected_and_found_text_is_marked(cx: &mut TestAppContext) {
     view.update(cx, |v, cx| v.clear_redaction_marks(cx));
     assert!(view.read_with(cx, |v, _| v.redaction_marks().is_empty()));
 }
+
+#[gpui::test]
+fn a_signature_is_drawn_and_put_on_the_page(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(sample(), cx);
+    cx.simulate_resize(size(px(700.0), px(700.0)));
+    cx.run_until_parked();
+    view.update_in(cx, |v, window, cx| { v.set_author("Ada"); v.set_handwriting(Some(Vec::new()), cx); v.show_handwriting(window, cx) });
+    cx.run_until_parked();
+    let pad = cx.debug_bounds("signature-pad").unwrap();
+    let (a, b) = (pad.origin + point(px(100.0), px(40.0)), pad.origin + point(px(300.0), px(100.0)));
+    drag(cx, a, b);
+    // Nothing under the box hears of this.
+    assert!(view.read_with(cx, |v, _| !v.has_selection() && v.comments().is_empty()));
+    for name in ["keep-signature", "place-signature"] { let at = cx.debug_bounds(name).unwrap().center(); click(cx, at); }
+    assert!(events.borrow().contains(&PdfEvent::HandwritingKept));
+    view.read_with(cx, |v, _| assert!(!v.showing_handwriting() && v.mark_tool() == MarkTool::Handwritten && v.handwriting().len() == 1 && v.hint().is_some()));
+    let at = on_page(&view, cx, 0, 100.0, 50.0);
+    click(cx, at);
+    cx.run_until_parked();
+    let made = marks(&view, cx, 0);
+    assert_eq!((made.len(), made[0].kind, made[0].author.as_str(), made[0].subject.as_str()), (1, blood_pdf::AnnotationKind::Ink, "Ada", blood_pdf::HANDWRITTEN));
+    let r = made[0].area;
+    assert!(((r.x0 + r.x1) / 2.0 - 100.0).abs() < 1.0 && ((r.y0 + r.y1) / 2.0 - 50.0).abs() < 1.0 && r.x1 - r.x0 > 100.0, "{r:?}");
+    // One click signs once. The next picks it, and its corner keeps its shape.
+    click(cx, at);
+    view.read_with(cx, |v, _| assert_eq!((v.mark_tool(), v.picked_annotation().is_some(), v.hint()), (MarkTool::Select, true, None)));
+    let (from, to) = (on_page(&view, cx, 0, r.x1, r.y1), on_page(&view, cx, 0, r.x1 + 20.0, r.y1));
+    drag(cx, from, to);
+    cx.run_until_parked();
+    let now = marks(&view, cx, 0).remove(0);
+    let (n, shape) = (now.area, |r: Rect| (r.x1 - r.x0) / (r.y1 - r.y0));
+    assert!(marks(&view, cx, 0).len() == 1 && n.x1 > r.x1 + 15.0 && (shape(n) / shape(r) - 1.0).abs() < 0.05 && now.width > made[0].width * 1.1, "{r:?} {n:?}");
+    // Kept ones can be used again and forgotten.
+    let kept = view.read_with(cx, |v, _| v.handwriting().remove(0));
+    view.update_in(cx, |v, window, cx| v.take_handwritten(kept, window, cx));
+    cx.simulate_keystrokes("escape");
+    view.read_with(cx, |v, _| assert!(v.mark_tool() == MarkTool::Select && v.hint().is_none()));
+}
+
+#[gpui::test]
+fn a_signature_is_typed_or_a_picture(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    cx.simulate_resize(size(px(700.0), px(700.0)));
+    view.update_in(cx, |v, window, cx| v.set_mark_tool(MarkTool::Handwritten, window, cx));
+    cx.run_until_parked();
+    // Without anything in it the box stays, and without a host that keeps any it does not offer to.
+    let at = cx.debug_bounds("place-signature").unwrap().center();
+    click(cx, at);
+    assert!(view.read_with(cx, |v, _| v.showing_handwriting()) && cx.debug_bounds("keep-signature").is_none());
+    let at = cx.debug_bounds("type").unwrap().center();
+    click(cx, at);
+    cx.simulate_input("Ada L");
+    cx.run_until_parked();
+    if !blood_pdf::Handwritten::styles("Ada L").is_empty() {
+        cx.simulate_keystrokes("enter");
+        let (from, to) = (on_page(&view, cx, 0, 20.0, 20.0), on_page(&view, cx, 0, 120.0, 60.0));
+        drag(cx, from, to);
+        cx.run_until_parked();
+        let made = marks(&view, cx, 0);
+        assert_eq!((made.len(), made[0].kind, made[0].subject.as_str()), (1, blood_pdf::AnnotationKind::Stamp, blood_pdf::HANDWRITTEN));
+        assert!(made[0].area.x0 > 19.0 && made[0].area.x1 < 121.0);
+    } else { cx.simulate_keystrokes("escape"); }
+    // A picture of ink on paper, and a file that is none.
+    let photo = std::env::temp_dir().join(format!("blood-pdf-ink-{}.png", std::process::id()));
+    let paper = image::RgbImage::from_fn(200, 100, |x, y| image::Rgb(if (50..150).contains(&x) && (45..55).contains(&y) { [20, 20, 90] } else { [220, 215, 205] }));
+    paper.save(&photo).unwrap();
+    view.update_in(cx, |v, window, cx| { v.show_handwriting(window, cx); v.read_picture(photo.clone(), cx) });
+    cx.run_until_parked();
+    std::fs::remove_file(&photo).unwrap();
+    let before = marks(&view, cx, 0).len();
+    let at = cx.debug_bounds("picture").unwrap().center();
+    click(cx, at);
+    let at = cx.debug_bounds("place-signature").unwrap().center();
+    click(cx, at);
+    let at = on_page(&view, cx, 0, 100.0, 80.0);
+    click(cx, at);
+    cx.run_until_parked();
+    let made = marks(&view, cx, 0);
+    assert!(made.len() == before + 1 && (made[before].area.x1 - made[before].area.x0) / (made[before].area.y1 - made[before].area.y0) > 7.0);
+    view.update_in(cx, |v, window, cx| { v.show_handwriting(window, cx); v.read_picture(photo, cx) });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    assert!(!view.read_with(cx, |v, _| v.showing_handwriting()));
+}

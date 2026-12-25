@@ -390,8 +390,9 @@ priv fn take_place(mut taken: Vec<(u64, u64)>, s: InPlace) -> bool {
     (try taken.insert(i, (s.digits, s.from + s.len))).is_ok()
 }
 
-/// The data of the stream that starts at `from`, in the clear, and whether it was encrypted at all. Everything that reads a stream asks here first.
-priv fn unsealed(data: [u8], mut doc: pdf.Doc, from: u64, len: u64) -> (bool, Vec<u8>) {
+/// The data of the stream that starts at `from`, in the clear, and whether it lies elsewhere than in `data`: it was encrypted, or made in memory. Everything that reads a stream asks here first.
+priv fn unsealed(data: [u8], mut doc: pdf.Doc, src: pdf.SpanSrc, from: u64, len: u64) -> (bool, Vec<u8>) {
+    if !(src is .Main) { return (true, doc.objstm_pool.view_of()[from..(from + len)].to_vec()) }
     let .Some(s) = doc.seals.get_cloned(from) else { return (false, []) }
     let .Some(g) = doc.guard else { return (false, []) }
     let (usual, dict) = (g.streams, g.dict)
@@ -530,8 +531,8 @@ priv fn write_open(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, lock:
             out.push_byte(']')
         },
         .Dict { .. } => write_dict(mut out, data, mut doc, lock, id, num, gen, .None),
-        .Stream { dict, data_start, data_len, .. } => {
-            let (sealed, open) = unsealed(data, mut doc, data_start, data_len)
+        .Stream { dict, data_src, data_start, data_len } => {
+            let (sealed, open) = unsealed(data, mut doc, data_src, data_start, data_len)
             let raw = if sealed { open.view_of() } else { data[data_start..(data_start + data_len)] }
             let cipher = (try stream_cipher(data, mut doc, lock.streams, lock.dict, dict)).ok() ?? lock.streams
             let body = crypt(lock, cipher, num, gen, raw)

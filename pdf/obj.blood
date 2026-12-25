@@ -166,6 +166,9 @@ pub fn arena_get(a: ObjArena, id: ObjId) -> Obj {
     a.objs[idx]
 }
 
+/// Has entry `at` of `entries` stand for `to`, for objects that are made in memory and so have no number to be named by.
+pub fn arena_set_entry(mut a: ObjArena, at: u64, to: ObjId) { a.entries[at].val = to }
+
 /// Read-only view of decoded object bytes referenced by `SpanSrc.Pool` spans.
 @inline(always)
 pub fn ObjArena.pool(a: ObjArena) -> [u8] from { a } {

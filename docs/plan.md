@@ -234,7 +234,21 @@ In the GPUI view, `rust/gpui/src/view/marks.rs` does the same, with a bar of too
 Edits wait in one queue with those to form fields, and the job that puts them in also reads the changed pages' annotations again, so
 saving never misses one. The sidebar lists the comments, and reads the pages a slice at a time once it does. The host sets the author.
 
-Left out for now: attaching files, pictures as stamps, rich text, callouts, and cloudy borders.
+Left out for now: attaching files, rich text, callouts, and cloudy borders.
+
+`add_picture` puts pixels on a page as a stamp. `render/marks_picture.blood` keeps the image and the form that draws it beside the parsed
+file, as streams in memory, and writes them as objects of their own when the file is saved.
+
+### Signing by hand
+
+`rust/src/handwritten.rs` makes a signature from strokes, a typed name or a picture. Strokes become ink. A name is written with a font of the
+system that looks written by hand and becomes a picture, as does a photo, whose paper can be left out by how light it is around each spot.
+Names that need their letters joined or reordered, as in Hindi or Arabic, cannot be typed yet. `rust/gpui/src/view/handwriting.rs` is the
+box for all three. It keeps signatures for the next time only if the host says so, and leaves storing them to the host.
+
+Such a signature proves nothing, so it must never pass for one that was checked. The box says so in words, the list of comments calls it a
+handwritten signature, and the annotation's subject reads "Handwritten signature (a drawing, not a digital signature)" in every program.
+`PdfSignatures` shows signatures made with a certificate only, and does not list these.
 
 ## Changing pages
 

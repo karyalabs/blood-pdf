@@ -35,6 +35,12 @@ func nativeAddFont(handle uint64, data []byte, slot uint64, font []byte) int64 {
 	})
 }
 
+func nativeAddPicture(handle uint64, data []byte, index uint64, record []byte, width uint64, height uint64, pixels []byte) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_add_picture(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index), (*C.uint8_t)(unsafe.SliceData(record)), C.size_t(len(record)), C.uint64_t(width), C.uint64_t(height), (*C.uint8_t)(unsafe.SliceData(pixels)), C.size_t(len(pixels)))
+	})
+}
+
 func nativeAnnotations(handle uint64, data []byte, index uint64) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_annotations(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index))
