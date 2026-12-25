@@ -1,3 +1,3 @@
 Workspace {
-    members: ["font", "render", "hostfonts", "viewer", "viewer/layout", "cli", "sign", "hosttrust", "tools/fontdump"]
+    members: ["font", "render", "script", "hostfonts", "viewer", "viewer/layout", "cli", "sign", "hosttrust", "tools/fontdump"]
 }
