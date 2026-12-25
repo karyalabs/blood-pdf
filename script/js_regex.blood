@@ -1,0 +1,351 @@
+/// Regular expressions, by trying one way after another, as the language asks for. Each try counts as a step.
+namespace script
+
+@derive(Copy)
+priv enum Inst {
+    Char(u32),
+    /// Any character, line ends too when `true`.
+    Any(bool),
+    /// One of `Pattern.sets`.
+    Set(u32),
+    /// Goes on at the first, and at the second when that fails. Counted from here.
+    Split(i64, i64),
+    Jump(i64),
+    Save(u64),
+    Start,
+    End,
+    Edge(bool),
+    Back(u64),
+    /// Looks ahead with the instructions that follow, as many as given. `true` when they must not match.
+    Look(bool, i64),
+    /// Goes on only if the place moved since `Save` of the same number, so that empty rounds end.
+    Moved(u64),
+    Match,
+}
+
+priv struct CharSet {
+    priv ranges: Vec<(u32, u32)>,
+    priv except: bool,
+}
+
+pub struct Pattern {
+    priv code: Vec<Inst>,
+    priv sets: Vec<CharSet>,
+    /// How many groups there are, with the whole match, then the marks of loops.
+    priv groups: u64,
+    priv marks: u64,
+    priv fold: bool,
+    priv many: bool,
+    priv global: bool,
+}
+
+priv struct Reader {
+    priv s: Vec<u32>,
+    priv at: u64,
+    priv depth: u64,
+    priv out: Pattern,
+}
+
+priv const MAX_CODE: u64 = 20_000
+priv const DIGIT: [(u32, u32); 1] = [(48, 57)]
+priv const WORD: [(u32, u32); 4] = [(48, 57), (65, 90), (95, 95), (97, 122)]
+priv const SPACE: [(u32, u32); 8] = [(9, 13), (32, 32), (160, 160), (0x1680, 0x1680), (0x2000, 0x200a), (0x2028, 0x2029), (0x202f, 0x202f), (0xfeff, 0xfeff)]
+
+priv fn scalars_of(s: str) -> Vec<u32> { let out: Vec<u32> = Vec.with_capacity(s.len()); for c: u32 in s.chars() { out.push(c) }; out }
+
+priv fn scalars_text(s: [u32]) -> str { let out = ""; for c in s { std.text.push_scalar(mut out, c) }; out }
+
+priv fn low(c: u32) -> u32 {
+    if c < 128 { return if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+    if (c >= 0xc0 && c <= 0xde && c != 0xd7) || (c >= 0x391 && c <= 0x3a9) || (c >= 0x410 && c <= 0x42f) { return c + 32 }
+    if c >= 0x400 && c <= 0x40f { return c + 80 }
+    if c >= 0x100 && c < 0x180 && c != 0x130 && c != 0x131 && c != 0x138 && c != 0x149 && c != 0x178 && c != 0x17f {
+        let odd = (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17e)
+        return if (c % 2 == 1) == odd { c + 1 } else { c }
+    }
+    if c == 0x178 { 0xff } else { c }
+}
+
+priv fn high(c: u32) -> u32 {
+    if c < 128 { return if c >= 'a' && c <= 'z' { c - 32 } else { c } }
+    if (c >= 0xe0 && c <= 0xfe && c != 0xf7) || (c >= 0x3b1 && c <= 0x3c9 && c != 0x3c2) || (c >= 0x430 && c <= 0x44f) { return c - 32 }
+    if c >= 0x450 && c <= 0x45f { return c - 80 }
+    if c >= 0x100 && c < 0x180 && c != 0x131 && c != 0x17f && low(c - 1) == c { return c - 1 }
+    if c == 0xff { 0x178 } else { c }
+}
+
+/// Reads `source` with `flags`; `None` when it is not a pattern this knows.
+priv fn compile_pattern(source: str, flags: str) -> Option<Pattern> {
+    let r = Reader { s: scalars_of(source), at: 0, depth: 0, out: Pattern { code: [], sets: [], groups: 1, marks: 0, fold: flags.contains("i"), many: flags.contains("m"), global: flags.contains("g") } }
+    let body = choices(mut r)?
+    if r.at < r.s.len() { return .None }
+    let all: Vec<Inst> = [.Save(0)]
+    for i in body { all.push(i) }
+    all.push(.Save(1))
+    all.push(.Match)
+    r.out.code = move all
+    .Some(move r.out)
+}
+
+priv fn next_is(r: Reader, c: u32) -> bool { r.at < r.s.len() && r.s[r.at] == c }
+
+priv fn choices(mut r: Reader) -> Option<Vec<Inst>> {
+    r.depth += 1
+    if r.depth > 100 { return .None }
+    let left = sequence(mut r)?
+    while next_is(r, '|') {
+        r.at += 1
+        let right = sequence(mut r)?
+        let all: Vec<Inst> = [.Split(1, left.len().to_i64() + 2)]
+        for i in left { all.push(i) }
+        all.push(.Jump(right.len().to_i64() + 1))
+        for i in right { all.push(i) }
+        if all.len() > MAX_CODE { return .None }
+        left = move all
+    }
+    r.depth -= 1
+    .Some(move left)
+}
+
+priv fn sequence(mut r: Reader) -> Option<Vec<Inst>> {
+    let out: Vec<Inst> = []
+    while r.at < r.s.len() && r.s[r.at] != '|' && r.s[r.at] != ')' {
+        let one = piece(mut r)?
+        for i in repeated(mut r, move one)? { out.push(i) }
+        if out.len() > MAX_CODE { return .None }
+    }
+    .Some(move out)
+}
+
+priv fn a_count(mut r: Reader) -> Option<u64> {
+    let v: u64 = 0
+    let from = r.at
+    while r.at < r.s.len() && r.s[r.at] >= '0' && r.s[r.at] <= '9' { v = std.num.min<u64>(v * 10 + (r.s[r.at] - '0').to_u64(), 100_000); r.at += 1 }
+    if r.at == from { .None } else { .Some(v) }
+}
+
+priv fn repeated(mut r: Reader, move x: Vec<Inst>) -> Option<Vec<Inst>> {
+    if r.at >= r.s.len() { return .Some(move x) }
+    let c = r.s[r.at]
+    let (least, most) = (0u64, std.u64.MAX)
+    if c == '*' { r.at += 1 } else if c == '+' { r.at += 1; least = 1 } else if c == '?' { r.at += 1; most = 1 } else if c == '{' {
+        let from = r.at
+        r.at += 1
+        let first = a_count(mut r)
+        let good = first.is_some()
+        least = first ?? 0
+        most = least
+        if next_is(r, ',') { r.at += 1; most = a_count(mut r) ?? std.u64.MAX }
+        if !good || !next_is(r, '}') { r.at = from; return .Some(move x) }
+        r.at += 1
+    } else { return .Some(move x) }
+    let lazy = next_is(r, '?')
+    if lazy { r.at += 1 }
+    if most < least { return .None }
+    let n = x.len()
+    let copies = if most == std.u64.MAX { least + 1 } else { most }
+    if (n + 3) * copies > MAX_CODE { return .None }
+    let out: Vec<Inst> = []
+    for _ in 0..least { for i in x { out.push(i) } }
+    if most == std.u64.MAX {
+        let mark = r.out.marks
+        r.out.marks += 1
+        let past = n.to_i64() + 4
+        out.push(if lazy { .Split(past, 1) } else { .Split(1, past) })
+        out.push(.Save(1_000_000 + mark))
+        for i in x { out.push(i) }
+        out.push(.Moved(1_000_000 + mark))
+        out.push(.Jump(-(n.to_i64() + 3)))
+    } else {
+        for k in least..most {
+            let past = ((n + 1) * (most - k)).to_i64()
+            out.push(if lazy { .Split(past, 1) } else { .Split(1, past) })
+            for i in x { out.push(i) }
+        }
+    }
+    .Some(move out)
+}
+
+priv fn a_set(mut r: Reader, ranges: [(u32, u32)], except: bool) -> Vec<Inst> {
+    r.out.sets.push(CharSet { ranges: ranges.to_vec(), except })
+    [.Set((r.out.sets.len() - 1).to_u32())]
+}
+
+/// A character after a backslash, at `r.at`. Answers a class instead when it names one.
+priv fn escaped(mut r: Reader, mut class: Option<(Vec<(u32, u32)>, bool)>) -> Option<u32> {
+    if r.at >= r.s.len() { return .None }
+    let c = r.s[r.at]
+    r.at += 1
+    if c == 'd' || c == 'D' { class = .Some((DIGIT.to_vec(), c == 'D')); return .Some(0) }
+    if c == 'w' || c == 'W' { class = .Some((WORD.to_vec(), c == 'W')); return .Some(0) }
+    if c == 's' || c == 'S' { class = .Some((SPACE.to_vec(), c == 'S')); return .Some(0) }
+    if c == 'x' || c == 'u' {
+        let wide: u64 = if c == 'x' { 2 } else { 4 }
+        if r.at + wide > r.s.len() { return .Some(c) }
+        let v: u32 = 0
+        for k in 0..wide { let d = r.s[r.at + k]; if d > 127 || hex_value(d.to_u8()) > 15 { return .Some(c) }; v = v * 16 + hex_value(d.to_u8()) }
+        r.at += wide
+        return .Some(v)
+    }
+    if c == 'c' && r.at < r.s.len() { let d = r.s[r.at]; r.at += 1; return .Some(d % 32) }
+    .Some(match c { 'n' => 10, 'r' => 13, 't' => 9, 'v' => 11, 'f' => 12, '0' => 0, _ => c })
+}
+
+priv fn piece(mut r: Reader) -> Option<Vec<Inst>> {
+    let c = r.s[r.at]
+    r.at += 1
+    match c {
+        '^' => .Some([.Start]),
+        '$' => .Some([.End]),
+        '.' => .Some([.Any(false)]),
+        '*' | '+' | '?' => .None,
+        '(' => {
+            if next_is(r, '?') {
+                let kind = if r.at + 1 < r.s.len() { r.s[r.at + 1] } else { 0 }
+                r.at += 2
+                if !(kind == ':' || kind == '=' || kind == '!') { return .None }
+                let body = choices(mut r)?
+                if !next_is(r, ')') { return .None }
+                r.at += 1
+                if kind == ':' { return .Some(move body) }
+                let out: Vec<Inst> = [.Look(kind == '!', body.len().to_i64() + 1)]
+                for i in body { out.push(i) }
+                out.push(.Match)
+                return .Some(move out)
+            }
+            let n = r.out.groups
+            r.out.groups += 1
+            if n > 200 { return .None }
+            let body = choices(mut r)?
+            if !next_is(r, ')') { return .None }
+            r.at += 1
+            let out: Vec<Inst> = [.Save(n * 2)]
+            for i in body { out.push(i) }
+            out.push(.Save(n * 2 + 1))
+            .Some(move out)
+        },
+        '[' => {
+            let except = next_is(r, '^')
+            if except { r.at += 1 }
+            let ranges: Vec<(u32, u32)> = []
+            while !next_is(r, ']') {
+                if r.at >= r.s.len() { return .None }
+                let class: Option<(Vec<(u32, u32)>, bool)> = .None
+                let from = class_member(mut r, mut class)?
+                if class is .Some(k) { add_class(mut ranges, k.0.view_of(), k.1); continue }
+                let to = from
+                if next_is(r, '-') && r.at + 1 < r.s.len() && r.s[r.at + 1] != ']' {
+                    r.at += 1
+                    to = class_member(mut r, mut class)?
+                    if class is .Some(k) { add_class(mut ranges, k.0.view_of(), k.1); ranges.push(('-', '-')); to = from }
+                }
+                if to < from { return .None }
+                ranges.push((from, to))
+            }
+            r.at += 1
+            .Some(a_set(mut r, ranges.view_of(), except))
+        },
+        '\\' => {
+            if r.at >= r.s.len() { return .None }
+            let d = r.s[r.at]
+            if d == 'b' || d == 'B' { r.at += 1; return .Some([.Edge(d == 'b')]) }
+            if d >= '1' && d <= '9' { let n = a_count(mut r) ?? 1; return .Some([.Back(n)]) }
+            let class: Option<(Vec<(u32, u32)>, bool)> = .None
+            let v = escaped(mut r, mut class)?
+            if class is .Some(k) { return .Some(a_set(mut r, k.0.view_of(), k.1)) }
+            .Some([.Char(if r.out.fold { low(v) } else { v })])
+        },
+        _ => .Some([.Char(if r.out.fold { low(c) } else { c })]),
+    }
+}
+
+priv fn class_member(mut r: Reader, mut class: Option<(Vec<(u32, u32)>, bool)>) -> Option<u32> {
+    let c = r.s[r.at]
+    r.at += 1
+    if c != '\\' { return .Some(c) }
+    if next_is(r, 'b') { r.at += 1; return .Some(8) }
+    escaped(mut r, mut class)
+}
+
+priv fn add_class(mut ranges: Vec<(u32, u32)>, class: [(u32, u32)], except: bool) {
+    if !except { for k in class { ranges.push(k) }; return }
+    let from: u32 = 0
+    for k in class { if k.0 > from { ranges.push((from, k.0 - 1)) }; from = k.1 + 1 }
+    ranges.push((from, 0x10ffff))
+}
+
+priv fn set_has(p: Pattern, n: u32, c: u32) -> bool {
+    let within = false
+    let (a, b) = if p.fold { (low(c), high(c)) } else { (c, c) }
+    for k in p.sets[n.to_u64()].ranges { if (a >= k.0 && a <= k.1) || (b >= k.0 && b <= k.1) || (c >= k.0 && c <= k.1) { within = true; break } }
+    within != p.sets[n.to_u64()].except
+}
+
+priv fn is_word_at(s: [u32], i: u64) -> bool { i < s.len() && s[i] < 128 && (std.text.is_ascii_alnum(s[i].to_u8()) || s[i] == '_') }
+
+priv fn is_line_end(c: u32) -> bool { c == 10 || c == 13 || c == 0x2028 || c == 0x2029 }
+
+/// The first match in `s` from `start` on: where each group starts and ends, -1 for one that took no part. `steps` counts down.
+priv fn find_match(p: Pattern, s: [u32], start: u64, mut steps: u64) -> Option<Vec<i64>> {
+    let at = start
+    while at <= s.len() {
+        let regs: Vec<i64> = Vec.filled(p.groups * 2 + p.marks, -1)
+        if match_from(p, s, 0, at, mut regs, mut steps, 0) { regs.truncate(p.groups * 2); return .Some(move regs) }
+        if steps == 0 { return .None }
+        at += 1
+    }
+    .None
+}
+
+priv fn match_from(p: Pattern, s: [u32], from: u64, start: u64, mut regs: Vec<i64>, mut steps: u64, depth: u64) -> bool {
+    // Where to go on when a way fails: the instruction, the place, and how many changes to `regs` to keep.
+    let ways: Vec<(u64, u64, u64)> = []
+    let old: Vec<(u64, i64)> = []
+    let (pc, at) = (from, start)
+    loop {
+        if steps == 0 { return false }
+        steps -= 1
+        let good = true
+        let next = pc + 1
+        match p.code[pc] {
+            .Char(c) => { good = at < s.len() && (s[at] == c || (p.fold && low(s[at]) == c)); at += 1 },
+            .Any(all) => { good = at < s.len() && (all || !is_line_end(s[at])); at += 1 },
+            .Set(n) => { good = at < s.len() && set_has(p, n, s[at]); at += 1 },
+            .Split(a, b) => {
+                if ways.len() > 1_000_000 { steps = 0; return false }
+                ways.push(((pc.to_i64() + b).to_u64(), at, old.len()))
+                next = (pc.to_i64() + a).to_u64()
+            },
+            .Jump(a) => next = (pc.to_i64() + a).to_u64(),
+            .Save(n) => {
+                let k = if n >= 1_000_000 { p.groups * 2 + n - 1_000_000 } else { n }
+                old.push((k, regs[k]))
+                regs[k] = at.to_i64()
+            },
+            .Moved(n) => good = regs[p.groups * 2 + n - 1_000_000] != at.to_i64(),
+            .Start => good = at == 0 || (p.many && is_line_end(s[at - 1])),
+            .End => good = at == s.len() || (p.many && is_line_end(s[at])),
+            .Edge(want) => good = ((at > 0 && is_word_at(s, at - 1)) != is_word_at(s, at)) == want,
+            .Back(n) => if n < p.groups && regs[n * 2] >= 0 && regs[n * 2 + 1] >= regs[n * 2] {
+                let (a, b) = (regs[n * 2].to_u64(), regs[n * 2 + 1].to_u64())
+                good = at + (b - a) <= s.len()
+                if good { for k in 0..(b - a) { if s[a + k] != s[at + k] && !(p.fold && low(s[a + k]) == low(s[at + k])) { good = false } } }
+                at += b - a
+            },
+            .Look(except, n) => {
+                if depth > 20 { return false }
+                let inner = regs.clone()
+                let found = match_from(p, s, pc + 1, at, mut inner, mut steps, depth + 1)
+                if found && !except { for k in 0..regs.len() { if regs[k] != inner[k] { old.push((k, regs[k])); regs[k] = inner[k] } } }
+                good = found != except
+                next = (pc.to_i64() + 1 + n).to_u64()
+            },
+            .Match => return true,
+        }
+        if good { pc = next; continue }
+        let .Some(way) = (try ways.pop()).ok() else { return false }
+        pc = way.0
+        at = way.1
+        while old.len() > way.2 { if (try old.pop()).ok() is .Some(o) { regs[o.0] = o.1 } }
+    }
+}

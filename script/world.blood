@@ -28,6 +28,8 @@ pub struct Item {
     /// A script set `value`, `display` or `read_only`.
     pub set: bool = false,
     pub redrawn: bool = false,
+    /// A script set `read_only`.
+    pub locked: bool = false,
 }
 
 /// What happened. A script answers by changing `value` and `ok`.
@@ -38,6 +40,10 @@ pub struct Event {
     pub target: Option<u64> = .None,
     pub source: Option<u64> = .None,
     pub value: str = "",
+    /// What is typed in place of the characters from `from` to `to`, before the value is kept.
+    pub change: str = "",
+    pub from: u64 = 0,
+    pub to: u64 = 0,
     pub commit: bool = true,
     pub ok: bool = true,
     /// Whether a format asks for red.
@@ -77,6 +83,14 @@ pub struct World {
     pub page: u64 = 0,
     pub title: str = "",
     pub file_name: str = "",
+    /// Scripts of the document, which bring functions for the others.
+    pub library: Vec<str> = [],
+    /// What went wrong in scripts, and what they print.
+    pub messages: Vec<str> = [],
+    /// The interpreter, once a script needed it. Only `run_all` makes one.
+    priv vm: Option<Vm> = .None,
+    /// How many scripts had to be stopped. After a few, none run any more.
+    priv stopped: u64 = 0,
 }
 
 pub fn World.new() -> World { World { items: [], event: Event {}, requests: [] } }
@@ -87,6 +101,9 @@ pub fn World.find(w: World, name: str) -> Option<u64> {
     for i in 0..w.items.len() { if w.items[i].name == name { return .Some(i) } }
     .None
 }
+
+/// Notes a message for whoever writes the form.
+pub fn World.say(mut w: World, s: str) { if w.messages.len() < MAX_REQUESTS { w.messages.push(s.clone()) } }
 
 /// The fields called `name`, or those below it.
 pub fn World.under(w: World, name: str) -> Vec<u64> {
