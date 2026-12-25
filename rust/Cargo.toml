@@ -18,7 +18,21 @@ scripts = []
 signatures = ["dep:rustls-native-certs"]
 # Names for drawn signatures typed in scripts such as Arabic and Devanagari. Not there by default.
 shaping = ["dep:harfrust"]
+# `SystemReader`, which has the system read text in scans. Not there by default.
+scans = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-vision", "dep:windows"]
+
+[[example]]
+name = "read_scan"
+required-features = ["scans"]
 
 [dependencies]
 harfrust = { version = "0.12", optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSObject", "NSRange", "NSString"] }
+objc2-vision = { version = "0.3", optional = true, default-features = false, features = ["std", "objc2-core-foundation", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", optional = true, features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }

@@ -59,7 +59,10 @@ impl Document {
         let edit = Edit::made(move |h_, p, n| unsafe {
             ffi::pdfr_change_picture(h_, p, n, page, number, areas.as_ptr(), areas.len(), u64::from(w), u64::from(h), bytes.as_ptr(), bytes.len())
         });
-        self.0.edit(edit).map(|_| ())
+        self.0.edit(edit)?;
+        self.0.repainted.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.forget_scan(picture.page);
+        Ok(())
     }
 }
 
