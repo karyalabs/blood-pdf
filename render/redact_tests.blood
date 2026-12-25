@@ -133,7 +133,7 @@ test "pixels under an area are white, in the image and its mask" {
     for _ in 0..16 { dots.push("4182c3") }
     let veil = ""
     for i in 0..16u64 { veil.push(if i % 2 == 0 { "40" } else { "c0" }) }
-    let about = "/Type/XObject/Subtype/Image/Width 4/Height 4/BitsPerComponent 8/Filter/ASCIIHexDecode"
+    let about = "/Type/XObject/Subtype/Image/Width 4/Height 4/BitsPerComponent 8/Interpolate true/Filter/ASCIIHexDecode"
     let file = nav_file("", ["/Contents 4 0 R/Resources<</XObject<</I 5 0 R>>>>"], [stream("", "q 80 0 0 80 10 60 cm /I Do Q"), stream("$about/ColorSpace/DeviceRGB/SMask 6 0 R", dots), stream("$about/ColorSpace/DeviceGray", veil)])
     // The image is from 60 to 140 from the top; this has its two middle lines, less their edges.
     let out = cleared(file.view_of(), [Area { x0: 10.0, y0: 91.0, x1: 90.0, y1: 109.0 }], .None)?
