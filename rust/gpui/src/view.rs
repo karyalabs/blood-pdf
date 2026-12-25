@@ -3,6 +3,7 @@
 mod about;
 mod host;
 pub(crate) mod look;
+mod marks;
 mod print;
 mod tool;
 
@@ -13,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blood_pdf::{find_with, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Permissions, Rect, Target, Tile};
+use blood_pdf::{find_with, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Permissions, Rect, Source, Target, Tile};
 use gpui::{
     div, prelude::*, px, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, Pixels,
     RenderImage, Role, SharedString, Subscription, Task, Toggled, Window,
@@ -22,6 +23,8 @@ use image::{Frame, RgbaImage};
 
 pub use about::AboutWords;
 pub use host::PdfWords;
+pub use marks::{MarkTool, MarkWords};
+pub(crate) use marks::Sketch;
 pub use print::PrintWords;
 pub use tool::{PdfPlace, Tool};
 pub use look::Paper;
@@ -47,7 +50,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, Print, TextTool, HandTool, ZoomTool, PictureTool, Properties, EndPresentation, NextPaper, MatchCase, WholeWords, Reflow,
+            Present, Print, TextTool, HandTool, ZoomTool, PictureTool, Properties, EndPresentation, NextPaper, Annotate, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow,
         ]
     );
 }
@@ -77,6 +80,11 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("p"), Print, view),
         KeyBinding::new(command!("d"), Properties, view),
         KeyBinding::new("f5", Present, view),
+        KeyBinding::new(command!("e"), Annotate, view),
+        KeyBinding::new(command!("z"), Undo, pages),
+        KeyBinding::new(command!("shift-z"), Redo, pages),
+        KeyBinding::new("delete", DeleteAnnotation, pages),
+        KeyBinding::new("backspace", DeleteAnnotation, pages),
         KeyBinding::new(command!("8"), Reflow, view),
         KeyBinding::new("pagedown", ScreenDown, view),
         KeyBinding::new("pageup", ScreenUp, view),
@@ -119,8 +127,10 @@ pub enum PdfEvent {
     PictureCopied,
     /// The document went to the printer that the reader chose.
     Printed,
-    /// The reader filled in a field. [`PdfView::save`] gives the new file.
+    /// The reader filled in a field or changed an annotation. [`PdfView::save`] gives the new file.
     Edited,
+    /// An annotation could not be changed.
+    NotAnnotated(Error),
     /// A field did not take what the reader put in.
     NotFilled(Error),
     /// A link leads to another file, which the view does not open: `path` as the document has it, and a page of it.
@@ -295,6 +305,8 @@ enum Drag {
     Select { x: f64, y: f64 },
     /// Moving the scroll bar's thumb, held this far below its top.
     Thumb { grip: f64 },
+    /// Drawing, moving or resizing an annotation.
+    Mark,
     /// Moving the pages, with the pointer at this place.
     Pan { x: f64, y: f64 },
     /// Drawing a box, `back` with Shift held.
@@ -313,7 +325,7 @@ pub struct PdfView {
     patience: host::Patience,
     pub(crate) workers: Workers,
     state: State,
-    bytes: Arc<[u8]>,
+    bytes: Source,
     /// Counts up whenever what was drawn or read no longer holds.
     pub(crate) epoch: u64,
     /// Counts the documents opened.
@@ -334,6 +346,9 @@ pub struct PdfView {
     before: Option<look::Before>,
     rights: Permissions,
     print: Option<print::PrintBox>,
+    marking: marks::Marking,
+    /// Counts how often the pages were turned.
+    turns: u64,
     tool: Tool,
     /// The box that says what the document is shows.
     about: bool,
@@ -401,7 +416,7 @@ fn threads() -> usize {
 
 impl PdfView {
     /// Shows `bytes`, a PDF file. It opens on another thread; [`PdfEvent`] says how that went.
-    pub fn new(bytes: impl Into<Arc<[u8]>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(bytes: impl Into<Source>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut view = Self::empty(window, cx);
         view.open(bytes, cx);
         view
@@ -442,7 +457,7 @@ impl PdfView {
             patience: host::Patience::default(),
             workers: Workers::new(threads()),
             state: State::Opening,
-            bytes: Arc::new([]),
+            bytes: Source::default(),
             epoch: 0,
             opened: 0,
             layout: Layout::new(Vec::new()),
@@ -453,6 +468,8 @@ impl PdfView {
             asked: None,
             rights: Permissions::ALL,
             print: None,
+            marking: marks::Marking::default(),
+            turns: 0,
             tool: Tool::Text,
             about: false,
             returning: None,
@@ -502,7 +519,7 @@ impl PdfView {
     }
 
     /// Shows another file in place of this one.
-    pub fn open(&mut self, bytes: impl Into<Arc<[u8]>>, cx: &mut Context<Self>) {
+    pub fn open(&mut self, bytes: impl Into<Source>, cx: &mut Context<Self>) {
         self.bytes = bytes.into();
         self.clear();
         self.state = State::Opening;
@@ -574,6 +591,7 @@ impl PdfView {
         self.asked = None;
         self.rights = Permissions::ALL;
         self.print = None;
+        self.marking.forget();
         self.returning = None;
         self.about = false;
         self.drawing.clear();
@@ -606,6 +624,7 @@ impl PdfView {
     /// Like `refresh`, but the search stays where it is.
     pub(crate) fn redraw(&mut self, cx: &mut Context<Self>) {
         self.epoch += 1;
+        self.marking.interrupted();
         self.drawing.clear();
         self.thumb_drawing = None;
         self.reading.clear();
@@ -923,11 +942,12 @@ impl PdfView {
         let read = move |doc: &Document| {
             let (text, links) = (doc.text(page).unwrap_or_default(), doc.links(page).unwrap_or_default());
             let said = heard.then(|| tell(&text, &doc.structure(page).unwrap_or_default(), &links).into());
-            (text, links, said, doc.fields(page).unwrap_or_default())
+            (text, links, said, doc.fields(page).unwrap_or_default(), doc.annotations(page).unwrap_or_default())
         };
         self.answer(cx, read, move |view, read, cx| {
             view.reading.remove(&page);
-            let (text, links, said, fields) = read.unwrap_or_default();
+            let (text, links, said, fields, marks) = read.unwrap_or_default();
+            view.marking.read(page, marks);
             if view.pages.len() >= MAX_PAGES {
                 let oldest = view.pages.iter().min_by_key(|p| p.1.used).map(|p| *p.0);
                 oldest.map(|p| view.pages.remove(&p));
@@ -1085,6 +1105,7 @@ impl PdfView {
             self.layout.drag_thumb(y - grip);
             return self.moved(cx);
         }
+        if self.press_mark(x, y, window, cx) { return self.leave_field(window, cx); }
         let boxing = matches!(self.tool, Tool::Zoom | Tool::Picture) && !self.presenting();
         let under = if boxing { Over::Nothing } else { self.under(x, y) };
         if let Over::Field { page, i } = under {
@@ -1132,6 +1153,7 @@ impl PdfView {
                 self.drag_to(x, y);
                 cx.notify();
             }
+            Drag::Mark => self.drag_mark(x, y, cx),
             Drag::None => {
                 let over = if inside { self.under(x, y) } else { Over::Nothing };
                 if over != self.over { self.over = over; cx.notify(); }
@@ -1148,6 +1170,7 @@ impl PdfView {
     pub(crate) fn dragging(&self) -> bool { self.drag != Drag::None }
 
     pub(crate) fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_mark(window, cx);
         if let Drag::Box { from, to, back } = std::mem::replace(&mut self.drag, Drag::None) { self.end_box(from, to, back, cx); }
         // A click that took nothing leaves nothing selected.
         if let Some(s) = self.selection.filter(|s| !s.all && s.anchor == s.head) {
@@ -1204,6 +1227,7 @@ impl PdfView {
         if self.about { return self.show_properties(false, cx); }
         if self.print.is_some() { return self.close_print(window, cx); }
         if self.form.open.is_some() { return self.drop_field(window, cx); }
+        if self.dismiss_mark() { return cx.notify(); }
         if self.leave_stop(window, cx) { return; }
         if self.finding { return self.close_search(window, cx); }
         if self.presenting() { return self.end_presentation(window, cx); }
@@ -1363,8 +1387,14 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &PictureTool, _, cx| v.set_tool(Tool::Picture, cx)))
             .on_action(cx.listener(|v, _: &Properties, _, cx| if v.host_controls { cx.propagate() } else { v.show_properties(!v.about, cx) }))
             .on_action(cx.listener(|v, _: &Print, window, cx| if v.host_controls { cx.propagate() } else { v.show_print(window, cx) }))
+            .on_action(cx.listener(|v, _: &Annotate, window, cx| if v.host_controls { cx.propagate() } else { v.set_annotating(!v.annotating(), window, cx) }))
+            // With nothing to do, these keys are the host's.
+            .on_action(cx.listener(|v, _: &Undo, _, cx| if v.can_undo().0 { v.undo(cx) } else { cx.propagate() }))
+            .on_action(cx.listener(|v, _: &Redo, _, cx| if v.can_undo().1 { v.redo(cx) } else { cx.propagate() }))
+            .on_action(cx.listener(|v, _: &DeleteAnnotation, _, cx| if !v.delete_picked(cx) { cx.propagate() }))
             .on_action(cx.listener(|v, _: &Dismiss, window, cx| v.dismiss(window, cx)))
             .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|v, _, _, cx| v.go_back(cx)))
+            .when(self.annotating() && !self.host_controls && !self.presenting() && self.document().is_some(), |d| d.child(self.mark_bar(cx)))
             .when(self.finding && !self.host_controls && self.document().is_some(), |d| d.child(self.search_bar(cx)))
             .child(
                 div()
@@ -1388,6 +1418,7 @@ impl Render for PdfView {
                             }),
                     )
                     .children(self.field_box(cx))
+                    .children(self.writing_box())
                     .children(self.notice_box(cx))
                     .children(self.print_box(cx))
                     .children(self.about_box(cx))
