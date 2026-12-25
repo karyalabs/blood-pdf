@@ -35,6 +35,7 @@ internal object Native {
     @JvmStatic external fun fields(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
     @JvmStatic external fun fontFiles(slot: Long, out: ByteBuffer?, outLen: Long): Long
     @JvmStatic external fun fontWanted(handle: Long, data: ByteBuffer?, dataLen: Long): Long
+    @JvmStatic external fun fonts(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
     @JvmStatic external fun info(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun layers(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun links(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
@@ -43,6 +44,7 @@ internal object Native {
     @JvmStatic external fun outline(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun pageLabels(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun pageSize(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long, size: ByteBuffer?, sizeLen: Long): Long
+    @JvmStatic external fun pageTime(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
     @JvmStatic external fun permissions(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun press(handle: Long, data: ByteBuffer?, dataLen: Long, id: Long): Long
     @JvmStatic external fun printCopy(handle: Long, data: ByteBuffer?, dataLen: Long): Long

@@ -191,6 +191,12 @@ func nativeFontWanted(handle uint64, data []byte) int64 {
 	})
 }
 
+func nativeFonts(handle uint64, data []byte, index uint64) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_fonts(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index))
+	})
+}
+
 func nativeInfo(handle uint64, data []byte) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_info(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)))
@@ -236,6 +242,12 @@ func nativePageLabels(handle uint64, data []byte) int64 {
 func nativePageSize(handle uint64, data []byte, index uint64, size []float64) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_page_size(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index), (*C.double)(unsafe.SliceData(size)), C.size_t(len(size)))
+	})
+}
+
+func nativePageTime(handle uint64, data []byte, index uint64) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_page_time(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index))
 	})
 }
 

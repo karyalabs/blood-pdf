@@ -32,6 +32,7 @@ SIGNATURES = {
     "fields": [c_uint64, c_void_p, c_size_t, c_uint64],
     "font_files": [c_uint64, c_void_p, c_size_t],
     "font_wanted": [c_uint64, c_void_p, c_size_t],
+    "fonts": [c_uint64, c_void_p, c_size_t, c_uint64],
     "info": [c_uint64, c_void_p, c_size_t],
     "layers": [c_uint64, c_void_p, c_size_t],
     "links": [c_uint64, c_void_p, c_size_t, c_uint64],
@@ -40,6 +41,7 @@ SIGNATURES = {
     "outline": [c_uint64, c_void_p, c_size_t],
     "page_labels": [c_uint64, c_void_p, c_size_t],
     "page_size": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
+    "page_time": [c_uint64, c_void_p, c_size_t, c_uint64],
     "permissions": [c_uint64, c_void_p, c_size_t],
     "press": [c_uint64, c_void_p, c_size_t, c_uint64],
     "print_copy": [c_uint64, c_void_p, c_size_t],
@@ -159,6 +161,9 @@ class Native:
     def font_wanted(self, handle, data):
         return self.checked(self.lib.pdfr_font_wanted(handle, data, len(data)))
 
+    def fonts(self, handle, data, index):
+        return self.checked(self.lib.pdfr_fonts(handle, data, len(data), index))
+
     def info(self, handle, data):
         return self.checked(self.lib.pdfr_info(handle, data, len(data)))
 
@@ -182,6 +187,9 @@ class Native:
 
     def page_size(self, handle, data, index, size):
         return self.checked(self.lib.pdfr_page_size(handle, data, len(data), index, size, len(size)))
+
+    def page_time(self, handle, data, index):
+        return self.checked(self.lib.pdfr_page_time(handle, data, len(data), index))
 
     def permissions(self, handle, data):
         return self.checked(self.lib.pdfr_permissions(handle, data, len(data)))

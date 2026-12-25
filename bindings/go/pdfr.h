@@ -50,6 +50,7 @@ extern int64_t pdfr_export(uint64_t handle, const uint8_t *data_ptr, size_t data
 extern int64_t pdfr_fields(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);
 extern int64_t pdfr_font_files(uint64_t slot, uint8_t *out_ptr, size_t out_len);
 extern int64_t pdfr_font_wanted(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
+extern int64_t pdfr_fonts(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);
 extern int64_t pdfr_info(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
 extern int64_t pdfr_layers(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
 extern int64_t pdfr_links(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);
@@ -58,6 +59,7 @@ extern int64_t pdfr_opening(uint64_t handle, const uint8_t *data_ptr, size_t dat
 extern int64_t pdfr_outline(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
 extern int64_t pdfr_page_labels(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
 extern int64_t pdfr_page_size(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index, double *size_ptr, size_t size_len);
+extern int64_t pdfr_page_time(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);
 extern int64_t pdfr_permissions(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
 extern int64_t pdfr_press(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t id);
 extern int64_t pdfr_print_copy(uint64_t handle, const uint8_t *data_ptr, size_t data_len);

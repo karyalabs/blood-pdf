@@ -29,6 +29,7 @@ export const exportPages = (e, handle, data, from_value, to, format) => Number(e
 export const fields = (e, handle, data, index) => Number(e.pdfr_fields(BigInt(handle), data.ptr, data.len, BigInt(index)));
 export const fontFiles = (e, slot, out) => Number(e.pdfr_font_files(BigInt(slot), out.ptr, out.len));
 export const fontWanted = (e, handle, data) => Number(e.pdfr_font_wanted(BigInt(handle), data.ptr, data.len));
+export const fonts = (e, handle, data, index) => Number(e.pdfr_fonts(BigInt(handle), data.ptr, data.len, BigInt(index)));
 export const info = (e, handle, data) => Number(e.pdfr_info(BigInt(handle), data.ptr, data.len));
 export const layers = (e, handle, data) => Number(e.pdfr_layers(BigInt(handle), data.ptr, data.len));
 export const links = (e, handle, data, index) => Number(e.pdfr_links(BigInt(handle), data.ptr, data.len, BigInt(index)));
@@ -37,6 +38,7 @@ export const opening = (e, handle, data) => Number(e.pdfr_opening(BigInt(handle)
 export const outline = (e, handle, data) => Number(e.pdfr_outline(BigInt(handle), data.ptr, data.len));
 export const pageLabels = (e, handle, data) => Number(e.pdfr_page_labels(BigInt(handle), data.ptr, data.len));
 export const pageSize = (e, handle, data, index, size) => Number(e.pdfr_page_size(BigInt(handle), data.ptr, data.len, BigInt(index), size.ptr, size.len));
+export const pageTime = (e, handle, data, index) => Number(e.pdfr_page_time(BigInt(handle), data.ptr, data.len, BigInt(index)));
 export const permissions = (e, handle, data) => Number(e.pdfr_permissions(BigInt(handle), data.ptr, data.len));
 export const press = (e, handle, data, id) => Number(e.pdfr_press(BigInt(handle), data.ptr, data.len, BigInt(id)));
 export const printCopy = (e, handle, data) => Number(e.pdfr_print_copy(BigInt(handle), data.ptr, data.len));
