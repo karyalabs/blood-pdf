@@ -73,15 +73,32 @@ impl PageText {
 
 /// Where `needle` occurs in `text`, whatever the case. Any run of white space matches any other, so a phrase is found
 /// across a line end. Ligatures match their letters, curly quotes straight ones, and soft hyphens are passed over.
-pub fn find(text: &str, needle: &str) -> Vec<Range<usize>> {
-    let want: Vec<char> = fold(needle.trim()).iter().map(|c| c.0).collect();
+pub fn find(text: &str, needle: &str) -> Vec<Range<usize>> { find_with(text, needle, FindOptions::default()) }
+
+/// What a search is strict about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FindOptions {
+    /// Capitals match only capitals.
+    pub match_case: bool,
+    /// Nothing that goes on with a letter or a digit on either side.
+    pub whole_words: bool,
+}
+
+/// Like [`find`], as strict as `options` says.
+pub fn find_with(text: &str, needle: &str, options: FindOptions) -> Vec<Range<usize>> {
+    let want: Vec<char> = fold(needle.trim(), options.match_case).iter().map(|c| c.0).collect();
     if want.is_empty() { return Vec::new(); }
-    let hay = fold(text);
+    let hay = fold(text, options.match_case);
+    // Only an end of the needle that is a letter itself can be in the middle of a word.
+    let goes_on = |a: Option<char>, b: Option<char>| a.is_some_and(char::is_alphanumeric) && b.is_some_and(char::is_alphanumeric);
     let mut out = Vec::new();
     let mut i = 0;
     while i + want.len() <= hay.len() {
         let found = &hay[i..i + want.len()];
-        if found.iter().map(|c| c.0).eq(want.iter().copied()) {
+        let fits = found.iter().map(|c| c.0).eq(want.iter().copied());
+        let end = i + want.len();
+        let inside = |at: usize| at > 0 && goes_on(Some(hay[at - 1].0), hay.get(at).map(|c| c.0));
+        if fits && !(options.whole_words && (inside(i) || inside(end))) {
             out.push(found[0].1..found[want.len() - 1].2);
             i += want.len();
         } else {
@@ -91,8 +108,8 @@ pub fn find(text: &str, needle: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// Folded characters, each with the range of `s` it came from.
-fn fold(s: &str) -> Vec<(char, usize, usize)> {
+/// Folded characters, in small letters unless `keep_case`, each with the range of `s` it came from.
+fn fold(s: &str, keep_case: bool) -> Vec<(char, usize, usize)> {
     let mut out: Vec<(char, usize, usize)> = Vec::with_capacity(s.len());
     for (at, c) in s.char_indices() {
         let end = at + c.len_utf8();
@@ -110,6 +127,10 @@ fn fold(s: &str) -> Vec<(char, usize, usize)> {
                     Some(last) if last.0 == ' ' => last.2 = end,
                     _ => out.push((' ', at, end)),
                 }
+                continue;
+            }
+            _ if keep_case => {
+                out.push((c, at, end));
                 continue;
             }
             _ => {
@@ -143,6 +164,15 @@ mod tests {
         assert_eq!(t.find("  "), vec![]);
         assert_eq!(t.find("abc"), vec![]);
         assert_eq!(find("The \u{fb01}rst \u{201c}co\u{ad}py\u{201d}", "FIRST \"copy\""), vec![4..23]);
+    }
+
+    #[test]
+    fn search_can_be_strict() {
+        let strict = |match_case, whole_words| find_with("Cat concat cat's cats CAT", "cat", FindOptions { match_case, whole_words });
+        assert_eq!(strict(false, false).len(), 5);
+        assert_eq!(strict(true, false), vec![7..10, 11..14, 18..21]);
+        assert_eq!(strict(false, true), vec![0..3, 11..14, 23..26]);
+        assert_eq!(find_with("a+b x+", "+", FindOptions { match_case: true, whole_words: true }).len(), 2);
     }
 
     #[test]
