@@ -7,8 +7,9 @@ description = "A GPUI view that shows PDFs, drawn by blood-pdf."
 license = "MIT"
 
 [features]
-default = ["jpeg2000", "jbig2", "brotli", "east-asian"]
+default = ["jpeg2000", "jbig2", "brotli", "east-asian", "scripts"]
 jpeg2000 = ["blood-pdf/jpeg2000"]
+scripts = ["blood-pdf/scripts"]
 jbig2 = ["blood-pdf/jbig2"]
 brotli = ["blood-pdf/brotli"]
 east-asian = ["blood-pdf/east-asian"]

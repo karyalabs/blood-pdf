@@ -123,6 +123,9 @@ pub enum PdfEvent {
     Edited,
     /// A field did not take what the reader put in.
     NotFilled(Error),
+    /// The form asks for something: a message for the reader, or to be printed, opened or sent. Ask the reader before opening or sending
+    /// anything, since the file decides what is asked. `Document::submission` makes the data to send.
+    Asked(blood_pdf::Request),
     /// A link leads to another file, which the view does not open: `path` as the document has it, and a page of it.
     /// It comes from the document, so check it.
     FileLink { path: String, page: Option<usize> },
@@ -218,6 +221,9 @@ struct Opened {
 
 impl Opened {
     fn read(doc: Document) -> Self {
+        // The library has no clock. Without the reader's time zone, the scripts of a form get the time in London's winter.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |t| t.as_millis() as f64);
+        let _ = doc.start(now);
         // A page without a size still gets its place, and says what is wrong when it is drawn.
         let sizes = (0..doc.page_count()).map(|i| doc.page_size(i).unwrap_or((612.0, 792.0))).collect();
         let (labels, outline, info) = (doc.page_labels().unwrap_or_default(), doc.outline().unwrap_or_default(), doc.info().unwrap_or_default());
@@ -542,6 +548,7 @@ impl PdfView {
                 self.password.update(cx, |input, cx| input.set_text("", cx));
                 if self.finding { self.search(cx); }
                 cx.emit(PdfEvent::Opened);
+                self.serve(cx);
             }
             Err(Error::Locked) => {
                 self.wrong_password = matches!(self.state, State::Locked);

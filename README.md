@@ -48,6 +48,7 @@ blood-pdf = { path = "...", default-features = false, features = ["jbig2", "jpeg
 | `brotli` | 75 KB | Brotli streams (new in 2025) are not read |
 | `jbig2` | 70 KB | JBIG2 scans are left out |
 | `east-asian` | 40 KB | Text in Shift-JIS, EUC, GBK, Big5 and UHC draws and copies only if its font and text map are in the file |
+| `scripts` | 320 KB | Forms keep the standard formats, checks and totals; other JavaScript in them does not run |
 
 Checking signatures and signing is the other way round: the feature `signatures` puts it in. From C, build `pdfrender.cabi` in place of
 `pdfrender` for a library that has both.

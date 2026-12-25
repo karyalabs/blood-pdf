@@ -85,12 +85,22 @@ fn packages(root: &Path, first: &str) -> Vec<String> {
 }
 
 /// Cargo features, and the functions of `render/parts.blood` they stand for.
-const PARTS: [(&str, &str); 4] = [
+const PARTS: [(&str, &str); 5] = [
     ("JPEG2000", "has_jpeg2000"),
     ("JBIG2", "has_jbig2"),
     ("BROTLI", "has_brotli"),
     ("EAST_ASIAN", "has_east_asian"),
+    ("SCRIPTS", "has_scripts"),
 ];
+
+/// What stands in for `script/js*.blood` without them. Code that is only never called would stay: functions of one object file share their
+/// read-only data, so a linker that keeps one keeps what the others point to.
+const NO_SCRIPTS: &str = "namespace script
+
+priv struct Vm { none: bool }
+
+pub fn run_all(mut w: World, source: str) -> bool { run_plain(mut w, source) }
+";
 
 /// Copies the engine's source to `to`, without the parts named in `left_out`.
 fn copy_without(root: &Path, to: &Path, packages: &[String], left_out: &[&str]) {
@@ -113,9 +123,12 @@ fn copy_without(root: &Path, to: &Path, packages: &[String], left_out: &[&str]) 
         fs::create_dir_all(to.join(package)).unwrap();
         for file in fs::read_dir(root.join(package)).unwrap() {
             let file = file.unwrap().path();
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            if package == "script" && name.starts_with("js") && left_out.contains(&"has_scripts") { continue }
             if file.extension().is_some_and(|e| e == "blood") { copy(file.clone(), to.join(package).join(file.file_name().unwrap())) }
         }
     }
+    if left_out.contains(&"has_scripts") { fs::write(to.join("script/js.blood"), NO_SCRIPTS).unwrap() }
     let members = packages.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(", ");
     fs::write(to.join("workspace.blood"), format!("Workspace {{\n    members: [{members}]\n}}\n")).unwrap();
 }
