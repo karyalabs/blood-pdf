@@ -15,3 +15,6 @@ priv fn has_brotli() -> bool { true }
 /// The character sets of China, Japan, Korea and Taiwan, for text in the encodings from before Unicode.
 @inline(always)
 priv fn has_east_asian() -> bool { true }
+/// The JavaScript interpreter for scripts in forms. Without it, only calls of Acrobat's standard functions run.
+@inline(always)
+pub fn has_scripts() -> bool { true }

@@ -141,8 +141,30 @@ priv fn host_value(mut vm: Vm, mut w: World, o: u32, s: str) -> Option<Val> fail
             .Num(at)
         },
         "doc" => .Obj(vm.doc),
+        "fillColor" | "bgColor" => { let c = it.paint.fill.clone() ?? []; color_list(mut vm, c)? },
+        "strokeColor" | "borderColor" => { let c = it.paint.line.clone() ?? []; color_list(mut vm, c)? },
+        "textColor" | "fgColor" => { let c = it.paint.ink.clone() ?? [0.0]; color_list(mut vm, c)? },
         _ => return .None,
     })
+}
+
+/// A color as scripts write it, such as `["RGB", 1, 0, 0]`, as its components; none for a transparent one.
+priv fn color_parts(mut vm: Vm, mut w: World, v: Val) -> Option<Vec<f64>> fails { Stop } {
+    let .Obj(o) = v else { return .None }
+    let items = vm.objs[o.to_u64()].items.clone()
+    if items.is_empty() { return .None }
+    let space = text_of(mut vm, mut w, items[0])?
+    let n: u64 = match space { "T" => 0, "G" => 1, "RGB" => 3, "CMYK" => 4, _ => return .None }
+    if items.len() < n + 1 { return .None }
+    let out: Vec<f64> = []
+    for i in 0..n { let c = number_of(mut vm, mut w, items[i + 1])?; out.push(if c > 0.0 { std.num.min<f64>(c, 1.0) } else { 0.0 }) }
+    .Some(move out)
+}
+
+priv fn color_list(mut vm: Vm, c: Vec<f64>) -> Val fails { Stop } {
+    let out: Vec<Val> = [text_val(mut vm, match c.len() { 0 => "T", 1 => "G", 3 => "RGB", _ => "CMYK" })?]
+    for x in c { out.push(.Num(x)) }
+    new_array(mut vm, move out)?
 }
 
 /// Sets `s` of a field, or of all fields below its name. False when scripts only keep a note there.
@@ -166,6 +188,14 @@ priv fn set_field_value(mut vm: Vm, mut w: World, o: u32, s: str, v: Val) -> boo
         "currentValueIndices" => {
             let n = number_of(mut vm, mut w, v)?
             for i in all { if n >= 0.0 && n < w.items[i].options.len().to_f64() { let t = w.items[i].options[n.to_u64()].0.clone(); w.put(i, t) } }
+        },
+        "fillColor" | "bgColor" | "textColor" | "fgColor" | "strokeColor" | "borderColor" => {
+            let c = color_parts(mut vm, mut w, v)?
+            if c.is_none() { return true }
+            for i in all {
+                match s { "fillColor" | "bgColor" => w.items[i].paint.fill = c.clone(), "textColor" | "fgColor" => w.items[i].paint.ink = c.clone(), _ => w.items[i].paint.line = c.clone() }
+                w.items[i].painted = true
+            }
         },
         "name" | "type" | "page" | "numItems" => {},
         _ => return false,

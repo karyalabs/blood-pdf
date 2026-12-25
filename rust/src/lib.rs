@@ -16,7 +16,7 @@ mod text;
 
 pub use annotate::{Annotation, AnnotationId, AnnotationKind, LineEnd};
 pub use edit::{Attachment, Detail, NewFile, Pick};
-pub use form::{Field, FieldId, FieldKind, FieldValue};
+pub use form::{Field, FieldId, FieldKind, FieldValue, Request, Submit, SubmitFormat};
 pub use look::{Layer, Opening, PageLayout, SidePanel};
 pub use measure::Scale;
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
@@ -60,6 +60,11 @@ mod ffi {
         pub fn pdfr_set_text(handle: u64, p: *const u8, n: usize, id: u64, text: *const u8, text_len: usize) -> i64;
         pub fn pdfr_set_on(handle: u64, p: *const u8, n: usize, id: u64, on: u32) -> i64;
         pub fn pdfr_set_picked(handle: u64, p: *const u8, n: usize, id: u64, rows: *const u32, rows_len: usize) -> i64;
+        pub fn pdfr_start(handle: u64, p: *const u8, n: usize, now: f64) -> i64;
+        pub fn pdfr_press(handle: u64, p: *const u8, n: usize, id: u64) -> i64;
+        pub fn pdfr_reset(handle: u64, p: *const u8, n: usize) -> i64;
+        pub fn pdfr_requests(handle: u64, p: *const u8, n: usize) -> i64;
+        pub fn pdfr_submission(handle: u64, p: *const u8, n: usize, format: u32, names: *const u8, names_len: usize, empty: u32) -> i64;
         pub fn pdfr_save(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_copy(handle: u64, p: *const u8, n: usize, out: *mut u8, out_len: usize) -> i64;
         pub fn pdfr_permissions(handle: u64, p: *const u8, n: usize) -> i64;
@@ -172,6 +177,10 @@ enum Edit {
     Change(Vec<u8>),
     Delete(AnnotationId),
     Undo { redo: bool },
+    /// Runs the scripts for opening, with the time.
+    Start(f64),
+    Press(FieldId),
+    Reset,
 }
 
 /// An open PDF document. Cheap to clone; safe to share across threads, which render
@@ -189,6 +198,8 @@ struct Inner {
     idle: Mutex<Vec<(u64, usize)>>,
     /// Everything done to the document so far.
     edits: Mutex<Arc<Vec<Edit>>>,
+    /// What the form asked for and nobody took yet.
+    asked: Mutex<Vec<Request>>,
 }
 
 fn enter_thread() {
@@ -255,6 +266,9 @@ impl Inner {
                 Edit::Change(record) => ffi::pdfr_change_annotation(handle, p, n, record.as_ptr(), record.len()),
                 Edit::Delete(id) => ffi::pdfr_delete_annotation(handle, p, n, id.0),
                 Edit::Undo { redo } => ffi::pdfr_undo_annotation(handle, p, n, u32::from(*redo)),
+                Edit::Start(now) => ffi::pdfr_start(handle, p, n, *now),
+                Edit::Press(id) => ffi::pdfr_press(handle, p, n, u64::from(id.0)),
+                Edit::Reset => ffi::pdfr_reset(handle, p, n),
             }
         }
     }
@@ -264,9 +278,33 @@ impl Inner {
     /// Makes a change, and has the other handles make it before they are used again. Does nothing when it is refused.
     fn edit(&self, edit: Edit) -> Result<i64, Error> {
         let mut edits = self.edits.lock().unwrap_or_else(|e| e.into_inner());
-        let answer = self.with_handle_at(&edits, 1, |h| self.put(h, &edit))?;
+        let scripted = matches!(edit, Edit::Field(..) | Edit::Start(_) | Edit::Press(_) | Edit::Reset);
+        let answer = self.with_handle_at(&edits, 1, |h| {
+            if !scripted { return self.put(h, &edit); }
+            // Changes made again for this handle asked for the same things before.
+            self.requests(h);
+            let code = self.put(h, &edit);
+            // SAFETY: reads this thread's trap state.
+            if code == 0 && unsafe { ffi::blood_last_trap_code() } != 0 { return code; }
+            let asked = self.requests(h);
+            if !asked.is_empty() { self.asked.lock().unwrap_or_else(|e| e.into_inner()).extend(asked); }
+            code
+        })?;
         Arc::make_mut(&mut edits).push(edit);
         Ok(answer)
+    }
+
+    /// Takes what the form asked for in `handle`.
+    fn requests(&self, handle: u64) -> Vec<Request> {
+        let (p, n) = (self.bytes.as_ptr(), self.bytes.len());
+        // SAFETY: the document's bytes are valid and read-only, and `out` is exclusively borrowed and sized as asked.
+        unsafe {
+            let len = ffi::pdfr_requests(handle, p, n);
+            if len <= 0 { return Vec::new(); }
+            let mut out = vec![0u8; len as usize];
+            if ffi::pdfr_copy(handle, p, n, out.as_mut_ptr(), out.len()) < 0 { return Vec::new(); }
+            navigate::Reader(&out).requests().unwrap_or_default()
+        }
     }
 
     /// Like `with_handle`, with a handle that has seen exactly `edits`. `call` itself makes `more` edits when it succeeds.
@@ -317,7 +355,7 @@ impl Document {
         let bytes = bytes.into();
         let password: Box<[u8]> = password.as_bytes().into();
         let (handle, pages) = open_handle(&bytes, &password)?;
-        Ok(Self(Arc::new(Inner { bytes, password, pages, idle: Mutex::new(vec![(handle, 0)]), edits: Mutex::default() })))
+        Ok(Self(Arc::new(Inner { bytes, password, pages, idle: Mutex::new(vec![(handle, 0)]), edits: Mutex::default(), asked: Mutex::default() })))
     }
 
     pub fn page_count(&self) -> usize { self.0.pages }
@@ -526,9 +564,32 @@ impl Document {
 
     /// Fills in a field, everywhere it shows and in every clone of this document. Pages then draw with the new value, and
     /// [`Document::save`] writes it. [`Error::Unsupported`] says that the field is read-only or takes no such value. Text is cut
-    /// to the field's limit. The file's own scripts do not run, so sums and formats stay as they were.
+    /// to the field's limit. The form's checks run first, and the fields that depend on this one follow, so read the fields again. When the
+    /// form refuses the value, its reason is a message in [`Document::take_requests`].
     pub fn set_field(&self, id: FieldId, value: FieldValue) -> Result<(), Error> {
         self.0.edit(Edit::Field(id, value)).map(|_| ())
+    }
+
+    /// Gives the form's scripts the time and runs those for the moment a document is opened. Call it once, before the first field is filled
+    /// in. `now` is in milliseconds since 1970 on the reader's clock and in their time zone.
+    pub fn start(&self, now: f64) -> Result<(), Error> { self.0.edit(Edit::Start(now)).map(|_| ()) }
+
+    /// Does what a click on a push button asks for, such as clearing the form. What it cannot do by itself waits in
+    /// [`Document::take_requests`].
+    pub fn press(&self, id: FieldId) -> Result<(), Error> { self.0.edit(Edit::Press(id)).map(|_| ()) }
+
+    /// Puts every field back to what the form started with.
+    pub fn reset(&self) -> Result<(), Error> { self.0.edit(Edit::Reset).map(|_| ()) }
+
+    /// What the form asked for since the last call, in every clone of this document. The library does none of it; ask the reader before
+    /// opening or sending anything, since the file decides what is asked.
+    pub fn take_requests(&self) -> Vec<Request> { std::mem::take(&mut *self.0.asked.lock().unwrap_or_else(|e| e.into_inner())) }
+
+    /// The data that `submit` asks to send. Nothing is sent from here.
+    pub fn submission(&self, submit: &Submit) -> Result<Vec<u8>, Error> {
+        let names: Vec<u8> = submit.fields.iter().flat_map(|f| f.bytes().chain([0])).collect();
+        // SAFETY: as in `links`; `names` is valid for the call.
+        self.record(|h, p, n| unsafe { ffi::pdfr_submission(h, p, n, submit.format as u32, names.as_ptr(), names.len(), u32::from(submit.empty)) })
     }
 
     /// The annotations of `page` in drawing order, with the answers to others among them. Links and form fields have calls of their own.
@@ -786,6 +847,36 @@ pub(crate) mod tests {
         let mut page = doc.render(0, 1.0).unwrap();
         page.recolor(0x202124, 0xe8eaed);
         assert_eq!(page.rgba[..4], [0x20, 0x21, 0x24, 255]);
+    }
+
+    #[test]
+    fn a_form_works_things_out_and_asks() {
+        let field = |y: u32, rest: &str| format!("<</Subtype/Widget/Rect[10 {y} 90 {}]/DA(/Helv 12 Tf 0 g){rest}>>", y + 15);
+        let doc = Document::open(file_of(&[
+            "<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R 5 0 R 6 0 R]/CO[5 0 R]>>/OpenAction<</S/JavaScript/JS(app.alert('hello'))>>>>".to_string(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Annots[4 0 R 5 0 R 6 0 R]>>".to_string(),
+            field(70, "/FT/Tx/T(a)/AA<</V<</S/JavaScript/JS(AFRange_Validate\\(false, 0, true, 9\\);)>>>>"),
+            field(40, "/FT/Tx/T(total)/Ff 1/AA<</C<</S/JavaScript/JS(var n = 0; for \\(var i = 0; i < 3; i++\\) n += getField\\('a'\\).value; event.value = n;)>>>>"),
+            field(10, "/FT/Btn/Ff 65536/T(send)/A<</S/SubmitForm/F(https://example.org/)/Flags 4/Next<</S/ResetForm>>>>"),
+        ])).unwrap();
+        doc.start(0.0).unwrap();
+        let hello = [Request::Alert("hello".into())];
+        assert_eq!(doc.take_requests(), if cfg!(feature = "scripts") { &hello[..] } else { &[] });
+        let id = |i: usize| doc.fields(0).unwrap()[i].id.unwrap();
+        let value = |i: usize| doc.fields(0).unwrap()[i].value.clone();
+        doc.set_field(id(0), FieldValue::Text("4".into())).unwrap();
+        // Every thread has a document of its own behind the scenes, and what it does again asks for nothing new.
+        std::thread::scope(|s| { for _ in 0..4 { s.spawn(|| assert_eq!(value(1), if cfg!(feature = "scripts") { "12" } else { "" })); } });
+        assert_eq!(doc.set_field(id(0), FieldValue::Text("10".into())), Err(Error::Unsupported));
+        let asked = doc.take_requests();
+        assert!(matches!(&asked[..], [Request::Alert(why)] if why.contains("less than or equal to 9")), "{asked:?}");
+        let names = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let submit = Submit { url: String::new(), format: SubmitFormat::Html, fields: names(&["a"]), empty: false };
+        assert_eq!(doc.submission(&submit).unwrap(), b"a=4");
+        doc.press(id(2)).unwrap();
+        assert_eq!(value(0), "");
+        assert_eq!(doc.take_requests(), [Request::Submit(Submit { url: "https://example.org/".into(), fields: names(&["a", "total"]), ..submit })]);
     }
 
     #[test]

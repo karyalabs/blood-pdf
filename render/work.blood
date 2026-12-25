@@ -244,6 +244,12 @@ priv fn carry_out(data: [u8], mut doc: pdf.Doc, mut form: Form, mut w: Work, run
             if form.widgets is .Some(all) { for k in 0..all.len() { if w.item_of[k] == i { form.displays.insert(all[k].id, d) } } }
             if !w.changed.contains(i) { w.changed.push(i) }
         }
+        if w.world.items[i].painted {
+            w.world.items[i].painted = false
+            let p = w.world.items[i].paint.clone()
+            if form.widgets is .Some(all) { for k in 0..all.len() { if w.item_of[k] == i { form.paints.insert(all[k].id, p.clone()) } } }
+            if !w.changed.contains(i) { w.changed.push(i) }
+        }
         if w.world.items[i].locked {
             w.world.items[i].locked = false
             let on = w.world.items[i].read_only
@@ -492,6 +498,11 @@ pub fn Document.take_messages(mut d: Document) -> Vec<str> { std.mem.take(mut d.
 
 /// What the form asked for since the last call. The host decides, and asks the reader before anything is sent or opened.
 pub fn Document.take_requests(mut d: Document) -> Vec<script.Request> { std.mem.take(mut d.form.work.world.requests) }
+
+/// Has the reason that the form gave for refusing a value wait with the requests, for hosts that only get a number.
+pub fn Document.explain(mut d: Document, e: pdf.Error) {
+    if e is .Unsupported { what } && what != "this value for this field" { d.form.work.world.ask(.Alert(what.clone())) }
+}
 
 /// The names of the fields that look different since the last call.
 pub fn Document.take_changed(mut d: Document) -> Vec<str> {
