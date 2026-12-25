@@ -99,6 +99,11 @@ Closing the window with its own button saves that copy too, if there is somethin
 Click the page number to type another, or a label such as `iv` when the document has its own. An encrypted file asks for its password; `BLOOD_PDF_PASSWORD` in
 the environment answers for you.
 
+### Benchmark
+
+`python3 bench/run.py` measures this engine beside PDFium, MuPDF, Poppler, hayro, pdfboss, pdf.js and, on a Mac, Apple's own, on files
+that nobody picked. [`bench/README.md`](bench/README.md) says how, and what is wrong with it.
+
 ### Corpus score
 
 `python3 tools/corpus.py fetch`, then `score` for pixels or `text` for words: page 1 of every pdf.js

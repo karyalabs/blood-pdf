@@ -6,8 +6,8 @@ python3 bench/run.py
 
 One command: it downloads the other engines, builds a driver around each, downloads the test files, checks who draws what
 right, times everything, and writes `bench/work/report.md` and `results.json` with every single sample. It needs git, make,
-clang, Python 3.9 or newer, Rust, Blood 0.0.22 and Node. It takes about two hours at the default size; `--per-source 5 --rounds 3` is a
-short run. The latest report is [RESULTS.md](RESULTS.md).
+clang, Python 3.9 or newer, Rust, Blood 0.0.22 and Node. It takes about an hour at the default size; `--per-source 5 --rounds 3` is a
+short run. The latest report is in [RESULTS.md](RESULTS.md).
 
 Do you think the files were picked to suit us? `--seed anything-you-like` draws others from the same sources, `--per-source 0`
 takes all of them, and `--files FOLDER` takes yours.
@@ -88,3 +88,9 @@ by a program to test one rule, and hayro's own suite.
 
 What the engine adds to a small stripped C program that already reads files and prints, unused code dropped where it links statically, plus the shared libraries it needs that the system does not have. The engines don't do the same: MuPDF also opens EPUB
 and other formats and carries fonts for many scripts, PDFium edits, pdf.js needs a browser that is not counted, and ours takes fonts for text without one from the system.
+MuPDF is also weighed without its other formats, extra fonts and JavaScript. conda-forge's Poppler is linked with a network and a certificate library; the report says how much of the sum is Poppler itself.
+
+## Before you publish a number
+
+Run it on a real machine, plugged in, with everything else closed, at the default size or more. Say which engine, version and measure you mean, and link the report
+with the commit. "Draw again" numbers never stand alone. `results.json` and the report hold the names of the files, so don't share those of a `--files` run.

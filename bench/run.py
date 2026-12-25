@@ -643,6 +643,10 @@ def report(args, results):
     say(f"The picture that was timed was the picture that was checked in all but {len(moved)} of {sum(1 for t in results['timed'].values() for e in engines if e != 'pdfjs' and t[e]['page'][0].get('ok'))} cases"
         + (": " + ", ".join(sorted({NAMES[e] for _, e in moved})) if moved else "") + ".\n")
 
+    differ = {e: sum(any(not p.get("redraws_same", True) for p in t[e]["page"]) for t in results["timed"].values()) for e in engines}
+    differ = [f"{NAMES[e]} in {n} files" for e, n in differ.items() if n]
+    say("Drawn again, a page should look the same. It was not the same to the last bit for: " + (", ".join(differ) or "nobody") + ".\n")
+
     say("## Where we lose\n")
     for k in ("start", "redraw", "doc"):
         lost = []
