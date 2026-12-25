@@ -13,6 +13,7 @@ mod measure;
 mod navigate;
 mod pictures;
 mod print;
+mod scan;
 #[cfg(feature = "shaping")]
 mod shaping;
 #[cfg(feature = "signatures")]
@@ -35,13 +36,16 @@ pub use pictures::{NewPicture, PagePicture};
 pub use print::Permissions;
 #[cfg(feature = "signatures")]
 pub use sign::{Check, Outcome, Permits, SignError, SignOptions, Signature, Trust, Verdict};
+#[cfg(feature = "scans")]
+pub use scan::SystemReader;
+pub use scan::{ScanError, ScanReader, ScannedLine, ScannedWord};
 pub use source::Source;
 pub use structure::{Break, Format, Part, Role, Structure, Style};
 pub use text::{find, find_with, FindOptions, PageText, Rect};
 
 use std::ops::Range;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 mod ffi {
     extern "C" {
@@ -224,6 +228,10 @@ struct Inner {
     edits: Mutex<Arc<Vec<Edit>>>,
     /// What the form asked for and nobody took yet.
     asked: Mutex<Vec<Request>>,
+    /// The text found in pictures, once some was.
+    scans: OnceLock<Box<dyn scan::Overlay>>,
+    /// A picture was changed, which an undo may take back.
+    repainted: AtomicBool,
 }
 
 fn enter_thread() {
@@ -371,7 +379,7 @@ impl Document {
         let bytes = bytes.into();
         let password: Box<[u8]> = password.as_bytes().into();
         let (handle, pages) = open_handle(&bytes, &password)?;
-        Ok(Self(Arc::new(Inner { bytes, password, pages, idle: Mutex::new(vec![(handle, 0)]), edits: Mutex::default(), asked: Mutex::default() })))
+        Ok(Self(Arc::new(Inner { bytes, password, pages, idle: Mutex::new(vec![(handle, 0)]), edits: Mutex::default(), asked: Mutex::default(), scans: OnceLock::new(), repainted: AtomicBool::new(false) })))
     }
 
     pub fn page_count(&self) -> usize { self.0.pages }
@@ -454,8 +462,15 @@ impl Document {
         Ok(())
     }
 
-    /// The text of `page`, with a box for each character.
+    /// The text of `page`, with a box for each character, and behind it what was found in its pictures; see [`Document::read_scan`].
     pub fn text(&self, page: usize) -> Result<PageText, Error> {
+        let mut text = self.page_text(page)?;
+        if let Some(scans) = self.0.scans.get() { scans.add(page, self.view_turns(), &mut text); }
+        Ok(text)
+    }
+
+    /// The text that the page itself has.
+    pub(crate) fn page_text(&self, page: usize) -> Result<PageText, Error> {
         let bytes = &self.0.bytes;
         let (p, n) = (bytes.as_ptr(), bytes.len());
         let (mut text, mut offsets, mut boxes) = (Vec::new(), Vec::new(), Vec::new());
@@ -511,7 +526,9 @@ impl Document {
     pub fn structure(&self, page: usize) -> Result<Structure, Error> {
         // SAFETY: as in `links`.
         let record = self.record(|h, p, n| unsafe { ffi::pdfr_structure(h, p, n, page as u64) })?;
-        structure::read(&record).ok_or(Error::Internal)
+        let mut parts = structure::read(&record).ok_or(Error::Internal)?;
+        if let Some(scans) = self.0.scans.get() { scans.add_parts(page, self.view_turns(), &mut parts); }
+        Ok(parts)
     }
 
     /// Some pages as plain text, Markdown or an HTML page. Paragraphs that a page's end cuts are put together.
@@ -679,7 +696,10 @@ impl Document {
     fn undo(&self, redo: bool) -> Result<Option<usize>, Error> {
         // SAFETY: as in `set_field`.
         match self.0.edit(Edit::made(move |h, p, n| unsafe { ffi::pdfr_undo_annotation(h, p, n, u32::from(redo)) })) {
-            Ok(page) => Ok(Some(page as usize)),
+            Ok(page) => {
+                if self.0.repainted.load(Ordering::Relaxed) { self.forget_scan(page as usize); }
+                Ok(Some(page as usize))
+            }
             Err(Error::Unsupported) => Ok(None),
             Err(e) => Err(e),
         }

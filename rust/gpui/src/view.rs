@@ -11,6 +11,7 @@ mod motion;
 mod marks;
 mod measure;
 mod redact;
+mod scans;
 mod pages;
 mod pictures;
 mod print;
@@ -42,6 +43,7 @@ pub use measure::Measured;
 pub use aloud::AloudWords;
 pub use lines::LineWords;
 pub use pictures::PictureWords;
+pub use scans::ScanWords;
 pub use redact::RedactWords;
 pub use pages::Choose;
 
@@ -66,7 +68,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, MagnifyTool, RedactTool, EditTextTool, EditPictureTool, Properties, EndPresentation, NextPaper, Annotate, NextDifference, PreviousDifference, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow, ReadAloud,
+            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, MagnifyTool, RedactTool, EditTextTool, EditPictureTool, Properties, EndPresentation, NextPaper, Annotate, NextDifference, PreviousDifference, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow, ReadAloud, ReadScans,
             DeletePages, UndoPages, RedoPages, ChooseAllPages,
         ]
     );
@@ -147,6 +149,8 @@ pub enum PdfEvent {
     TooSlow,
     /// The reader is on another page.
     PageChanged(usize),
+    /// The text in the pictures of a page is known now, or that there is none. See [`PdfView::read_scans`].
+    ScanRead(usize),
     ZoomChanged,
     /// A presentation began or ended. Hide what is around the view while there is one.
     Presenting(bool),
@@ -301,6 +305,8 @@ pub(crate) struct PageData {
     /// What a screen reader says of the page, once one has asked.
     pub said: Option<Arc<[Said]>>,
     pub fields: Vec<Field>,
+    /// With the text that was found in its pictures.
+    scanned: bool,
     epoch: u64,
     used: u64,
 }
@@ -408,6 +414,7 @@ pub struct PdfView {
     redacting: redact::Redacting,
     retyping: lines::Retyping,
     placing: pictures::Placing,
+    scanning: scans::Scanning,
     aloud: aloud::Aloud,
     handwriting: handwriting::Handwriting,
     /// What the host colored.
@@ -544,6 +551,7 @@ impl PdfView {
             redacting: Default::default(),
             retyping: Default::default(),
             placing: Default::default(),
+            scanning: Default::default(),
             aloud: Default::default(),
             handwriting: Default::default(),
             tints: Vec::new(),
@@ -683,6 +691,7 @@ impl PdfView {
         self.redacting.forget();
         self.retyping.forget();
         self.placing.forget();
+        self.scanning.forget();
         self.aloud.forget();
         self.handwriting.forget();
         self.drop_lens();
@@ -940,6 +949,7 @@ impl PdfView {
         let query = self.query.read(cx).text().to_string();
         if query != self.finder.query || self.finder.options != self.find_options || self.plain.iter().all(|p| p.is_none()) {
             self.finder.start(&query, self.find_options, self.layout.current(), self.plain.len());
+            self.scanning.calm = false;
             // A job still out answers for the old query.
             self.searching = false;
         }
@@ -1014,7 +1024,9 @@ impl PdfView {
     /// The page of a hit that is to be scrolled to.
     fn wanted_page(&self) -> Option<usize> { self.finder.current().filter(|_| self.reveal).map(|h| h.page) }
 
-    fn unread(&self, page: usize) -> bool { !self.reading.contains(&page) && self.pages.get(&page).is_none_or(|p| p.epoch != self.epoch || (self.heard && p.said.is_none())) }
+    pub(crate) fn is_scanned(&self, page: usize) -> bool { self.document().is_some_and(|d| d.has_scanned_text(page)) }
+
+    fn unread(&self, page: usize) -> bool { !self.reading.contains(&page) && self.pages.get(&page).is_none_or(|p| p.epoch != self.epoch || (self.heard && p.said.is_none()) || p.scanned != self.is_scanned(page)) }
 
     fn draw_tile(&mut self, k: TileKey, cx: &mut Context<Self>) {
         // Cut at the page's edge, where the box that shows the tile ends too.
@@ -1040,19 +1052,21 @@ impl PdfView {
         self.reading.insert(page);
         let heard = self.heard;
         let read = move |doc: &Document| {
+            // Asked first, so that a text that comes in between is read again.
+            let scanned = doc.has_scanned_text(page);
             let (text, links) = (doc.text(page).unwrap_or_default(), doc.links(page).unwrap_or_default());
             let said = heard.then(|| tell(&text, &doc.structure(page).unwrap_or_default(), &links).into());
-            (text, links, said, doc.fields(page).unwrap_or_default(), doc.annotations(page).unwrap_or_default())
+            (text, links, said, doc.fields(page).unwrap_or_default(), doc.annotations(page).unwrap_or_default(), scanned)
         };
         self.answer(cx, read, move |view, read, cx| {
             view.reading.remove(&page);
-            let (text, links, said, fields, marks) = read.unwrap_or_default();
+            let (text, links, said, fields, marks, scanned) = read.unwrap_or_default();
             view.marking.read(page, marks);
             if view.pages.len() >= MAX_PAGES {
                 let oldest = view.pages.iter().min_by_key(|p| p.1.used).map(|p| *p.0);
                 oldest.map(|p| view.pages.remove(&p));
             }
-            view.pages.insert(page, PageData { text: Arc::new(text), links, said, fields, epoch: view.epoch, used: view.frame });
+            view.pages.insert(page, PageData { text: Arc::new(text), links, said, fields, scanned, epoch: view.epoch, used: view.frame });
             cx.notify();
         });
     }
@@ -1062,22 +1076,29 @@ impl PdfView {
         self.searching = true;
         let (query, options) = (self.finder.query.clone(), self.finder.options);
         let next: Vec<(usize, Option<Arc<str>>)> = self.finder.wants(256).into_iter().map(|p| (p, self.plain[p].clone())).collect();
-        let asked = query.clone();
+        let (asked, scans) = (query.clone(), self.scanning.read);
         let look = move |doc: &Document| {
             let begun = Instant::now();
             let mut out = Vec::new();
             for (page, known) in next {
+                // Pages with little text may be scans, which the search bar then offers to read.
+                let little = |text: &str| text.len() < 1000 && !doc.has_scanned_text(page);
+                let scan = known.is_none();
                 let text = known.unwrap_or_else(|| doc.text(page).map_or("".into(), |t| t.text.into()));
+                let scan = (scan && little(&text)).then(|| doc.is_scan(page) == Ok(true));
                 let found = find_with(&text, &query, options);
-                out.push((page, text, found));
+                out.push((page, text, found, scan));
                 if begun.elapsed() > SEARCH_SLICE { break; }
             }
             out
         };
         self.answer(cx, look, move |view, found, cx| {
+            // A page got more text meanwhile, and the search goes on from there.
+            if view.scanning.read != scans { return; }
+            for (page, .., scan) in found.iter().flatten() { if let Some(scan) = scan { view.scanning.found(*page, *scan); } }
             // The query changed meanwhile, and another job is out for it or will be.
             if (&view.finder.query, view.finder.options) != (&asked, options) {
-                for (page, text, _) in found.into_iter().flatten() { view.plain[page] = Some(text); }
+                for (page, text, ..) in found.into_iter().flatten() { view.plain[page] = Some(text); }
                 return;
             }
             view.searching = false;
@@ -1087,9 +1108,9 @@ impl PdfView {
                 view.finder.found(Vec::new());
                 return cx.notify();
             };
-            for (page, text, ranges) in found {
+            for (page, text, ranges, _) in found {
                 view.plain[page] = Some(text);
-                if view.finder.found(ranges) { view.reveal = true; }
+                if view.finder.found(ranges) { view.reveal = !std::mem::take(&mut view.scanning.calm); }
             }
             cx.notify();
         });
@@ -1105,7 +1126,7 @@ impl PdfView {
         self.roll(window, cx);
         if self.reveal {
             if let Some(hit) = self.finder.current().cloned() {
-                if let Some(data) = self.pages.get(&hit.page).filter(|p| p.epoch == self.epoch) {
+                if let Some(data) = self.pages.get(&hit.page).filter(|p| p.epoch == self.epoch && p.scanned == self.is_scanned(hit.page)) {
                     self.reveal = false;
                     match data.text.rects(hit.range).first() {
                         Some(&area) => self.layout.reveal(hit.page, area),
@@ -1123,6 +1144,7 @@ impl PdfView {
             if let Some(p) = self.pages.get_mut(&page) { p.used = self.frame; }
         }
         self.pump(cx);
+        self.read_next_scan(cx);
         self.make_room();
         for image in self.trash.drain(..) { let _ = window.drop_image(image); }
     }
@@ -1201,6 +1223,7 @@ impl PdfView {
 
     pub(crate) fn press(&mut self, x: f64, y: f64, clicks: usize, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.document().is_none() { return; }
+        self.forget_scan_note();
         if let Some((top, height)) = self.layout.thumb().filter(|_| self.over_bar(x)) {
             let grip = if y >= top && y <= top + height { y - top } else { height / 2.0 };
             self.drag = Drag::Thumb { grip };
@@ -1360,7 +1383,7 @@ impl PdfView {
 
     /// Where the link the keyboard is at leads, or the one under the pointer.
     fn hint(&self) -> Option<SharedString> {
-        self.handwriting_hint().or_else(|| self.line_note()).or_else(|| self.picture_note_shown()).or_else(|| self.measured()).or_else(|| self.stop_hint()).or_else(|| if let Over::Link { page, i } = self.over { self.leads_to(page, i) } else { None })
+        self.handwriting_hint().or_else(|| self.line_note()).or_else(|| self.picture_note_shown()).or_else(|| self.scan_hint()).or_else(|| self.measured()).or_else(|| self.stop_hint()).or_else(|| if let Over::Link { page, i } = self.over { self.leads_to(page, i) } else { None })
     }
 
     fn button(&self, id: &'static str, label: impl Into<SharedString>, cx: &mut Context<Self>, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> gpui::Stateful<gpui::Div> {
@@ -1395,6 +1418,7 @@ impl PdfView {
         div()
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .p_1()
@@ -1411,6 +1435,7 @@ impl PdfView {
                 view.set_find_options(FindOptions { whole_words: !view.find_options.whole_words, ..view.find_options }, cx);
             }))
             .child(div().id("summary").role(Role::Status).aria_value(self.finder.summary(&self.words)).flex_1().child(self.finder.summary(&self.words)))
+            .children(self.scans_in_search(cx))
             .child(self.button("close", "×", cx, |view, window, cx| view.close_search(window, cx)).aria_label(self.words.close_search.clone()))
     }
 
@@ -1501,6 +1526,7 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &TurnLeft, _, cx| v.turn(-1, cx)))
             .on_action(cx.listener(|v, _: &Reflow, _, cx| v.set_reading(!v.is_reading(), cx)))
             .on_action(cx.listener(|v, _: &ReadAloud, _, cx| v.toggle_aloud(cx)))
+            .on_action(cx.listener(|v, _: &ReadScans, _, cx| if v.scans_read().is_some() { v.stop_reading_scans(cx) } else { v.read_scans(cx) }))
             .on_action(cx.listener(|v, _: &NextPaper, _, cx| {
                 let next = match v.paper() { Paper::White => Paper::Night, Paper::Night => Paper::Sepia, _ => Paper::White };
                 v.set_paper(next, cx);

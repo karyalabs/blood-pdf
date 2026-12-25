@@ -73,6 +73,7 @@ pub struct PdfWords {
     pub redact: RedactWords,
     pub lines: LineWords,
     pub pictures: PictureWords,
+    pub scans: ScanWords,
     pub aloud: AloudWords,
     pub handwriting: HandwritingWords,
 }
@@ -132,6 +133,7 @@ impl Default for PdfWords {
             redact: RedactWords::default(),
             lines: LineWords::default(),
             pictures: PictureWords::default(),
+            scans: ScanWords::default(),
             aloud: AloudWords::default(),
             handwriting: HandwritingWords::default(),
         }

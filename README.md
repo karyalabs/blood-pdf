@@ -17,6 +17,7 @@ pages, reads their text, fills in forms, and runs on desktops, phones and the we
 - **Works with forms:** shows fields, fills them in, and saves a copy without touching the original's bytes.
 - **Marks them up:** adds, changes and undoes highlights, notes, ink, shapes and stamps, with a list of comments and answers.
 - **Changes words** in a line of the page, in the line's own font, from Rust, C and the GPUI view.
+- **Reads scans** with the reader the system has, so that their text can be searched, copied and redacted (Rust and GPUI).
 - **Edits files** from the command line: reorders, turns, merges and takes out pages.
 - **Copes with bad files:** encrypted files open with their password, and damaged ones are mended where that is possible.
 - **Checks and adds signatures** from Rust and the command line.
@@ -111,6 +112,9 @@ blood-pdf = { git = "https://github.com/karyalabs/blood-pdf", default-features =
 | `jbig2` | 70 KB | JBIG2 scans are left out |
 | `east-asian` | 40 KB | Text in Shift-JIS, EUC, GBK, Big5 and UHC draws and copies only if its font and text map are in the file |
 | `scripts` | 320 KB | Forms keep the standard formats, checks and totals; other JavaScript in them does not run |
+
+The feature `scans`, about 170 KB on Linux, has the system read the text in scanned pages: Vision on a Mac, Windows' own reader, or Tesseract where it is installed.
+`blood-pdf-gpui` has it by default.
 
 Checking signatures and signing is the other way round: the feature `signatures` puts it in, at about 170 KB for an app that checks and
 480 KB for one that also signs. `blood-pdf-gpui` then has `PdfSignatures`, a line for above the pages. From C, build `pdfrender.cabi` in place of

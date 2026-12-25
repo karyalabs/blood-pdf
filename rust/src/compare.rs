@@ -160,7 +160,7 @@ pub fn compare(old: &Document, new: &Document, options: CompareOptions, progress
     let step = |by: usize| progress((steps.fetch_add(by, Ordering::Relaxed) + by) as f32 / all.max(1) as f32);
     let mut sides = Vec::new();
     for doc in 0..2 {
-        let pages = each(counts[doc], options.threads, &|| step(1), &|page| Some((docs[doc].text(page).ok()?, docs[doc].page_size(page).ok()?)))?;
+        let pages = each(counts[doc], options.threads, &|| step(1), &|page| Some((docs[doc].page_text(page).ok()?, docs[doc].page_size(page).ok()?)))?;
         let unread: Vec<usize> = (0..pages.len()).filter(|&i| pages[i].is_none()).collect();
         let (texts, sizes): (Vec<PageText>, Vec<(f64, f64)>) = pages.into_iter().map(Option::unwrap_or_default).unzip();
         sides.push((texts, sizes, unread));

@@ -96,7 +96,8 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Move, resize, replace and delete pictures on the page | X P M | yes, except pictures inside shared drawings: GPUI view and calls; not in the Blood viewer | 4 |
 | Text that flows on to the next line | X P M | no | 4 |
 | Headers, watermarks, page numbers | X | no | 4 |
-| Read scans as text (OCR) | X M | no | 4 |
+| Read scans as text (OCR): search, select, copy, read aloud, redact | X M | GPUI view and Rust, with the system's own reader (see `plan.md`); not in the Blood viewer | 4 |
+| Save scans with the text found in them | X M | no | 4 |
 
 ## Access
 

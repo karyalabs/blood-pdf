@@ -135,7 +135,7 @@ impl Structure {
 }
 
 /// Chinese and Japanese, which have no spaces between words.
-fn wide(c: char) -> bool { matches!(c, '\u{2e80}'..='\u{a4cf}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ff60}' | '\u{20000}'..='\u{3ffff}') }
+pub(crate) fn wide(c: char) -> bool { matches!(c, '\u{2e80}'..='\u{a4cf}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ff60}' | '\u{20000}'..='\u{3ffff}') }
 
 /// Reads what `structure_record` in `render/records.blood` writes.
 pub(crate) fn read(record: &[u8]) -> Option<Structure> {

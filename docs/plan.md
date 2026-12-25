@@ -331,6 +331,38 @@ and is. In the 1,134 pdf.js files, 232 have pictures on page 1, 8,669 in all, 15
 and 79 deletions were made on 2026-12-25, and nothing outside differed. In 57 drawings the moved or new picture itself looks other than
 expected. About two dozen of them were looked at, and overlapping content, blending or masks explain those. Acrobat and Preview have not been tried.
 
+### Reading scans
+
+A page is taken for a scan when it has fewer than 100 letters of its own and pictures fill more than half of it (`Document::is_scan`). `Document::read_scan` draws it at 300 dots per inch and
+gives it to a `ScanReader`. The words that come back lie behind the page's own text in every clone of the document, with a place for each letter, so that `text`,
+`search` and `structure`, and with them selecting, copying, highlighting, reading aloud, screen readers and marking for redaction, take them like any others. Words over text of the page's own are left out.
+All of it is in Rust (`rust/src/scan.rs`), and costs an app that does not use it about 1 KB.
+
+`SystemReader`, behind the Cargo feature `scans`, has the system do the reading, on the computer itself:
+
+| System | Reader | Languages |
+| --- | --- | --- |
+| macOS, iOS | Vision | those of the system's version; it finds out which one a page is in |
+| Windows 10 and 11 | `Windows.Media.Ocr` | those installed with text recognition, one for each page |
+| Others | the program Tesseract, if installed; the picture goes to it through a pipe | those installed with it |
+
+This was chosen over shipping a reader, which would add 10 MB or more to an engine of 2 to 3 MB. The price is that results differ between systems. An app can bring a `ScanReader` of its own.
+
+In the GPUI view, scans are read when they come into view, one at a time on a thread of their own, after everything that shows is drawn. The search bar offers to read all others once a
+search came by them (`PdfView::read_scans`). Without a reader the view says so only when asked.
+
+What it does not do:
+
+- The text is not saved, and exporting and comparing leave it out. After pages are moved or deleted, scans are read again.
+- Handwriting, tables and columns are up to the reader. So is the order of the lines.
+- Letters get their places from the word they are in, by about how wide each is, so half a word may be marked a little beside.
+
+`tools/check_scans.py` turns pages whose text is known into gray JPEG pictures and compares.
+On 2026-12-25 with Tesseract 5.3.4 on Linux, on 12 English pages of the pdf.js files: 87.6% of 5,479 words
+found, 98.6% of those in their place, 2 to 6 seconds for a page. Two pages account for most of what is missing: a festival's timetable with colored letters on colored boxes (26%), and one whose text partly
+lies outside of the page (80%). The other ten have 98.4%, and 98.7% and 98.2% when the page lies on its side or is tilted by 1.5 degrees. These are clean pictures of
+printed pages, not real scans. The code for Vision and for Windows compiles but has not been run.
+
 ### Taking content out for good
 
 `Document.redact` marks boxes on a page, and the new file is written without what lies under them: `pdfr_redact` in C, `NewFile::redact` in Rust,
@@ -367,7 +399,7 @@ What it does not do:
 - Letters go as a whole, also the large ones that a box only partly covers.
 - What became an image is no longer sharp at any size.
 - A smooth gradient that runs on behind an area may stay visible in the file's numbers.
-- Text in a scan is only pixels here: a box has to be drawn around it, since search doesn't find it.
+- Text in a scan is only pixels here. Words that a reader found in it can be marked by search, but readers miss words, so look over the page.
 - Pictures in CMYK or with a color profile become RGB when they are changed, and JPEGs are compressed once more.
 - The same picture or words elsewhere in the document stay, as they were not marked.
 

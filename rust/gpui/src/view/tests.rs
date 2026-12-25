@@ -1561,3 +1561,94 @@ fn a_file_takes_the_place_of_a_picture_and_keeps_its_shape(cx: &mut TestAppConte
         assert!(dot(40, 30)[0] > 190 && dot(40, 30)[1] < 12 && dot(24, 30) == [255; 3], "{:?}", dot(40, 30));
     }
 }
+
+/// Finds `Hello scan` in the middle of every picture, and counts how often it was asked.
+struct Seer(std::sync::atomic::AtomicUsize, Option<blood_pdf::ScanError>);
+
+impl blood_pdf::ScanReader for Seer {
+    fn read(&self, picture: &blood_pdf::Bitmap, _: &[String], _: &std::sync::atomic::AtomicBool) -> Result<Vec<blood_pdf::ScannedLine>, blood_pdf::ScanError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(e) = &self.1 { return Err(e.clone()); }
+        let k = picture.width as f32 / 200.0;
+        let word = |text: &str, x0: f32, x1: f32| blood_pdf::ScannedWord { text: text.into(), area: Rect { x0: x0 * k, y0: 95.0 * k, x1: x1 * k, y1: 105.0 * k } };
+        Ok(vec![blood_pdf::ScannedLine { words: vec![word("Hello", 50.0, 90.0), word("scan", 100.0, 140.0)], begins: true }])
+    }
+}
+
+/// Pages of 200 by 200 points that are all picture, after one with text.
+fn scanned_pages(count: usize) -> Vec<u8> {
+    let scan = "q 200 0 0 200 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x7f EI Q";
+    let mut pages = vec![("BT /F 12 Tf 20 100 Td (Only text here) Tj ET", "")];
+    pages.extend((0..count).map(|_| (scan, "")));
+    pdf(&pages, "")
+}
+
+#[gpui::test]
+fn a_scan_in_view_is_read_and_its_text_selected_and_copied(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(scanned_pages(3), cx);
+    let seer = Arc::new(Seer(Default::default(), None));
+    let asked = |seer: &Seer| seer.0.load(std::sync::atomic::Ordering::Relaxed);
+    view.update(cx, |v, cx| { v.fit_page(cx); v.set_scan_reader(Some(seer.clone()), cx) });
+    cx.run_until_parked();
+    let shown = view.read_with(cx, |v, _| v.layout.visible_pages());
+    view.update(cx, |v, cx| v.go_to_page(3, cx));
+    cx.run_until_parked();
+    assert!(events.borrow().contains(&PdfEvent::ScanRead(3)));
+    // Only what came into view, and each page once.
+    let seen = events.borrow().iter().filter(|e| matches!(e, PdfEvent::ScanRead(_))).count();
+    assert!(seen == asked(&seer) && seen <= 3 && !events.borrow().contains(&PdfEvent::ScanRead(0)), "{seen} {shown:?}");
+    let (from, to) = (on_page(&view, cx, 3, 101.0, 100.0), on_page(&view, cx, 3, 141.0, 100.0));
+    drag(cx, from, to);
+    let copied = view.read_with(cx, |v, cx| v.selected_text(cx));
+    assert_eq!(cx.foreground_executor().block_test(copied), "scan");
+}
+
+#[gpui::test]
+fn all_scans_are_read_when_asked_and_the_search_takes_them_in(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(scanned_pages(5), cx);
+    let seer = Arc::new(Seer(Default::default(), None));
+    view.update(cx, |v, cx| { v.set_reads_scans_in_view(false, cx); v.set_scan_reader(Some(seer.clone()), cx) });
+    view.update_in(cx, |v, window, cx| v.search_for("scan", window, cx));
+    cx.run_until_parked();
+    assert_eq!((view.read_with(cx, |v, _| v.hit_count()), seer.0.load(std::sync::atomic::Ordering::Relaxed)), (0, 0));
+    press("read-scans", cx);
+    cx.run_until_parked();
+    assert_eq!(events.borrow().iter().filter(|e| matches!(e, PdfEvent::ScanRead(_))).count(), 5);
+    view.read_with(cx, |v, _| {
+        assert_eq!((v.hit_count(), v.scans_read(), v.current_hit()), (5, None, Some(0)));
+        assert_eq!(v.hit(0).unwrap().before, "Hello ");
+    });
+    // Nothing is left to offer.
+    assert!(cx.debug_bounds("read-scans").is_none());
+    // Text that was found is marked for redaction like any other.
+    view.update(cx, |v, cx| { v.set_tool(Tool::Redact, cx); v.mark_results_for_redaction(cx) });
+    cx.run_until_parked();
+    let marks = view.read_with(cx, |v, _| v.redaction_marks().to_vec());
+    assert!(marks.len() == 5 && marks[0].1.x0 > 90.0 && marks[0].1.x1 < 150.0, "{marks:?}");
+    view.update(cx, |v, cx| v.read_scans(cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.scan_hint()), Some(PdfWords::default().scans.none));
+}
+
+#[gpui::test]
+fn without_a_reader_only_asking_says_so(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(scanned_pages(1), cx);
+    let seer = Arc::new(Seer(Default::default(), Some(blood_pdf::ScanError::NoReader)));
+    view.update(cx, |v, cx| { v.set_scan_reader(Some(seer.clone()), cx); v.go_to_page(1, cx) });
+    cx.run_until_parked();
+    assert_eq!((seer.0.load(std::sync::atomic::Ordering::Relaxed), view.read_with(cx, |v, _| v.scan_hint())), (1, None));
+    view.update(cx, |v, cx| v.read_scans(cx));
+    cx.run_until_parked();
+    assert_eq!((seer.0.load(std::sync::atomic::Ordering::Relaxed), view.read_with(cx, |v, _| v.scan_hint())), (2, Some(PdfWords::default().scans.no_reader)));
+}
+
+#[gpui::test]
+fn scans_are_read_before_they_are_read_aloud(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(scanned_pages(1), cx);
+    let voice = Pretend::default();
+    view.update(cx, |v, cx| { v.set_speaker(voice.clone(), cx); v.set_scan_reader(Some(Arc::new(Seer(Default::default(), None))), cx); v.read_aloud(cx) });
+    cx.run_until_parked();
+    assert_eq!(voice.last(), "Only text here");
+    voice.end(Ok(()), cx);
+    assert_eq!(voice.last(), "Hello scan");
+}
