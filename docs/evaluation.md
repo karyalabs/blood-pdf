@@ -180,6 +180,14 @@ takes 41 and 86 ms.
 The first time, every thread opens the file and decodes the page's images for itself, so a page with a large JPEG gains
 nothing then.
 
+The tiles of patterns are now kept once drawn, and a pattern that comes back is laid only where a shape needs it. On one
+thread at 2x, with hayro on the same VM, and the mean difference from Poppler at 1x:
+
+| Page | Before | After | hayro | Off Poppler before | After |
+| --- | --- | --- | --- | --- | --- |
+| `perf_patterns_tiling_images` | 677 ms | 31 ms | 62 ms | 2.06% | 1.97% |
+| `perf_patterns_tiling_colored` | 304 ms | 37 ms | 29 ms | 4.57% | 4.56% |
+
 This VM is slower than the one of the trial, where the dense page took
 57 ms and hayro 26 ms.
 
@@ -195,7 +203,7 @@ with hayro 0.10 on one thread:
 | Dense vector A4 page | 4x | 52.7 ms | 30.1 ms | 17.8 ms | 28.4 ms |
 | A page full of text | 2x | 0.8 ms | 0.7 ms | 0.6 ms | 2.3 ms |
 | `tracemonkey.pdf`, page 1 | 2x | 0.7 ms | 0.6 ms | 0.5 ms | 2.1 ms |
-| `perf_patterns_tiling_images` | 2x | 272 ms | 87 ms | 44 ms | 13.5 ms |
+| `perf_patterns_tiling_images`, before its tiles were kept | 2x | 272 ms | 87 ms | 44 ms | 13.5 ms |
 | `perf_paths_curves` | 2x | 99 ms | 57 ms | 36 ms | 130 ms |
 | `perf_images_jpeg_large` | 2x | 6.8 ms | 3.4 ms | 1.9 ms | 24.9 ms |
 | `perf_transparency_blend_modes` | 2x | 41.5 ms | 23.7 ms | 12.9 ms | 20.1 ms |

@@ -60,6 +60,9 @@ priv fn in_quarters(s: f64, count: f64) -> bool { std.f64.abs(s * 4.0 - std.f64.
 priv fn tiles_fit(p: Pattern, b: PageBox, x_step: f64, y_step: f64, across: f64, down: f64) -> bool {
     let t = turned_box(p.place, b.x0, b.y0, b.x1, b.y1)
     if !t.valid || !((t.max_x - t.min_x + 2.0) * (t.max_y - t.min_y + 2.0) <= MAX_TILE) || across * down > MAX_LAID { return false }
+    // Long thin tiles on a slant, such as those of hatching, are mostly empty in an upright box.
+    let own = std.f64.abs((p.place.a * p.place.d - p.place.b * p.place.c) * x_step * y_step)
+    if (t.max_x - t.min_x) * (t.max_y - t.min_y) > own * 4.0 { return false }
     if upright(p.place).is_none() { return true }
     in_quarters(p.place.a * x_step, across) && in_quarters(p.place.b * x_step, across) && in_quarters(p.place.c * y_step, down) && in_quarters(p.place.d * y_step, down)
 }
