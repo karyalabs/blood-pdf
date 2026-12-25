@@ -17,7 +17,11 @@ static const char *font_folder, *out_folder;
 
 static double now_ms(void) {
     struct timespec t;
+#ifdef _WIN32
     timespec_get(&t, TIME_UTC);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &t); /* Android has no timespec_get before API 29 */
+#endif
     return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
 }
 
