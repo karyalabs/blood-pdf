@@ -227,6 +227,7 @@ priv fn op_is(s: [u8], a: u64, b: u64, lit: str) -> bool {
 priv fn fill_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, rule: svg.FillRule, f: Frame) {
     if r.hidden || r.erasing { return }
     r.stats.fills += 1
+    if fill_with_tile(mut r, data, mut doc, mut canvas, canvas_w, gs, rule, f) { return }
     if gs.fill.pattern > 0 && !ready_tint(mut r, data, mut doc, gs, gs.fill, device_box(r.path, gs.ctm), 1.0, f) { return }
     paint_fill(mut r.paint, mut canvas, canvas_w, gs.clip, r.path, gs.ctm, rule, fill_ink(r, gs))
 }

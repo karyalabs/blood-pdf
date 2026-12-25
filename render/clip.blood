@@ -79,6 +79,16 @@ pub fn Px.is_empty(p: Px) -> bool { p.x0 >= p.x1 || p.y0 >= p.y1 }
 
 pub fn Px.within(a: Px, b: Px) -> bool { a.x0 >= b.x0 && a.y0 >= b.y0 && a.x1 <= b.x1 && a.y1 <= b.y1 }
 
+/// The smallest box around both.
+pub fn Px.joined(a: Px, b: Px) -> Px {
+    Px {
+        x0: std.num.min<u64>(a.x0, b.x0),
+        y0: std.num.min<u64>(a.y0, b.y0),
+        x1: std.num.max<u64>(a.x1, b.x1),
+        y1: std.num.max<u64>(a.y1, b.y1),
+    }
+}
+
 pub fn Px.meet(a: Px, b: Px) -> Px {
     Px {
         x0: std.num.max<u64>(a.x0, b.x0),
@@ -249,9 +259,10 @@ priv fn paint_fill(mut p: Painter, mut canvas: [u8], canvas_w: u64, clip: u64, p
     let .Some(b) = device_box(path, tf) else { return }
     let at = px_around(b, p.full.x1, p.full.y1)
     let view = p.mix.view
-    if at.meet(view).is_empty() { return }
+    let shown = at.meet(view)
+    if shown.is_empty() { return }
     let plain = !ink.tinted && p.mix.is_plain(ink)
-    if plain && unclipped(p, clip, at.meet(view)) { at = view } else {
+    if plain && unclipped(p, clip, shown) { at = view } else {
         at = at.meet(p.bounds(clip))
         if ink.tinted { at = at.meet(p.tint.px) }
         if at.is_empty() { return }
@@ -263,8 +274,10 @@ priv fn paint_fill(mut p: Painter, mut canvas: [u8], canvas_w: u64, clip: u64, p
     let w = at.x1 - at.x0
     if plain {
         let color = if ink.alpha == 255 { ink.color } else { scale_px(ink.color, ink.alpha.to_u32()) }
-        if p.waiting.open && at.x0 == view.x0 && at.y0 == view.y0 && at.x1 == view.x1 && at.y1 == view.y1 { return paint_later(mut p, mut canvas, canvas_w, rule is .EvenOdd, color) }
-        p.settle(mut canvas, canvas_w)
+        if p.waiting.open && at.x0 == view.x0 && at.y0 == view.y0 && at.x1 == view.x1 && at.y1 == view.y1 {
+            // A low shape is better drawn right away, if nothing that waits is below it.
+            if shown.y1 - shown.y0 > LOW || !p.waiting.around.meet(shown).is_empty() { return paint_later(mut p, mut canvas, canvas_w, shown, rule is .EvenOdd, color) }
+        } else { p.settle(mut canvas, canvas_w) }
         let origin = ((at.y0 - view.y0) * canvas_w + at.x0 - view.x0) * 4
         p.ras.paint(mut canvas, origin, canvas_w * 4, w, rule is .EvenOdd, color, 0, at.y1 - at.y0)
         return
