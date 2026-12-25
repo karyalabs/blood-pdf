@@ -1,0 +1,416 @@
+/// Changing the pages of the document from the list beside them: choosing, turning, deleting, moving, taking out and putting in, and
+/// the files the document carries. Every change makes a whole new file in memory, which the window shows in place of the one before.
+namespace viewer
+
+/// The rows of buttons over the list of pages, and the one over the list of files.
+priv const TOOL_ROW: f32 = 30.0
+priv const FILE_ROW: f32 = 40.0
+/// How many steps can be undone. Each keeps a whole file.
+priv const MOST_STEPS: u64 = 20
+
+/// What the reader is asked for a file for.
+@derive(Copy, Eq)
+pub enum Asked { Insert, Attach }
+
+pub enum PageMsg {
+    /// The button went down on the list, this far below its top.
+    Down { y: f32, how: viewer.layout.Choose }
+    Move { y: f32 }
+    Up
+    All
+    Turn
+    Delete
+    Extract
+    Blank
+    Insert
+    Attach
+    TakeFile { i: u64 }
+    DropFile { i: u64 }
+    Step { back: bool }
+}
+
+/// A change to be made. `update` has no document at hand.
+priv enum PageJob {
+    /// These pages alone, in this order. Afterwards those in `chosen` are chosen, and page `show` shows.
+    Arrange { picks: Vec<pdfrender.Pick>, chosen: Vec<u64>, show: u64 }
+    Blank { before: u64 }
+    Insert { path: str, before: u64 }
+    Attach { path: str }
+    Detach { i: u64 }
+    Extract { pages: Vec<u64> }
+    TakeFile { i: u64 }
+    Step { back: bool }
+}
+
+/// A file to show in place of the one that is open.
+pub struct Fresh {
+    priv bytes: Vec<u8>,
+    priv chosen: Vec<u64>,
+    priv show: u64,
+}
+
+pub struct Sorting {
+    /// The author lets readers change the pages.
+    pub may: bool = false,
+    priv chosen: Vec<u64> = [],
+    priv anchor: u64 = 0,
+    /// Where the button went down, and in front of which page the chosen ones would go now.
+    priv held: Option<f32> = .None,
+    priv spot: Option<u64> = .None,
+    /// The page to go to alone when the button comes up without having moved.
+    priv alone: Option<u64> = .None,
+    priv jobs: Vec<PageJob> = [],
+    priv past: Vec<Vec<u8>> = [],
+    priv future: Vec<Vec<u8>> = [],
+    priv fresh: Option<Fresh> = .None,
+    /// Shows another file than the one that was opened.
+    priv changed: bool = false,
+    priv files: Vec<pdfrender.Attachment> = [],
+    /// A file is to be asked for; for a page, in front of which.
+    priv ask: Option<(Asked, u64)> = .None,
+    priv password: Vec<u8> = [],
+}
+
+/// The height of the buttons over the list, in points.
+pub fn App.tools_height(a: App) -> f32 {
+    if !a.sorting.may { return 0.0 }
+    match a.looks.panel { .Pages => TOOL_ROW * 2.0, .Files => TOOL_ROW, _ => 0.0 }
+}
+
+/// Where new pages go: behind the last chosen one, or behind the one that shows.
+priv fn App.insertion(a: App) -> u64 { (if a.sorting.chosen.is_empty() { a.layout.current() } else { a.sorting.chosen[a.sorting.chosen.len() - 1] }) + 1 }
+
+priv fn App.page_under(a: App, y: f32) -> u64 {
+    let at = std.num.max<f32>(y + a.looks.list_y, 0.0) / THUMB_ROW
+    std.num.min<u64>(at.to_u64(), a.layout.page_count().saturating_sub(1))
+}
+
+priv fn update_pages(mut a: App, msg: PageMsg) {
+    let count = a.layout.page_count()
+    match msg {
+        .Down { y, how } => {
+            if count == 0 || y + a.looks.list_y >= count.to_f32() * THUMB_ROW { return }
+            let page = a.page_under(y)
+            // Pressing on one of several may be the start of moving them all.
+            if how == .Only && viewer.layout.holds(a.sorting.chosen, page) { a.sorting.alone = .Some(page) }
+            else {
+                a.sorting.chosen = viewer.layout.chosen_with(a.sorting.chosen, page, std.num.min<u64>(a.sorting.anchor, count - 1), how)
+                if how == .Only { a.looks.followed = .Some(page); a.layout.go_to(page) }
+            }
+            if how != .Through { a.sorting.anchor = page }
+            if a.sorting.may && how == .Only { a.sorting.held = .Some(y) }
+        },
+        .Move { y } => if a.sorting.held is .Some(from) {
+            if a.sorting.spot.is_none() && std.f32.abs(y - from) < 5.0 { return }
+            a.sorting.alone = .None
+            // Near an end the list goes on under the pointer.
+            if y < 24.0 { a.scroll_list(-14.0) } else if y > a.panel_height() - 24.0 { a.scroll_list(14.0) }
+            a.sorting.spot = .Some(viewer.layout.drop_place(a.sorting.chosen, a.page_under(y)))
+        },
+        .Up => {
+            a.sorting.held = .None
+            if std.mem.take(mut a.sorting.alone) is .Some(page) {
+                a.sorting.chosen = [page]
+                a.looks.followed = .Some(page)
+                a.layout.go_to(page)
+            }
+            if std.mem.take(mut a.sorting.spot) is .Some(before) { a.move_chosen(before) }
+        },
+        .All => { a.sorting.chosen.clear(); for p in 0..count { a.sorting.chosen.push(p) } },
+        .Turn => if a.sorting.may && !a.sorting.chosen.is_empty() {
+            let picks: Vec<pdfrender.Pick> = []
+            for page in 0..count { picks.push(pdfrender.Pick { page, turns: if viewer.layout.holds(a.sorting.chosen, page) { 1 } else { 0 } }) }
+            a.arrange(move picks, a.sorting.chosen.clone(), a.layout.current())
+        },
+        .Delete => {
+            // The last one stays, since a PDF needs one.
+            if !a.sorting.may || a.sorting.chosen.is_empty() || a.sorting.chosen.len() >= count { return }
+            let picks: Vec<pdfrender.Pick> = []
+            for page in 0..count { if !viewer.layout.holds(a.sorting.chosen, page) { picks.push(pdfrender.Pick { page }) } }
+            let next = std.num.min<u64>(a.sorting.chosen[a.sorting.chosen.len() - 1] + 1 - a.sorting.chosen.len(), picks.len() - 1)
+            a.arrange(move picks, [next], next)
+        },
+        .Extract => if a.sorting.may && !a.sorting.chosen.is_empty() { a.sorting.jobs.push(.Extract { pages: a.sorting.chosen.clone() }) },
+        .Blank => if a.sorting.may { a.change(.Blank { before: a.insertion() }) },
+        .Insert => if a.sorting.may { a.sorting.ask = .Some((.Insert, a.insertion())) },
+        .Attach => if a.sorting.may { a.sorting.ask = .Some((.Attach, 0)) },
+        .TakeFile { i } => a.sorting.jobs.push(.TakeFile { i }),
+        .DropFile { i } => if a.sorting.may { a.change(.Detach { i }) },
+        .Step { back } => a.change(.Step { back }),
+    }
+}
+
+/// Has a change made, after what is still being typed.
+priv fn App.change(mut a: App, move job: PageJob) {
+    a.end_remark(true)
+    a.leave_field()
+    a.form.note = ""
+    a.sorting.jobs.push(move job)
+}
+
+priv fn App.arrange(mut a: App, move picks: Vec<pdfrender.Pick>, move chosen: Vec<u64>, show: u64) { a.change(.Arrange { picks: move picks, chosen: move chosen, show }) }
+
+priv fn App.move_chosen(mut a: App, before: u64) {
+    let order = viewer.layout.moved_order(a.layout.page_count(), a.sorting.chosen, before)
+    let picks: Vec<pdfrender.Pick> = []
+    let chosen: Vec<u64> = []
+    let same = true
+    for i in 0..order.len() {
+        if order[i] != i { same = false }
+        if viewer.layout.holds(a.sorting.chosen, order[i]) { chosen.push(i) }
+        picks.push(pdfrender.Pick { page: order[i] })
+    }
+    if same || chosen.is_empty() { return }
+    let first = chosen[0]
+    a.arrange(move picks, move chosen, first)
+}
+
+/// Does what waits. A new file goes to `a.sorting.fresh`, for the loop to show.
+priv fn change_pages(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts) needs { std.sys.Fs, std.sys.Env } {
+    let job = a.sorting.jobs.remove(0) catch { std.NotFound { .. } => return }
+    if job is .TakeFile { i } {
+        try {
+            let name = if i < a.sorting.files.len() { viewer.layout.last_part(a.sorting.files[i].name) } else { "" }
+            keep(mut a, if name == "" { " - attachment" } else { " - $name" }, doc.attachment(data, i)?.view_of())
+        } catch { e => a.form.note = "Can't read the attached file: ${pdf.format_pdf_error(e)}" }
+        return
+    }
+    try {
+        // What was filled in or written goes along.
+        let now = if doc.is_changed() { doc.save(data)? } else { data.to_vec() }
+        while fonts.supply(mut doc) { now = doc.save(data)? }
+        if job is .Step { back } {
+            let last = if back { try a.sorting.past.pop() } else { try a.sorting.future.pop() }
+            let .Ok(bytes) = move last else { return }
+            if back { a.sorting.future.push(move now) } else { a.sorting.past.push(move now) }
+            a.sorting.fresh = .Some(Fresh { bytes: move bytes, chosen: [], show: a.layout.current() })
+            return
+        }
+        let from = pdfrender.Document.open_with(now.view_of(), a.sorting.password.view_of())?
+        let extract = job is .Extract { .. }
+        let fresh = made(mut a, mut from, now.view_of(), job)?
+        if extract { keep(mut a, " (pages).pdf", fresh.bytes.view_of()); return }
+        a.sorting.past.push(move now)
+        if a.sorting.past.len() > MOST_STEPS { let _ = try a.sorting.past.remove(0) }
+        a.sorting.future.clear()
+        a.sorting.fresh = .Some(move fresh)
+    } catch {
+        std.sys.IoError { .. } => a.form.note = "Can't read that file.",
+        e => a.form.note = if pdfrender.needs_password(e) { "That file needs a password. Save it without one first." } else { "The pages can't be changed: ${pdf.format_pdf_error(e)}" },
+    }
+}
+
+/// The new file that `job` makes of `doc`.
+priv fn made(mut a: App, mut doc: pdfrender.Document, data: [u8], job: PageJob) -> Fresh needs { std.sys.Fs } fails { pdf.Error, std.sys.IoError } {
+    let n = pdfrender.NewFile.new()
+    let count = doc.page_count()
+    let order: Vec<u64> = []
+    if job is .Arrange { picks, chosen, show } {
+        for i in 0..picks.len() { order.push(i) }
+        let _ = n.take(mut doc, data, picks.view_of())?
+        return Fresh { bytes: n.finish(order.view_of())?, chosen: chosen.clone(), show }
+    }
+    if job is .Extract { pages } {
+        let picks: Vec<pdfrender.Pick> = []
+        for i in 0..pages.len() { order.push(i); picks.push(pdfrender.Pick { page: pages[i] }) }
+        let _ = n.take(mut doc, data, picks.view_of())?
+        return Fresh { bytes: n.finish(order.view_of())?, chosen: [], show: 0 }
+    }
+    if job is .Detach { i } { n.leave_out(i) }
+    if job is .Attach { path } { n.attach(viewer.layout.last_part(path), "", "", std.sys.Fs.read(path)?.view_of()) }
+    let all: Vec<pdfrender.Pick> = []
+    for page in 0..count { all.push(pdfrender.Pick { page }) }
+    let _ = n.take(mut doc, data, all.view_of())?
+    let chosen: Vec<u64> = []
+    let show = a.layout.current()
+    let at = count
+    if job is .Blank { before } {
+        at = before
+        let (w, h) = doc.page_size(data, before.saturating_sub(1))?
+        let page = n.blank(w, h)?
+        for p in 0..before { order.push(p) }
+        order.push(page)
+        chosen.push(before)
+        show = before
+    }
+    if job is .Insert { path, before } {
+        at = before
+        let bytes = std.sys.Fs.read(path)?
+        let other = pdfrender.Document.open(bytes.view_of())?
+        let picks: Vec<pdfrender.Pick> = []
+        for page in 0..other.page_count() { picks.push(pdfrender.Pick { page }) }
+        let first = n.take(mut other, bytes.view_of(), picks.view_of())?
+        for p in 0..before { order.push(p) }
+        for i in 0..picks.len() { order.push(first + i); chosen.push(before + i) }
+        show = before
+    }
+    if order.is_empty() { at = 0 }
+    for p in at..count { order.push(p) }
+    Fresh { bytes: n.finish(order.view_of())?, chosen: move chosen, show }
+}
+
+/// Stores a file next to the document, under its name with `end`, and never over one that is there.
+priv fn keep(mut a: App, end: str, bytes: [u8]) needs { std.sys.Fs } {
+    let n: u64 = 1
+    loop {
+        let to = viewer.layout.beside(a.form.path, end, n)
+        n += 1
+        if (try std.sys.Fs.stat(to)).ok().is_some() { continue }
+        std.sys.Fs.write_atomic(to, bytes) catch { std.sys.IoError { .. } => { a.form.note = "Can't save next to the original file. Is its folder read-only?"; return } }
+        a.form.note = "Saved as ${viewer.layout.last_part(to)}"
+        return
+    }
+}
+
+/// Reads all the window needs to know of a document. What was drawn or read of the one before no longer holds.
+pub fn App.take_in(mut a: App, mut doc: pdfrender.Document, data: [u8], f: Fresh, mut sh: ui.Window) needs { ui.WindowHost } {
+    let spot = a.layout.mark_at(0.0, 0.0)
+    if a.looks.turned != 0 { doc.turn_view(a.looks.turned) }
+    let layers = doc.layers()
+    // Layers that the reader switched stay so.
+    if layers.len() == a.looks.layers.len() {
+        for i in 0..layers.len() {
+            let shown = a.looks.layers[i].shown
+            if layers[i].shown != shown { doc.show_layer(i, shown); layers[i].shown = shown }
+        }
+    }
+    a.looks.layers = move layers
+    a.items = (try doc.outline(data)).ok() ?? []
+    a.outline = viewer.layout.Outline { entries: entries_of(a.items) }
+    a.outline_y = 0.0
+    a.labels = (try doc.page_labels(data)).ok() ?? []
+    a.sorting.files = (try doc.attachments(data)).ok() ?? []
+    a.back.clear()
+    a.plain.clear()
+    for _ in 0..doc.page_count() { a.plain.push(.None) }
+    a.signed.looked = false
+    a.signed.reports.clear()
+    a.stop = .None
+    a.marking.can_undo = false
+    a.marking.can_redo = false
+    a.marking.jobs.clear()
+    a.form.answers.clear()
+    a.details.wanted = a.details.open
+    a.read_sizes(mut doc, data)
+    drop_drawn(mut a, mut sh)
+    if a.finding { a.search() }
+    let show = std.num.min<u64>(f.show, a.layout.page_count().saturating_sub(1))
+    a.layout.go_to(show)
+    if spot.page == show { a.layout.scroll(0.0, a.layout.page_spot(show).y + spot.y * a.layout.scale()) }
+    a.sorting.chosen = f.chosen.clone()
+    a.sorting.anchor = show
+    a.looks.followed = .None
+    a.scroll_list(0.0)
+    a.form.unsaved = true
+}
+
+/// The program that asks for a file with the system's own window. The window of this one has none.
+priv fn picker(which: u64) -> std.sys.Command {
+    let (program, args): (str, Vec<str>) = match std.os.target() {
+        .MacOs => ("osascript", ["-e", "POSIX path of (choose file)"]),
+        .Windows => ("powershell", ["-NoProfile", "-STA", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding = [Text.Encoding]::UTF8; $$d = New-Object System.Windows.Forms.OpenFileDialog; if ($$d.ShowDialog() -eq 'OK') { $$d.FileName }"]),
+        _ => if which == 0 { ("zenity", ["--file-selection"]) } else { ("kdialog", ["--getopenfilename"]) },
+    }
+    std.sys.Command { program: move program, args: move args, cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 0 }
+}
+
+priv fn ask_file() -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true, detached: false }
+    for which in 0u64..2 { if (try std.sys.spawn_io(picker(which), how)).ok() is .Some(child) { return .Some(move child) } }
+    .None
+}
+
+/// What the program printed that asked for a file.
+priv fn said_by(move child: std.sys.IoChild) -> str needs { std.sys.Process } {
+    let out = std.sys.IoChild.close(move child) catch { std.sys.IoError { .. } => return "" }
+    out.stdout.clone()
+}
+
+/// Goes on with the file the reader chose. `said` is empty when they chose none.
+pub fn App.take_answer(mut a: App, asked: (Asked, u64), said: str) {
+    let path = if said.ends_with("\r\n") { said[0..said.len() - 2].clone() } else if said.ends_with("\n") { said[0..said.len() - 1].clone() } else { said.clone() }
+    if path == "" { return }
+    a.change(if asked.0 == .Insert { .Insert { path, before: std.num.min<u64>(asked.1, a.layout.page_count()) } } else { .Attach { path } })
+}
+
+/// The buttons over the lists of pages and of files.
+priv fn draw_page_tools(a: App, mut v: ui.View<Msg>) {
+    if a.tools_height() == 0.0 { return }
+    let t = ui.Theme.dark()
+    let base = ui.Style { bg: .Some(t.surface), color: .Some(t.text), pad: ui.Insets.xy(6.0, 3.0), radius: 5.0, font: ui.Font.sized(12.0, ui.FACE_REGULAR) }
+    let on = v.style(ui.Style { hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.1)), ..base })
+    let off = v.style(ui.Style { color: .Some(ui.Color.over_srgb(t.surface, t.text, 0.35)), ..base })
+    let row = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(6.0, 0.0) })
+    let some = !a.sorting.chosen.is_empty()
+    let steps = [("Undo", !a.sorting.past.is_empty(), true), ("Redo", !a.sorting.future.is_empty(), false)]
+    let pages = a.looks.panel is .Pages
+    v.row("change", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: TOOL_ROW }, align: .Center, gap: 2.0, style: row }) { mut v =>
+        if pages {
+            v.button_box("turn", "Turn", .Hug, .Fixed { pt: 24.0 }, if some { on } else { off }, .Pages { msg: .Turn })
+            v.button_box("delete", "Delete", .Hug, .Fixed { pt: 24.0 }, if some && a.sorting.chosen.len() < a.layout.page_count() { on } else { off }, .Pages { msg: .Delete })
+            v.button_box("extract", "Extract", .Hug, .Fixed { pt: 24.0 }, if some { on } else { off }, .Pages { msg: .Extract })
+        } else { v.button_box("attach", "Attach a file", .Hug, .Fixed { pt: 24.0 }, on, .Pages { msg: .Attach }) }
+        v.spacer("push", .Fill, .Hug)
+        for s in steps { v.button_box(s.0, s.0, .Hug, .Fixed { pt: 24.0 }, if s.1 { on } else { off }, .Pages { msg: .Step { back: s.2 } }) }
+    }
+    if !pages { return }
+    v.row("add", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: TOOL_ROW }, align: .Center, gap: 2.0, style: row }) { mut v =>
+        v.button_box("insert", "Insert a file", .Hug, .Fixed { pt: 24.0 }, on, .Pages { msg: .Insert })
+        v.button_box("blank", "Empty page", .Hug, .Fixed { pt: 24.0 }, on, .Pages { msg: .Blank })
+    }
+}
+
+/// What the pointer does on a page of the list, whose row begins `top` below the list's. The keyboard has the row's own click.
+priv fn on_page_row(a: App, e: ui.InputEvent, top: f32) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { button: .Left, .. } => .Send(.Pages { msg: .Down { y: e.y + top, how: if e.mods.shift { .Through } else if e.mods.cmd { .Also } else { .Only } } }),
+        .Move => if a.sorting.held.is_some() { .Send(.Pages { msg: .Move { y: e.y + top } }) } else { .Pass },
+        .Up { .. } | .Cancel => .Send(.Pages { msg: .Up }),
+        _ => .Pass,
+    }
+}
+
+/// The keys that a page of the list takes once it was clicked.
+priv fn page_keys(mut v: ui.View<Msg>) {
+    let cmd = ui.Mods { cmd: true }
+    v.on_key(.Delete, ui.Mods {}, .Pages { msg: .Delete })
+    v.on_key(.Backspace, ui.Mods {}, .Pages { msg: .Delete })
+    v.on_key(.Char { ch: 'a' }, cmd, .Pages { msg: .All })
+    v.on_key(.Char { ch: 'z' }, cmd, .Pages { msg: .Step { back: true } })
+    v.on_key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Pages { msg: .Step { back: false } })
+}
+
+/// The line where the pages being moved would go.
+priv fn draw_drop(a: App, mut v: ui.View<Msg>) {
+    let .Some(before) = a.sorting.spot else { return }
+    let height = a.panel_height()
+    let y = std.num.clamp<f32>(before.to_f32() * THUMB_ROW - a.looks.list_y - 1.5, 0.0, height - 3.0)
+    v.stack("line", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height } }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 8.0, y, w: SIDE_PT - 16.0, h: 3.0 }, fill: ui.Color.from_rgb(0x60a5fa, 1.0), radius: 1.5 })
+    }
+}
+
+priv fn draw_files(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let height = a.panel_height()
+    let first = (a.looks.list_y / FILE_ROW).to_u64()
+    let end = std.num.min<u64>(first + (height / FILE_ROW).to_u64() + 1, a.sorting.files.len())
+    v.stack("list", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height }, style: v.style(ui.Style { bg: .Some(t.surface), clip_children: true }) }) { mut v =>
+        v.col("rows", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height } }) { mut v =>
+            if a.sorting.files.is_empty() {
+                v.row("none", ui.Box { pad: ui.Insets.all(12.0) }) { mut v => v.text("no", "No attached files", v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })) }
+            }
+            for i in first..end {
+                let f = a.sorting.files[i]
+                let row = v.style(ui.Style { bg: .Some(t.surface), hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.08)) })
+                v.row_ix(i, ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: FILE_ROW }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: row }) { mut v =>
+                    v.on_click(.Pages { msg: .TakeFile { i } })
+                    v.text_box("name", f.name, .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+                    v.text("size", viewer.layout.size_words(f.size), v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+                    if a.sorting.may { v.button_box("remove", "Remove", .Hug, .Fixed { pt: 22.0 }, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.08)), color: .Some(t.text), pad: ui.Insets.xy(6.0, 2.0), radius: 5.0, font: ui.Font.sized(11.0, ui.FACE_REGULAR) }), .Pages { msg: .DropFile { i } }) }
+                }
+            }
+        }
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { ui.Reply.Send(Msg.Looks { msg: .ScrollList { dy } }) } else { .Pass } }
+}
