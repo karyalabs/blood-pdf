@@ -232,9 +232,16 @@ the engine asks its host for those a PDF does not carry.
 | A small Brotli reader of our own with a packed dictionary (190 to 75 KB) | 2.20 MB | 2.15 MB |
 | Without the optional parts (README, "Leaving parts out") | 1.92 MB | |
 | Editing annotations and a lazy file reader landed (without the optional parts: 2.20 MB) | 2.48 MB | 2.47 MB |
+| More features landed (tags, export, page editing) | 2.61 MB | |
+| Rarely run functions built for size | 2.45 MB | |
 
 Page 1 of all 1,274 corpus files draws the same pixels and reads the same text as before each step. Built for size throughout (`--opt s`)
 the engine would be another 0.42 MB smaller, but draws up to 26% slower.
+
+So on Linux the Rust crate builds only what takes no time for size: 426 functions that `tools/cold.py` found by counting how often each block of code runs over the
+corpus. Against a build for speed throughout, page 1 of 1,274 files draws the same pixels, and so do its text, its form filled in and the file saved. All of them together draw
+in the same time within 0.5% (7.53 against 7.54 s the first time, 4.17 against 4.18 s again), and open and give their text in 1% more (0.2 s for all).
+The command line tool, the shared library and other systems do not have this yet.
 
 The Brotli reader gives the same bytes as Blood's `pkg/brotli` on 3,990 streams of many settings. On 159,600 broken copies the two
 agree on all but 889, which `pkg/brotli` refuses and ours reads. It is about five times slower on small streams, 0.2 ms each, most of it for

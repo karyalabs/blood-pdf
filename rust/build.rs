@@ -1,5 +1,7 @@
 //! Builds the Blood `pdfrender` package as a static library and links it.
 //! Needs `blood` on PATH (or BLOOD set to its path) and Clang 16+.
+mod mix;
+
 use std::{env, fs, path::{Path, PathBuf}, process::Command};
 
 /// The folders of the packages that go into the engine: `pdfrender` and what it depends on in this repository.
@@ -72,19 +74,37 @@ fn main() {
         assert!(locked.success(), "blood pkg lock failed");
     }
     let lib = out.join("libpdfrender.a");
-    let status = Command::new(&blood)
-        .current_dir(&source)
-        .args(["build", "pdfrender", "--emit", "staticlib", "-o"])
-        .arg(&lib)
-        // Leaves out where in the source each check stands: only a trap's message uses it, and it takes a quarter of a megabyte.
-        .args((env::var("PROFILE").unwrap() == "release").then_some("--strip-blame"))
-        .status()
-        .expect("could not run `blood`; install it from https://github.com/anomalyco/blood");
-    assert!(status.success(), "blood build pdfrender failed");
+    let release = env::var("PROFILE").unwrap() == "release";
+    let build = |lib: &Path, extra: &[&str]| {
+        let status = Command::new(&blood)
+            .current_dir(&source)
+            .args(["build", "pdfrender", "--emit", "staticlib", "-o"])
+            .arg(lib)
+            // Leaves out where in the source each check stands: only a trap's message uses it, and it takes a quarter of a megabyte.
+            .args(release.then_some("--strip-blame"))
+            .args(extra)
+            .status()
+            .expect("could not run `blood`; install it from https://github.com/anomalyco/blood");
+        assert!(status.success(), "blood build pdfrender failed");
+    };
+    build(&lib, &[]);
+    // Functions that take next to no time come from a second build, for size. BLOOD_PDF_MIX=0 leaves everything built for speed.
+    println!("cargo:rerun-if-env-changed=BLOOD_PDF_MIX");
+    if release && env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux" && env::var("BLOOD_PDF_MIX").map_or(true, |v| v != "0") {
+        let small = out.join("libsmall.a");
+        build(&small, &["--opt", "z"]);
+        let mixed = mix::mix(&fs::read(&lib).unwrap(), &fs::read(&small).unwrap(), include_str!("cold.txt"));
+        match mixed {
+            Some(mixed) => fs::write(&lib, mixed).unwrap(),
+            None => println!("cargo:warning=could not mix the two builds of the engine, so it is larger than it could be"),
+        }
+        fs::remove_file(small).unwrap();
+    }
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=pdfrender");
     for dir in &packages {
         println!("cargo:rerun-if-changed={}", root.join(dir).display());
     }
+    for file in ["build.rs", "mix.rs", "cold.txt"] { println!("cargo:rerun-if-changed={file}") }
     println!("cargo:rerun-if-env-changed=BLOOD");
 }
