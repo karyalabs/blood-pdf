@@ -1,0 +1,51 @@
+/// What a document's author allows, and the copy of it that goes to a printer.
+namespace pdfrender
+
+/// Set in `Document.permissions`: the reader may print, at any quality.
+pub const MAY_PRINT: u32 = 4
+/// May change the pages.
+pub const MAY_CHANGE: u32 = 8
+/// May copy text and pictures out.
+pub const MAY_COPY: u32 = 16
+/// May add notes, and fill in forms.
+pub const MAY_ANNOTATE: u32 = 32
+pub const MAY_FILL_IN: u32 = 256
+/// May insert, delete and turn pages.
+pub const MAY_ASSEMBLE: u32 = 1024
+/// May print so well that the paper is as good as the file. Without it `MAY_PRINT` is for drafts.
+pub const MAY_PRINT_WELL: u32 = 2048
+
+priv const MAY_ALL: u32 = 0xffff_ffff
+
+/// What the reader may do, as the sum of the `MAY_` values. All of it when the file has no password or was opened with its owner's.
+/// Nothing here holds a program to it: a program asks, and decides.
+pub fn Document.permissions(d: Document) -> u32 { d.rights }
+
+/// What `password` gives a right to, once it has opened the file.
+priv fn rights_with(i: LockInfo, version: u64, password: [u8]) -> u32 {
+    // Before revision 3, the first four stood for the rest as well.
+    let known = MAY_PRINT | MAY_CHANGE | MAY_COPY | MAY_ANNOTATE
+    let rights = i.rights
+    if i.revision < 3 {
+        if rights & MAY_PRINT != 0 { rights |= MAY_PRINT_WELL }
+        if rights & MAY_ANNOTATE != 0 { rights |= MAY_FILL_IN }
+        if rights & MAY_CHANGE != 0 { rights |= MAY_ASSEMBLE }
+    } else { known |= MAY_FILL_IN | MAY_ASSEMBLE | MAY_PRINT_WELL }
+    if rights & known == known { return MAY_ALL }
+    let user = if version == 5 { opens_as_user(i, password) } else { user_key(i, narrow(password).view_of()).is_some() }
+    if user { rights } else { MAY_ALL }
+}
+
+/// The document as it is now, for a program that prints: with everything filled in and added, and without encryption, which printing systems do not
+/// open. Ask `permissions` first, and do not keep the copy. As with `save`, a font may be wanted before it can be written.
+pub fn Document.print_copy(mut d: Document, data: [u8]) -> Vec<u8> fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    d.r.fonts.wanted = .None
+    let out = bytes.to_vec()
+    if !d.is_changed() { return move out }
+    need_form(mut d.form, bytes, mut d.doc)
+    let end = saved_end(mut d.r, bytes, mut d.doc, d.form, d.marks, mut d.pages, .None, bytes)?
+    if d.r.fonts.wanted.is_some() { return [] }
+    out.push_bytes(end.view_of())
+    move out
+}

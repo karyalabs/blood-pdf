@@ -1,0 +1,19 @@
+/// The part of the C interface for printing.
+namespace pdfrender.cabi
+
+/// What the reader may do, as bits that `Document.permissions` names, or a negative code.
+@export("pdfr_permissions")
+pub fn c_permissions(handle: u64, data: [u8]) -> i64 {
+    with_doc(handle, data) { mut d => d.permissions().to_i64() }
+}
+
+/// Like `pdfr_save`, for the copy that goes to a printer. See `Document.print_copy`.
+@export("pdfr_print_copy")
+pub fn c_print_copy(handle: u64, data: [u8]) -> i64 {
+    with_doc(handle, data) { mut d =>
+        try {
+            let out = d.print_copy(data)?
+            if d.font_wanted().is_some() { FONT_WANTED } else { d.hold(move out).to_i64() }
+        } catch { e => code_of(e) }
+    }
+}
