@@ -1,0 +1,19 @@
+[package]
+name = "bench-blood"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+blood-pdf = { path = "../../../rust" }
+
+[lib]
+crate-type = ["staticlib"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+[workspace]
+

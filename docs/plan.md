@@ -387,6 +387,13 @@ read the document goes over to a clean copy, once.
 annotations of the ones that are off, in the text layer too. Membership dictionaries and visibility expressions work.
 `Document.layers` lists the layers and `Document.show_layer` switches one, by the same names in Rust.
 
+## Benchmark
+
+`bench/` compares speed, memory and size with the other engines. `bench/run.py` does all of it with one command. `bench/engines/driver.c`
+times every native engine with the same code, in a new process for each sample, and keeps opening, the first draw, redraws and whole
+documents apart. No engine is the reference for pictures: a page counts as right when two unrelated engines agree with it. Files are
+drawn from pinned test suites by the hash of their path. Numbers from it, and from nowhere else, may be used in public, and only from a real machine.
+
 ## Ways to look at a document
 
 `render/look.blood` holds what changes how pages look but not the file. `Document.turn_view` turns all pages by quarter turns; sizes,
