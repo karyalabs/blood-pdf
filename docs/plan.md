@@ -266,6 +266,26 @@ list. A file's own wish for a layout and a first page is followed, but not its z
 
 Left out for now: reaching links without a pointer, screen readers, and what the Blood viewer leaves out of forms.
 
+## Structure and reading order
+
+`Document.page_text` gives a page in reading order and says what its parts are (`PageText.nodes`): headings, paragraphs, lists,
+tables with rows and cells, figures with their description, code, and decoration such as page numbers. `PageText.breaks` says how
+each space and line end splits the text, so that `copied` can put paragraphs and hyphenated words together again.
+
+In a tagged document `render/tags.blood` reads the structure once and `render/arrange.blood` puts each piece of marked content
+where the structure has it. When the tags cover less than 70% of a page's characters they are not believed. Without
+tags, `render/order.blood` looks for columns: bands of the page that share a gutter and have running text on both sides of it are
+read one column after the other. `render/blocks.blood` then tells headings by size and weight, lists by their bullets and numbers,
+tables by pieces that stand under each other, and paragraphs by spacing, indents and short last lines.
+
+`Document.export` writes pages as plain text, Markdown or HTML, also from C (`pdfr_export`), Rust (`Document::export`) and the command line
+(`blood-pdf FILE 0 markdown`). Links keep only web, mail and phone addresses.
+
+Left out for now: tables told by their ruling lines, headings that keep one level through a whole document without tags, images in
+the exported files, and the header cells that a cell of a tagged table names.
+
+`tools/compare_text.py` compares the words and their order with PDFium, MuPDF and pdftotext.
+
 ## Damaged files
 
 `pkg/pdf` takes only files that follow the format to the letter. When it refuses one, `render/mend.blood` writes a
