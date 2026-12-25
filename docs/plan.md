@@ -328,6 +328,10 @@ behind and drops the document, unless something was filled in. Memory has no suc
 `stops.rs` reaches links with the keyboard: Tab goes to the next link or field on any page, Enter follows a link, Escape leaves it, and past
 the last one the keyboard goes on to what follows the view. In a field, Tab stays with the fields.
 
+`reading.rs` shows the text without its pages, in one column that fits the view (`PdfView::set_reading`, Ctrl or Cmd with `8`): headings, lists,
+tables, code, links, and figures drawn from the page. Zooming changes the size of the text, search marks its hits, and the reader stays on the
+page they were on. Not there yet: selecting text, scrolling to a hit within its page, a scroll bar, and paragraphs that go on past the end of a page.
+
 `access.rs` lays a node over each part of the pages around the view for screen readers: headings with their level, paragraphs, lists, tables
 with rows and columns, figures with their description, links and fields. They come from `Document::structure`, off the main thread, and only
 once something has asked the window for them. Page numbers and other decoration are left out. The tree is tested; it has not been tried with
