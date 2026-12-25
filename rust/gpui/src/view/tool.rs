@@ -22,6 +22,8 @@ pub enum Tool {
     Measure,
     /// Shows what is under the pointer larger. A drag moves the pages.
     Magnify,
+    /// Marks the box that is drawn to be removed for good; a click on a mark takes it back. See [`PdfView::apply_redactions`].
+    Redact,
 }
 
 /// Where a reader is in a document and how it shows, for the host to keep and give back to [`PdfView::go_to_place`].
@@ -74,7 +76,7 @@ impl PdfView {
                 self.measure_at(x, y, clicks, cx);
                 return true;
             }
-            Tool::Zoom | Tool::Picture => Drag::Box { from: (x, y), to: (x, y), back },
+            Tool::Zoom | Tool::Picture | Tool::Redact => Drag::Box { from: (x, y), to: (x, y), back },
         };
         self.selection = None;
         cx.notify();
@@ -102,6 +104,8 @@ impl PdfView {
                 self.layout.scroll(x - self.layout.vw / 2.0, y - self.layout.vh / 2.0);
                 self.moved(cx);
             }
+            Tool::Redact if click => self.unmark_at(x0, y0, cx),
+            Tool::Redact => self.mark_box(x0, y0, x1, y1, cx),
             Tool::Picture if !click => {
                 let a = self.layout.mark_at(x0, y0);
                 let spot = self.layout.page_spot(a.page);
@@ -157,7 +161,7 @@ impl PdfView {
             (_, _, Tool::Magnify) => CursorStyle::Crosshair,
             (_, Over::Bar, _) => CursorStyle::Arrow,
             (_, _, Tool::Hand) => CursorStyle::OpenHand,
-            (_, _, Tool::Zoom | Tool::Picture | Tool::Measure) => CursorStyle::Crosshair,
+            (_, _, Tool::Zoom | Tool::Picture | Tool::Measure | Tool::Redact) => CursorStyle::Crosshair,
             (_, Over::Text, Tool::Text) => CursorStyle::IBeam,
             _ => CursorStyle::Arrow,
         }

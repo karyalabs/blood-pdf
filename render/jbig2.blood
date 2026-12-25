@@ -156,7 +156,7 @@ priv fn jb_segment(mut st: Jbig2, s: [u8], h: JbHeader, d: [u8]) fails { pdf.Err
     let size = w.to_u64() * std.num.min<u64>(high.to_u64(), 0x7fff_ffff)
     if size > st.left { fail too_large() }
     st.left -= size
-    let area = if kind <= 7 { jb_text_segment(rest, w, high, st.shapes.view_of(), symbols.view_of(), own.view_of())? }
+    let area = if kind <= 7 { jb_text_segment(rest, w, high, st.shapes.view_of(), symbols.view_of(), own.view_of(), mut st.left)? }
         else if kind >= 20 && kind <= 23 {
             if refs.is_empty() { fail bad_bits() }
             jb_halftone(rest, w, high, st.parts[refs[0]].patterns.view_of())?

@@ -1,0 +1,259 @@
+namespace pdfrender
+
+/// What `file` holds in all of its objects, with every stream unpacked.
+priv fn laid_open(file: [u8], password: [u8]) -> Vec<u8> fails { pdf.Error } {
+    let d = Document.open_with(file, password)?
+    let out = std.bytes.Bytes.new()
+    for num in 1..200u32 {
+        let .Some(id) = (try pdf.get_obj(file, mut d.doc, num)).ok() else { continue }
+        put_plainly(mut out, file, mut d.doc, id, 0)
+        if pdf.arena_get(d.doc.arena, id) is .Stream { dict, .. } {
+            put_plainly(mut out, file, mut d.doc, dict, 0)
+            if move ((try stream_bytes(file, mut d.doc, id)).ok() ?? .None) is .Some(s) { out.push_bytes(s.view_of()) }
+        }
+        out.push_byte('\n')
+    }
+    taken_bytes(move out)
+}
+
+/// Strings and names of `id`, and what its arrays and dictionaries hold.
+priv fn put_plainly(mut out: std.bytes.Bytes, file: [u8], mut doc: pdf.Doc, id: pdf.ObjId, depth: u64) {
+    if depth > 8 { return }
+    match pdf.arena_get(doc.arena, id) {
+        .Str(_) => { out.push_byte('('); out.push_bytes(string_bytes(file, doc, id).view_of()); out.push_byte(')') },
+        .Name(s) => write_name(mut out, file, doc, s),
+        .Array { len, .. } => for i in 0..len.to_u64() { if raw_item(doc, id, i) is .Some(one) { put_plainly(mut out, file, mut doc, one, depth + 1) } },
+        .Dict { start, len } => for i in 0..len.to_u64() {
+            let e = doc.arena.entries()[start.to_u64() + i]
+            write_name(mut out, file, doc, e.key)
+            put_plainly(mut out, file, mut doc, e.val, depth + 1)
+        },
+        _ => {},
+    }
+}
+
+priv fn cleared(file: [u8], areas: [Area], color: Option<u32>) -> Vec<u8> fails { pdf.Error } {
+    let d = Document.open(file)?
+    d.redact(file, 0, areas, color)?
+    while d.font_wanted() is .Some(slot) { d.add_font(slot, []); d.redact(file, 0, areas, color)? }
+    let n = NewFile.new()
+    let picks: Vec<Pick> = []
+    for i in 0..d.page_count() { picks.push(Pick { page: i }) }
+    let taken = try n.take(mut d, file, picks.view_of())
+    while taken.is_err() && d.font_wanted() is .Some(slot) { d.add_font(slot, []); taken = try n.take(mut d, file, picks.view_of()) }
+    let _ = taken?
+    let order: Vec<u64> = []
+    for i in 0..picks.len() { order.push(i) }
+    n.finish(order.view_of())?
+}
+
+/// Whether any of the forms text takes in a file says `word`.
+priv fn speaks_of(plain: [u8], word: str) -> bool {
+    let w = std.bytes.of_str(word)
+    let low = std.bytes.Bytes.new()
+    for b in w.view_of() { push_hex(mut low, b) }
+    let wide = std.bytes.Bytes.new()
+    for b in w.view_of() { wide.push_byte(0); wide.push_byte(b) }
+    holds(plain, w.view_of()) || holds(plain, low.view_of()) || holds(plain, wide.view_of())
+}
+
+priv fn page_words(file: [u8], page: u64) -> str fails { pdf.Error } {
+    let d = Document.open(file)?
+    let t = d.page_text(file, page)?
+    while d.font_wanted() is .Some(slot) { d.add_font(slot, []); t = d.page_text(file, page)? }
+    std.text.from_utf8_lossy(t.text.view_of())
+}
+
+priv const COURIER: str = "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Courier>>>>"
+
+/// The left half of a page 100 points wide, from 50 to 150 of its 200 points from the top.
+priv const MIDDLE: Area = Area { x0: 0.0, y0: 50.0, x1: 100.0, y1: 150.0 }
+
+test "text under an area is gone, and the rest stays where it was" {
+    let file = nav_file("", ["/Contents 4 0 R/Resources<<$COURIER>>"], [stream("", "BT /F 10 Tf 5 100 Td (AB SECRET CD) Tj 0 60 Td (above) Tj ET")])
+    // Each letter takes 6 points.
+    let out = cleared(file.view_of(), [Area { x0: 23.0, y0: 90.0, x1: 59.0, y1: 104.0 }], .None)?
+    let plain = laid_open(out.view_of(), b"")?
+    assert !speaks_of(plain.view_of(), "SEC") && !speaks_of(plain.view_of(), "RET")
+    let d = Document.open(out.view_of())?
+    let t = d.page_text(out.view_of(), 0)?
+    while d.font_wanted() is .Some(slot) { d.add_font(slot, []); t = d.page_text(out.view_of(), 0)? }
+    assert holds(t.text.view_of(), "AB") && holds(t.text.view_of(), "CD") && holds(t.text.view_of(), "above")
+    let was = Document.open(file.view_of())?
+    let u = was.page_text(file.view_of(), 0)?
+    while was.font_wanted() is .Some(slot) { was.add_font(slot, []); u = was.page_text(file.view_of(), 0)? }
+    // The last letter is where it was.
+    let place = t.chars.len() - 1
+    let old = u.chars.len() - 1
+    assert std.f32.abs(t.chars[place].x0 - u.chars[old].x0) < 0.01
+}
+
+test "nothing repeats what was taken out" {
+    let spoken = "/Outlines<</First<</Title(On SECRET)/Dest[3 0 R/Fit]/Next 16 0 R>>>>/Metadata 8 0 R/StructTreeRoot<</K<</S/P/Alt(SECRET)/Pg 3 0 R>>>>/Names<</EmbeddedFiles<</Names[(a)<</F(SECRET)/EF<</F 8 0 R>>>>]>>/JavaScript<</Names[(j)<</S/JavaScript/JS(SECRET)>>]>>/Dests<</Names[(SECRET.1)[3 0 R/Fit]]>>>>/Signers<</1(SECRET)>>/PieceInfo<</X<</Private(SECRET)>>>>/OCProperties<</OCGs[14 0 R]/D<</OFF[14 0 R]>>>>"
+    let page = "/Remarks(SECRET)/Contents 4 0 R/Resources<<$COURIER/XObject<</Used 5 0 R/Unused 6 0 R/Inner 7 0 R>>/ExtGState<</M<</SMask<</S/Alpha/G 5 0 R>>>>>>/Pattern<</P 15 0 R>>/Properties<</L 14 0 R/Q<</ActualText(SECRET)>>>>>>/Annots[10 0 R 11 0 R 12 0 R 13 0 R]/Metadata 8 0 R/Thumb 8 0 R/PieceInfo<</X<</Private(SECRET)>>>>"
+    let form = "/Type/XObject/Subtype/Form/BBox[0 0 100 200]/Metadata 8 0 R/Resources<<$COURIER>>"
+    let content = "% SECRET\nBT /F 10 Tf 3 Tr 5 100 Td (SECRET) Tj 0 Tr <534543524554> Tj ET /Span<</ActualText(SECRET)>>BDC EMC /Span/Q BDC EMC /X<</Y(SECRET)>>DP "
+    content.push("/OC/L BDC BT /F 10 Tf 5 90 Td (SECRET) Tj ET EMC /Used Do /Inner Do q /M gs 0 0 5 5 re f Q (SECRET) nonsense /Pattern cs /P scn 0 60 90 60 re f ")
+    content.push("q 60 0 0 1 5 80 cm BI /W 6 /H 1 /BPC 8 /CS /G ID SECRET EI Q BT /F 10 Tf 5 180 Td (stays) Tj ET (SECRET)")
+    let parts: [str] = [
+        stream("", content),
+        stream(form, "BT /F 10 Tf 5 70 Td [(SE)-20(CRET)] TJ ET"),
+        stream(form, "BT /F 10 Tf 5 170 Td (SECRET) Tj ET"),
+        stream(form.clone(), "BT /F 10 Tf 5 80 Td (SECRET) Tj ET"),
+        stream("", "SECRET"),
+        stream("", "BT /F 10 Tf 5 100 Td (other) Tj ET"),
+        "<</Subtype/FreeText/Rect[10 90 50 110]/Contents(SECRET)/Popup 11 0 R>>",
+        "<</Subtype/Popup/Rect[0 0 9 9]/Parent 10 0 R/Contents(SECRET)>>",
+        "<</Subtype/Text/Rect[0 0 9 9]/IRT 10 0 R/Contents(SECRET)>>",
+        "<</Subtype/Link/Rect[0 0 9 9]/A<</S/URI/URI(https://a.b)>>>>",
+        "<</Type/OCG/Name(L)>>",
+        stream("/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 100 200]/XStep 100/YStep 200/Resources<<$COURIER>>", "BT /F 10 Tf 5 95 Td (SECRET) Tj ET"),
+        "<</Title(Kept)/Dest(SECRET.1)>>",
+    ]
+    let whole = nav_file(spoken, [page], parts)
+    let out = cleared(whole.view_of(), [MIDDLE], .Some(0x102030))?
+    let plain = laid_open(out.view_of(), b"")?
+    assert speaks_of(laid_open(whole.view_of(), b"")?.view_of(), "SECRET")
+    assert !speaks_of(plain.view_of(), "SECRET") && !speaks_of(plain.view_of(), "CRET")
+    assert !speaks_of(out.view_of(), "SECRET")
+    let d = Document.open(out.view_of())?
+    assert d.links(out.view_of(), 0)?.len() == 1
+    let o = d.outline(out.view_of())?
+    assert o.len() == 2 && o[0].title == "..." && o[1].title == "Kept" && o[1].target is .Page(_)
+    assert page_words(out.view_of(), 0)?.contains("stays")
+    // The area has the color.
+    let c = d.render(out.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })?
+    while d.font_wanted() is .Some(slot) { d.add_font(slot, []); c = d.render(out.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })? }
+    let at = (100 * 100 + 50) * 4
+    assert c.pixels[at] == 0x10 && c.pixels[at + 1] == 0x20 && c.pixels[at + 2] == 0x30
+}
+
+test "pixels under an area are white, in the image and its mask" {
+    let dots = ""
+    for _ in 0..16 { dots.push("4182c3") }
+    let veil = ""
+    for i in 0..16u64 { veil.push(if i % 2 == 0 { "40" } else { "c0" }) }
+    let about = "/Type/XObject/Subtype/Image/Width 4/Height 4/BitsPerComponent 8/Filter/ASCIIHexDecode"
+    let file = nav_file("", ["/Contents 4 0 R/Resources<</XObject<</I 5 0 R>>>>"], [stream("", "q 80 0 0 80 10 60 cm /I Do Q"), stream("$about/ColorSpace/DeviceRGB/SMask 6 0 R", dots), stream("$about/ColorSpace/DeviceGray", veil)])
+    // The image is from 60 to 140 from the top; this has its two middle lines, less their edges.
+    let out = cleared(file.view_of(), [Area { x0: 10.0, y0: 91.0, x1: 90.0, y1: 109.0 }], .None)?
+    let d = Document.open(out.view_of())?
+    let color: Vec<u8> = []
+    let mask: Vec<u8> = []
+    for num in 1..20u32 {
+        let .Some(id) = (try pdf.get_obj(out.view_of(), mut d.doc, num)).ok() else { continue }
+        if !(pdf.arena_get(d.doc.arena, id) is .Stream { .. }) || (try number_at(out.view_of(), mut d.doc, id, "Width")).ok() != .Some(.Some(4.0)) { continue }
+        let .Some(s) = stream_bytes(out.view_of(), mut d.doc, id)? else { continue }
+        if s.len() == 48 { color = move s } else { assert s.len() == 16; mask = move s }
+    }
+    assert color.len() == 48 && mask.len() == 16
+    for i in 0..16u64 {
+        let inside = i >= 4 && i < 12
+        assert color[i * 3] == (if inside { 0xffu8 } else { 0x41 }) && color[i * 3 + 2] == (if inside { 0xffu8 } else { 0xc3 })
+        assert mask[i] == (if inside { 0xffu8 } else if i % 2 == 0 { 0x40 } else { 0xc0 })
+    }
+}
+
+test "drawings are cut at the edge of an area" {
+    let file = nav_file("", ["/Contents 4 0 R/Resources<<>>"], [stream("", "0 0 1 rg 10.125 10 20 180 re f 1 0 0 RG 4 w 60 10 m 60 190 l S 2 w 80 90 m 80 110 l S")])
+    let out = cleared(file.view_of(), [MIDDLE], .None)?
+    let plain = laid_open(out.view_of(), b"")?
+    // The short line was all inside.
+    assert !holds(plain.view_of(), "80 90") && !holds(plain.view_of(), "80 110")
+    let d = Document.open(out.view_of())?
+    let c = d.render(out.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })?
+    for y in 0..200u64 {
+        for x in [20u64, 60, 80] {
+            let clear = c.pixels[(y * 100 + x) * 4 + 1] == 255
+            if y > 51 && y < 148 { assert clear }
+            if x < 80 && ((y > 12 && y < 46) || (y > 154 && y < 188)) { assert !clear }
+        }
+    }
+}
+
+test "earlier versions and a password do not matter" {
+    let first = nav_file("", ["/Contents 4 0 R/Resources<<$COURIER>>"], [stream("", "BT /F 10 Tf 5 100 Td (SECRET) Tj ET")])
+    let all = std.bytes.Bytes.new()
+    all.push_bytes(first.view_of())
+    // Now the page says something else, further up.
+    let at = all.len()
+    all.push_str("4 0 obj\n${stream("", "BT /F 10 Tf 5 180 Td (public) Tj ET")}\nendobj\n")
+    let xref = all.len()
+    let digits = "$at"
+    while digits.len() < 10 { digits = "0$digits" }
+    all.push_str("xref\n4 1\n$digits 00000 n \ntrailer\n<</Size 5/Root 1 0 R/Prev ${last_xref(first.view_of())}>>\nstartxref\n$xref\n%%EOF\n")
+    let whole = taken_bytes(move all)
+    assert page_words(whole.view_of(), 0)?.contains("public") && speaks_of(whole.view_of(), "SECRET")
+    let out = cleared(whole.view_of(), [MIDDLE], .None)?
+    assert !speaks_of(out.view_of(), "SECRET") && page_words(out.view_of(), 0)?.contains("public")
+
+    let random: Vec<u8> = []
+    for i in 0..RANDOM_BYTES { random.push((i * 37 % 251).to_u8()) }
+    let n = NewFile.new()
+    n.lock_with(b"u", b"o", MAY_ALL, random.view_of())?
+    let d = Document.open(first.view_of())?
+    d.redact(first.view_of(), 0, [MIDDLE], .None)?
+    while d.font_wanted() is .Some(slot) { d.add_font(slot, []); d.redact(first.view_of(), 0, [MIDDLE], .None)? }
+    let _ = n.take(mut d, first.view_of(), [Pick { page: 0 }])?
+    let sealed = n.finish([0])?
+    let plain = laid_open(sealed.view_of(), b"u")?
+    assert speaks_of(plain.view_of(), "Courier") && !speaks_of(plain.view_of(), "SECRET")
+}
+
+priv fn last_xref(s: [u8]) -> str {
+    let at: u64 = 0
+    for i in 0..(s.len() - 9) { if std.bytes.eq(s[i..(i + 9)], "startxref") { at = i + 10 } }
+    let out = ""
+    while s[at] != '\n' { out.push("${s[at] - '0'}"); at += 1 }
+    out
+}
+
+test "a page turned on its side is cleared where it shows" {
+    let file = nav_file("", ["/Rotate 90/Contents 4 0 R/Resources<<$COURIER>>"], [stream("", "BT /F 10 Tf 5 100 Td (SECRET) Tj 0 80 Td (stays) Tj ET")])
+    // Turned clockwise, height above the page's bottom is the distance from the left.
+    let out = cleared(file.view_of(), [Area { x0: 95.0, y0: 0.0, x1: 110.0, y1: 100.0 }], .None)?
+    assert !speaks_of(laid_open(out.view_of(), b"")?.view_of(), "SECRET") && page_words(out.view_of(), 0)?.contains("stays")
+}
+
+test "marks can be taken back, and must be sound" {
+    let file = nav_file("", ["/Contents 4 0 R/Resources<<$COURIER>>"], [stream("", "BT /F 10 Tf 5 100 Td (SECRET) Tj ET")])
+    let d = Document.open(file.view_of())?
+    assert (try d.redact(file.view_of(), 7, [MIDDLE], .None)).is_err()
+    assert (try d.redact(file.view_of(), 0, [Area { x0: 0.0, y0: 0.0, x1: std.f64.INFINITY, y1: 9.0 }], .None)).is_err()
+    d.redact(file.view_of(), 0, [MIDDLE], .None)?
+    while d.font_wanted() is .Some(slot) { d.add_font(slot, []); d.redact(file.view_of(), 0, [MIDDLE], .None)? }
+    d.redact(file.view_of(), 0, [], .None)?
+    let n = NewFile.new()
+    let _ = n.take(mut d, file.view_of(), [Pick { page: 0 }])?
+    assert page_words(n.finish([0])?.view_of(), 0)?.contains("SECRET")
+}
+
+test "without its letters, a clip made of text lets nothing through" {
+    let file = nav_file("", ["/Contents 4 0 R/Resources<<$COURIER>>"], [stream("", "q BT /F 40 Tf 7 Tr 5 90 Td (AB) Tj ET 1 0 0 rg 0 0 100 200 re f Q")])
+    let out = cleared(file.view_of(), [MIDDLE], .None)?
+    let d = Document.open(out.view_of())?
+    let c = d.render(out.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })?
+    for i in 0..100u64 { assert c.pixels[(20 * 100 + i) * 4 + 1] == 255 }
+}
+
+test "a pattern stays around an area, cell by cell" {
+    // Cells of 50 by 50 points, each with a square of 30 in it, painted twice.
+    let file = nav_file("", ["/Contents 4 0 R/Resources<</Pattern<</P 5 0 R>>>>"], [
+        stream("", "/Pattern cs /P scn 0 0 100 200 re f"),
+        stream("/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 50 50]/XStep 50/YStep 50/Resources<<>>", "0 0 1 rg 10 10 30 30 re f"),
+    ])
+    let out = cleared(file.view_of(), [Area { x0: 0.0, y0: 50.0, x1: 50.0, y1: 100.0 }], .None)?
+    let d = Document.open(out.view_of())?
+    let c = d.render(out.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })?
+    for y in 0..4u64 { for x in 0..2u64 { assert (c.pixels[((y * 50 + 25) * 100 + x * 50 + 25) * 4] == 255) == (x == 0 && y == 1) } }
+}
+
+test "a page cut in two by cropping does not keep what the other part lost" {
+    let text = stream("", "BT /F 10 Tf 5 150 Td (SECRET) Tj 0 -100 Td (lower) Tj ET q 100 0 0 100 0 100 cm /I Do Q")
+    let picture = stream("/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/ASCIIHexDecode", "41")
+    let res = "/Resources<<$COURIER/XObject<</I 7 0 R>>>>"
+    let file = nav_file("", ["/CropBox[0 100 100 200]/Contents 5 0 R$res", "/CropBox[0 0 100 110]/Contents 6 0 R$res"], [text.clone(), text, picture])
+    let out = cleared(file.view_of(), [Area { x0: 0.0, y0: 30.0, x1: 100.0, y1: 60.0 }], .None)?
+    assert !speaks_of(laid_open(out.view_of(), b"")?.view_of(), "SECRET")
+    assert page_words(out.view_of(), 1)?.contains("lower")
+}
