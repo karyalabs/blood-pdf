@@ -101,16 +101,16 @@ enum Lock { Same, Open, Fresh { user: String, owner: String, rights: Rights } }
 ///
 /// ```no_run
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use blood_pdf::{Document, Edit, Pick};
+/// use blood_pdf::{Document, NewFile, Pick};
 /// let doc = Document::open(std::fs::read("in.pdf")?)?;
 /// // The last page first and turned, then an empty page, then the others.
 /// let last = doc.page_count() - 1;
-/// let bytes = Edit::new().page(&doc, Pick { page: last, turns: 1 }).blank(595.0, 842.0).pages(&doc, 0..last).save()?;
+/// let bytes = NewFile::new().page(&doc, Pick { page: last, turns: 1 }).blank(595.0, 842.0).pages(&doc, 0..last).save()?;
 /// std::fs::write("out.pdf", bytes)?;
 /// # Ok(()) }
 /// ```
 #[must_use]
-pub struct Edit {
+pub struct NewFile {
     docs: Vec<Document>,
     left_out: Vec<(usize, usize)>,
     parts: Vec<Part>,
@@ -121,7 +121,7 @@ pub struct Edit {
     smaller: Option<(f64, u32)>,
 }
 
-impl Default for Edit {
+impl Default for NewFile {
     fn default() -> Self { Self::new() }
 }
 
@@ -142,7 +142,7 @@ fn done(code: i64) -> Result<i64, Error> {
     check(code)
 }
 
-impl Edit {
+impl NewFile {
     pub fn new() -> Self {
         Self { docs: vec![], left_out: vec![], parts: vec![], attached: vec![], details: vec![], outline: None, lock: Lock::Same, smaller: None }
     }
@@ -217,7 +217,7 @@ impl Edit {
         self
     }
 
-    /// Like [`Edit::smaller`], and brings color images finer than `dots` pixels per inch down to it, as JPEGs of `quality` 1 to 100.
+    /// Like [`NewFile::smaller`], and brings color images finer than `dots` pixels per inch down to it, as JPEGs of `quality` 1 to 100.
     pub fn smaller_images(mut self, dots: f64, quality: u32) -> Self {
         self.smaller = Some((dots, quality));
         self
@@ -355,11 +355,11 @@ mod tests {
     #[test]
     fn pages_of_documents_are_put_in_order() {
         let (a, b) = (steps(3), steps(2));
-        let edit = Edit::new().page(&a, Pick { page: 2, turns: 1 }).all(&b).blank(50.0, 60.0).pages(&a, [0, 2]);
-        let out = Document::open(edit.save().unwrap()).unwrap();
+        let file = NewFile::new().page(&a, Pick { page: 2, turns: 1 }).all(&b).blank(50.0, 60.0).pages(&a, [0, 2]);
+        let out = Document::open(file.save().unwrap()).unwrap();
         assert_eq!(sizes(&out), [(102.0, 100.0), (100.0, 100.0), (100.0, 101.0), (50.0, 60.0), (100.0, 100.0), (100.0, 102.0)]);
-        assert_eq!(Edit::new().page(&a, 3).save(), Err(Error::NoSuchPage));
-        assert!(Edit::new().save().is_err());
+        assert_eq!(NewFile::new().page(&a, 3).save(), Err(Error::NoSuchPage));
+        assert!(NewFile::new().save().is_err());
         assert_eq!(a.page_count(), 3);
     }
 
@@ -368,7 +368,7 @@ mod tests {
         let doc = steps(2);
         let to = Destination { page: 1, fit: Fit::Keep, x: None, y: Some(20.0) };
         let item = OutlineItem { title: "Żółw".into(), depth: 0, open: false, bold: true, italic: false, color: 255, target: Target::Page(to) };
-        let bytes = Edit::new().all(&doc).attach("a.txt", "text/plain", "", *b"words").detail(Detail::Title, "New").outline(vec![item.clone()])
+        let bytes = NewFile::new().all(&doc).attach("a.txt", "text/plain", "", *b"words").detail(Detail::Title, "New").outline(vec![item.clone()])
             .lock("user", "owner", Rights::NONE).smaller().save().unwrap();
         assert_eq!(Document::open(bytes.clone()).err(), Some(Error::Locked));
         let out = Document::open_with_password(bytes, "owner").unwrap();
@@ -377,7 +377,7 @@ mod tests {
         let files = out.attachments().unwrap();
         assert_eq!((files.len(), files[0].name.as_str(), files[0].size, files[0].page), (1, "a.txt", 5, None));
         assert_eq!(out.attachment(0).unwrap(), b"words");
-        let open = Edit::new().all(&out).without_attachment(&out, 0).unlock().save().unwrap();
+        let open = NewFile::new().all(&out).without_attachment(&out, 0).unlock().save().unwrap();
         assert!(Document::open(open).unwrap().attachments().unwrap().is_empty());
     }
 }

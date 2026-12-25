@@ -10,6 +10,7 @@ selection and search. Encrypted files open with their password. Scans open in ev
 | --- | --- | --- |
 | `font/` | `font` | Pure-Blood font engine: TrueType, CFF and Type1 outlines |
 | `render/` | `pdfrender` | Pages to pixels and a text layer, with a C ABI (`pdfr_*`) |
+| `script/` | `script` | What forms work out: number and date formats, checks and totals |
 | `viewer/` | `viewer` | The standalone viewer: a `pkg/ui` window with search, text selection, links, form filling, an outline and a password prompt |
 | `cli/` | `cli` | Draws one page to a PPM file or prints its text; needs no display |
 | `hostfonts/` | `hostfonts` | Finds system fonts for text whose font a PDF does not carry |
@@ -22,7 +23,8 @@ Needs Blood 0.0.22 (`blood --version`), Clang 16+, and Rust for `rust/`.
 
 ```sh
 blood pkg lock && blood check && blood test
-blood build cli.main -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|fields|outline|info | FILE 0 fill OUT.pdf NAME=VALUE ...
+blood build cli.main --strip-blame -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|fields|outline|info | FILE 0 fill OUT.pdf NAME=VALUE ...
+./blood-pdf edit out.pdf a.pdf 3,1-2 b.pdf   # pages of files into a new one; `edit` alone lists what else it does
 python3 tools/make_test_pdfs.py /tmp/pdfs   # test PDFs are generated, never committed
 python3 tools/check_fonts.py /usr/share/fonts   # every glyph against FreeType
 cd rust && cargo run --release --example render -- /tmp/pdfs/vector.pdf
@@ -41,7 +43,7 @@ Mac it builds without Xcode's Metal toolchain; an app of your own needs that fea
 ### Viewer
 
 ```sh
-blood build viewer.main -o blood-pdf-viewer
+blood build viewer.main --strip-blame -o blood-pdf-viewer
 ./blood-pdf-viewer /tmp/pdfs/vector.pdf
 ```
 

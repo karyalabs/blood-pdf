@@ -76,3 +76,17 @@ test "vertical metrics of single glyphs win over the usual ones" {
     let usual = hanging(d.r.fonts.fonts[0], Code { value: 37, size: 2 }, 0.5)
     assert own.drop == -3.0 && own.x == 0.0 && usual.drop == -1.0 && usual.x == 0.25
 }
+
+priv fn check_table(packed: [u8], n: u64, sum: u64) {
+    let chars = unpack_chars(packed)
+    let total: u64 = 0
+    for c in chars { total = (total * 31 + c.to_u64()) % 1_000_003 }
+    assert chars.len() == n && total == sum
+}
+
+test "the packed tables unpack whole" {
+    check_table(JIS_CHARS, 7896, 595443)
+    check_table(GB_CHARS, 8178, 746048)
+    check_table(KS_CHARS, 8742, 92379)
+    check_table(BIG5_CHARS, 13973, 835837)
+}

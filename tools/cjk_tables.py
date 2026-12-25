@@ -2,6 +2,7 @@
 """Writes render/cjk_data.blood: the characters of the East Asian encodings PDF names, from Python's codecs."""
 
 import pathlib
+import zlib
 
 
 def char(codec, code):
@@ -13,8 +14,19 @@ def char(codec, code):
 
 
 def table(name, note, values):
-    rows = [", ".join(map(str, values[i:i + 24])) for i in range(0, len(values), 24)]
-    return f"/// {note}\npriv const {name}: [u16; {len(values)}] = [\n" + "".join(f"    {r},\n" for r in rows) + "]\n"
+    """The step from each character to the next, zigzag, seven bits to a byte, as raw deflate."""
+    steps, last = bytearray(), 0
+    for v in values:
+        step = v - last
+        step, last = (step << 1) ^ (step >> 31), v
+        while step >= 128:
+            steps.append(step & 127 | 128)
+            step >>= 7
+        steps.append(step)
+    deflate = zlib.compressobj(9, zlib.DEFLATED, -15, 9)
+    packed = deflate.compress(bytes(steps)) + deflate.flush()
+    rows = [", ".join(map(str, packed[i:i + 32])) for i in range(0, len(packed), 32)]
+    return f"/// {note} {len(values)} characters.\npriv const {name}: [u8; {len(packed)}] = [\n" + "".join(f"    {r},\n" for r in rows) + "]\n"
 
 
 def euc(codec, rows):
@@ -25,6 +37,7 @@ def main():
     trails = [*range(0x40, 0x7F), *range(0xA1, 0xFF)]
     out = [
         "/// Characters by code in the character sets of China, Japan, Korea and Taiwan; 0 where a code is not used.",
+        "/// `unpack_chars` in render/cjk.blood reads them.",
         "/// Written by tools/cjk_tables.py.",
         "namespace pdfrender",
         "",

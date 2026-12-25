@@ -30,7 +30,7 @@ priv fn repacked(mut n: NewFile, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, di
     let all: Vec<str> = ["Length", "Filter", "DecodeParms"]
     if stages.len() == 1 && stages[0].filter == .Flate && !sealed {
         if !n.smaller { return .None }
-        let body = deflated(mut n, (try flate_decode(raw, pdf.MAX_STREAM_DECODE)).ok()?.view_of())
+        let body = deflated(mut n, (try flate_decode(raw, pdf.MAX_STREAM_DECODE, 0)).ok()?.view_of())
         return if body.len() < raw.len() { .Some(Repacked { drop: ["Length"], entries: "", body: move body }) } else { .None }
     }
     let plain = true

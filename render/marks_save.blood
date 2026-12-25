@@ -1,0 +1,358 @@
+/// Writing comments down: as dictionaries when they change, and into the saved file with a drawing for programs that make none.
+namespace pdfrender
+
+/// Whether two places are the same, for a host that keeps them in less detail.
+priv fn same_spot(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.01 }
+
+priv fn same_area(a: Area, b: Area) -> bool { same_spot(a.x0, b.x0) && same_spot(a.y0, b.y0) && same_spot(a.x1, b.x1) && same_spot(a.y1, b.y1) }
+
+priv fn same_points(a: [Vec<f64>], b: [Vec<f64>]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].len() != b[i].len() { return false }
+        for k in 0..a[i].len() { if !same_spot(a[i][k], b[i][k]) { return false } }
+    }
+    true
+}
+
+/// From the page as shown to the page's own space.
+priv fn onto_page(v: PageView) -> svg.Transform {
+    let t = v.transform(1.0)
+    // Turned by quarters at the size it has, so that the opposite turn is the same matrix on its side.
+    svg.Transform { a: t.a, b: t.c, c: t.b, d: t.d, e: 0.0 - t.a * t.e - t.b * t.f, f: 0.0 - t.c * t.e - t.d * t.f }
+}
+
+priv fn put_numbers(mut o: Ops, v: [f64]) {
+    o.out.push_byte('[')
+    put_op(mut o, v, "]")
+}
+
+priv fn put_color(mut o: Ops, key: str, c: Option<u32>) {
+    o.out.push_str(key)
+    if c is .Some(v) { put_numbers(mut o, rgb_parts(v).view_of()) } else { o.out.push_str("[]") }
+}
+
+priv fn rgb_parts(c: u32) -> Vec<f64> { [((c >> 16) & 255).to_f64() / 255.0, ((c >> 8) & 255).to_f64() / 255.0, (c & 255).to_f64() / 255.0] }
+
+priv fn put_entry_text(mut o: Ops, key: str, s: str) {
+    o.out.push_str(key)
+    put_plain_text(mut o.out, s)
+}
+
+/// Nothing for what is no date.
+priv fn put_date(mut o: Ops, key: str, s: str) { let d = pdf_date(s); if !d.is_empty() { o.out.push_str("$key($d)") } }
+
+/// Writes the places of `a`, and the box around them.
+priv fn put_places(mut o: Ops, a: Annotation, view: PageView) fails { pdf.Error } {
+    let onto = onto_page(view)
+    let box = turned_box(onto, a.area.x0, a.area.y0, a.area.x1, a.area.y1)
+    let least: u64 = match a.kind { .Highlight | .Underline | .Squiggly | .StrikeOut => 8, .Line | .PolyLine | .Polygon => 4, .Ink => 2, _ => 0 }
+    if least > 0 {
+        let ends = !(a.start is .None && a.end is .None)
+        // Room for the width of the lines and for what is on their ends.
+        let room = if on_text(a.kind) { 0.0 } else if ends { std.num.max<f64>(a.width, 0.5) * 6.0 } else { a.width * 1.5 }
+        let around = svg.bbox_empty()
+        let all: Vec<Vec<f64>> = []
+        for one in a.points {
+            if one.len() < least || one.len() % 2 != 0 || (on_text(a.kind) && one.len() != 8) || (a.kind is .Line && one.len() != 4) { fail no_annotation() }
+            let v = points_through(onto, one.view_of())
+            // A highlight's ends bulge.
+            let more = if a.kind is .Highlight { std.num.min<f64>(std.f64.hypot(one[0] - one[4], one[1] - one[5]) / 4.0, MAX_BULGE) } else { room }
+            for i in 0..(v.len() / 2) { svg.bbox_include(mut around, v[i * 2] - more, v[i * 2 + 1] - more); svg.bbox_include(mut around, v[i * 2] + more, v[i * 2 + 1] + more) }
+            all.push(move v)
+        }
+        if all.is_empty() || !around.valid || (!on_text(a.kind) && !(a.kind is .Ink) && all.len() != 1) { fail no_annotation() }
+        box = around
+        o.out.push_str(match a.kind { .Line => "/L", .PolyLine | .Polygon => "/Vertices", .Ink => "/InkList[", _ => "/QuadPoints" })
+        if on_text(a.kind) {
+            let flat: Vec<f64> = []
+            for v in all { for n in v { flat.push(n) } }
+            put_numbers(mut o, flat.view_of())
+        } else { for v in all { put_numbers(mut o, v.view_of()) } }
+        if a.kind is .Ink { o.out.push_byte(']') }
+    }
+    if !box.valid || !(box.max_x > box.min_x) || !(box.max_y > box.min_y) { fail no_annotation() }
+    o.out.push_str("/Rect")
+    put_numbers(mut o, [box.min_x, box.min_y, box.max_x, box.max_y])
+}
+
+priv fn put_flags(mut o: Ops, a: Annotation, had: i64) {
+    let flags = had & (std.i64.MAX ^ (READ_ONLY_MARK | LOCKED | HIDDEN | NO_VIEW))
+    if a.locked { flags |= LOCKED }
+    if a.hidden { flags |= HIDDEN }
+    o.out.push_str("/F $flags")
+}
+
+/// Everything that says how `a` looks, save its places. Width and dashes only where a line is drawn.
+priv fn put_looks(mut o: Ops, a: Annotation) {
+    if a.kind is .FreeText {
+        o.out.push_str("/DA(")
+        put_op(mut o, rgb_parts(a.color ?? 0).view_of(), "rg /Helv")
+        put_op(mut o, [a.size], "Tf)")
+        if a.fill.is_some() { put_color(mut o, "/C", a.fill) }
+    } else {
+        if a.color.is_some() { put_color(mut o, "/C", a.color) }
+        if a.fill.is_some() && a.kind is .Line | .Rectangle | .Ellipse | .Polygon | .PolyLine { put_color(mut o, "/IC", a.fill) }
+    }
+    if a.opacity < 1.0 { o.out.push_str("/CA "); put_op(mut o, [clamp01(a.opacity)], "") }
+    if !on_text(a.kind) && !(a.kind is .Note | .Stamp | .Caret | .File) {
+        o.out.push_str("/BS<</W ")
+        put_op(mut o, [std.num.max<f64>(a.width, 0.0)], if a.dashed { "/S/D/D[" } else { "/S/S>>" })
+        if a.dashed { put_op(mut o, [std.num.max<f64>(a.width, 0.5) * 3.0], "]>>") }
+    }
+    if (a.kind is .Line | .PolyLine) && !(a.start is .None && a.end is .None) {
+        o.out.push_str("/LE[")
+        for e in [a.start, a.end] { for i in 0..10u64 { if END_KINDS[i] == e { o.out.push_str("/${END_NAMES[i]}") } } }
+        o.out.push_byte(']')
+    }
+    if !a.name.is_empty() { o.out.push_str("/Name"); put_name(mut o.out, a.name) }
+}
+
+/// The keys `put_looks` writes, with older ones that say the same.
+priv const LOOKS: [str; 9] = ["DA", "C", "IC", "CA", "ca", "BS", "Border", "LE", "Name"]
+
+priv fn same_looks(a: Annotation, b: Annotation) -> bool {
+    a.color == b.color && a.fill == b.fill && same_spot(a.opacity, b.opacity) && same_spot(a.width, b.width) && a.dashed == b.dashed && same_spot(a.size, b.size)
+        && a.start == b.start && a.end == b.end && a.name == b.name
+}
+
+/// The dictionary of a new annotation.
+priv fn new_mark(a: Annotation, view: PageView, key: u64) -> std.bytes.Bytes fails { pdf.Error } {
+    if a.kind is .Other | .File { fail no_annotation() }
+    let o = ops_new()
+    o.out.push_str("<</Type/Annot/Subtype/${mark_name(a.kind)}")
+    let flags = if a.kind is .Note { PRINTED | KEEPS_SIZE } else { PRINTED }
+    put_flags(mut o, a, flags)
+    put_places(mut o, a, view)?
+    put_looks(mut o, a)
+    put_said(mut o, a)
+    if !a.author.is_empty() { put_entry_text(mut o, "/T", a.author) }
+    if !a.subject.is_empty() { put_entry_text(mut o, "/Subj", a.subject) }
+    put_date(mut o, "/CreationDate", a.created)
+    put_date(mut o, "/M", a.modified)
+    // Text and stamps stand upright on a page that is turned.
+    if view.turns != 0 && a.kind is .FreeText | .Stamp { o.out.push_str("/Rotate ${view.turns * 90}") }
+    // A name no other annotation of the file has.
+    let seed = std.bytes.of_str("$key ${a.modified} ${a.author} ${a.text}")
+    o.out.push_str("/NM(")
+    for b in std.crypto.md5(seed.view_of()) { put_hex(mut o, b) }
+    o.out.push_str(")>>")
+    o.out
+}
+
+priv fn put_said(mut o: Ops, a: Annotation) { put_entry_text(mut o, "/Contents", a.text) }
+
+/// The dictionary of `id`, which is `now`, changed to `to`. `None` when they are the same.
+priv fn changed_mark(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, now: Annotation, to: Annotation, view: PageView) -> Option<std.bytes.Bytes> fails { pdf.Error } {
+    let drop: Vec<str> = []
+    let o = ops_new()
+    let redraw = false
+    if to.points.len() > 0 && !same_points(now.points.view_of(), to.points.view_of()) {
+        let shape = to.clone()
+        shape.kind = now.kind
+        put_places(mut o, shape, view)?
+        for key in ["Rect", "L", "Vertices", "InkList", "QuadPoints", "RD"] { drop.push(key.clone()) }
+        redraw = true
+    } else if !same_area(now.area, to.area) {
+        let onto = onto_page(view)
+        let p = turned_box(onto, now.area.x0, now.area.y0, now.area.x1, now.area.y1)
+        let q = turned_box(onto, to.area.x0, to.area.y0, to.area.x1, to.area.y1)
+        if !q.valid || !(q.max_x > q.min_x) || !(q.max_y > q.min_y) { fail no_annotation() }
+        let sx = if p.max_x > p.min_x { (q.max_x - q.min_x) / (p.max_x - p.min_x) } else { 1.0 }
+        let sy = if p.max_y > p.min_y { (q.max_y - q.min_y) / (p.max_y - p.min_y) } else { 1.0 }
+        let moved = same_spot(q.max_x - q.min_x, p.max_x - p.min_x) && same_spot(q.max_y - q.min_y, p.max_y - p.min_y)
+        if moved { sx = 1.0; sy = 1.0 }
+        let t = svg.Transform { a: sx, b: 0.0, c: 0.0, d: sy, e: q.min_x - p.min_x * sx, f: q.min_y - p.min_y * sy }
+        for key in ["L", "Vertices", "InkList", "QuadPoints", "CL"] {
+            let .Some(list) = dict_find(data, mut doc, id, key)? else { continue }
+            o.out.push_str("/$key")
+            put_moved(mut o, data, mut doc, t, list)?
+            drop.push(key.clone())
+        }
+        o.out.push_str("/Rect")
+        put_numbers(mut o, [q.min_x, q.min_y, q.max_x, q.max_y])
+        drop.push("Rect")
+        // A drawing moves along. Stretched, its lines would change their width, which only a picture may.
+        redraw = !moved && !(now.kind is .Stamp | .Note | .Caret | .File)
+    }
+    if !same_looks(now, to) {
+        let looks = to.clone()
+        looks.kind = now.kind
+        put_looks(mut o, looks)
+        for key in LOOKS { drop.push(key.clone()) }
+        redraw = true
+    }
+    if now.text != to.text {
+        put_said(mut o, to)
+        // The same text with its styles would hide the new one.
+        for key in ["Contents", "RC", "DS"] { drop.push(key.clone()) }
+        if now.kind is .FreeText || dict_find(data, mut doc, id, "Cap")?.is_some() { redraw = true }
+    }
+    if now.author != to.author { drop.push("T"); put_entry_text(mut o, "/T", to.author) }
+    if now.subject != to.subject { drop.push("Subj"); put_entry_text(mut o, "/Subj", to.subject) }
+    if now.locked != to.locked || now.hidden != to.hidden {
+        drop.push("F")
+        put_flags(mut o, to, (number_at(data, mut doc, id, "F")? ?? 0.0).to_i64())
+    }
+    if drop.is_empty() { return .None }
+    if !to.modified.is_empty() { drop.push("M"); put_date(mut o, "/M", to.modified) }
+    if redraw { drop.push("AP"); drop.push("AS") }
+    let out = std.bytes.Bytes.new()
+    write_dict_with(mut out, data, mut doc, no_lock(id), id, 0, 0, drop.view_of(), o.out.view_of())
+    .Some(move out)
+}
+
+/// Writes list `id` of points, or of such lists, through `t`.
+priv fn put_moved(mut o: Ops, data: [u8], mut doc: pdf.Doc, t: svg.Transform, id: pdf.ObjId) fails { pdf.Error } {
+    if array_item(data, mut doc, id, 0)? is .Some(first) && pdf.arena_get(doc.arena, first) is .Array { .. } {
+        o.out.push_byte('[')
+        for i in 0..std.num.min<u64>(array_len(doc, id), MAX_POINTS) {
+            let .Some(list) = array_item(data, mut doc, id, i)? else { break }
+            put_numbers(mut o, points_through(t, list_numbers(data, mut doc, list, MAX_POINTS)?.view_of()).view_of())
+        }
+        o.out.push_byte(']')
+        return
+    }
+    put_numbers(mut o, points_through(t, list_numbers(data, mut doc, id, MAX_POINTS)?.view_of()).view_of())
+}
+
+/// Adds the annotations that changed to the end of the file, and to `all` the pages whose lists did. Stops when a drawing needs a
+/// font from the host.
+priv fn save_marks(mut t: Tail, mut all: Vec<Rewrite>, mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, seal: Lock, marks: Marks, pages: Vec<pdf.PageInfo>) fails { pdf.Error } {
+    if marks.done.is_empty() { return }
+    for p in pages {
+        let .Some(list) = marks.pages.get_cloned(p.obj_num) else { continue }
+        let nums: Map<u64, u64> = Map.new()
+        for e in list { nums.insert(e.key, if e.num != 0 { e.num.to_u64() } else if e.changed { new_number(mut t, data, mut doc) } else { 0 }) }
+        let i = rewrite_of(mut all, p.obj_num, p.gen)
+        all[i].drop.push("Annots")
+        all[i].add.push_str("/Annots[")
+        for e in list {
+            let num = nums.get_cloned(e.key) ?? 0
+            if num != 0 { all[i].add.push_str("$num ${e.gen} R ") } else { write_open(mut all[i].add, data, mut doc, seal, e.id, p.obj_num.to_u64(), p.gen.to_u64()) }
+        }
+        all[i].add.push_str("]")
+        for e in list {
+            if !e.changed { continue }
+            let num = nums.get_cloned(e.key) ?? 0
+            let drop: Vec<str> = []
+            let add = std.bytes.Bytes.new()
+            if e.num == 0 {
+                add.push_str("/P ${p.obj_num} ${p.gen} R")
+                drop.push("P")
+                let to = nums.get_cloned(e.answers) ?? 0
+                if e.answers != 0 && to != 0 { add.push_str("/IRT $to 0 R/RT/R"); drop.push("IRT") }
+            }
+            if dict_find(data, mut doc, e.id, "AP")?.is_none() {
+                let made = marked_drawing(mut r, data, mut doc, form, e.id)?
+                if r.fonts.wanted.is_some() { return }
+                if made is .Some(c) {
+                    let n = new_number(mut t, data, mut doc)
+                    put_mark_drawing(mut t, data, mut doc, seal, e.id, c, n)?
+                    add.push_str("/AP<</N $n 0 R>>")
+                }
+            }
+            begin_object(mut t, num, e.gen.to_u64())
+            write_dict_with(mut t.out, data, mut doc, seal, e.id, num, e.gen.to_u64(), drop.view_of(), add.view_of())
+            t.out.push_str("\nendobj\n")
+        }
+    }
+}
+
+priv fn marked_drawing(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId) -> Option<Content> fails { pdf.Error } {
+    let .Some(c) = written(mut r, data, mut doc, form, a)? else { return .None }
+    c.body = outlined(mut r, data, mut doc, form, c.body.view_of())
+    .Some(move c)
+}
+
+/// The content `s`, with text in the font `Any` turned into shapes: only we know which font that stands for.
+priv fn outlined(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, s: [u8]) -> Vec<u8> {
+    if find_text(s, 0, "/Any ") >= s.len() { return s.to_vec() }
+    let .Some(dict) = resource(data, mut doc, form.fonts, "Font", b"Any") else { return s.to_vec() }
+    let .Some(fi) = font_number(mut r.fonts, data, mut doc, dict) else { return s.to_vec() }
+    let o = ops_new()
+    let p: u64 = 0
+    while p < s.len() {
+        // As `put_letters` writes it.
+        let at = find_text(s, p, "/Any ")
+        if at >= s.len() { o.out.push_bytes(s[p..s.len()]); break }
+        let start = at
+        while start > p && !begins(s, start, "BT\n") { start -= 1 }
+        o.out.push_bytes(s[p..start])
+        o.out.push_bytes(s[(start + 3)..at])
+        let (size, after) = read_num(s, at + 5)
+        let (x, x_end) = read_num(s, skip_space(s, find_text(s, after, "Tf") + 2))
+        let (y, y_end) = read_num(s, skip_space(s, x_end))
+        let i = find_text(s, y_end, "<") + 1
+        while i < s.len() && s[i] != '>' {
+            let c = Code { value: hex4(s, i), size: 2 }
+            i += 4
+            if c.value >= 0xd800 && c.value < 0xdc00 { c = Code { value: (c.value << 16) | hex4(s, i), size: 4 }; i += 4 }
+            let .Some(g) = glyph_number(mut r.fonts, fi, c) else { return [] }
+            if glyph_shape(mut r.fonts, fi, g, c) is .Some(n) { put_shape(mut o, r.fonts.fonts[fi].shapes[n], svg.Transform { a: size, b: 0.0, c: 0.0, d: size, e: x, f: y }) }
+            x += r.fonts.fonts[fi].glyphs[g].width * size
+        }
+        p = std.num.min<u64>(find_text(s, i, "ET\n") + 3, s.len())
+    }
+    std.bytes.Bytes.into_vec(move o.out)
+}
+
+priv fn hex4(s: [u8], at: u64) -> u32 {
+    let v: u32 = 0
+    for i in at..std.num.min<u64>(at + 4, s.len()) { v = (v << 4) | (if s[i] <= '9' { s[i] - '0' } else { (s[i] | 32) - 'a' + 10 }).to_u32() }
+    v
+}
+
+priv fn put_shape(mut o: Ops, path: svg.PathBuf, t: svg.Transform) {
+    let from = t.apply(0.0, 0.0)
+    for c in path.cmds {
+        match c {
+            .Move { x, y } => { from = t.apply(x, y); put_op(mut o, [from.x, from.y], "m") },
+            .Line { x, y } => { from = t.apply(x, y); put_op(mut o, [from.x, from.y], "l") },
+            .Quad { cx, cy, x, y } => {
+                let k = t.apply(cx, cy)
+                let to = t.apply(x, y)
+                put_op(mut o, [(from.x + k.x * 2.0) / 3.0, (from.y + k.y * 2.0) / 3.0, (to.x + k.x * 2.0) / 3.0, (to.y + k.y * 2.0) / 3.0, to.x, to.y], "c")
+                from = to
+            },
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let k = t.apply(c1x, c1y)
+                let l = t.apply(c2x, c2y)
+                from = t.apply(x, y)
+                put_op(mut o, [k.x, k.y, l.x, l.y, from.x, from.y], "c")
+            },
+            .Close => put_op(mut o, [], "h"),
+        }
+    }
+    put_op(mut o, [], "f")
+}
+
+/// Writes the drawing `c` of annotation `a` as object `n`, in the page's own space.
+priv fn put_mark_drawing(mut t: Tail, data: [u8], mut doc: pdf.Doc, seal: Lock, a: pdf.ObjId, c: Content, n: u64) fails { pdf.Error } {
+    let rect_id = dict_find(data, mut doc, a, "Rect")?
+    let .Some(b) = read_box(data, mut doc, rect_id)? else { return }
+    let alpha = clamp01(number_at(data, mut doc, a, "CA")? ?? 1.0)
+    let multiply = name_at(data, mut doc, a, "Subtype")? == "Highlight"
+    let o = ops_new()
+    let state = multiply || alpha < 1.0
+    if state { o.out.push_str("/G gs\n") }
+    o.out.push_bytes(c.body.view_of())
+    let body = crypt(seal, seal.streams, n, 0, o.out.view_of())
+    begin_object(mut t, n, 0)
+    let head = ops_new()
+    head.out.push_str("<</Type/XObject/Subtype/Form/BBox")
+    put_numbers(mut head, [b.x0, b.y0, b.x1, b.y1])
+    // A group, so that the parts of a shape do not show through each other.
+    if alpha < 1.0 && !multiply { head.out.push_str("/Group<</S/Transparency>>") }
+    head.out.push_str("/Resources<<")
+    if state {
+        head.out.push_str("/ExtGState<</G<</Type/ExtGState/BM/${if multiply { "Multiply" } else { "Normal" }}/ca ")
+        put_op(mut head, [alpha], "/CA")
+        put_op(mut head, [alpha], ">>>>")
+    }
+    t.out.push_bytes(head.out.view_of())
+    put_fonts(mut t, data, mut doc, seal, c, n)?
+    t.out.push_str(">>/Length ${body.len()}>>\nstream\n")
+    t.out.push_bytes(body.view_of())
+    t.out.push_str("\nendstream\nendobj\n")
+}

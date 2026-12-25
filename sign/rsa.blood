@@ -1,0 +1,240 @@
+/// RSA (RFC 8017) for keys of any size in use. Blood's `pkg/tls` has it too, but only as TLS allows it: no SHA-1, no small keys and no
+/// signing in the older padding, all of which signed PDFs have. Not audited.
+namespace pdfsign
+
+/// How a message was digested.
+@derive(Copy, Eq, Show)
+pub enum Hash { Sha1, Sha256, Sha384, Sha512 }
+
+pub fn Hash.size(h: Hash) -> u64 { match h { .Sha1 => 20, .Sha256 => 32, .Sha384 => 48, .Sha512 => 64 } }
+
+pub fn Hash.name(h: Hash) -> str { match h { .Sha1 => "SHA-1", .Sha256 => "SHA-256", .Sha384 => "SHA-384", .Sha512 => "SHA-512" } }
+
+priv fn digest(h: Hash, data: [u8]) -> Vec<u8> {
+    match h {
+        .Sha1 => std.crypto.sha1(data).to_vec(),
+        .Sha256 => std.crypto.sha256(data).to_vec(),
+        .Sha384 => std.crypto.sha384(data).to_vec(),
+        .Sha512 => std.crypto.sha512(data).to_vec(),
+    }
+}
+
+/// The longest key: 16384 bits.
+priv const MAX_LIMBS: u64 = 256
+
+/// A public key: both numbers without zeros in front.
+@derive(Eq, Show)
+pub struct RsaKey { priv n: Vec<u8>, priv e: Vec<u8> }
+
+/// The limbs of a big-endian number, lowest first.
+priv fn limbs_of(b: [u8], count: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for _ in 0..count { out.push(0) }
+    for i in 0..b.len() {
+        let place = b.len() - 1 - i
+        if place / 8 < count { out[place / 8] |= b[i].to_u64() << (8 * (place % 8)) }
+    }
+    out
+}
+
+priv fn bytes_of(a: Vec<u64>, size: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..size {
+        let place = size - 1 - i
+        out.push(if place / 8 < a.len() { ((a[place / 8] >> (8 * (place % 8))) & 255).to_u8() } else { 0 })
+    }
+    out
+}
+
+priv fn bits_in(n: [u8]) -> u64 {
+    if n.is_empty() { return 0 }
+    let b: u64 = 8
+    while b > 0 && n[0] >> (b - 1).to_u8() == 0 { b -= 1 }
+    (n.len() - 1) * 8 + b
+}
+
+/// Numbers below an odd one, multiplied after Montgomery. What it does depends only on the size of the numbers, not on what they are.
+priv struct Field {
+    priv m: Vec<u64>,
+    /// Minus one over `m`, by the lowest limb.
+    priv inverse: u64,
+    /// One and its square, in Montgomery's form.
+    priv one: Vec<u64>,
+    priv square: Vec<u64>,
+}
+
+@overflow(wrap)
+priv fn field_new(n: [u8]) -> Field fails { Error } {
+    if n.is_empty() || n[n.len() - 1] & 1 == 0 || (n.len() + 7) / 8 > MAX_LIMBS || bits_in(n) < 512 { fail .Unsupported { what: "RSA key of ${bits_in(n)} bits" } }
+    let m = limbs_of(n, (n.len() + 7) / 8)
+    let inv: u64 = 1
+    for _ in 0..6 { inv = inv * (2 - m[0] * inv) }
+    let one = limbs_of([1u8], m.len())
+    // Doubled for every bit.
+    for _ in 0..(m.len() * 64) { one = doubled(one, m) }
+    let square = one.clone()
+    for _ in 0..(m.len() * 64) { square = doubled(square, m) }
+    Field { m: move m, inverse: 0 - inv, one: move one, square: move square }
+}
+
+@overflow(wrap)
+priv fn doubled(a: Vec<u64>, m: Vec<u64>) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(a.len())
+    let carry: u64 = 0
+    for v in a { out.push((v << 1) | carry); carry = v >> 63 }
+    reduced(out, carry, m)
+}
+
+/// `a`, which has one more limb `high`, less `m` when it is not below it.
+@overflow(wrap)
+priv fn reduced(a: Vec<u64>, high: u64, m: Vec<u64>) -> Vec<u64> {
+    let less = Vec.with_capacity<u64>(m.len())
+    let borrow: u64 = 0
+    for i in 0..m.len() {
+        let d = a[i] - m[i]
+        let b1 = std.crypto.ct_borrow_u64(a[i], m[i], d)
+        let d2 = d - borrow
+        borrow = b1 | std.crypto.ct_borrow_u64(d, borrow, d2)
+        less.push(d2)
+    }
+    // Taken away unless that went below zero.
+    let mask = std.crypto.ct_mask_u64(high | (1 - borrow))
+    for i in 0..m.len() { less[i] = std.crypto.ct_pick_u64(mask, less[i], a[i]) }
+    less
+}
+
+@overflow(wrap)
+priv fn Field.times(f: Field, a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    let k = f.m.len()
+    let t = Vec.with_capacity<u64>(k + 2)
+    for _ in 0..(k + 2) { t.push(0) }
+    for i in 0..k {
+        let carry: u64 = 0
+        for j in 0..k {
+            let (low, high) = product(a[i], b[j], t[j], carry)
+            t[j] = low
+            carry = high
+        }
+        let sum = t[k] + carry
+        t[k + 1] = std.crypto.ct_carry_u64(t[k], carry, sum)
+        t[k] = sum
+        let q = t[0] * f.inverse
+        let (_, first) = product(q, f.m[0], t[0], 0)
+        carry = first
+        for j in 1..k {
+            let (low, high) = product(q, f.m[j], t[j], carry)
+            t[j - 1] = low
+            carry = high
+        }
+        let last = t[k] + carry
+        t[k - 1] = last
+        t[k] = t[k + 1] + std.crypto.ct_carry_u64(t[k], carry, last)
+    }
+    reduced(t, t[k], f.m)
+}
+
+/// `a * b + c + d` as its low and high halves. It always fits.
+@inline(always)
+@overflow(wrap)
+priv fn product(a: u64, b: u64, c: u64, d: u64) -> (u64, u64) {
+    let mask: u64 = 0xffff_ffff
+    let ll = (a & mask) * (b & mask)
+    let lh = (a & mask) * (b >> 32)
+    let hl = (a >> 32) * (b & mask)
+    let hh = (a >> 32) * (b >> 32)
+    let mid = (ll >> 32) + (lh & mask) + (hl & mask)
+    let low = (ll & mask) | (mid << 32)
+    let high = hh + (lh >> 32) + (hl >> 32) + (mid >> 32)
+    let l1 = low + c
+    high += std.crypto.ct_carry_u64(low, c, l1)
+    let l2 = l1 + d
+    high += std.crypto.ct_carry_u64(l1, d, l2)
+    (l2, high)
+}
+
+/// `base` to the power `e` in `f`, as `size` bytes. Every bit takes a square and a product.
+priv fn Field.power(f: Field, base: [u8], e: [u8], size: u64) -> Vec<u8> {
+    let b = f.times(limbs_of(base, f.m.len()), f.square)
+    let r = f.one.clone()
+    for byte in e {
+        for i in 0..8u8 {
+            r = f.times(r, r)
+            let more = f.times(r, b)
+            let mask = std.crypto.ct_mask_u64(((byte >> (7 - i)) & 1).to_u64())
+            for k in 0..r.len() { r[k] = std.crypto.ct_pick_u64(mask, more[k], r[k]) }
+        }
+    }
+    bytes_of(f.times(r, limbs_of([1u8], f.m.len())), size)
+}
+
+/// What `signature` was made from, as many bytes as the key has.
+pub fn RsaKey.opened(k: RsaKey, signature: [u8]) -> Option<Vec<u8>> fails { Error } {
+    if signature.len() != k.n.len() || !(std.bytes.cmp(signature, k.n.view_of()) is .Less) { return .None }
+    // No key in use has a longer one, and it would take long.
+    if k.e.is_empty() || k.e.len() > 8 || k.e[k.e.len() - 1] & 1 == 0 || k.e.len() == 1 && k.e[0] < 3 { fail .Unsupported { what: "RSA key" } }
+    .Some(field_new(k.n.view_of())?.power(signature, k.e.view_of(), k.n.len()))
+}
+
+/// The block that is signed in the older padding: the digest and its name, filled up in front.
+priv fn block_of(h: Hash, hashed: [u8], size: u64) -> Option<Vec<u8>> {
+    let id: [u8] = match h {
+        .Sha1 => b"\x30\x21\x30\x09\x06\x05\x2b\x0e\x03\x02\x1a\x05\x00\x04\x14",
+        .Sha256 => b"\x30\x31\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00\x04\x20",
+        .Sha384 => b"\x30\x41\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x02\x05\x00\x04\x30",
+        .Sha512 => b"\x30\x51\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x03\x05\x00\x04\x40",
+    }
+    if size < id.len() + hashed.len() + 11 { return .None }
+    let out: Vec<u8> = [0, 1]
+    while out.len() + 1 + id.len() + hashed.len() < size { out.push(255) }
+    out.push(0)
+    out.push_bytes(id)
+    out.push_bytes(hashed)
+    .Some(move out)
+}
+
+/// Whether `signature` is over `hashed`. The whole block is compared, so nothing can hide in the padding.
+pub fn RsaKey.verify(k: RsaKey, h: Hash, hashed: [u8], signature: [u8]) -> bool fails { Error } {
+    let .Some(got) = k.opened(signature)? else { return false }
+    let .Some(want) = block_of(h, hashed, k.n.len()) else { return false }
+    std.bytes.eq(got.view_of(), want.view_of())
+}
+
+/// The same for the newer padding, PSS, with `mask` for its mask and `salt` bytes of salt.
+pub fn RsaKey.verify_pss(k: RsaKey, h: Hash, mask: Hash, salt: u64, hashed: [u8], signature: [u8]) -> bool fails { Error } {
+    let .Some(all) = k.opened(signature)? else { return false }
+    let em_bits = bits_in(k.n.view_of()) - 1
+    let size = (em_bits + 7) / 8
+    let skip = all.len() - size
+    if skip > 0 && all[0] != 0 { return false }
+    let em = all.view_of()[skip..all.len()]
+    let hl = h.size()
+    if size < hl + salt + 2 || em[size - 1] != 0xbc { return false }
+    let db_len = size - hl - 1
+    let seed = em[db_len..(db_len + hl)]
+    let spare = (8 * size - em_bits).to_u8()
+    if spare > 0 && em[0] >> (8 - spare) != 0 { return false }
+    let db: Vec<u8> = []
+    let count: u32 = 0
+    while db.len() < db_len {
+        let m = seed.to_vec()
+        for s in [24u32, 16, 8, 0] { m.push(((count >> s) & 255).to_u8()) }
+        for b in digest(mask, m.view_of()) { if db.len() < db_len { db.push(b ^ em[db.len()]) } }
+        count += 1
+    }
+    if spare > 0 { db[0] &= 0xffu8 >> spare }
+    let pad = db_len - salt - 1
+    for i in 0..pad { if db[i] != 0 { return false } }
+    if db[pad] != 1 { return false }
+    let m: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 0]
+    m.push_bytes(hashed)
+    m.push_bytes(db.view_of()[(pad + 1)..db_len])
+    std.bytes.eq(digest(h, m.view_of()).view_of(), seed)
+}
+
+/// Signs `hashed` with the private number `d`, and checks the result before it leaves.
+pub fn RsaKey.sign(k: RsaKey, d: [u8], h: Hash, hashed: [u8]) -> Vec<u8> fails { Error } {
+    let .Some(block) = block_of(h, hashed, k.n.len()) else { fail .Unsupported { what: "RSA key of ${bits_in(k.n.view_of())} bits" } }
+    let out = field_new(k.n.view_of())?.power(block.view_of(), d, k.n.len())
+    if !k.verify(h, hashed, out.view_of())? { fail .Malformed }
+    out
+}

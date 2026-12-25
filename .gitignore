@@ -5,3 +5,4 @@ target/
 __pycache__/
 corpus/
 /blood-pdf
+sign/wycheproof_generated_tests.blood

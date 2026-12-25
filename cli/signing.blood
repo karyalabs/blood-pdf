@@ -1,0 +1,32 @@
+/// Checking signatures from the command line.
+namespace cli
+
+priv fn time_or(t: Option<i64>, other: str) -> str { if t is .Some(v) { pdfsign.time_text(v) } else { other.clone() } }
+
+priv fn print_signatures(data: [u8], password: [u8]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.TlsRoots } fails { pdf.Error } {
+    let doc = pdfrender.Document.open_with(data, password)?
+    let trust = hosttrust.trust()
+    let all = pdfsign.check(mut doc, data, trust)?
+    if all.is_empty() { print_line("no signatures") }
+    let code: u8 = 0
+    for r in all {
+        let verdict = match r.verdict { .Valid => "valid", .Unsure => "unsure", .Invalid => "invalid" }
+        if r.verdict != .Valid { code = 3 }
+        print_line("$verdict: ${r.field}: ${r.summary}")
+        if !r.signer_details.is_empty() { print_line("  signer: ${r.signer_details}; issued by ${r.issuer}") }
+        print_line("  covers ${r.covers} of ${data.len()} bytes; proven time: ${time_or(r.proven_time, "none")}")
+        for c in r.checks {
+            let mark = match c.outcome { .Passed => "ok", .Failed => "FAILED", .Unknown => "not checked" }
+            print_line("  $mark: ${c.text}")
+        }
+    }
+    code
+}
+
+/// Does what is asked when it is about signatures, and gives the exit code: 3 when a signature is not valid or not certain.
+priv fn signing(a: Vec<str>) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.TlsRoots, std.sys.Random } {
+    if a.len() != 3 || a[2] != "signatures" { return .None }
+    let data = std.sys.Fs.read(a[0]) catch { _ => { std.sys.Stdio.eprintln("read failed"); return .Some(1) } }
+    let password = std.bytes.of_str(std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? "")
+    .Some(print_signatures(data.view_of(), password.view_of()) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); 1 } })
+}

@@ -133,14 +133,16 @@ priv fn print_line(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s
 /// blood-pdf FILE PAGE text           (0 prints every page)
 /// blood-pdf FILE PAGE links          (0 prints every page)
 /// blood-pdf FILE 0 outline|info
+/// blood-pdf FILE 0 signatures
 /// blood-pdf FILE PAGE fields         (0 prints every page)
 /// blood-pdf FILE 0 fill OUT.pdf NAME=VALUE ...
-/// The password of an encrypted file comes from BLOOD_PDF_PASSWORD.
 /// blood-pdf FILE 0 attachments       (lists them)
 /// blood-pdf FILE N attachment OUT    (writes the Nth)
 /// blood-pdf edit OUT.pdf ...         (see `edit.blood`)
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random } {
+/// The password of an encrypted file comes from BLOOD_PDF_PASSWORD.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.TlsRoots, std.sys.Random } {
     let a = std.os.args()
+    if signing(a) is .Some(code) { return code }
     if a.len() > 0 && a[0] == "edit" { return run_edit(a.view_of()[1..a.len()]) }
     let files = (a.len() == 3 && a[2] == "attachments") || (a.len() == 4 && a[2] == "attachment")
     let text = a.len() == 3 && a[2] == "text"

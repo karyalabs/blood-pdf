@@ -1,0 +1,337 @@
+/// Certificates (X.509, RFC 5280): who a key belongs to, and who says so. Blood's `pkg/tls` reads them as web servers use them and
+/// refuses many of the ones that sign PDFs, so this reads them itself.
+namespace pdfsign
+
+/// How something was signed.
+@derive(Copy, Eq, Show)
+pub enum Scheme {
+    Rsa(Hash),
+    Pss { hash: Hash, mask: Hash, salt: u64 },
+    Ecdsa(Hash),
+    Ed25519,
+}
+
+@derive(Eq, Show)
+pub enum Key {
+    Rsa(RsaKey),
+    Ec { curve: tls.Curve, point: Vec<u8> },
+    Ed25519(Vec<u8>),
+    /// One that this package does not know.
+    Other(str),
+}
+
+@derive(Eq, Show)
+pub struct Cert {
+    priv der: Vec<u8>,
+    /// The part that is signed.
+    priv told: Node,
+    priv serial: Node,
+    priv issuer: Node,
+    priv subject: Node,
+    priv from: i64,
+    priv until: i64,
+    priv key: Key,
+    /// The bytes of the key, which some programs digest to name it.
+    priv key_bits: Vec<u8>,
+    /// How it was signed, as the certificate has it.
+    priv alg: Node,
+    priv signature: Vec<u8>,
+    priv ca: bool,
+    /// How many more authorities may come below it.
+    priv room: Option<u64>,
+    /// What the key may be used for, highest bit first, unless it does not say.
+    priv usage: Option<u8>,
+    priv purposes: Vec<Vec<u8>>,
+    priv key_name: Vec<u8>,
+    /// It has a condition that this package does not know.
+    priv strange: bool,
+}
+
+priv const ID_COMMON: [u8; 3] = [0x55, 4, 3]
+priv const ID_ORGANIZATION: [u8; 3] = [0x55, 4, 10]
+priv const ID_UNIT: [u8; 3] = [0x55, 4, 11]
+priv const ID_COUNTRY: [u8; 3] = [0x55, 4, 6]
+
+priv const ID_STAMPING: [u8; 8] = [0x2b, 6, 1, 5, 5, 7, 3, 8]
+priv const ID_STATUS: [u8; 8] = [0x2b, 6, 1, 5, 5, 7, 3, 9]
+
+priv fn hash_named(s: [u8], alg: Node) -> Hash fails { Error } {
+    let id = need(kids(s, alg)?, 0, OID)?.body(s)
+    if std.bytes.eq(id, b"\x2b\x0e\x03\x02\x1a") || std.bytes.eq(id, b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x05") { return .Sha1 }
+    if id.len() == 9 && std.bytes.starts_with(id, b"\x60\x86\x48\x01\x65\x03\x04\x02") {
+        match id[8] { 1 => return .Sha256, 2 => return .Sha384, 3 => return .Sha512, _ => {} }
+    }
+    // Some name the digest by the signature it is for.
+    if id.len() == 9 && std.bytes.starts_with(id, b"\x2a\x86\x48\x86\xf7\x0d\x01\x01") {
+        match id[8] { 11 => return .Sha256, 12 => return .Sha384, 13 => return .Sha512, _ => {} }
+    }
+    fail .Unsupported { what: if std.bytes.eq(id, b"\x2a\x86\x48\x86\xf7\x0d\x02\x05") { "MD5" } else { "digest ${dotted(id)}" } }
+}
+
+/// The scheme that `alg` names. Where that is only the kind of key, `hash` is the digest.
+priv fn scheme_named(s: [u8], alg: Node, hash: Option<Hash>) -> Scheme fails { Error } {
+    let parts = kids(s, alg)?
+    let id = need(parts, 0, OID)?.body(s)
+    if id.len() == 9 && std.bytes.starts_with(id, b"\x2a\x86\x48\x86\xf7\x0d\x01\x01") {
+        match id[8] {
+            1 => if hash is .Some(h) { return .Rsa(h) },
+            5 => return .Rsa(.Sha1),
+            11 => return .Rsa(.Sha256),
+            12 => return .Rsa(.Sha384),
+            13 => return .Rsa(.Sha512),
+            10 => {
+                let h: Hash = .Sha1
+                let mask: Hash = .Sha1
+                let salt: u64 = 20
+                if parts.len() > 1 {
+                    for p in kids(s, need(parts, 1, SEQUENCE)?)? {
+                        let inner = kids(s, p)?
+                        match p.tag {
+                            0xa0 => h = hash_named(s, need(inner, 0, SEQUENCE)?)?,
+                            0xa1 => mask = hash_named(s, need(kids(s, need(inner, 0, SEQUENCE)?)?, 1, SEQUENCE)?)?,
+                            0xa2 => salt = small(s, need(inner, 0, INTEGER)?)?,
+                            0xa3 => if small(s, need(inner, 0, INTEGER)?)? != 1 { fail .Malformed },
+                            _ => fail .Malformed,
+                        }
+                    }
+                }
+                if salt > 512 { fail .Malformed }
+                return .Pss { hash: h, mask, salt }
+            },
+            _ => {},
+        }
+    }
+    if std.bytes.eq(id, b"\x2a\x86\x48\xce\x3d\x02\x01") { if hash is .Some(h) { return .Ecdsa(h) } }
+    if std.bytes.eq(id, b"\x2a\x86\x48\xce\x3d\x04\x01") { return .Ecdsa(.Sha1) }
+    if id.len() == 8 && std.bytes.starts_with(id, b"\x2a\x86\x48\xce\x3d\x04\x03") {
+        match id[7] { 2 => return .Ecdsa(.Sha256), 3 => return .Ecdsa(.Sha384), 4 => return .Ecdsa(.Sha512), _ => {} }
+    }
+    if std.bytes.eq(id, b"\x2b\x65\x70") { return .Ed25519 }
+    fail .Unsupported { what: "signature method ${dotted(id)}" }
+}
+
+priv fn dotted(id: [u8]) -> str {
+    let out = ""
+    let v: u64 = 0
+    for b in id {
+        if v > 0xffff_ffff_ffff { return "unknown" }
+        v = (v << 7) | (b & 127).to_u64()
+        if b >= 128 { continue }
+        if out.is_empty() { let first = std.num.min<u64>(v / 40, 2); out.push("$first.${v - first * 40}") } else { out.push(".$v") }
+        v = 0
+    }
+    out
+}
+
+priv fn key_of(s: [u8], n: Node) -> Key fails { Error } {
+    let parts = kids(s, n)?
+    let alg = kids(s, need(parts, 0, SEQUENCE)?)?
+    let id = need(alg, 0, OID)?
+    let body = bits(s, need(parts, 1, BITS)?)?
+    // The same numbers serve keys that are only for PSS.
+    if is_id(s, id, b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01") || is_id(s, id, b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a") {
+        let two = kids(body, top(body)?)?
+        return .Rsa(RsaKey { n: number(body, need(two, 0, INTEGER)?).to_vec(), e: number(body, need(two, 1, INTEGER)?).to_vec() })
+    }
+    if is_id(s, id, b"\x2a\x86\x48\xce\x3d\x02\x01") {
+        if alg.len() < 2 { fail .Malformed }
+        if is_id(s, alg[1], b"\x2a\x86\x48\xce\x3d\x03\x01\x07") { return .Ec { curve: .P256, point: body.to_vec() } }
+        if is_id(s, alg[1], b"\x2b\x81\x04\x00\x22") { return .Ec { curve: .P384, point: body.to_vec() } }
+        return .Other("elliptic curve ${dotted(alg[1].body(s))}")
+    }
+    if is_id(s, id, b"\x2b\x65\x70") && body.len() == 32 { return .Ed25519(body.to_vec()) }
+    .Other("key ${dotted(id.body(s))}")
+}
+
+priv fn ed25519_good(key: [u8], message: [u8], signature: [u8]) -> bool {
+    let k: [u8; 32] = [0; 32]
+    for i in 0..32u64 { k[i] = key[i] }
+    std.crypto.ed25519_verify_bytes(k, message, signature) is .Valid
+}
+
+/// Whether `signature` over `message` was made with the private half of `key`.
+pub fn Key.verify(key: Key, by: Scheme, message: [u8], signature: [u8]) -> bool fails { Error } {
+    match key {
+        .Rsa(k) => match by {
+            .Rsa(h) => return k.verify(h, digest(h, message).view_of(), signature)?,
+            .Pss { hash, mask, salt } => return k.verify_pss(hash, mask, salt, digest(hash, message).view_of(), signature)?,
+            _ => {},
+        },
+        .Ec { curve, point } => if by is .Ecdsa(h) { return (try tls.ecdsa_verify(curve, point.view_of(), digest(h, message).view_of(), signature)).is_ok() },
+        .Ed25519(k) => if by is .Ed25519 { return signature.len() == 64 && ed25519_good(k.view_of(), message, signature) },
+        .Other(what) => fail .Unsupported { what: what.clone() },
+    }
+    false
+}
+
+pub fn Scheme.hash(s: Scheme) -> Hash { match s { .Rsa(h) => h, .Pss { hash, .. } => hash, .Ecdsa(h) => h, .Ed25519 => .Sha512 } }
+
+/// Why a signature made this way proves little today; empty when it is sound.
+priv fn weakness(key: Key, by: Scheme) -> str {
+    if by.hash() == .Sha1 { return "SHA-1, which can be forged" }
+    if key is .Rsa(k) { let size = bits_in(k.n.view_of()); if size < 2000 { return "an RSA key of only $size bits" } }
+    ""
+}
+
+priv fn cert_read(der: [u8]) -> Cert fails { Error } {
+    let s = top(der)?.whole(der)
+    let all = kids(s, top(s)?)?
+    let told = need(all, 0, SEQUENCE)?
+    let t = kids(s, told)?
+    let i: u64 = if t.len() > 0 && t[0].tag == 0xa0 { 1 } else { 0 }
+    let serial = need(t, i, INTEGER)?
+    // The method stands inside and outside. If they differ, someone changed the one outside.
+    let alg = need(all, 1, SEQUENCE)?
+    if !std.bytes.eq(need(t, i + 1, SEQUENCE)?.whole(s), alg.whole(s)) { fail .Malformed }
+    let times = kids(s, need(t, i + 3, SEQUENCE)?)?
+    if times.len() != 2 { fail .Malformed }
+    let spki = need(t, i + 5, SEQUENCE)?
+    let c = Cert {
+        der: s.to_vec(), told, serial, issuer: need(t, i + 2, SEQUENCE)?, subject: need(t, i + 4, SEQUENCE)?,
+        from: time_of(s, times[0])?, until: time_of(s, times[1])?, key: key_of(s, spki)?, key_bits: bits(s, need(kids(s, spki)?, 1, BITS)?)?.to_vec(),
+        alg, signature: bits(s, need(all, 2, BITS)?)?.to_vec(), ca: false, room: .None, usage: .None, purposes: [], key_name: [], strange: false,
+    }
+    for k in (i + 6)..t.len() { if t[k].tag == 0xa3 { for e in kids(s, need(kids(s, t[k])?, 0, SEQUENCE)?)? { cert_extension(mut c, s, e)? } } }
+    c
+}
+
+priv fn cert_extension(mut c: Cert, s: [u8], e: Node) fails { Error } {
+    let parts = kids(s, e)?
+    let id = need(parts, 0, OID)?.body(s)
+    let critical = parts.len() == 3 && parts[1].tag == 1 && parts[1].to > parts[1].from && s[parts[1].from] != 0
+    let v = need(parts, parts.len() - 1, OCTETS)?.body(s)
+    if id.len() == 3 && id[0] == 0x55 && id[1] == 0x1d {
+        match id[2] {
+            14 => { c.key_name = top(v)?.body(v).to_vec(); return },
+            15 => {
+                let n = top(v)?
+                if n.tag != BITS || n.to < n.from + 1 { fail .Malformed }
+                c.usage = .Some(if n.to > n.from + 1 { v[n.from + 1] } else { 0 })
+                return
+            },
+            19 => {
+                let list = kids(v, top(v)?)?
+                c.ca = list.len() > 0 && list[0].tag == 1 && list[0].to > list[0].from && v[list[0].from] != 0
+                for n in list { if n.tag == INTEGER { c.room = .Some(small(v, n)?) } }
+                return
+            },
+            37 => { for n in kids(v, top(v)?)? { c.purposes.push(n.body(v).to_vec()) }; return },
+            // Limits on names, which are not checked here, count even when they are not marked as critical.
+            30 => { c.strange = true; return },
+            // Other names, where revocations are listed, and policies: nothing here depends on them.
+            17 | 18 | 31 | 32 | 35 => return,
+            _ => {},
+        }
+    }
+    if critical { c.strange = true }
+}
+
+/// The text of the last part of `name` with this identifier.
+priv fn name_part(s: [u8], name: Node, id: [u8]) -> str {
+    let out = ""
+    let .Some(sets) = (try kids(s, name)).ok() else { return "" }
+    for set in sets {
+        let .Some(pairs) = (try kids(s, set)).ok() else { continue }
+        for p in pairs {
+            let .Some(two) = (try kids(s, p)).ok() else { continue }
+            if two.len() == 2 && is_id(s, two[0], id) { out = text_of(two[1].tag, two[1].body(s)) }
+        }
+    }
+    out
+}
+
+priv fn text_of(tag: u8, b: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    if tag == 0x1e {
+        for i in 0..(b.len() / 2) { let _ = out.push_scalar((b[i * 2].to_u32() << 8) | b[i * 2 + 1].to_u32()) }
+    } else if std.bytes.is_valid_utf8(b) { out.push_bytes(b) } else { for c in b { let _ = out.push_scalar(c.to_u32()) } }
+    let s = std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => "" }
+    clean(s)
+}
+
+/// `s` on one line. Names come from the file, and must not be able to look like something this program says.
+priv fn clean(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for c: u32 in s.chars() {
+        // Control characters, and those that turn the direction of text around or do not show.
+        let hidden = c < 32 || c >= 127 && c < 160 || c >= 0x200b && c <= 0x200f || c >= 0x2028 && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0xfeff
+        let _ = out.push_scalar(if hidden { ' ' } else { c })
+    }
+    (std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => "" }).trim()
+}
+
+priv fn name_text(s: [u8], n: Node) -> str {
+    for id in [ID_COMMON, ID_ORGANIZATION, ID_UNIT] { let t = name_part(s, n, id); if !t.is_empty() { return t } }
+    "someone without a name"
+}
+
+pub fn Cert.holder(c: Cert) -> str { name_text(c.der.view_of(), c.subject) }
+
+pub fn Cert.issued_by(c: Cert) -> str { name_text(c.der.view_of(), c.issuer) }
+
+/// Name, unit, organization and country, as far as the certificate has them.
+pub fn Cert.about(c: Cert) -> str {
+    let parts: Vec<str> = []
+    for id in [ID_COMMON, ID_UNIT, ID_ORGANIZATION, ID_COUNTRY] { let t = name_part(c.der.view_of(), c.subject, id); if !t.is_empty() { parts.push(t) } }
+    std.text.join(parts, ", ")
+}
+
+pub fn Cert.same(a: Cert, b: Cert) -> bool { std.bytes.eq(a.der.view_of(), b.der.view_of()) }
+
+/// Whether its name says that it issued itself.
+pub fn Cert.is_own(c: Cert) -> bool { let s = c.der.view_of(); std.bytes.eq(c.issuer.whole(s), c.subject.whole(s)) }
+
+pub fn Cert.serves(c: Cert, purpose: [u8]) -> bool { for p in c.purposes { if std.bytes.eq(p.view_of(), purpose) { return true } }; false }
+
+/// Whether `by`'s key signed `c`.
+pub fn Cert.signed_by(c: Cert, by: Cert) -> bool fails { Error } {
+    let s = c.der.view_of()
+    by.key.verify(scheme_named(s, c.alg, .None)?, c.told.whole(s), c.signature.view_of())?
+}
+
+/// The way from a certificate up to one that is trusted.
+priv struct Chain {
+    /// The certificate, those above it, and the trusted one last if the way was found. Otherwise the longest way.
+    priv path: Vec<Cert>,
+    priv trusted: bool,
+    /// Why it was not found; empty when nobody who is trusted is at its end.
+    priv trouble: str,
+}
+
+priv const MAX_STEPS: u64 = 200
+
+priv fn chain_of(c: Cert, pool: Vec<Cert>, roots: Vec<Cert>, denied: Vec<Vec<u8>>) -> Chain {
+    let out = Chain { path: [], trusted: false, trouble: "" }
+    let path: Vec<Cert> = [c.clone()]
+    let steps: u64 = 0
+    climb(mut out, mut path, mut steps, pool, roots, denied)
+    out
+}
+
+priv fn climb(mut out: Chain, mut path: Vec<Cert>, mut steps: u64, pool: Vec<Cert>, roots: Vec<Cert>, denied: Vec<Vec<u8>>) {
+    if path.len() > out.path.len() { out.path = path.clone() }
+    let c = path[path.len() - 1].clone()
+    for d in denied { if std.bytes.eq(d.view_of(), c.der.view_of()) { return } }
+    for r in roots { if r.same(c) { out.trusted = true; out.path = path.clone(); return } }
+    if c.is_own() || path.len() > 8 { return }
+    for i in 0..(roots.len() + pool.len()) {
+        let above = if i < roots.len() { roots[i].clone() } else { pool[i - roots.len()].clone() }
+        if !std.bytes.eq(above.subject.whole(above.der.view_of()), c.issuer.whole(c.der.view_of())) { continue }
+        let again = for p in path { if p.same(above) { break true } } else { false }
+        if again { continue }
+        steps += 1
+        if steps > MAX_STEPS { return }
+        match try c.signed_by(above) {
+            .Ok(good) => if !good { continue },
+            .Err(e) => { if e is .Unsupported { what } { out.trouble = "its certificates use $what, which cannot be checked here" }; continue },
+        }
+        let may = if above.usage is .Some(u) { u & 4 != 0 } else { true }
+        // Between it and the first one are `path.len() - 1` other authorities.
+        let fits = if above.room is .Some(n) { n + 1 >= path.len() } else { true }
+        if !above.ca || !may || !fits { out.trouble = "${above.holder()} may not issue certificates like this one"; continue }
+        path.push(above.clone())
+        climb(mut out, mut path, mut steps, pool, roots, denied)
+        if out.trusted { return }
+        let _ = try path.pop()
+    }
+}

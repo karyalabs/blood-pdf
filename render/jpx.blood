@@ -5,11 +5,12 @@ namespace pdfrender
 priv const MAX_JPX_CHANNELS: u64 = 64
 priv const MAX_JPX_SIDE: u64 = 1 << 28
 
-/// Decoded channels, a byte for each sample, all of a pixel together.
+/// Decoded channels, a byte for each sample, all of a pixel together, `step` bytes from one pixel to the next.
 priv struct JpxPicture {
     priv w: u64 = 0,
     priv h: u64 = 0,
     priv channels: u64 = 0,
+    priv step: u64 = 0,
     priv px: Vec<u8> = [],
     /// The channel that says how opaque pixels are.
     priv alpha: Option<u64> = .None,
@@ -83,6 +84,7 @@ priv fn jp2_boxes(s: [u8], from: u64, end: u64, mut out: Jp2, depth: u64) fails 
             if p > stop || out.columns == 0 { fail bad_jpx() }
             for _ in 0..entries { for c in 0..out.columns {
                 let deep = (s[body + 3 + c] & 127).to_u64() + 1
+                if deep > 38 { fail bad_jpx() }
                 let wide = (deep + 7) / 8
                 if p + wide > stop { fail bad_jpx() }
                 // The upper 8 bits are enough, and fewer are stretched to 8.
@@ -268,8 +270,12 @@ priv fn jpx_decode(raw: [u8], need: u32, plain: bool) -> JpxPicture fails { pdf.
         cut += 1
         eighths = 8
     }
+    // Three channels of one size, by far the most common, go straight to pixels.
+    let direct = j.parts.len() == 3 && boxes.columns == 0 && boxes.space != 18
+    for p in j.parts { if p.dx != 1 || p.dy != 1 { direct = false } }
     let planes: Vec<Vec<u8>> = []
-    for p in j.parts { let e = jpx_extent(j.area, p, cut); planes.push(Vec.filled<u8>((e.x1 - e.x0) * (e.y1 - e.y0), 0)) }
+    if direct { let e = jpx_extent(j.area, j.parts[0], cut); planes.push(Vec.filled<u8>((e.x1 - e.x0) * (e.y1 - e.y0) * 4, 0)) }
+    else { for p in j.parts { let e = jpx_extent(j.area, p, cut); planes.push(Vec.filled<u8>((e.x1 - e.x0) * (e.y1 - e.y0), 0)) } }
     let across = (j.area.x1 - j.tx + j.tw - 1) / j.tw
     let room = room_new()
     for tile in j.data.keys_view() {
@@ -280,13 +286,17 @@ priv fn jpx_decode(raw: [u8], need: u32, plain: bool) -> JpxPicture fails { pdf.
         let .Some(list) = j.data.get_view(tile) else { continue }
         let bytes: Vec<u8> = []
         for part in list.view_of() { bytes.push_bytes(s[part.from..part.end]) }
-        jpx_tile(j, params, bytes.view_of(), at, cut, plain, mut planes, mut room)?
+        jpx_tile(j, params, bytes.view_of(), at, cut, plain, direct, mut planes, mut room)?
     }
-    jpx_join(j, boxes, planes.view_of(), cut, eighths, plain)?
+    if direct {
+        let e = jpx_extent(j.area, j.parts[0], cut)
+        return JpxPicture { w: e.x1 - e.x0, h: e.y1 - e.y0, channels: 3, step: 4, px: std.mem.take(mut planes[0]), alpha: boxes.alpha, eighths }
+    }
+    jpx_join(j, boxes, mut planes, cut, eighths, plain)?
 }
 
 /// Decodes one tile and puts it in its place in `planes`.
-priv fn jpx_tile(j: Jpx, p: JpxParams, s: [u8], at: JpxRect, cut: u64, plain: bool, mut planes: Vec<Vec<u8>>, mut room: BlockRoom) fails { pdf.Error } {
+priv fn jpx_tile(j: Jpx, p: JpxParams, s: [u8], at: JpxRect, cut: u64, plain: bool, direct: bool, mut planes: Vec<Vec<u8>>, mut room: BlockRoom) fails { pdf.Error } {
     let spacing: Vec<(u64, u64)> = []
     let depths: Vec<u64> = []
     for part in j.parts { spacing.push((part.dx, part.dy)); depths.push(part.depth) }
@@ -295,6 +305,20 @@ priv fn jpx_tile(j: Jpx, p: JpxParams, s: [u8], at: JpxRect, cut: u64, plain: bo
     let _ = (try jpx_packets(mut t, s, p)).is_ok()
     let made: Vec<Vec<f32>> = []
     for c in 0..j.parts.len() { made.push(jpx_component(mut t, s, p.codings[c], c, cut, mut room)) }
+    if direct && made[0].len() == made[1].len() && made[1].len() == made[2].len() {
+        let whole = jpx_extent(j.area, j.parts[0], cut)
+        let mine = jpx_extent(at, j.parts[0], cut)
+        let w = mine.x1 - mine.x0
+        let wide = whole.x1 - whole.x0
+        let levels = [jpx_scale(j.parts[0].depth, plain), jpx_scale(j.parts[1].depth, plain), jpx_scale(j.parts[2].depth, plain)]
+        for y in 0..(mine.y1 - mine.y0) {
+            let start = ((y + mine.y0 - whole.y0) * wide + mine.x0 - whole.x0) * 4
+            jpx_pixels(made[0].view_of()[(y * w)..((y + 1) * w)], made[1].view_of()[(y * w)..((y + 1) * w)], made[2].view_of()[(y * w)..((y + 1) * w)],
+                levels, p.mixed, p.codings[0].whole, mut planes[0].slice_mut(start, start + w * 4))
+        }
+        return
+    }
+    if direct { fail bad_jpx() }
     if p.mixed && made.len() >= 3 && made[0].len() == made[1].len() && made[1].len() == made[2].len() {
         let a = std.mem.take(mut made[0])
         let b = std.mem.take(mut made[1])
@@ -310,17 +334,72 @@ priv fn jpx_tile(j: Jpx, p: JpxParams, s: [u8], at: JpxRect, cut: u64, plain: bo
         let mine = jpx_extent(at, part, cut)
         let w = mine.x1 - mine.x0
         let wide = whole.x1 - whole.x0
-        let top = std.f64.pow(2.0, part.depth.to_f64()) - 1.0
-        let k = (if plain && part.depth <= 8 { 1.0 } else { 255.0 / top }).to_f32()
-        // Samples are around zero; half a step more rounds them.
-        let mid = ((top + 1.0) / 2.0).to_f32()
+        let (mid, k) = jpx_scale(part.depth, plain)
         for y in mine.y0..mine.y1 {
             let from = made[c].view_of()[((y - mine.y0) * w)..((y - mine.y0 + 1) * w)]
             let start = (y - whole.y0) * wide + mine.x0 - whole.x0
             let to = planes[c].slice_mut(start, start + w)
-            for x in 0..w { to[x] = std.num.clamp<f32>((from[x] + mid) * k + 0.5, 0.0, 255.0).to_u8() }
+            let x: u64 = 0
+            while x + 8 <= w {
+                let v = jpx_level(std.simd.f32x8.load_slice(from, x), mid, k).to_array()
+                for i in 0..8u64 { to[x + i] = v[i].to_u8() }
+                x += 8
+            }
+            while x < w { to[x] = std.num.clamp<f32>((from[x] + mid) * k + 0.5, 0.0, 255.0).to_u8(); x += 1 }
         }
     }
+}
+
+/// What to add to samples of `depth` bits, which are around zero, and then to multiply them by, for bytes.
+priv fn jpx_scale(depth: u64, plain: bool) -> (f32, f32) {
+    let top = std.f64.pow(2.0, depth.to_f64()) - 1.0
+    (((top + 1.0) / 2.0).to_f32(), (if plain && depth <= 8 { 1.0 } else { 255.0 / top }).to_f32())
+}
+
+/// Eight samples as bytes.
+@inline(always)
+priv fn jpx_level(v: simd<f32, 8>, mid: f32, k: f32) -> simd<i32, 8> {
+    let near = (v + std.simd.f32x8.splat(mid)) * std.simd.f32x8.splat(k) + std.simd.f32x8.splat(0.5)
+    std.simd.f32x8.to_i32(std.simd.f32x8.min(std.simd.f32x8.max(near, std.simd.f32x8.splat(0.0)), std.simd.f32x8.splat(255.0)))
+}
+
+/// Eight pixels from three channels, which `mixed` says are brightness and two color differences.
+@inline(always)
+@overflow(wrap)
+priv fn jpx_eight(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>, levels: [(f32, f32); 3], mixed: bool, whole: bool) -> simd<i32, 8> {
+    let r = a
+    let g = b
+    let u = c
+    if mixed && whole {
+        // Numbers this far from zero lose their fraction, downwards.
+        let far = std.simd.f32x8.splat(WAVE_FAR)
+        g = a - (std.simd.i32x8.to_f32(std.simd.f32x8.to_i32((b + c) * std.simd.f32x8.splat(0.25) + far)) - far)
+        r = c + g
+        u = b + g
+    } else if mixed {
+        r = a + std.simd.f32x8.splat(1.402) * c
+        g = a - std.simd.f32x8.splat(0.344_136_3) * b - std.simd.f32x8.splat(0.714_136_3) * c
+        u = a + std.simd.f32x8.splat(1.772) * b
+    }
+    jpx_level(r, levels[0].0, levels[0].1) | (jpx_level(g, levels[1].0, levels[1].1) << std.simd.i32x8.splat(8))
+        | (jpx_level(u, levels[2].0, levels[2].1) << std.simd.i32x8.splat(16)) | std.simd.i32x8.splat(-0x100_0000)
+}
+
+/// A line of pixels, red, green, blue and full alpha.
+priv fn jpx_pixels(a: [f32], b: [f32], c: [f32], levels: [(f32, f32); 3], mixed: bool, whole: bool, mut to: [u8]) {
+    let n = a.len()
+    let x: u64 = 0
+    while x + 8 <= n {
+        jpx_eight(std.simd.f32x8.load_slice(a, x), std.simd.f32x8.load_slice(b, x), std.simd.f32x8.load_slice(c, x), levels, mixed, whole).store(mut to, x * 4)
+        x += 8
+    }
+    if x == n { return }
+    let u: [f32; 8] = [0.0; 8]
+    let v: [f32; 8] = [0.0; 8]
+    let w: [f32; 8] = [0.0; 8]
+    for i in x..n { u[i - x] = a[i]; v[i - x] = b[i]; w[i - x] = c[i] }
+    let end = jpx_eight(std.simd.f32x8.from_array(u), std.simd.f32x8.from_array(v), std.simd.f32x8.from_array(w), levels, mixed, whole).to_array()
+    for i in x..n { std.bytes.store_u32_le_slice(mut to, i * 4, end[i - x].to_u32()) }
 }
 
 /// Turns brightness and two color differences back into red, green and blue.
@@ -345,7 +424,7 @@ priv fn jpx_unmix(mut a: [f32], mut b: [f32], mut c: [f32], whole: bool) {
 }
 
 /// Puts the channels together, at the size of the largest.
-priv fn jpx_join(j: Jpx, boxes: Jp2, planes: [Vec<u8>], cut: u64, eighths: u32, plain: bool) -> JpxPicture fails { pdf.Error } {
+priv fn jpx_join(j: Jpx, boxes: Jp2, mut planes: Vec<Vec<u8>>, cut: u64, eighths: u32, plain: bool) -> JpxPicture fails { pdf.Error } {
     let out = JpxPicture { eighths, alpha: boxes.alpha }
     let sizes: Vec<(u64, u64)> = []
     for p in j.parts {
@@ -357,7 +436,9 @@ priv fn jpx_join(j: Jpx, boxes: Jp2, planes: [Vec<u8>], cut: u64, eighths: u32, 
     let map: Vec<(u64, Option<u64>)> = []
     if boxes.columns > 0 && !boxes.map.is_empty() && !plain { map = boxes.map.clone() } else { for c in 0..planes.len() { map.push((c, .None)) } }
     out.channels = map.len()
+    out.step = out.channels
     if out.channels > MAX_JPX_CHANNELS || out.w * out.h * out.channels > pdf.MAX_STREAM_DECODE { fail too_large() }
+    if map.len() == 1 && map[0].0 == 0 && map[0].1 is .None && planes.len() == 1 { out.px = std.mem.take(mut planes[0]); return out }
     out.px = Vec.filled<u8>(out.w * out.h * out.channels, 0)
     for m in 0..map.len() {
         let (c, column) = map[m]

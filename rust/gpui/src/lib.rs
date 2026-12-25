@@ -12,7 +12,7 @@
 //! ```
 //!
 //! The view fills the element it is in. It has a search bar and asks for a password itself; a toolbar is up to the
-//! host, which calls the view's methods or dispatches its [`actions`], and hears of changes through [`PdfEvent`].
+//! host, and so is where to put a [`PdfSidebar`], which lists pages, bookmarks, layers and hits. The host which calls the view's methods or dispatches its [`actions`], and hears of changes through [`PdfEvent`].
 
 /// A key held down with Command on macOS and Control elsewhere.
 macro_rules! command {
@@ -29,13 +29,15 @@ mod form;
 mod input;
 mod layout;
 mod paint;
+mod sidebar;
 mod view;
 mod words;
 mod workers;
 
 pub use blood_pdf;
-pub use layout::Fit;
-pub use view::{actions, PdfEvent, PdfTheme, PdfView};
+pub use layout::{Across, Fit, Flow};
+pub use sidebar::{Panel, PdfSidebar};
+pub use view::{actions, FoundText, Paper, PdfEvent, PdfTheme, PdfView};
 
 /// Binds the keys. They only work while a view, or something in it, has the focus. Bind the same keys to other
 /// [`actions`] afterwards to change them, in the contexts `PdfView` (the whole view) and `PdfPages` (its pages).

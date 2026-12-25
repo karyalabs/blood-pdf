@@ -47,6 +47,35 @@ priv fn wave_step(mut t: [f32], a: u64, b: u64, c: u64, n: u64, step: u64, whole
     else { lift_whole(mut t, a, b, c, n, 0.5, 0.0, 1.0) }
 }
 
+/// Puts `from[a..]` and `from[b..]` in turns into `to`, the first of `a` at `odd`.
+priv fn weave(from: [f32], a: u64, b: u64, odd: u64, mut to: [f32]) {
+    let n = to.len()
+    // Pairs that start with an even sample.
+    let first = if odd == 1 { to[0] = from[b]; b + 1 } else { b }
+    let i: u64 = 0
+    while odd + i * 2 + 16 <= n {
+        let u = std.simd.f32x8.load_slice(from, a + i).to_array()
+        let v = std.simd.f32x8.load_slice(from, first + i).to_array()
+        std.simd.f32x8.store_slice(std.simd.f32x8.from_array([u[0], v[0], u[1], v[1], u[2], v[2], u[3], v[3]]), mut to, odd + i * 2)
+        std.simd.f32x8.store_slice(std.simd.f32x8.from_array([u[4], v[4], u[5], v[5], u[6], v[6], u[7], v[7]]), mut to, odd + i * 2 + 8)
+        i += 8
+    }
+    while odd + i * 2 < n {
+        to[odd + i * 2] = from[a + i]
+        if odd + i * 2 + 1 < n { to[odd + i * 2 + 1] = from[first + i] }
+        i += 1
+    }
+}
+
+/// `to[at..] = from * k`.
+@inline
+priv fn put_scaled(from: [f32], mut to: [f32], at: u64, k: f32) {
+    let i: u64 = 0
+    let ks = std.simd.f32x8.splat(k)
+    while i + 8 <= from.len() { std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(from, i) * ks, mut to, at + i); i += 8 }
+    while i < from.len() { to[at + i] = from[i] * k; i += 1 }
+}
+
 /// Undoes one level into `w` by `h` samples from `x0`, `y0`: `low` is the smaller picture, `right`, `below` and `both` the detail across,
 /// down and in both directions.
 priv fn wave_up(low: [f32], right: [f32], below: [f32], both: [f32], x0: u64, y0: u64, w: u64, h: u64, whole: bool) -> Vec<f32> {
@@ -58,60 +87,49 @@ priv fn wave_up(low: [f32], right: [f32], below: [f32], both: [f32], x0: u64, y0
     let evens = (x0 + w + 1) / 2 - (x0 + 1) / 2
     let odds = w - evens
     let t = Vec.filled<f32>(w + 4, 0.0)
+    let s = t.slice_mut(0, w + 4)
     let e: u64 = 1
     let o = evens + 3
     // The next line of the halves above and below.
     let next: [u64; 2] = [0, 0]
-    for y in 0..h {
-        let high = (y0 + y) & 1
-        let line = next[high]
-        next[high] = line + 1
-        let to = out.slice_mut(y * w, (y + 1) * w)
-        let left = if high == 0 { low } else { below }
-        let more = if high == 0 { right } else { both }
-        if w == 1 {
-            to[0] = if odd == 0 { left[line] } else { more[line] * 0.5 }
-            continue
-        }
-        let s = t.slice_mut(0, w + 4)
-        for i in 0..evens { s[e + i] = left[line * evens + i] }
-        for i in 0..odds { s[o + i] = more[line * odds + i] }
-        if !whole {
-            for i in 0..evens { s[e + i] *= WAVE_SCALE }
-            for i in 0..odds { s[o + i] *= 1.0 / WAVE_SCALE }
-        }
-        for step in 0..steps {
-            if step & 1 == 0 {
-                s[o - 1] = s[o]
-                s[o + odds] = s[o + odds - 1]
-                wave_step(mut s, o + odd - 1, o + odd, e, evens, step, whole)
-            } else {
-                s[e - 1] = s[e]
-                s[e + evens] = s[e + evens - 1]
-                wave_step(mut s, e - odd, e - odd + 1, o, odds, step, whole)
+    // The steps down the columns follow the lines closely, each step a line behind the one before, so that all they need is
+    // still in the cache.
+    for turn in 0..(h + steps) {
+        if turn < h {
+            let high = (y0 + turn) & 1
+            let line = next[high]
+            next[high] = line + 1
+            let left = if high == 0 { low } else { below }
+            let more = if high == 0 { right } else { both }
+            // The scales for lines and columns together. A single line, or column, has none.
+            let tall = if whole { 1.0 } else if h == 1 { 1.0 } else if high == 0 { WAVE_SCALE } else { 1.0 / WAVE_SCALE }
+            if h == 1 && high == 1 { tall = 0.5 }
+            if w == 1 { out[turn] = (if odd == 0 { left[line] } else { more[line] * 0.5 }) * tall }
+            else {
+                put_scaled(left[(line * evens)..((line + 1) * evens)], mut s, e, if whole { tall } else { tall * WAVE_SCALE })
+                put_scaled(more[(line * odds)..((line + 1) * odds)], mut s, o, if whole { tall } else { tall / WAVE_SCALE })
+                for step in 0..steps {
+                    if step & 1 == 0 {
+                        s[o - 1] = s[o]
+                        s[o + odds] = s[o + odds - 1]
+                        wave_step(mut s, o + odd - 1, o + odd, e, evens, step, whole)
+                    } else {
+                        s[e - 1] = s[e]
+                        s[e + evens] = s[e + evens - 1]
+                        wave_step(mut s, e - odd, e - odd + 1, o, odds, step, whole)
+                    }
+                }
+                weave(s, e, o, odd, mut out.slice_mut(turn * w, (turn + 1) * w))
             }
         }
-        for i in 0..evens { to[i * 2 + odd] = s[e + i] }
-        for i in 0..odds { to[i * 2 + 1 - odd] = s[o + i] }
-    }
-    let all = out.slice_mut(0, w * h)
-    if h == 1 {
-        if y0 & 1 == 1 { for v in mut all { v *= 0.5 } }
-        return out
-    }
-    if !whole {
-        for y in 0..h {
-            let k = if (y0 + y) & 1 == 0 { WAVE_SCALE } else { 1.0 / WAVE_SCALE }
-            for i in (y * w)..((y + 1) * w) { all[i] *= k }
-        }
-    }
-    for step in 0..steps {
-        let y = (y0 + step) & 1
-        while y < h {
+        if h == 1 { continue }
+        for step in 0..steps {
+            if turn < step + 1 { break }
+            let y = turn - step - 1
+            if y >= h || (y0 + y + step) & 1 == 1 { continue }
             let above = if y > 0 { y - 1 } else { 1 }
             let under = if y + 1 < h { y + 1 } else { h - 2 }
-            wave_step(mut all, above * w, under * w, y * w, w, step, whole)
-            y += 2
+            wave_step(mut out.slice_mut(0, w * h), above * w, under * w, y * w, w, step, whole)
         }
     }
     out

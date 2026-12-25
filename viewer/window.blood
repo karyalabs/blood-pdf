@@ -62,6 +62,8 @@ pub enum Msg {
     /// Goes to the next field of the form, or the one before.
     NextField { forward: bool }
     EditField { change: ui.FieldChange }
+    /// What the reader says to a question of the form.
+    Answer { yes: bool }
     /// Enter in a field.
     Enter
     /// Moves up or down the rows a field offers.
@@ -185,7 +187,7 @@ pub fn App.under(a: App, x: f32, y: f32) -> Over {
     let .Some(at) = a.find_words(m.page) else { return .Nothing }
     for i in 0..a.words[at].fields.len() {
         let r = a.words[at].fields[i].area
-        if viewer.layout.can_fill(a.words[at].fields[i]) && m.x >= r.x0 && m.x <= r.x1 && m.y >= r.y0 && m.y <= r.y1 { return .Field { page: m.page, i } }
+        if viewer.layout.can_click(a.words[at].fields[i]) && m.x >= r.x0 && m.x <= r.x1 && m.y >= r.y0 && m.y <= r.y1 { return .Field { page: m.page, i } }
     }
     let n = a.words[at].links.len()
     for k in 0..n {
@@ -215,7 +217,7 @@ pub fn App.hint(a: App) -> str {
     }
 }
 
-priv fn App.leave(mut a: App) {
+pub fn App.leave(mut a: App) {
     if a.back.len() >= MAX_BACK { let _ = try a.back.remove(0) }
     a.back.push(a.layout.mark_at(0.0, 0.0))
 }
@@ -337,13 +339,14 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .NextHit { forward } => { a.finder.step(forward); a.reveal = true },
         .NextField { forward } => { a.next_field(forward); a.focus_field(mut cmds) },
         .EditField { change } => a.edit_field(change),
+        .Answer { yes } => { if yes { a.form.agreed = std.mem.take(mut a.form.asking) }; a.form.asking = .None },
         .Enter => { a.enter(); a.focus_field(mut cmds) },
         .MoveRow { by } => a.move_row(by),
         .PickRow { row } => { a.pick_row(row); a.focus_field(mut cmds) },
         .ScrollRows { dy } => a.scroll_rows(dy),
         .Refocus => a.focus_field(mut cmds),
         .Save => { a.leave_field(); a.focus_field(mut cmds); a.form.saving = true },
-        .Escape => if a.form.is_open() { a.drop_field(); a.focus_field(mut cmds) } else {
+        .Escape => if a.form.asking is .Some(_) { a.form.asking = .None } else if a.form.is_open() { a.drop_field(); a.focus_field(mut cmds) } else {
             if a.typing is .Page { cmds.focus(ui.Id.none()) } else if a.finding {
                 a.finding = false
                 a.typing = .Nothing
@@ -522,6 +525,7 @@ priv enum Did {
 /// in the window, then the next page of the search.
 priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) -> Did needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } {
     if a.form.answers.len() > 0 { fill_in(mut a, mut doc, data, mut fonts, mut sh, turn); return .Shown }
+    if std.mem.take(mut a.form.agreed) is .Some(asked) { agree(mut a, asked); return .Shown }
     if a.form.saving { a.form.saving = false; save_copy(mut a, mut doc, data, mut fonts); return .Shown }
     if a.form.hop is .Some(forward) { a.form.hop = .None; hop(mut a, mut doc, data, mut fonts, forward, turn); return .Shown }
     if a.copying {
