@@ -71,9 +71,9 @@ func nativeDeleteAnnotation(handle uint64, data []byte, id uint64) int64 {
 	})
 }
 
-func nativeExport(handle uint64, data []byte, from uint64, to uint64, format uint32) int64 {
+func nativeExport(handle uint64, data []byte, fromValue uint64, to uint64, format uint32) int64 {
 	return native(func() C.int64_t {
-		return C.pdfr_export(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(from), C.uint64_t(to), C.uint32_t(format))
+		return C.pdfr_export(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(fromValue), C.uint64_t(to), C.uint32_t(format))
 	})
 }
 
@@ -140,6 +140,18 @@ func nativePageLabels(handle uint64, data []byte) int64 {
 func nativePageSize(handle uint64, data []byte, index uint64, size []float64) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_page_size(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index), (*C.double)(unsafe.SliceData(size)), C.size_t(len(size)))
+	})
+}
+
+func nativePermissions(handle uint64, data []byte) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_permissions(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)))
+	})
+}
+
+func nativePrintCopy(handle uint64, data []byte) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_print_copy(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)))
 	})
 }
 

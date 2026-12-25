@@ -24,6 +24,8 @@ SIGNATURES = {
     "outline": [c_uint64, c_void_p, c_size_t],
     "page_labels": [c_uint64, c_void_p, c_size_t],
     "page_size": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
+    "permissions": [c_uint64, c_void_p, c_size_t],
+    "print_copy": [c_uint64, c_void_p, c_size_t],
     "recolor": [c_void_p, c_size_t, c_uint32, c_uint32],
     "render": [c_uint64, c_void_p, c_size_t, c_uint64, c_double, c_uint32, c_uint32, c_uint32, c_uint32, c_void_p, c_size_t],
     "save": [c_uint64, c_void_p, c_size_t],
@@ -75,8 +77,8 @@ class Native:
     def delete_annotation(self, handle, data, id):
         return self.checked(self.lib.pdfr_delete_annotation(handle, data, len(data), id))
 
-    def export(self, handle, data, from, to, format):
-        return self.checked(self.lib.pdfr_export(handle, data, len(data), from, to, format))
+    def export(self, handle, data, from_value, to, format):
+        return self.checked(self.lib.pdfr_export(handle, data, len(data), from_value, to, format))
 
     def fields(self, handle, data, index):
         return self.checked(self.lib.pdfr_fields(handle, data, len(data), index))
@@ -110,6 +112,12 @@ class Native:
 
     def page_size(self, handle, data, index, size):
         return self.checked(self.lib.pdfr_page_size(handle, data, len(data), index, size, len(size)))
+
+    def permissions(self, handle, data):
+        return self.checked(self.lib.pdfr_permissions(handle, data, len(data)))
+
+    def print_copy(self, handle, data):
+        return self.checked(self.lib.pdfr_print_copy(handle, data, len(data)))
 
     def recolor(self, pixels, paper, ink):
         return self.checked(self.lib.pdfr_recolor(pixels, len(pixels), paper, ink))

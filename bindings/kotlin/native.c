@@ -54,10 +54,10 @@ JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_deleteAnnotation(JNIE
     return checked(pdfr_delete_annotation((uint64_t)handle, at(env, data), (size_t)data_len, (uint64_t)id));
 }
 
-JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_export(JNIEnv *env, jclass type, jlong handle, jobject data, jlong data_len, jlong from, jlong to, jint format) {
+JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_export(JNIEnv *env, jclass type, jlong handle, jobject data, jlong data_len, jlong from_value, jlong to, jint format) {
     (void)env, (void)type;
     blood_thread_enter();
-    return checked(pdfr_export((uint64_t)handle, at(env, data), (size_t)data_len, (uint64_t)from, (uint64_t)to, (uint32_t)format));
+    return checked(pdfr_export((uint64_t)handle, at(env, data), (size_t)data_len, (uint64_t)from_value, (uint64_t)to, (uint32_t)format));
 }
 
 JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_fields(JNIEnv *env, jclass type, jlong handle, jobject data, jlong data_len, jlong index) {
@@ -124,6 +124,18 @@ JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_pageSize(JNIEnv *env,
     (void)env, (void)type;
     blood_thread_enter();
     return checked(pdfr_page_size((uint64_t)handle, at(env, data), (size_t)data_len, (uint64_t)index, at(env, size), (size_t)size_len));
+}
+
+JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_permissions(JNIEnv *env, jclass type, jlong handle, jobject data, jlong data_len) {
+    (void)env, (void)type;
+    blood_thread_enter();
+    return checked(pdfr_permissions((uint64_t)handle, at(env, data), (size_t)data_len));
+}
+
+JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_printCopy(JNIEnv *env, jclass type, jlong handle, jobject data, jlong data_len) {
+    (void)env, (void)type;
+    blood_thread_enter();
+    return checked(pdfr_print_copy((uint64_t)handle, at(env, data), (size_t)data_len));
 }
 
 JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_recolor(JNIEnv *env, jclass type, jobject pixels, jlong pixels_len, jint paper, jint ink) {

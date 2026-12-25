@@ -31,6 +31,11 @@ export declare class PdfDocument {
   pagePixels(page: number, scale?: number): { width: number; height: number };
   render(page: number, options?: { scale?: number; tile?: { x: number; y: number; width: number; height: number } }): Bitmap;
   text(page: number): PageText;
+  export(options?: { first?: number; last?: number; format?: "text" | "markdown" | "html" }): string;
+  layers(): { shown: boolean; name: string }[];
+  showLayer(index: number, shown: boolean): void;
+  turnView(quarters: number): void;
+  recolor(bitmap: Bitmap, paper: number, ink: number): void;
   links(page: number): Link[];
   outline(): OutlineItem[];
   pageLabels(): string[];

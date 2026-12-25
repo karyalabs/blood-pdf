@@ -15,7 +15,7 @@ internal object Native {
     @JvmStatic external fun close(handle: Long): Long
     @JvmStatic external fun copy(handle: Long, data: ByteBuffer?, dataLen: Long, out: ByteBuffer?, outLen: Long): Long
     @JvmStatic external fun deleteAnnotation(handle: Long, data: ByteBuffer?, dataLen: Long, id: Long): Long
-    @JvmStatic external fun export(handle: Long, data: ByteBuffer?, dataLen: Long, from: Long, to: Long, format: Int): Long
+    @JvmStatic external fun export(handle: Long, data: ByteBuffer?, dataLen: Long, fromValue: Long, to: Long, format: Int): Long
     @JvmStatic external fun fields(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
     @JvmStatic external fun fontFiles(slot: Long, out: ByteBuffer?, outLen: Long): Long
     @JvmStatic external fun fontWanted(handle: Long, data: ByteBuffer?, dataLen: Long): Long
@@ -27,6 +27,8 @@ internal object Native {
     @JvmStatic external fun outline(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun pageLabels(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun pageSize(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long, size: ByteBuffer?, sizeLen: Long): Long
+    @JvmStatic external fun permissions(handle: Long, data: ByteBuffer?, dataLen: Long): Long
+    @JvmStatic external fun printCopy(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun recolor(pixels: ByteBuffer?, pixelsLen: Long, paper: Int, ink: Int): Long
     @JvmStatic external fun render(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long, scale: Double, x: Int, y: Int, w: Int, h: Int, out: ByteBuffer?, outLen: Long): Long
     @JvmStatic external fun save(handle: Long, data: ByteBuffer?, dataLen: Long): Long

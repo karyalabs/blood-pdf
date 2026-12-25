@@ -42,6 +42,8 @@ extern int64_t pdfr_opening(uint64_t handle, const uint8_t *data_ptr, size_t dat
 extern int64_t pdfr_outline(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
 extern int64_t pdfr_page_labels(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
 extern int64_t pdfr_page_size(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index, double *size_ptr, size_t size_len);
+extern int64_t pdfr_permissions(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
+extern int64_t pdfr_print_copy(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
 extern int64_t pdfr_recolor(uint8_t *pixels_ptr, size_t pixels_len, uint32_t paper, uint32_t ink);
 extern int64_t pdfr_render(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index, double scale, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *out_ptr, size_t out_len);
 extern int64_t pdfr_save(uint64_t handle, const uint8_t *data_ptr, size_t data_len);

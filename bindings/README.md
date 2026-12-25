@@ -2,7 +2,8 @@
 
 Thin layers over the engine's C interface (`render/cabi.blood`). They all have the same calls: open a file or its bytes, with a password
 if it needs one; the size of a page; draw a page or a part of it; its text with a box for each character; links; the outline; page
-labels; document details; form fields, filling them in, and saving.
+labels; document details; layers; form fields, filling them in, and saving; and pages as plain text, Markdown or HTML. What the C interface
+has beyond that, such as annotations and the structure of a page, is in the lowest layer only.
 
 | Language | Folder | Reaches the engine through | Example |
 | --- | --- | --- | --- |
