@@ -41,7 +41,7 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Split window, several files in tabs | X F (A O) | n/a | no | no | 3 |
 | Reflow into one column | A (F M) | yes | no | yes | 3 |
 | Rulers, guides, grid, line weights | X F | n/a | no | no | 3 |
-| Measure distance, perimeter, area | X (A F) | no | no | no | 3 |
+| Measure distance, perimeter, area | X (A F) | its scale | no | yes | 3 |
 | Named destinations panel, article threads | X F | part | no | no | 3 |
 | Portfolios | A X F | no | no | no | 3 |
 | Sound and video | A X F (O) | no | no | no | 4 |
