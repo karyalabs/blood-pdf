@@ -1,0 +1,140 @@
+"""Written by bindings/generate.py from the C header. Do not edit."""
+from ctypes import c_double, c_float, c_int32, c_int64, c_size_t, c_uint32, c_uint64, c_void_p
+
+TRAPPED = -100
+
+SIGNATURES = {
+    "add_annotation": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
+    "add_font": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
+    "annotations": [c_uint64, c_void_p, c_size_t, c_uint64],
+    "can_undo": [c_uint64, c_void_p, c_size_t],
+    "change_annotation": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t],
+    "close": [c_uint64],
+    "copy": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t],
+    "delete_annotation": [c_uint64, c_void_p, c_size_t, c_uint64],
+    "fields": [c_uint64, c_void_p, c_size_t, c_uint64],
+    "font_files": [c_uint64, c_void_p, c_size_t],
+    "font_wanted": [c_uint64, c_void_p, c_size_t],
+    "info": [c_uint64, c_void_p, c_size_t],
+    "layers": [c_uint64, c_void_p, c_size_t],
+    "links": [c_uint64, c_void_p, c_size_t, c_uint64],
+    "open": [c_void_p, c_size_t, c_void_p, c_size_t, c_void_p],
+    "opening": [c_uint64, c_void_p, c_size_t],
+    "outline": [c_uint64, c_void_p, c_size_t],
+    "page_labels": [c_uint64, c_void_p, c_size_t],
+    "page_size": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
+    "recolor": [c_void_p, c_size_t, c_uint32, c_uint32],
+    "render": [c_uint64, c_void_p, c_size_t, c_uint64, c_double, c_uint32, c_uint32, c_uint32, c_uint32, c_void_p, c_size_t],
+    "save": [c_uint64, c_void_p, c_size_t],
+    "set_on": [c_uint64, c_void_p, c_size_t, c_uint64, c_uint32],
+    "set_picked": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
+    "set_text": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
+    "show_layer": [c_uint64, c_void_p, c_size_t, c_uint64, c_uint32],
+    "text": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
+    "text_copy": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t, c_void_p, c_size_t, c_void_p, c_size_t],
+    "turn_view": [c_uint64, c_void_p, c_size_t, c_int32],
+    "undo_annotation": [c_uint64, c_void_p, c_size_t, c_uint32],
+}
+
+
+class Native:
+    """The functions of `lib`. Slices are bytes or ctypes arrays."""
+
+    def __init__(self, lib):
+        self.lib = lib
+        for name, types in SIGNATURES.items():
+            function = getattr(lib, "pdfr_" + name)
+            function.argtypes, function.restype = types, c_int64
+
+    def checked(self, code):
+        return TRAPPED if code == 0 and self.lib.blood_last_trap_code() else code
+
+    def add_annotation(self, handle, data, index, record):
+        return self.checked(self.lib.pdfr_add_annotation(handle, data, len(data), index, record, len(record)))
+
+    def add_font(self, handle, data, slot, font):
+        return self.checked(self.lib.pdfr_add_font(handle, data, len(data), slot, font, len(font)))
+
+    def annotations(self, handle, data, index):
+        return self.checked(self.lib.pdfr_annotations(handle, data, len(data), index))
+
+    def can_undo(self, handle, data):
+        return self.checked(self.lib.pdfr_can_undo(handle, data, len(data)))
+
+    def change_annotation(self, handle, data, record):
+        return self.checked(self.lib.pdfr_change_annotation(handle, data, len(data), record, len(record)))
+
+    def close(self, handle):
+        return self.checked(self.lib.pdfr_close(handle))
+
+    def copy(self, handle, data, out):
+        return self.checked(self.lib.pdfr_copy(handle, data, len(data), out, len(out)))
+
+    def delete_annotation(self, handle, data, id):
+        return self.checked(self.lib.pdfr_delete_annotation(handle, data, len(data), id))
+
+    def fields(self, handle, data, index):
+        return self.checked(self.lib.pdfr_fields(handle, data, len(data), index))
+
+    def font_files(self, slot, out):
+        return self.checked(self.lib.pdfr_font_files(slot, out, len(out)))
+
+    def font_wanted(self, handle, data):
+        return self.checked(self.lib.pdfr_font_wanted(handle, data, len(data)))
+
+    def info(self, handle, data):
+        return self.checked(self.lib.pdfr_info(handle, data, len(data)))
+
+    def layers(self, handle, data):
+        return self.checked(self.lib.pdfr_layers(handle, data, len(data)))
+
+    def links(self, handle, data, index):
+        return self.checked(self.lib.pdfr_links(handle, data, len(data), index))
+
+    def open(self, data, password, handle):
+        return self.checked(self.lib.pdfr_open(data, len(data), password, len(password), handle))
+
+    def opening(self, handle, data):
+        return self.checked(self.lib.pdfr_opening(handle, data, len(data)))
+
+    def outline(self, handle, data):
+        return self.checked(self.lib.pdfr_outline(handle, data, len(data)))
+
+    def page_labels(self, handle, data):
+        return self.checked(self.lib.pdfr_page_labels(handle, data, len(data)))
+
+    def page_size(self, handle, data, index, size):
+        return self.checked(self.lib.pdfr_page_size(handle, data, len(data), index, size, len(size)))
+
+    def recolor(self, pixels, paper, ink):
+        return self.checked(self.lib.pdfr_recolor(pixels, len(pixels), paper, ink))
+
+    def render(self, handle, data, index, scale, x, y, w, h, out):
+        return self.checked(self.lib.pdfr_render(handle, data, len(data), index, scale, x, y, w, h, out, len(out)))
+
+    def save(self, handle, data):
+        return self.checked(self.lib.pdfr_save(handle, data, len(data)))
+
+    def set_on(self, handle, data, id, on):
+        return self.checked(self.lib.pdfr_set_on(handle, data, len(data), id, on))
+
+    def set_picked(self, handle, data, id, rows):
+        return self.checked(self.lib.pdfr_set_picked(handle, data, len(data), id, rows, len(rows)))
+
+    def set_text(self, handle, data, id, text):
+        return self.checked(self.lib.pdfr_set_text(handle, data, len(data), id, text, len(text)))
+
+    def show_layer(self, handle, data, i, shown):
+        return self.checked(self.lib.pdfr_show_layer(handle, data, len(data), i, shown))
+
+    def text(self, handle, data, index, size):
+        return self.checked(self.lib.pdfr_text(handle, data, len(data), index, size, len(size)))
+
+    def text_copy(self, handle, data, text, offsets, boxes):
+        return self.checked(self.lib.pdfr_text_copy(handle, data, len(data), text, len(text), offsets, len(offsets), boxes, len(boxes)))
+
+    def turn_view(self, handle, data, quarters):
+        return self.checked(self.lib.pdfr_turn_view(handle, data, len(data), quarters))
+
+    def undo_annotation(self, handle, data, redo):
+        return self.checked(self.lib.pdfr_undo_annotation(handle, data, len(data), redo))

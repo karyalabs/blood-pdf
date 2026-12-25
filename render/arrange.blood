@@ -76,7 +76,7 @@ priv fn put_tagged(mut f: Flow, t: PageText, tags: Tags, from: u64, to: u64, con
         let mine = kept[p - from]
         for r in mine { for k in runs[r].0..runs[r].1 { taken[k] = false } }
         if instead is .Some(n) {
-            if said.insert(n) { if tags.all[n.to_u64()].actual is .Some(words) { put_said(mut f, t, runs, mine, words) } }
+            if said.insert(n) { if tags.all[n.to_u64()].actual is .Some(words) { put_said_text(mut f, t, runs, mine, words) } }
             continue
         }
         for r in mine { put_run(mut f, t, runs[r].0, runs[r].1, if code { BREAK_LINE } else { BREAK_WRAP }) }
@@ -114,7 +114,7 @@ priv fn put_run(mut f: Flow, t: PageText, from: u64, to: u64, wrap: u8) {
 }
 
 /// Adds the text an element gives in place of its own, over the room its content takes.
-priv fn put_said(mut f: Flow, t: PageText, runs: Vec<(u64, u64)>, mine: Vec<u64>, words: Vec<u32>) {
+priv fn put_said_text(mut f: Flow, t: PageText, runs: Vec<(u64, u64)>, mine: Vec<u64>, words: Vec<u32>) {
     let area = no_area()
     let look = look_new()
     for r in mine {
