@@ -200,7 +200,8 @@ priv fn matrix_at(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Op
 /// The decoded bytes of a stream object; `None` when `id` is something else.
 priv fn stream_bytes(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<Vec<u8>> fails { pdf.Error } {
     let .Stream { dict, data_src: .Main, data_start, data_len } = pdf.arena_get(doc.arena, id) else { return .None }
-    .Some(decode_stream(data, mut doc, dict, data[data_start..(data_start + data_len)])?)
+    let open = unsealed(data, doc, data_start)
+    .Some(decode_stream(data, mut doc, dict, if open.is_empty() { data[data_start..(data_start + data_len)] } else { open.view_of() })?)
 }
 
 /// The number of the font whose dictionary is `dict`, read on first use. `None` when it is unusable.

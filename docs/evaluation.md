@@ -268,7 +268,8 @@ All text of the 5,000 pages, one thread: ours 3.4 s, MuPDF 11.5 s, PDFium 13.9 s
 order; the others were asked for plain text. `Document::search` in Rust looks through those pages, opening included, in 3.5 to 4.0 s on one thread and 0.9 s on
 four (`rust/examples/search.rs`).
 
-Encrypted files are still decrypted as a whole when they are opened: 1 to 4 ms for small ones, more for large ones.
+A 95 MB file of 200 scans under AES-256 opens in 57 ms, before 580, and PDFium takes 3.4: we still copy the file, look through all of it and decrypt the small
+streams and strings at once. Only streams of 4 KB or more wait until they are read.
 
 ## Size
 

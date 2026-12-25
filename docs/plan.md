@@ -255,7 +255,7 @@ The Blood viewer has no controls for this yet. Left out for now: files both dama
 ## Encryption
 
 `pkg/pdf` refuses encrypted files. `render/unlock.blood` makes a decrypted copy that it accepts: the
-original, with its large streams decrypted where they are, and every other encrypted object added again behind it, the way an
+original, in which large streams stay encrypted until they are read (`unsealed`), and every other encrypted object added again behind it, the way an
 edited PDF gets its changes. So such a file takes about twice its size in memory: the host's bytes and the copy. Revisions 2 to 6 of the standard method
 work, with the user's or the owner's password, and streams may name a crypt filter of their own.
 
