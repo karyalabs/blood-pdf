@@ -1,0 +1,110 @@
+/// What a page says about itself besides its content: the fonts it uses, and how long it shows in a presentation.
+namespace pdfrender
+
+/// A font as the file names it.
+@derive(Eq, Show)
+pub struct FontInfo {
+    pub name: str,
+    /// Such as "TrueType", "Type 1" or "CID TrueType".
+    pub kind: str,
+    /// Without it, the reader sees another font that is near.
+    pub embedded: bool,
+    /// Only the letters that the document needs are in the file.
+    pub subset: bool,
+}
+
+/// How many places of a page `fonts` looks at.
+priv const MAX_FONT_PLACES: u64 = 512
+
+/// The fonts of page `index`, which must be below `page_count`, each once and in the order of their names. Those that only annotations
+/// use are left out.
+pub fn Document.fonts(mut d: Document, data: [u8], index: u64) -> Vec<FontInfo> fails { pdf.Error } {
+    let info = sound_page(mut d, data, index)?
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let out: Vec<FontInfo> = []
+    let page = pdf.get_obj(bytes, mut d.doc, info.obj_num)?
+    let own = dict_find(bytes, mut d.doc, page, "Resources")?
+    let left: Vec<pdf.ObjId> = []
+    if own is .Some(r) { left.push(r) } else if info.inh_resources is .Some(r) { left.push(r) }
+    let seen: Set<pdf.ObjId> = Set.new()
+    while !left.is_empty() && seen.len() < MAX_FONT_PLACES {
+        let .Some(res) = (try left.pop()).ok() else { break }
+        if !seen.insert(res) { continue }
+        for f in things_in(bytes, mut d.doc, res, "Font") {
+            if !(pdf.arena_get(d.doc.arena, f) is .Dict { .. }) { continue }
+            // A broken one does not cost the rest.
+            let .Some(one) = move (try font_info(bytes, mut d.doc, f)).ok() else { continue }
+            let known = false
+            for o in out { if o == one { known = true } }
+            if !known { out.push(move one) }
+        }
+        for key in ["XObject", "Pattern"] {
+            for form in things_in(bytes, mut d.doc, res, key) {
+                let dict = match pdf.arena_get(d.doc.arena, form) { .Stream { dict, .. } => dict, _ => form }
+                if ((try dict_find(bytes, mut d.doc, dict, "Resources")).ok() ?? .None) is .Some(r) { left.push(r) }
+            }
+        }
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+/// What the dictionary under `key` holds.
+priv fn things_in(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Vec<pdf.ObjId> {
+    let out: Vec<pdf.ObjId> = []
+    let .Some(all) = (try dict_find(data, mut doc, dict, key)).ok() ?? .None else { return out }
+    let .Dict { start, len } = pdf.arena_get(doc.arena, all) else { return out }
+    for i in 0..std.num.min<u64>(len.to_u64(), MAX_FONT_PLACES) {
+        let e = doc.arena.entries()[start.to_u64() + i]
+        match pdf.arena_get(doc.arena, e.val) {
+            .Ref { num, .. } => if (try pdf.get_obj(data, mut doc, num)).ok() is .Some(to) { out.push(to) },
+            _ => out.push(e.val),
+        }
+    }
+    out
+}
+
+priv fn font_info(data: [u8], mut doc: pdf.Doc, f: pdf.ObjId) -> FontInfo fails { pdf.Error } {
+    let name = name_at(data, mut doc, f, "BaseFont")?
+    let kind = name_at(data, mut doc, f, "Subtype")?
+    let holder = f
+    if kind == "Type0" {
+        if dict_find(data, mut doc, f, "DescendantFonts")? is .Some(list) && array_item(data, mut doc, list, 0)? is .Some(low) {
+            holder = low
+            kind = name_at(data, mut doc, low, "Subtype")?
+        }
+    }
+    let descriptor = dict_find(data, mut doc, holder, "FontDescriptor")?
+    let embedded = kind == "Type3" || has_program(data, mut doc, descriptor)?
+    // Six capitals and a plus go before the name of a font that is only partly there.
+    let b = std.bytes.of_str(name)
+    let subset = b.len() > 7 && b[6] == 43
+    for i in 0..6u64 { if subset && (b[i] < 65 || b[i] > 90) { subset = false } }
+    FontInfo {
+        name: if subset { std.text.from_utf8_lossy(b.slice(7, b.len())) } else { name.clone() },
+        kind: match kind { "Type1" => "Type 1", "MMType1" => "Multiple Master", "Type3" => "Type 3", "CIDFontType0" => "CID Type 1", "CIDFontType2" => "CID TrueType", _ => kind },
+        embedded,
+        subset,
+    }
+}
+
+/// How long page `index` shows in a presentation before the next one comes, in seconds, if the file says.
+pub fn Document.page_time(mut d: Document, data: [u8], index: u64) -> Option<f64> fails { pdf.Error } {
+    let info = sound_page(mut d, data, index)?
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let page = pdf.get_obj(bytes, mut d.doc, info.obj_num)?
+    let .Some(t) = number_at(bytes, mut d.doc, page, "Dur")? else { return .None }
+    if t >= 0.0 && t < 1e6 { .Some(t) } else { .None }
+}
+
+/// A count of fonts; for each its name and kind, two strings, and a byte of flags (1 embedded, 2 subset).
+pub fn fonts_record(fonts: Vec<FontInfo>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(fonts.len().to_u32())
+    for f in fonts {
+        put_str(mut out, f.name)
+        put_str(mut out, f.kind)
+        out.push_byte((if f.embedded { 1u8 } else { 0 }) | (if f.subset { 2u8 } else { 0 }))
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

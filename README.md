@@ -108,6 +108,7 @@ blood-pdf = { git = "https://github.com/karyalabs/blood-pdf", default-features =
 | `brotli` | 75 KB | Brotli streams (new in 2025) are not read |
 | `jbig2` | 70 KB | JBIG2 scans are left out |
 | `east-asian` | 40 KB | Text in Shift-JIS, EUC, GBK, Big5 and UHC draws and copies only if its font and text map are in the file |
+| `scripts` | 320 KB | Forms keep the standard formats, checks and totals; other JavaScript in them does not run |
 
 Checking signatures and signing is the other way round: the feature `signatures` puts it in, at about 170 KB for an app that checks and
 480 KB for one that also signs. `blood-pdf-gpui` then has `PdfSignatures`, a line for above the pages. From C, build `pdfrender.cabi` in place of
@@ -115,6 +116,9 @@ Checking signatures and signing is the other way round: the feature `signatures`
 
 Without the crate, set the same parts to `false` in `render/parts.blood`. Functions of the crate that an app does not call, such as filling in forms,
 are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.
+
+On x86-64 Linux a release build of the crate builds the engine twice and takes code that hardly ever runs from the smaller one. That saves 0.2 MB.
+Set `BLOOD_PDF_MIX=0` to build once.
 
 Checking signatures and signing is the other way round: the feature `signatures` puts it in. From C, build `pdfrender.cabi` in place of
 `pdfrender` for a library that has both.

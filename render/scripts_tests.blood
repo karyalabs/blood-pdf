@@ -27,6 +27,22 @@ test "scripts of the document serve the fields, and what is worked out can show 
     assert (try d.set_field_with(data, 5, .Text("AAA"), script.run_all)).is_err()
 }
 
+test "a script colors a field, also in the saved file" {
+    let file = form_file(FORM_ROOT, [worked(100, "a", "/V(A)", "/V${js("event.target.fillColor = event.value == 'B' ? color.green : color.transparent; event.target.textColor = color.white;")}")])
+    let data = file.view_of()
+    let d = Document.open(data)?
+    assert at(page_of_form(mut d, data)?, 14, 78) != 0x00ff00
+    d.set_field_with(data, 5, .Text("B"), script.run_all)?
+    let seen = page_of_form(mut d, data)?
+    let saved = d.save(data)?
+    while d.font_wanted() is .Some(slot) { d.add_font(slot, []); saved = d.save(data)? }
+    let again = Document.open(saved.view_of())?
+    let kept = page_of_form(mut again, saved.view_of())?
+    let (green, kept_green): (u64, u64) = (0, 0)
+    for y in 0..200u64 { for x in 0..100u64 { if at(seen, x, y) == 0x00ff00 { green += 1 }; if at(kept, x, y) == 0x00ff00 { kept_green += 1 } } }
+    assert green > 100 && kept_green == green
+}
+
 test "a box knows its value from before the click" {
     let file = scripted()
     let data = file.view_of()

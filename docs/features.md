@@ -26,22 +26,22 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Turn the view | (A) F (O) J | yes | yes | yes | 1 |
 | Dark pages, own paper and text colors | A F (O) | yes | yes | yes | 1 |
 | Layer switch | (A) X F (O) (J) P M | yes | yes | yes | 1 |
-| Full screen presentation | (A) X F O J | n/a | in its window | yes | 1 |
+| Full screen presentation | (A) X F O J | n/a | yes | yes | 1 |
 | Open the way the file asks (layout, page, panel) | (A X F O J) | yes | yes | yes | 1 |
 | Print | A X F (O) J | yes | yes, not on Windows | yes, not on Windows | 1 |
-| Document properties | A X F (O J) | yes | yes, not its fonts | yes, not its fonts | 2 |
+| Document properties | A X F (O J) | yes | yes, not its fonts | yes, fonts for the page shown | 2 |
 | Find with match case, whole word, accents | (A X F J) | yes | case and words | yes | 2 |
 | List of all hits | (A) X F | yes | no | yes | 2 |
 | Zoom to a box (marquee), magnifier | X F (A O) | n/a | no | the box | 2 |
 | Hand tool | (A X) F (O) J | n/a | no | yes | 2 |
 | Copy part of a page as an image | X F (A O) | yes | no | yes | 2 |
-| Remember the last page of a file | (A X F O J) | n/a | no | the host keeps it | 2 |
-| Page transitions, timed advance | X F (O) | no | no | timed only | 3 |
+| Remember the last page of a file | (A X F O J) | n/a | yes | the host keeps it | 2 |
+| Page transitions, timed advance | X F (O) | times | no | timed only, also by the file | 3 |
 | Automatic scrolling | X F (A O) | n/a | no | yes | 3 |
 | Split window, several files in tabs | X F (A O) | n/a | no | no | 3 |
 | Reflow into one column | A (F M) | yes | yes | yes | 3 |
 | Rulers, guides, grid, line weights | X F | n/a | no | no | 3 |
-| Measure distance, perimeter, area | X (A F) | no | no | no | 3 |
+| Measure distance, perimeter, area | X (A F) | its scale | no | yes | 3 |
 | Named destinations panel, article threads | X F | part | no | no | 3 |
 | Portfolios | A X F | no | no | no | 3 |
 | Sound and video | A X F (O) | no | no | no | 4 |
@@ -65,8 +65,8 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Feature | Who has it | Ours | Order |
 | --- | --- | --- | --- |
 | Fill in and save | A X F O J P M | yes | |
-| Sums, formats and checks by the file's scripts | (A) X (F O J) P (M) | no | 1 |
-| Push buttons: reset, print, submit, show and hide | (A) X (F J) P | no | 1 |
+| Sums, formats and checks by the file's scripts | (A) X (F O J) P (M) | yes: engine, Rust, C, GPUI view | 1 |
+| Push buttons: reset, print, submit, show and hide | (A) X (F J) P | yes: engine, Rust, C, GPUI view; the host sends what is submitted | 1 |
 | Rich text in fields | (A X F) | no | 3 |
 | Date picker, bar codes | X (A F) | no | 3 |
 | XFA forms | (A F J P) | no, the plain copy shows | 4 |
@@ -79,17 +79,17 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Check signatures, and what changed after signing | (A) X (F) O P M | yes | 1 |
 | Sign with a certificate | (A) X (F) O M | part: Rust, command line | 2 |
 | Draw or type a signature | (A) X (F) J | no | 2 |
-| Show what the file permits | (A X F O) P | no | 2 |
-| Set or remove a password | X (M) | no | 3 |
+| Show what the file permits | (A X F O) P | yes, in the properties | 2 |
+| Set or remove a password | X (M) | yes, by calls and the command line | 3 |
 | Take out content for good (redaction) | X M | no | 3 |
 
 ## Pages and files
 
 | Feature | Who has it | Ours | Order |
 | --- | --- | --- | --- |
-| Reorder, turn, delete, insert pages | X J P M | no | 1 |
-| Merge files, take pages out into a new one | X J P M | no | 1 |
-| Attached files: list, save, add | A X F O P M | no | 1 |
+| Reorder, turn, delete, insert pages | X J P M | yes: GPUI view; inserting by calls | 1 |
+| Merge files, take pages out into a new one | X J P M | yes, by calls and the command line; taking pages out in the GPUI view | 1 |
+| Attached files: list, save, add | A X F O P M | yes; adding by calls | 1 |
 | Save without changing the original's bytes | X (A) M | yes | |
 | Page as a picture, text as a file | X (F O) P M | yes, by calls | |
 | Edit text and pictures on the page | X P M | no | 4 |

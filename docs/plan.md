@@ -35,7 +35,7 @@ where it is, and a row is read when its object is asked for (`pdf/xref.blood`). 
 (`pdf/pages.blood`). So a file with damage in a page nobody looks at opens, and the damage is mended when that page is asked for.
 Links, the outline and form fields still walk the whole tree the first time.
 
-The command line tool maps the file, so only what a page needs is read from the disk. Files may be larger than 512 MB; copies made to mend or
+The command line tool and `Source::file` in Rust map the file, so only what a page needs is read from the disk. Files may be larger than 512 MB; copies made to mend or
 decrypt one may not. Once 64 MB of objects are held, the next page starts over with an empty store (`Document.slim`).
 
 `tools/make_big_pdfs.py` writes the large files that the numbers in `docs/evaluation.md` come from.
@@ -198,9 +198,13 @@ hide their totals there.
 Scripts are untrusted. They see a copy of the fields and can only ask the host for anything else. Each may take 3 million steps, 48 MB and 240
 levels, which fits in a stack of 512 KB, and after three that had to be stopped none run any more. `js_tests.blood` compares some 300
 expressions with what Node gives. Left out: classes, spread, destructuring, generators, promises, getters, and characters outside the
-basic plane count as one, not two. Of Acrobat's side: colors and pictures set by scripts, timers, templates, sounds and databases.
+basic plane count as one, not two. Of Acrobat's side: pictures set by scripts, colors on boxes and buttons (text fields and lists do take them), timers, templates, sounds and databases.
 
 A typed number may have the marks and the currency its field shows, which Acrobat refuses. An empty field counts as 0 in a sum or an average.
+
+From C it is `pdfr_start`, `pdfr_press`, `pdfr_reset`, `pdfr_requests` and `pdfr_submission` (`render/cabi_work.blood`), and from Rust
+`Document::{start, press, reset, take_requests, submission}`. The GPUI view hands requests to its app as `PdfEvent::Asked`. The `scripts`
+feature of the crate leaves the interpreter out.
 
 Left out for now: rich text styles, cloudy borders, icons on push buttons, signing, and saving a file that was both damaged and encrypted.
 
@@ -251,7 +255,7 @@ The Blood viewer has no controls for this yet. Left out for now: files both dama
 ## Encryption
 
 `pkg/pdf` refuses encrypted files. `render/unlock.blood` makes a decrypted copy that it accepts: the
-original, with its large streams decrypted where they are, and every other encrypted object added again behind it, the way an
+original, in which large streams stay encrypted until they are read (`unsealed`), and every other encrypted object added again behind it, the way an
 edited PDF gets its changes. So such a file takes about twice its size in memory: the host's bytes and the copy. Revisions 2 to 6 of the standard method
 work, with the user's or the owner's password, and streams may name a crypt filter of their own.
 
@@ -310,13 +314,15 @@ keeps each page's text so that the next one is quicker.
 
 `looks.blood` has the ways to look at a document: one or two pages across, one row at a time, turned, dark or sepia paper, layers off, a
 presentation, and the list beside the pages with small pictures of them. `viewer/layout` puts pages in rows for that. A file's own wish
-for layout and side panel is followed when it opens. Blood's `ui` cannot put a window on the whole screen, so a presentation fills the
-window it is in. Changed colors, layers or turns drop every tile and draw them again.
+for layout and side panel is followed when it opens. A presentation takes the whole screen. Changed colors, layers or turns drop every tile and draw them again.
 
 `print.blood` is the print panel. It finds printers with `lpstat` and hands `Document.print_copy` to `lp`, each choice an argument of its own
 (`viewer/layout/printing.blood`, the same rules as `printer.rs` in the GPUI view). A document that does not allow printing gets no button for
 it, and one that asks to be printed only opens the panel. `details.blood` lists the document's properties. A search can match case and take
 whole words only.
+
+`last.blood` opens a file where it was last left. It keeps a fingerprint of the file, a page and a height for the last 500 files, never a
+name, in the folder each system has for such things (`~/.local/state/blood-pdf-viewer` on Linux). It is written when the window closes.
 
 A link in a file can name any program's address, so only `http`, `https` and `mailto` ones open. The address goes
 to the system's opener as one argument, never through a shell.
@@ -375,6 +381,11 @@ page they were on. Not there yet: selecting text, scrolling to a hit within its 
 with rows and columns, figures with their description, links and fields. They come from `Document::structure`, off the main thread, and only
 once something has asked the window for them. Page numbers and other decoration are left out. The tree is tested; it has not been tried with
 VoiceOver, NVDA or Orca.
+
+`view/tool.rs` and `view/measure.rs` have what the pointer does besides selecting text: moving pages, zooming to a box, copying a box as a picture,
+and measuring from click to click. `render/measure.blood` reads the scales a drawing states for parts of its pages (`Document.scales`); a page
+without one is measured in millimeters of paper, and a host can set a scale of its own. Maps with coordinates are not read.
+`view/motion.rs` scrolls the pages by themselves and times the slides of a presentation.
 
 Left out for now: what the Blood viewer leaves out of forms.
 

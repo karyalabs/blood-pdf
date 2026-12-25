@@ -1,0 +1,15 @@
+namespace pdfrender
+
+test "a page names its fonts and its time" {
+    let file = std.bytes.of_str("%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R 8 0 R]/Count 2/Resources<</Font<</F 4 0 R>>>>>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Dur 2.5/Resources<</Font<</A 4 0 R/B 4 0 R/C 5 0 R/D<</Subtype/Type3>>/E 99 0 R>>/XObject<</X 7 0 R>>>>>>endobj\n4 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n5 0 obj<</Type/Font/Subtype/Type0/BaseFont/ABCDEF+Noto/DescendantFonts[<</Subtype/CIDFontType2/FontDescriptor<</FontFile2 6 0 R>>>>]>>endobj\n6 0 obj<</Length 1>>stream\n \nendstream endobj\n7 0 obj<</Subtype/Form/Resources<</Font<</Z<</Subtype/TrueType/BaseFont/Zed>>>>/XObject<</X 7 0 R>>>>/Length 1>>stream\n \nendstream endobj\n8 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj\n")
+    let d = Document.open(file)?
+    let is = [
+        FontInfo { name: "", kind: "Type 3", embedded: true, subset: false }, FontInfo { name: "Helvetica", kind: "Type 1", embedded: false, subset: false },
+        FontInfo { name: "Noto", kind: "CID TrueType", embedded: true, subset: true }, FontInfo { name: "Zed", kind: "TrueType", embedded: false, subset: false },
+    ]
+    let all = d.fonts(file, 0)?
+    assert all.len() == is.len()
+    for i in 0..is.len() { assert all[i] == is[i] }
+    assert d.fonts(file, 1)?.len() == 1
+    assert d.page_time(file, 0)? == .Some(2.5) && d.page_time(file, 1)? == .None
+}

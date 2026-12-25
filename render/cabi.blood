@@ -186,10 +186,13 @@ pub fn c_fields(handle: u64, data: [u8], index: u64) -> i64 {
 }
 
 priv fn put(handle: u64, data: [u8], id: u64, value: pdfrender.FieldValue) -> i64 {
-    with_doc(handle, data) { mut d => try { d.set_field(data, id, value)?; 0 } catch { e => code_of(e) } }
+    with_doc(handle, data) { mut d => 
+        try { d.set_field_with(data, id, value, runner)?; 0 } catch { e => { d.explain(e); code_of(e) } }
+    }
 }
 
 /// Fills UTF-8 text in the field that `pdfr_fields` gave the number `id`. Returns 0, or -4 when the field does not take it.
+/// The fields that depend on it follow, and `pdfr_requests` has the reason that a form gives for a refusal.
 @export("pdfr_set_text")
 pub fn c_set_text(handle: u64, data: [u8], id: u64, text: [u8]) -> i64 {
     let s = std.text.from_utf8_slice(text) catch { std.Malformed { .. } => return UNSUPPORTED }

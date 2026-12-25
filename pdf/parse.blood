@@ -39,6 +39,19 @@ priv struct ObjStmCache {
     pub slots_len: u64,
 }
 
+/// A stream whose data is still encrypted, and what decrypts it. `pdf` itself does not read those.
+@derive(Copy)
+pub struct Seal {
+    pub from: u64,
+    pub len: u64,
+    pub num: u64,
+    pub gen: u64,
+    pub cipher: u8,
+    /// Where the file has the digits of the length.
+    pub digits: u64,
+    pub digits_end: u64,
+}
+
 pub struct Doc {
     pub version: Version,
     pub file_size: u64,
@@ -62,6 +75,9 @@ pub struct Doc {
     priv objstm_map: Vec<u32>,
     priv objstms: Vec<ObjStmCache>,
     priv in_flight_objstm: Vec<u32>,
+    /// The encrypted streams in the order of the file, and the file's key.
+    pub seals: Vec<Seal>,
+    pub seal_key: Vec<u8>,
     priv inf_scratch: std.compress.deflate.InflateScratch,
     priv dec_buf: Vec<u8>,
     priv dec_buf_hi: u64,
@@ -87,6 +103,8 @@ priv fn empty_doc(file_size: u64) -> Doc {
         objstm_map: [],
         objstms: [],
         in_flight_objstm: [],
+        seals: [],
+        seal_key: [],
         inf_scratch: std.compress.deflate.InflateScratch.new(),
         dec_buf: [],
         dec_buf_hi: 0u64,
@@ -667,6 +685,9 @@ priv fn read_objstm_uint(src: [u8], mut lex: Lexer, stm_num: u64) -> u64 fails {
     if v < 0i64 { fail .InvalidStream { obj_num: stm_num } }
     v.to_u64()
 }
+
+/// One past the highest number that the table has. `declared_size` should be the same, but is what the file says.
+pub fn Doc.count(d: Doc) -> u64 { d.numbers }
 
 /// Bytes that the objects read so far take up, about.
 pub fn Doc.bytes_held(d: Doc) -> u64 { d.objstm_pool.len() + d.arena.pool.len() + d.arena.objs.len() * 40 + (d.arena.items.len() + d.arena.entries.len() + d.objstm_slots.len()) * 24 }

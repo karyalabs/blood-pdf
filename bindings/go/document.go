@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
 const fontWanted = -8
@@ -337,6 +338,44 @@ func number(on bool) uint32 {
 // SetPicked picks rows of a list, counted from 0.
 func (d *Document) SetPicked(field Field, rows []uint32) error {
 	return d.put(func() int64 { return nativeSetPicked(d.handle, d.data, uint64(field.ID), rows) })
+}
+
+// Start runs the scripts that the form has for the moment it is opened.
+func (d *Document) Start(now time.Time) error {
+	_, offset := now.Zone()
+	return d.put(func() int64 { return nativeStart(d.handle, d.data, float64(now.UnixMilli()+int64(offset)*1000)) })
+}
+
+// Press does what a click on a push button asks for. See TakeRequests too.
+func (d *Document) Press(field Field) error {
+	return d.put(func() int64 { return nativePress(d.handle, d.data, uint64(field.ID)) })
+}
+
+// Reset puts every field back to what the form starts with.
+func (d *Document) Reset() error {
+	return d.put(func() int64 { return nativeReset(d.handle, d.data) })
+}
+
+// TakeRequests answers what the form asked for since the last call, such as a message on why SetText was refused.
+func (d *Document) TakeRequests() ([]Request, error) {
+	record, err := d.kept(func() int64 { return nativeRequests(d.handle, d.data) })
+	if err != nil {
+		return nil, err
+	}
+	return list(&reader{record}, (*reader).request), nil
+}
+
+// Submission makes the data that a Submit request wants sent to its address. Nothing is sent.
+func (d *Document) Submission(request Request) ([]byte, error) {
+	format, ok := map[string]uint32{"HTML": 0, "FDF": 1, "XFDF": 2, "PDF": 3}[request.Format]
+	if !ok {
+		format = 1
+	}
+	var names []byte
+	for _, name := range request.Fields {
+		names = append(append(names, name...), 0)
+	}
+	return d.kept(func() int64 { return nativeSubmission(d.handle, d.data, format, names, number(request.Empty)) })
 }
 
 // Save answers the bytes of the file with what was filled in.

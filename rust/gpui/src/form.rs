@@ -2,7 +2,7 @@
 
 use std::{collections::VecDeque, sync::{Arc, Mutex, MutexGuard, PoisonError}};
 
-use blood_pdf::{AnnotationId, Document, Error, Field, FieldId, FieldKind, FieldValue, Rect};
+use blood_pdf::{AnnotationId, Document, Error, Field, FieldId, FieldKind, FieldValue, Rect, Request};
 use gpui::{div, prelude::*, px, AnyElement, Context, Entity, Focusable, Subscription, Task, Window};
 
 use crate::{
@@ -10,9 +10,9 @@ use crate::{
     view::{PdfEvent, PdfView},
 };
 
-/// Whether the reader can change a field here.
+/// Whether the reader can change a field here, or press it.
 pub(crate) fn can_fill(f: &Field) -> bool {
-    f.id.is_some() && !f.read_only && !matches!(f.kind, FieldKind::Button | FieldKind::Signature)
+    f.id.is_some() && !f.read_only && f.kind != FieldKind::Signature
 }
 
 /// Text of several lines as one, with a sign where each line ends, and back.
@@ -26,7 +26,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(PoisonEr
 pub(crate) type Touched = Vec<(usize, Option<AnnotationId>)>;
 
 enum Edit {
-    Field(FieldId, FieldValue),
+    /// A value for a field, or a press on a button.
+    Field(FieldId, Option<FieldValue>),
     Marks(Box<dyn FnOnce(&Document) -> Result<Touched, Error> + Send>),
 }
 
@@ -54,7 +55,8 @@ impl Edits {
         loop {
             let Some(edit) = lock(&self.0.waiting).pop_front() else { return out };
             out = out.and(match edit {
-                Edit::Field(id, value) => doc.set_field(id, value),
+                Edit::Field(id, Some(value)) => doc.set_field(id, value),
+                Edit::Field(id, None) => doc.press(id),
                 Edit::Marks(change) => change(doc).map(|touched| lock(&self.0.touched).extend(touched)),
             });
         }
@@ -125,8 +127,9 @@ impl PdfView {
             let on = field.kind == FieldKind::Radio || !field.on;
             // The page is read again soon; a second click may come before that.
             if let Some(f) = self.pages.get_mut(&page).and_then(|p| p.fields.iter_mut().find(|f| f.id == field.id && f.area == field.area)) { f.on = on; }
-            return self.fill(&field, FieldValue::On(on), cx);
+            return self.fill(&field, Some(FieldValue::On(on)), cx);
         }
+        if field.kind == FieldKind::Button && click { return self.fill(&field, None, cx); }
         let types = field.kind == FieldKind::Text || (field.kind == FieldKind::Combo && field.editable);
         let input = types.then(|| {
             let input = cx.new(|cx| Input::new("", field.password, cx));
@@ -157,10 +160,11 @@ impl PdfView {
         let typed = open.input.as_ref().map(|i| many_lines(i.0.read(cx).text())).filter(|t| *t != open.field.value);
         let field = open.field.clone();
         self.drop_field(window, cx);
-        if let Some(text) = typed { self.fill(&field, FieldValue::Text(text), cx); }
+        if let Some(text) = typed { self.fill(&field, Some(FieldValue::Text(text)), cx); }
     }
 
-    fn fill(&mut self, field: &Field, value: FieldValue, cx: &mut Context<Self>) {
+    /// Puts a value in a field, or presses a button without one.
+    fn fill(&mut self, field: &Field, value: Option<FieldValue>, cx: &mut Context<Self>) {
         let (Some(id), Some(doc)) = (field.id, self.document().cloned()) else { return };
         self.form.edits.push(Edit::Field(id, value));
         self.form.edited = true;
@@ -173,9 +177,21 @@ impl PdfView {
                 // Drawn again even when it failed, for what the page shows is what the document holds.
                 view.redraw(cx);
                 cx.emit(done.map_or_else(PdfEvent::NotFilled, |_| PdfEvent::Edited));
+                view.serve(cx);
             });
         })
         .detach();
+    }
+
+    /// Goes to a page the form asks for, and leaves the rest to the host.
+    pub(crate) fn serve(&mut self, cx: &mut Context<Self>) {
+        for request in self.document().map(Document::take_requests).unwrap_or_default() {
+            match request {
+                Request::Page(page) if page < self.page_count() => self.go_to_page(page, cx),
+                Request::Page(_) | Request::Focus(_) => {}
+                other => cx.emit(PdfEvent::Asked(other)),
+            }
+        }
     }
 
     /// Goes to the next field the reader can fill in, or the one before, on whichever page it is.
@@ -206,9 +222,9 @@ impl PdfView {
         });
     }
 
-    /// Turns over the box the keyboard is in. Returns whether it is in one.
+    /// Turns over the box the keyboard is in, or presses the button. Returns whether it is in one.
     pub(crate) fn toggle_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(open) = self.form.open.as_ref().filter(|o| matches!(o.field.kind, FieldKind::Check | FieldKind::Radio)) else { return false };
+        let Some(open) = self.form.open.as_ref().filter(|o| matches!(o.field.kind, FieldKind::Check | FieldKind::Radio | FieldKind::Button)) else { return false };
         let (page, mut field) = (open.page, open.field.clone());
         self.enter_field(page, field.clone(), true, window, cx);
         // The keyboard stays there.
@@ -241,7 +257,7 @@ impl PdfView {
             if let Some(input) = input { input.update(cx, |input, cx| input.set_text(&row, cx)); }
         }
         let field = open.field.clone();
-        self.fill(&field, FieldValue::Picked(rows), cx);
+        self.fill(&field, Some(FieldValue::Picked(rows)), cx);
         cx.notify();
     }
 
@@ -313,6 +329,6 @@ impl PdfView {
 
     /// The fields of a page that can be filled in, to tint them.
     pub(crate) fn fillable(&self, page: usize) -> Vec<Rect> {
-        self.pages.get(&page).map_or(Vec::new(), |p| p.fields.iter().filter(|f| can_fill(f)).map(|f| f.area).collect())
+        self.pages.get(&page).map_or(Vec::new(), |p| p.fields.iter().filter(|f| can_fill(f) && f.kind != FieldKind::Button).map(|f| f.area).collect())
     }
 }

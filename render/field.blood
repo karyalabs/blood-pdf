@@ -33,6 +33,8 @@ priv struct Form {
     priv formats: Map<pdf.ObjId, (Vec<u32>, bool)>,
     /// Whether fields show, where a button changed that.
     priv displays: Map<pdf.ObjId, u64>,
+    /// The colors that scripts gave to fields.
+    priv paints: Map<pdf.ObjId, script.Paint>,
     /// Whether readers may change a field, where a script said so.
     priv locks: Map<pdf.ObjId, bool>,
 }
@@ -46,7 +48,7 @@ priv fn form_new(data: [u8], mut doc: pdf.Doc) -> Form {
 }
 
 priv fn form_blank() -> Form {
-    Form { ready: false, resources: .None, fonts: .None, da: "", quad: 0, rewrite: false, answers: [], answered: Map.new(), widgets: .None, work: work_blank(), formats: Map.new(), displays: Map.new(), locks: Map.new() }
+    Form { ready: false, resources: .None, fonts: .None, da: "", quad: 0, rewrite: false, answers: [], answered: Map.new(), widgets: .None, work: work_blank(), formats: Map.new(), displays: Map.new(), locks: Map.new(), paints: Map.new() }
 }
 
 priv fn read_form(data: [u8], mut doc: pdf.Doc, mut out: Form) fails { pdf.Error } {
@@ -121,7 +123,7 @@ priv fn field_content(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form,
     let b = border_of(data, mut doc, a)?
     let o = ops_new()
     let round = kind == "Btn" && flags & RADIO != 0
-    let framed = field_frame(data, mut doc, a, b, round, w, h, mut o)?
+    let framed = field_frame(data, mut doc, form, a, b, round, w, h, mut o)?
     // Without a border there is no room to leave for one.
     let edge = if !framed { 1.0 } else if b.style == "B" || b.style == "I" { b.width * 2.0 } else { b.width }
     let own: Option<pdf.ObjId> = if own_stream(data, mut doc, form, a)? is .Some(s) { dict_find(data, mut doc, s, "Resources")? } else { .None }
@@ -151,6 +153,10 @@ priv fn field_content(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form,
     }
     if kind != "Tx" && kind != "Ch" { return .Some(content_new(move o, bounds, .None)) }
     let face = face_of(mut r, data, mut doc, form, da, places)
+    if form.paints.get_cloned(a) is .Some(p) && p.ink is .Some(c) {
+        let ink = ops_new()
+        if set_color(mut ink, c.view_of(), true) { face.color = std.text.from_utf8_lossy(ink.out.view_of()) }
+    }
     let quad = quadding(data, mut doc, a, form)?
     // Text stays within the border.
     put_op(mut o, [edge, edge, w - edge * 2.0, h - edge * 2.0], "re")
@@ -201,15 +207,16 @@ priv fn fitting(height: f64, room: f64, wide: f64) -> f64 {
 }
 
 /// Draws a field's background and border from its `MK`. Tells whether it has a border.
-priv fn field_frame(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, b: Border, round: bool, w: f64, h: f64, mut o: Ops) -> bool fails { pdf.Error } {
-    let .Some(mk) = dict_find(data, mut doc, a, "MK")? else { return false }
+priv fn field_frame(data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId, b: Border, round: bool, w: f64, h: f64, mut o: Ops) -> bool fails { pdf.Error } {
+    let mk = dict_find(data, mut doc, a, "MK")?
+    let own = form.paints.get_cloned(a) ?? script.Paint {}
     let small = std.num.min<f64>(w, h)
     let (x, y) = ((w - small) / 2.0, (h - small) / 2.0)
-    if color_op(data, mut doc, mk, "BG", true, mut o)? {
+    if own_color(data, mut doc, own.fill, mk, "BG", true, mut o)? {
         if round { put_circle(mut o, x, y, w - x, h - y) } else { put_op(mut o, [0.0, 0.0, w, h], "re") }
         put_op(mut o, [], "f")
     }
-    if !(b.width > 0.0) || !color_op(data, mut doc, mk, "BC", false, mut o)? { return false }
+    if !(b.width > 0.0) || !own_color(data, mut doc, own.line, mk, "BC", false, mut o)? { return false }
     let half = b.width / 2.0
     let raised = b.style == "B"
     if (raised || b.style == "I") && !round {
@@ -229,6 +236,12 @@ priv fn field_frame(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, b: Border, round
     else { put_op(mut o, [half, half, w - b.width, h - b.width], "re") }
     put_op(mut o, [], "S")
     true
+}
+
+/// Sets the color that a script gave, or else the one that the field brings. Tells whether there is one.
+priv fn own_color(data: [u8], mut doc: pdf.Doc, own: Option<Vec<f64>>, mk: Option<pdf.ObjId>, key: str, fill: bool, mut o: Ops) -> bool fails { pdf.Error } {
+    if own is .Some(c) { return set_color(mut o, c.view_of(), fill) }
+    if mk is .Some(id) { color_op(data, mut doc, id, key, fill, mut o)? } else { false }
 }
 
 /// What a button shows, and whether that is a mark from Zapf Dingbats. `None` when it is off.

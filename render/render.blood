@@ -386,6 +386,11 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canva
         while p < n && !is_ws(s[p]) && !is_delim(s[p]) { p += 1 }
         let b = p
         r.stats.ops += 1
+        // Some files set the spacing inside the array of a `TJ`, which goes on after it.
+        if in_array && b - a == 2 && s[a] == 'T' && (s[a + 1] == 'c' || s[a + 1] == 'w') {
+            if r.items.len() > 0 && r.items[r.items.len() - 1] is .Shift(_) { r.items.truncate(r.items.len() - 1) }
+            continue
+        }
         in_array = false
         let k = r.nums.len()
         let o0 = s[a]
