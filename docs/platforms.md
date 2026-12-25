@@ -1,0 +1,63 @@
+# Platforms
+
+What Blood 0.0.22 can build `pdfrender` for, and how far each target was tested on 2026-12-25. `bindings/build.sh TARGET` builds one.
+
+"Same pixels" means that page after page has the same hash as on x86-64 Linux or, for the targets built on a Mac, as on macOS arm64: up to 8
+pages of every pdf.js and PDFBox test file at 1x, text included. That was 1,705 pages against Linux, and 1,676 against macOS. The two groups
+were not compared with each other, because the Mac's runs used its own fonts. Files that are refused are refused everywhere.
+
+| Target | Library | Tested | Needs |
+| --- | --- | --- | --- |
+| `linux-x64` | shared, static | **Run**; the reference | Clang 16+ |
+| `linux-arm64` | shared, static | **Run** under QEMU, same pixels; not on real hardware | `gcc-aarch64-linux-gnu`, `lld` |
+| `windows-x64` | DLL only | **Run** under Wine 9, same pixels; not on real Windows | Visual Studio's libraries, or mingw-w64 elsewhere |
+| `wasm32` | one module, no imports | **Run** in Node 22, same pixels; one file checked in Chromium 159 | `wasm-ld` |
+| `macos-arm64` | shared, static | **Run** on an M4 Max | a Mac |
+| `macos-x64` | shared only | **Run** under Rosetta, same pixels; not on an Intel Mac | a Mac, and `tools/platforms/macos-x64-cc.sh` |
+| `maccatalyst-arm64` | static only | **Run** on an M4 Max, same pixels | a Mac with Xcode |
+| `ios-sim-arm64` | static only | **Run** in the iOS 27.2 simulator, same pixels | a Mac with Xcode |
+| `android-arm64` | shared only | **Run** in an Android 17 emulator, same pixels; not on a phone | Android NDK, API 28+ |
+| `ios-arm64` | static only | Compiled and linked only | a Mac with Xcode |
+| `tvos-`, `visionos-`, `watchos-arm64` and their simulators | static only | Compiled and linked only | a Mac with Xcode |
+| `windows-arm64` | DLL only | Compiled only, never linked | Visual Studio's ARM64 libraries |
+| `x86_64-` and `aarch64-unknown-linux-musl` | static | Not tried | `musl-dev` |
+
+Blood has no target for 32-bit ARM or x86 (older Android phones, `armeabi-v7a`), Android on x86-64, or RISC-V. An x86-64 Android emulator can't run it.
+
+## SIMD
+
+The wide loops are written once, on Blood's `std.simd` types, and the compiler turns them into AVX2, NEON or WebAssembly SIMD, or into plain
+code. On the test files, AVX2, AVX-512 and SSE2 builds draw the same pixels as each other, and NEON and WebAssembly match them.
+
+`BLOOD_CPU` picks the level. The default on x86-64 is AVX2, and **such a library does not start on a processor without it**. For an app
+that strangers install, build with `BLOOD_CPU=generic`.
+
+Redrawing page 1 at 2x, one thread, best of 45, in milliseconds, on a 2.3 GHz Xeon in a shared virtual machine:
+
+| Page | AVX2 (default) | SSE2 (`generic`) | AVX-512 (`x86-64-v4`) | WebAssembly | WebAssembly, `no-simd128` |
+| --- | --- | --- | --- | --- | --- |
+| Dense vector page (`vector.pdf`) | 32.1 | 45.1 | 32.6 | 53.9 | 83.8 |
+| Page of text without its fonts, so blank (`text100.pdf`) | 1.2 | 1.5 | 1.2 | 2.5 | 2.7 |
+| JPEG 2000 image (`issue5481.pdf`) | 13.6 | 18.8 | 13.4 | 22.9 | 32.1 |
+
+AVX-512 gains nothing, so there is no reason to build for it. ARM was measured only on a busy M4 Max and in emulators, which say little about phones:
+`docs/evaluation.md` has the Mac's own numbers. The engine has no switch to turn NEON off, so its share of the speed on ARM is not known.
+
+## Traps for whoever builds this
+
+- **Intel Mac:** Blood's trap records point at a name in another object file, which x86-64 Mach-O can't express ("unsupported relocation with
+  subtraction expression"). The script gives each object its own name instead, so trap messages there don't say which function failed.
+- **Windows from Linux or a Mac:** `tools/platforms/windows-libs.sh` stands in for Visual Studio's libraries with mingw-w64's import libraries and
+  `windows_start.c`. The DLL imports only `kernel32`, the synchronization API and the Universal C Runtime, all part of Windows 10.
+- **macOS:** the default minimum is macOS 15. `MACOSX_DEPLOYMENT_TARGET=13.0` lowers it.
+
+## Testing a target
+
+`tools/platforms/smoke.c` draws files through the C interface and prints a hash and a time for each page; `smoke.mjs` does the same for
+WebAssembly. Without `-f` they leave out text whose font a file does not carry, so the hashes don't depend on the machine's fonts.
+
+```sh
+bindings/build.sh linux-arm64
+clang --target=aarch64-linux-gnu -fuse-ld=lld -O2 -Ibindings/go tools/platforms/smoke.c -o smoke -Lbindings/lib/linux-arm64 -lpdfrender -lm -Wl,-rpath,'$ORIGIN/bindings/lib/linux-arm64'
+QEMU_LD_PREFIX=/usr/aarch64-linux-gnu qemu-aarch64-static ./smoke corpus/pdfjs/test/pdfs/*.pdf > arm64.txt
+```

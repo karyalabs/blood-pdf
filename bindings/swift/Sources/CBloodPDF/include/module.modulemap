@@ -1,0 +1,4 @@
+module CBloodPDF {
+    header "pdfr.h"
+    export *
+}
