@@ -58,9 +58,13 @@ priv struct Cut {
 priv struct UsedPattern {
     priv cut: u64,
     priv name: Vec<u8>,
+    priv id: Option<pdf.ObjId>,
+    /// The numbers that came with it, and the transform it goes by.
+    priv nums: Vec<f64>,
+    priv base: svg.Transform,
     /// It holds content of its own, or a picture made of patches.
     priv full: bool,
-    /// Its cells, when it is one of tiles with colors of their own.
+    /// Its cells, when it is one of tiles.
     priv tiles: Option<CellPattern>,
 }
 
@@ -74,6 +78,8 @@ priv struct CellPattern {
     priv box: PageBox,
     /// What the pattern says of its place itself, undone.
     priv own: svg.Transform,
+    /// What it is painted with when it has no colors of its own, 0xRRGGBB.
+    priv color: u32,
 }
 
 priv struct Eraser {
@@ -93,10 +99,11 @@ priv struct Eraser {
     priv to: u64,
     priv op: Vec<u8>,
     priv patterns: Vec<UsedPattern>,
-    /// Patterns that lie under an area somewhere. Whatever they fill gets their cells one by one instead.
+    /// Patterns that lie under an area somewhere. Whatever they fill gets their cells one by one instead, or a picture of itself.
     priv doomed: Set<pdf.ObjId>,
     /// There are new ones, so what came before has to be gone through again.
     priv again: bool,
+    priv snaps: Vec<Snap>,
     priv names: u64,
     /// The letters taken out, with blanks between words.
     priv words: Vec<u32>,
@@ -111,7 +118,7 @@ priv struct Eraser {
 
 priv fn eraser_new(areas: [Area]) -> Eraser {
     Eraser {
-        areas: areas.to_vec(), sight: Area { x0: -1.0e9, y0: -1.0e9, x1: 1.0e9, y1: 1.0e9 }, margin: false, known: Set.new(), wiped: [], cuts: [], now: 0, from: 0, to: 0, op: [], patterns: [], doomed: Set.new(), again: false, names: 0, words: [], last: svg.Pt { x: 0.0, y: 0.0 }, clip_lost: false, clip_left: false, lost: false,
+        areas: areas.to_vec(), sight: Area { x0: -1.0e9, y0: -1.0e9, x1: 1.0e9, y1: 1.0e9 }, margin: false, known: Set.new(), wiped: [], cuts: [], now: 0, from: 0, to: 0, op: [], patterns: [], doomed: Set.new(), again: false, snaps: [], names: 0, words: [], last: svg.Pt { x: 0.0, y: 0.0 }, clip_lost: false, clip_left: false, lost: false,
     }
 }
 
@@ -183,6 +190,7 @@ priv fn erase_once(mut d: Document, data: [u8]) {
     }
     d.r.collect = false
     d.r.erasing = false
+    if d.r.eraser.again || d.r.fonts.wanted.is_some() { d.r.eraser.snaps.clear() } else { take_snaps(mut d.r, bytes, mut d.doc) }
     d.r.sink = page_text_new(1.0, 1.0)
 }
 
@@ -276,17 +284,22 @@ priv fn erase_op(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, s: [u8],
     }
 }
 
-/// `sh`: patches can make up a picture, so they go when any is under an area. Colors that run evenly tell nothing, but the clip around them
+/// `sh`: patches can make up a picture, so an image takes their place when any is under an area. Colors that run evenly tell nothing, but the clip around them
 /// may, so they are kept off the areas.
 priv fn erase_shading(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f: Frame) {
     let .Some(id) = resource(data, mut doc, f.resources, "Shading", r.name.view_of()) else { return }
     if !is_smooth(data, mut doc, id) {
-        let b = svg.bbox_empty()
+        let b = domain_box(data, mut doc, id, gs.ctm)
         if shading_number(mut r, data, mut doc, id) is .Some(n) && r.paint.shadings[n].kind is .Mesh {
             for c in r.paint.shadings[n].mesh.corners { let p = gs.ctm.apply(c.x, c.y); svg.bbox_include(mut b, p.x, p.y) }
             for q in r.paint.shadings[n].mesh.patches { for i in 0..16u64 { let p = gs.ctm.apply(q.xs[i], q.ys[i]); svg.bbox_include(mut b, p.x, p.y) } }
         }
-        if is_marked(r.eraser, b, 0.0) { swap_hit(mut r.eraser, " ") }
+        if !is_marked(r.eraser, b, 0.0) { return }
+        let body = std.bytes.Bytes.new()
+        put_name(mut body, r.name.view_of())
+        body.push_str(" sh")
+        let shown = picture_of(mut r, data, mut doc, gs, f, b, body.view_of())
+        swap_hit(mut r.eraser, shown.view_of())
         return
     }
     let .Some(back) = undone(gs.ctm) else { swap_hit(mut r.eraser, " "); return }
@@ -304,6 +317,17 @@ priv fn erase_shading(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f: 
     put_name(mut out, r.name.view_of())
     out.push_str(" sh Q")
     swap_hit(mut r.eraser, out.view_of())
+}
+
+/// Where a shading by position shows. Not valid when that is not known, or for one of another kind.
+priv fn domain_box(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, tf: svg.Transform) -> svg.BBox {
+    let none = svg.bbox_empty()
+    let dict = match pdf.arena_get(doc.arena, id) { .Stream { dict, .. } => dict, _ => id }
+    if ((try number_at(data, mut doc, dict, "ShadingType")).ok() ?? .None) != .Some(1.0) { return none }
+    let own = (try matrix_at(data, mut doc, dict, "Matrix")).ok() ?? .None
+    let v: Vec<f64> = (try numbers_at(data, mut doc, dict, "Domain")).ok() ?? []
+    if v.len() != 4 { v = [0.0, 1.0, 0.0, 1.0] }
+    turned_box(svg.tf_mul(tf, own ?? svg.tf_identity()), v[0], v[2], v[1], v[3])
 }
 
 /// Whether shading `id` is one that runs evenly from color to color.
@@ -394,22 +418,26 @@ priv fn erase_state(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [
 }
 
 /// The paint for the pattern the last name operand names.
-priv fn erase_pattern(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame) -> Paint {
+priv fn erase_pattern(mut r: Renderer, data: [u8], mut doc: pdf.Doc, space: u64, f: Frame) -> Paint {
     let full = true
     if resource(data, mut doc, f.resources, "Pattern", r.name.view_of()) is .Some(id) {
         if ((try dict_find(data, mut doc, id, "Shading")).ok() ?? .None) is .Some(s) { full = !is_smooth(data, mut doc, s) }
     }
     let tiles: Option<CellPattern> = .None
-    if full && resource(data, mut doc, f.resources, "Pattern", r.name.view_of()) is .Some(id) && ((try load_pattern(mut r, data, mut doc, id, 0, f.base)).ok() ?? .None) is .Some(p) && p.kind is .Tiles { content, x_step, y_step, colored } {
-        if colored && r.contents[content].bbox is .Some(b) && undone(r.contents[content].matrix) is .Some(own) { tiles = .Some(CellPattern { id, place: p.place, x_step, y_step, box: b, own }) }
-        if r.eraser.doomed.contains(id) {
+    let id = resource(data, mut doc, f.resources, "Pattern", r.name.view_of())
+    if full && id is .Some(own_id) {
+        if ((try load_pattern(mut r, data, mut doc, own_id, 0, f.base)).ok() ?? .None) is .Some(p) && p.kind is .Tiles { content, x_step, y_step, colored } {
+            let ink: u32 = if !colored && !r.nums.is_empty() && space_under(r.spaces, space) is .Some(u) { space_pick(r.spaces, u, r.nums.view_of()) ?? 0 } else { 0 }
+            if r.contents[content].bbox is .Some(b) && undone(r.contents[content].matrix) is .Some(own) { tiles = .Some(CellPattern { id: own_id, place: p.place, x_step, y_step, box: b, own, color: (ink & 255) << 16 | (ink & 0xff00) | (ink >> 16) & 255 }) }
+        }
+        if r.eraser.doomed.contains(own_id) {
             let c = r.eraser.now
             let name = r.name.clone()
             let _ = r.eraser.cuts[c].dropped.insert(move name)
             r.eraser.cuts[c].hits += 1
         }
     }
-    r.eraser.patterns.push(UsedPattern { cut: r.eraser.now, name: r.name.clone(), full, tiles })
+    r.eraser.patterns.push(UsedPattern { cut: r.eraser.now, name: r.name.clone(), id, nums: r.nums.clone(), base: f.base, full, tiles })
     Paint { color: 0xff00_0000u32, pattern: r.eraser.patterns.len() }
 }
 
@@ -429,10 +457,8 @@ priv fn is_texture(t: CellPattern, b: svg.BBox) -> bool {
 priv fn drop_pattern(mut e: Eraser, p: Paint, b: svg.BBox) {
     if p.pattern == 0 || p.pattern > e.patterns.len() || !e.patterns[p.pattern - 1].full { return }
     let c = e.patterns[p.pattern - 1].cut
-    if e.patterns[p.pattern - 1].tiles is .Some(t) {
-        if is_texture(t, b) { return }
-        if e.doomed.insert(t.id) { e.again = true }
-    }
+    if e.patterns[p.pattern - 1].tiles is .Some(t) && is_texture(t, b) { return }
+    if e.patterns[p.pattern - 1].id is .Some(id) && e.doomed.insert(id) { e.again = true }
     let name = e.patterns[p.pattern - 1].name.clone()
     let _ = e.cuts[c].dropped.insert(move name)
     e.cuts[c].hits += 1
@@ -520,7 +546,7 @@ priv fn put_fine(mut out: std.bytes.Bytes, v: f64) {
 }
 
 /// Shows the operands of a text-showing operator without the letters under an area. The pen moves as far as it did with them.
-priv fn erase_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs) {
+priv fn erase_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f: Frame) {
     let t = gs.text
     // Text in no font shows nowhere and could be anything.
     if t.font == 0 { if !r.items.is_empty() { swap_hit(mut r.eraser, " ") }; return }
@@ -529,15 +555,20 @@ priv fn erase_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs) {
     let items = std.mem.take(mut r.items)
     let strs = std.mem.take(mut r.strs)
     let out = std.bytes.Bytes.new()
-    if r.eraser.op.len() == 1 {
+    // The next line starts with some of these.
+    let next = r.eraser.op.len() == 1
+    let (pen, line_start) = (r.pen, r.line_start)
+    if next {
         if r.eraser.op[0] == '"' {
             put_fine(mut out, t.word_gap)
             out.push_str("Tw ")
             put_fine(mut out, t.char_gap)
             out.push_str("Tc ")
         }
-        out.push_str("T* ")
     }
+    let settings = taken_bytes(move out)
+    out = std.bytes.Bytes.new()
+    let shown = svg.bbox_empty()
     out.push_byte('[')
     let sized = svg.Transform { a: t.size * t.stretch, b: 0.0, c: 0.0, d: t.size, e: 0.0, f: t.rise }
     let hits: u64 = 0
@@ -583,6 +614,9 @@ priv fn erase_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs) {
                         if gs.stroke.pattern > 0 { drop_pattern(mut r.eraser, gs.stroke, svg.bbox_empty()) }
                         continue
                     }
+                    let around = turned_box(svg.tf_mul(gs.ctm, place), -1.0, -1.0, std.num.max<f64>(width, 0.0) + 1.0, 2.0)
+                    svg.bbox_include(mut shown, around.min_x, around.min_y)
+                    svg.bbox_include(mut shown, around.max_x, around.max_y)
                     if std.f64.abs(gap) > 1e-9 {
                         if open { out.push_byte('>'); open = false }
                         put_fine(mut out, gap)
@@ -599,5 +633,43 @@ priv fn erase_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs) {
     out.push_str("]TJ")
     r.items = move items
     r.strs = move strs
-    if hits > 0 { swap_hit(mut r.eraser, out.view_of()) }
+    let fills = t.mode % 4 != 1 && t.mode % 4 != 3 && is_doomed(r.eraser, gs.fill)
+    let strokes = (t.mode % 4 == 1 || t.mode % 4 == 2) && is_doomed(r.eraser, gs.stroke)
+    if hits == 0 && !fills && !strokes { return }
+    let whole = std.bytes.Bytes.new()
+    whole.push_bytes(settings.view_of())
+    if shown.valid && (fills || strokes) {
+        // The letters stay where they are, but their pattern has nothing in it any more. This is what they looked like.
+        let body = std.bytes.Bytes.new()
+        body.push_str("BT ")
+        for v in [pen.a, pen.b, pen.c, pen.d, pen.e, pen.f] { put_fine(mut body, v) }
+        body.push_str("Tm ")
+        body.push_bytes(out.view_of())
+        body.push_str(" ET")
+        // Pictures have no place among text, but ending the text would put a clip made of its letters into force.
+        let inside = t.mode >= 4 || r.eraser.clip_lost || r.eraser.clip_left
+        if !inside { whole.push_str("ET ") }
+        for (wanted, mode) in [(fills, 0u64), (strokes, 1)] {
+            if !wanted { continue }
+            let alone = gs
+            alone.text.mode = mode
+            let image = picture_of(mut r, data, mut doc, alone, f, shown, body.view_of())
+            whole.push_bytes(image.view_of())
+        }
+        if !inside {
+            whole.push_str("BT ")
+            for v in [line_start.a, line_start.b, line_start.c, line_start.d, line_start.e, line_start.f] { put_fine(mut whole, v) }
+            whole.push_str("Tm ")
+            // How far the pen was from the start of its line.
+            let em = if vertical { t.size } else { t.size * t.stretch }
+            if undone(line_start) is .Some(home) && em != 0.0 {
+                let by = svg.tf_mul(home, pen)
+                whole.push_byte('[')
+                put_fine(mut whole, (0.0 - (if vertical { by.f } else { by.e })) / em * 1000.0)
+                whole.push_str("]TJ ")
+            }
+        } else if next { whole.push_str("T* ") }
+    } else if next { whole.push_str("T* ") }
+    whole.push_bytes(out.view_of())
+    swap_hit(mut r.eraser, whole.view_of())
 }
