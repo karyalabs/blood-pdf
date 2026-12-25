@@ -102,6 +102,9 @@ pub struct Renderer {
     priv nested: u64,
     /// Where the text goes when that is what is wanted.
     priv collect: bool,
+    /// Only the sizes of images are wanted, for `shrink.blood`, and go to `measured`.
+    priv measuring: bool,
+    priv measured: Map<pdf.ObjId, (f64, f64)>,
     priv sink: PageText,
     /// Characters on the page read last, as the next one mostly has about as many.
     priv room: u64,
@@ -144,6 +147,8 @@ pub fn Renderer.new() -> Renderer {
         open: 0,
         nested: 0,
         collect: false,
+        measuring: false,
+        measured: Map.new(),
         sink: page_text_new(0.0, 0.0),
         room: 0,
         scalars: [],
