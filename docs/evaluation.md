@@ -161,5 +161,9 @@ Then patterns, shadings, blend modes and picture scaling took fewer steps per pi
 | Knockout groups (`issue1905`) | 2x | 523 ms | 255 ms |
 | Blend modes (`perf_transparency_blend_modes`) | 2x | 248 ms | 138 ms |
 
+The rasterizer now works an edge out for eight rows at once, and on pages past 10 MB of pixels plain shapes are gathered
+and drawn strip by strip. The dense vector page went from 65 to 57 ms at 2x and from 198 to 142 ms at 4x, where hayro
+takes 41 and 86 ms.
+
 This VM is slower than the one of the trial, where the dense page took
 57 ms and hayro 26 ms.

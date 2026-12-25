@@ -80,6 +80,7 @@ priv fn paint_letter(mut p: Painter, mut canvas: svg.Canvas, clip: u64, font: u6
         p.letters.sizes[size].ids[k] = id
     }
     if id == NO_LETTER { return paint_fill(mut p, mut canvas, clip, path, tf, .NonZero, ink) }
+    p.settle(mut canvas)
     let g = p.letters.all[id.to_u64() - 1]
     let x = left.to_i64() + g.x
     let y = tf.f.to_i64() + g.y

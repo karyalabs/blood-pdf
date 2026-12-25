@@ -280,6 +280,13 @@ priv fn operand_paint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, space: u64,
 /// `r.fonts.wanted` set, when it needs a stand-in font the host has not been asked for. With `r.collect`
 /// set and an empty canvas it collects the page's text and draws nothing.
 priv fn run_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resources: Option<pdf.ObjId>, annots: Vec<Appearance>, form: Form, base: svg.Transform, mut canvas: svg.Canvas) {
+    draw_page(mut r, data, mut doc, s, resources, annots, form, base, mut canvas)
+    r.paint.settle(mut canvas)
+    r.paint.waiting.open = false
+}
+
+/// `run_page`, save for the shapes that still wait at the end.
+priv fn draw_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resources: Option<pdf.ObjId>, annots: Vec<Appearance>, form: Form, base: svg.Transform, mut canvas: svg.Canvas) {
     let gs = gs_new(base)
     r.stack.clear()
     r.paint.clips.clear()
@@ -289,6 +296,7 @@ priv fn run_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resourc
     r.open = 0
     r.patterns.clear()
     r.paint.start(canvas.width, canvas.height)
+    r.paint.waiting.open = canvas.width * canvas.height * 4 >= LARGE_PAGE
     r.paint.tint = tint_new()
     r.paint.mix.masks.clear()
     r.paint.mix.mask_bytes = 0

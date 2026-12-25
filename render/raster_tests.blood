@@ -1,0 +1,84 @@
+namespace pdfrender
+
+/// A star whose lines cross, a slanted sliver and a wide flat one, partly outside the 60 by 50 pixels it is drawn on.
+priv fn star() -> svg.PathBuf {
+    let p = svg.path_buf_new(16)
+    p.move_to(-8.0, 20.3)
+    p.line_to(66.0, 22.1)
+    p.line_to(5.5, 48.0)
+    p.line_to(30.2, 1.4)
+    p.line_to(50.9, 53.0)
+    p.close()
+    p.move_to(10.1, 3.0)
+    p.line_to(10.6, 3.0)
+    p.line_to(40.0, 47.2)
+    p.close()
+    p
+}
+
+/// Coverage of `path` in 256ths of a pixel, counted from 16 by 16 points in each.
+priv fn counted(path: [(f64, f64)], x: u64, y: u64) -> f64 {
+    let inside: u64 = 0
+    for j in 0..16u64 {
+        for i in 0..16u64 {
+            let px = x.to_f64() + (i.to_f64() + 0.5) / 16.0
+            let py = y.to_f64() + (j.to_f64() + 0.5) / 16.0
+            let wind: i64 = 0
+            for k in 0..path.len() {
+                let a = path[k]
+                let b = path[(k + 1) % path.len()]
+                if (a.1 <= py) == (b.1 <= py) { continue }
+                if a.0 + (py - a.1) / (b.1 - a.1) * (b.0 - a.0) < px { wind += if a.1 <= py { 1 } else { -1 } }
+            }
+            if wind != 0 { inside += 1 }
+        }
+    }
+    inside.to_f64()
+}
+
+test "coverage of a triangle is the area it takes of each pixel" {
+    let corners: Vec<(f64, f64)> = [(3.3, -4.0), (28.8, 11.7), (-6.0, 25.2)]
+    let p = svg.path_buf_new(4)
+    p.move_to(corners[0].0, corners[0].1)
+    p.line_to(corners[1].0, corners[1].1)
+    p.line_to(corners[2].0, corners[2].1)
+    p.close()
+    let m = Painter.new()
+    m.start(24, 21)
+    let got = shape_of(mut m, p, svg.tf_identity(), .NonZero, Px { x0: 0, y0: 0, x1: 24, y1: 21 })
+    for y in 0..21u64 {
+        for x in 0..24u64 { assert std.f64.abs(got[y * 24 + x].to_f64() - counted(corners.view_of(), x, y) * 255.0 / 256.0) < 12.0 }
+    }
+}
+
+test "shapes that wait come out as those that do not" {
+    let shape = star()
+    let a = svg.Canvas { width: 60, height: 50, pixels: Vec.filled<u8>(60 * 50 * 4, 255) }
+    let b = svg.Canvas { width: 60, height: 50, pixels: Vec.filled<u8>(60 * 50 * 4, 255) }
+    let p = Painter.new()
+    p.start(60, 50)
+    let q = Painter.new()
+    q.start(60, 50)
+    q.waiting.open = true
+    for round in 0..300u64 {
+        let ink = Ink { color: 0xff00_0000u32 | (round.to_u32() * 7919), alpha: if round % 3 == 0 { 255 } else { 90 } }
+        let tf = svg.tf_translate((round % 11).to_f64() - 5.0, (round % 7).to_f64() - 3.0)
+        let rule: svg.FillRule = if round % 2 == 0 { .NonZero } else { .EvenOdd }
+        paint_fill(mut p, mut a, 0, shape, tf, rule, ink)
+        paint_fill(mut q, mut b, 0, shape, tf, rule, ink)
+    }
+    assert q.waiting.count > 0
+    q.settle(mut b)
+    assert q.waiting.count == 0 && std.bytes.eq(a.pixels.view_of(), b.pixels.view_of())
+}
+
+test "an edge that ends on the right border leaves nothing behind for the next shape" {
+    let p = Painter.new()
+    p.start(100, 40)
+    let edge = svg.path_buf_new(5)
+    edge.move_to(3.0, 0.0); edge.line_to(24.0, 0.0); edge.line_to(24.4, 1.5); edge.line_to(24.0, 30.0); edge.line_to(3.0, 30.0); edge.close()
+    let _ = shape_of(mut p, edge, svg.tf_identity(), .NonZero, Px { x0: 0, y0: 0, x1: 24, y1: 40 })
+    let box = box_path(PageBox { x0: 60.0, y0: 10.0, x1: 70.0, y1: 20.0 })
+    let got = shape_of(mut p, box, svg.tf_identity(), .NonZero, Px { x0: 0, y0: 0, x1: 100, y1: 40 })
+    for i in 0..got.len() { assert got[i] == (if i / 100 >= 10 && i / 100 < 20 && i % 100 >= 60 && i % 100 < 70 { 255 } else { 0 }) }
+}
