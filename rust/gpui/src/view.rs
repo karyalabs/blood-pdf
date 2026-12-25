@@ -385,6 +385,8 @@ pub struct PdfView {
     measuring: measure::Measuring,
     /// The box that says what the document is shows.
     about: bool,
+    /// The fonts of the page they were last asked for.
+    fonts: Option<(usize, Vec<blood_pdf::FontInfo>)>,
     /// Where to go once the view has a size.
     returning: Option<PdfPlace>,
     rearranging: pages::Rearranging,
@@ -510,6 +512,7 @@ impl PdfView {
             motion: Default::default(),
             measuring: Default::default(),
             about: false,
+            fonts: None,
             returning: None,
             rearranging: pages::Rearranging::default(),
             attachments: Vec::new(),
@@ -644,6 +647,7 @@ impl PdfView {
         self.rearranging = pages::Rearranging::default();
         self.attachments.clear();
         self.about = false;
+        self.fonts = None;
         self.drawing.clear();
         self.reading.clear();
         self.failed.clear();
