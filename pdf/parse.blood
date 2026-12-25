@@ -668,5 +668,8 @@ priv fn read_objstm_uint(src: [u8], mut lex: Lexer, stm_num: u64) -> u64 fails {
     v.to_u64()
 }
 
+/// One past the highest number that the table has. `declared_size` should be the same, but is what the file says.
+pub fn Doc.count(d: Doc) -> u64 { d.numbers }
+
 /// Bytes that the objects read so far take up, about.
 pub fn Doc.bytes_held(d: Doc) -> u64 { d.objstm_pool.len() + d.arena.pool.len() + d.arena.objs.len() * 40 + (d.arena.items.len() + d.arena.entries.len() + d.objstm_slots.len()) * 24 }

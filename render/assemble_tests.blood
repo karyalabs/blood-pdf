@@ -199,3 +199,10 @@ test "a fraction of a thousand digits is cut" {
     let plain = mend(out.view_of())?
     assert out.len() < 1000 && has_text(plain.view_of(), "/Pi 3.${nines[0..38]}") && !has_text(plain.view_of(), nines[0..39])
 }
+
+test "an object past the declared size is mended too" {
+    let file = nav_file("", ["/Resources<</Font<</F 4 0 R>>>>"], ["<</Type/Font/Subtype/Type1/BaseFont/Arial,Unicode MS/FirstChar 0>>"])
+    file[find_text(file.view_of(), 0, "/Size ") + 6] = '2'
+    let out = edited(file.view_of(), [Pick { page: 0 }])?
+    assert has_text(mend(out.view_of())?.view_of(), "/Arial,Unicode")
+}
