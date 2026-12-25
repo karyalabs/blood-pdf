@@ -2,7 +2,7 @@
 
 Blood 0.0.22 can carry a small, fast-to-open PDF backend that Rust and GPUI call through a
 static library. A 430-line spike parsed all 9 test files and drew vector pages that match
-Poppler. Full write-up: https://claude.ai/artifact/AWEuN6GMwEbnXLcC1rsJwj
+Poppler.
 
 ## What Blood ships
 
