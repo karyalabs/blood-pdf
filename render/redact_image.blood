@@ -111,6 +111,7 @@ priv fn repeated_bits(px: [u8], w: u64, h: u64, kx: u64, ky: u64) -> Vec<u8> {
 priv fn wiped_image(e: Eraser, move p: Picture, m: svg.Transform, from_lossy: bool) -> Option<NewImage> {
     let lossy = from_lossy
     if p.w == 0 || p.h == 0 { return .None }
+    if p.tight { color_picture(mut p) }
     let (kx, ky) = if p.smooth { (1u64, 1u64) } else { finer_by(m, p.w, p.h) }
     if kx * ky > 1 { make_finer(mut p, kx, ky); lossy = false }
     let spans = spans_under(e, m, p.w, p.h)
