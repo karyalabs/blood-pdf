@@ -2,6 +2,7 @@
 
 mod about;
 mod aloud;
+mod exchange;
 mod handwriting;
 mod host;
 mod lens;
@@ -176,6 +177,10 @@ pub enum PdfEvent {
     AttachmentNotTaken(Error),
     /// The reader filled in a field, or changed an annotation, the words of a line or a picture. [`PdfView::save`] gives the new file.
     Edited,
+    /// The reader asked for the comments as an XFDF file, which is for the host to store. Attached files and stamps that are pictures are left out.
+    CommentsTaken { xfdf: Arc<str>, count: usize, left_out: usize },
+    /// Comments came in from an XFDF file, without those that do not fit this document.
+    CommentsAdded { count: usize, left_out: usize },
     /// The reader kept or dropped a handwritten signature. [`PdfView::handwriting`] has those that are left, for the host to store.
     HandwritingKept,
     /// An annotation could not be changed.
@@ -417,6 +422,8 @@ pub struct PdfView {
     measuring: measure::Measuring,
     redacting: redact::Redacting,
     retyping: lines::Retyping,
+    /// Waits for the reader to choose a file of comments.
+    asking: Option<Task<()>>,
     placing: pictures::Placing,
     scanning: scans::Scanning,
     aloud: aloud::Aloud,
@@ -556,6 +563,7 @@ impl PdfView {
             measuring: Default::default(),
             redacting: Default::default(),
             retyping: Default::default(),
+            asking: None,
             placing: Default::default(),
             scanning: Default::default(),
             aloud: Default::default(),

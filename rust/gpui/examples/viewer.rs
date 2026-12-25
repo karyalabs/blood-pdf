@@ -49,6 +49,12 @@ impl Viewer {
                     let last = name.rsplit(['/', '\\']).next().unwrap_or_default().replace(|c: char| c.is_control() || c == ':', "_");
                     viewer.keep(&format!(" - {}", if last.is_empty() { "attachment" } else { &last }), bytes);
                 }
+                PdfEvent::CommentsTaken { xfdf, left_out, .. } => {
+                    viewer.keep(" (comments).xfdf", xfdf.as_bytes());
+                    if *left_out > 0 { viewer.note = format!("{}, without {left_out} that are files or pictures", viewer.note).into(); }
+                }
+                PdfEvent::CommentsAdded { count, left_out: 0 } => viewer.note = format!("Comments added: {count}").into(),
+                PdfEvent::CommentsAdded { count, left_out } => viewer.note = format!("Comments added: {count}, left out: {left_out}").into(),
                 PdfEvent::PagesNotChanged(e) => viewer.note = format!("The pages did not change: {e}").into(),
                 PdfEvent::AttachmentNotTaken(e) => viewer.note = format!("The attached file cannot be read: {e}").into(),
                 PdfEvent::FilesNotAsked(e) => viewer.note = format!("No window to choose files with: {e}").into(),

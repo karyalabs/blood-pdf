@@ -65,8 +65,9 @@ pub fn c_close(handle: u64) -> i64 {
     if std.hot.try_box_drop<Vec<pdfrender.Document>>(handle) { 0 } else { BAD_HANDLE }
 }
 
-/// Writes page `index`'s width and height in points, after rotation, into `size`. Returns 0 or a
-/// negative code.
+/// Writes page `index`'s width and height in points, after rotation, into `size`. When that has room for seven,
+/// what follows is the part of the file's own space that the page shows (left, bottom, right and top) and how many quarters it is
+/// turned clockwise. Returns 0 or a negative code.
 @export("pdfr_page_size")
 pub fn c_page_size(handle: u64, data: [u8], index: u64, mut size: [f64]) -> i64 {
     if size.len() < 2 { return OUT_TOO_SMALL }
@@ -76,6 +77,14 @@ pub fn c_page_size(handle: u64, data: [u8], index: u64, mut size: [f64]) -> i64 
                 let (w, h) = d.page_size(data, index)?
                 size[0] = w
                 size[1] = h
+                if size.len() > 6 {
+                    let v = d.page_place(data, index)?
+                    size[2] = v.area.x0
+                    size[3] = v.area.y0
+                    size[4] = v.area.x1
+                    size[5] = v.area.y1
+                    size[6] = v.turns.to_f64()
+                }
                 0
             } catch { e => code_of(e) }
         }

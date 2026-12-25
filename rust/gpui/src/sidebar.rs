@@ -342,6 +342,17 @@ impl PdfSidebar {
         self.tool_row(tools, cx).into_any_element()
     }
 
+    /// The buttons over the list of comments.
+    fn comment_tools(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pdf = self.pdf.read(cx);
+        let words = &pdf.words().marks;
+        let tools = vec![
+            Tool { id: "take-comments", name: words.take.clone(), on: pdf.has_comments(), act: |pdf, _, cx| pdf.take_comments(cx) },
+            Tool { id: "bring-comments", name: words.bring.clone(), on: pdf.can_comment(), act: |pdf, _, cx| pdf.ask_for_comments(cx) },
+        ];
+        self.tool_row(tools, cx).into_any_element()
+    }
+
     fn step_tools(&self, cx: &App) -> [Tool; 2] {
         let pdf = self.pdf.read(cx);
         [
@@ -486,6 +497,7 @@ impl Render for PdfSidebar {
         let tools = match self.panel {
             Panel::Pages if changing => Some(self.page_tools(cx)),
             Panel::Files if changing => Some(self.file_tools(cx)),
+            Panel::Comments => Some(self.comment_tools(cx)),
             _ => None,
         };
         let pdf = self.pdf.read(cx);
