@@ -112,6 +112,7 @@ impl Render for Viewer {
                 div()
                     .flex()
                     .flex_none()
+                    .flex_wrap()
                     .items_center()
                     .gap_1()
                     .p_1()
@@ -140,6 +141,7 @@ impl Render for Viewer {
                             p.set_paper(next, cx);
                         });
                     }))
+                    .child(self.button("text", "Text only", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.set_reading(!p.is_reading(), cx))))
                     .child(self.button("present", "Present", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.present(window, cx))))
                     .child(self.button("tool", tool, cx, |v, _, cx| {
                         v.pdf.update(cx, |p, cx| {

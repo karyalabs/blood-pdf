@@ -183,6 +183,18 @@ requests (`take_requests`): the host asks the reader first. `take_changed` names
 `render/submit.blood` makes the data of a form as HTML, FDF, XFDF or the whole PDF, for a host to send. The Blood viewer has no network: after
 a yes from the reader it opens the address with short HTML data in the browser, and keeps anything else in a file next to the original.
 
+Other scripts need the interpreter in `script/js*.blood`: a lexer, a parser and an evaluator over plain vectors, with its own patterns
+(`js_regex.blood`) and the parts of Acrobat's objects that forms use (`js_acrobat.blood`). A host asks for it by handing `script.run_all`
+instead of `script.run_plain` to `set_field_with`, `press_with` and `start_with`; a program that never names it does not link it, and it adds
+about 0.3 MB to one that does. Scripts of the document run first, once. Fields run their scripts for typing, checking, entering and leaving;
+boxes run theirs for the mouse going down before they change. What is worked out for a field passes its check too, since many forms show and
+hide their totals there.
+
+Scripts are untrusted. They see a copy of the fields and can only ask the host for anything else. Each may take 3 million steps, 48 MB and 240
+levels, which fits in a stack of 512 KB, and after three that had to be stopped none run any more. `js_tests.blood` compares some 300
+expressions with what Node gives. Left out: classes, spread, destructuring, generators, promises, getters, and characters outside the
+basic plane count as one, not two. Of Acrobat's side: colors and pictures set by scripts, timers, templates, sounds and databases.
+
 A typed number may have the marks and the currency its field shows, which Acrobat refuses. An empty field counts as 0 in a sum or an average.
 
 Left out for now: rich text styles, cloudy borders, icons on push buttons, signing, and saving a file that was both damaged and encrypted.
@@ -326,6 +338,10 @@ behind and drops the document, unless something was filled in. Memory has no suc
 
 `stops.rs` reaches links with the keyboard: Tab goes to the next link or field on any page, Enter follows a link, Escape leaves it, and past
 the last one the keyboard goes on to what follows the view. In a field, Tab stays with the fields.
+
+`reading.rs` shows the text without its pages, in one column that fits the view (`PdfView::set_reading`, Ctrl or Cmd with `8`): headings, lists,
+tables, code, links, and figures drawn from the page. Zooming changes the size of the text, search marks its hits, and the reader stays on the
+page they were on. Not there yet: selecting text, scrolling to a hit within its page, a scroll bar, and paragraphs that go on past the end of a page.
 
 `access.rs` lays a node over each part of the pages around the view for screen readers: headings with their level, paragraphs, lists, tables
 with rows and columns, figures with their description, links and fields. They come from `Document::structure`, off the main thread, and only

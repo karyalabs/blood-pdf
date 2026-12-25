@@ -12,8 +12,8 @@ pub(crate) struct Stops {
 }
 
 pub(crate) struct Stop {
-    page: usize,
-    link: usize,
+    pub page: usize,
+    pub link: usize,
     areas: Vec<Rect>,
 }
 
@@ -73,11 +73,14 @@ impl PdfView {
                 match next {
                     Some(Next::Link(stop)) => {
                         view.layout.reveal(stop.page, stop.areas[0]);
+                        view.chase(stop.page);
                         view.stops.at = Some(stop);
                         window.focus(&view.stops.focus, cx);
                     }
                     Some(Next::Field(page, field)) => {
                         view.stops.at = None;
+                        // Fields are filled in on the pages.
+                        view.set_reading(false, cx);
                         view.layout.reveal(page, field.area);
                         window.focus(&view.focus, cx);
                         view.enter_field(page, field, false, window, cx);

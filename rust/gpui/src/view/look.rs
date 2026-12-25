@@ -63,11 +63,13 @@ impl PdfView {
     /// Goes to the next page, or the next pair of them.
     pub fn next_page(&mut self, cx: &mut Context<Self>) {
         self.layout.step_row(true);
+        self.read_from(self.layout.current());
         self.moved(cx);
     }
 
     pub fn previous_page(&mut self, cx: &mut Context<Self>) {
         self.layout.step_row(false);
+        self.read_from(self.layout.current());
         self.moved(cx);
     }
 
@@ -141,6 +143,7 @@ impl PdfView {
     pub fn present(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.presenting() || self.document().is_none() { return; }
         self.leave_field(window, cx);
+        self.set_reading(false, cx);
         self.finding = false;
         let grown = !window.is_fullscreen();
         if grown { window.toggle_fullscreen(); }
@@ -174,6 +177,7 @@ impl PdfView {
 
     /// Scrolls down by device pixels. Where pages show one at a time, going on past the end turns the page.
     pub(super) fn scroll_on(&mut self, dx: f64, dy: f64, by_key: bool, cx: &mut Context<Self>) {
+        if self.scroll_text(dy, cx) { return; }
         let edge = dy != 0.0 && self.layout.flow().paged && self.layout.at_edge(dy > 0.0);
         self.layout.scroll(dx, dy);
         if edge {
@@ -251,7 +255,7 @@ impl PdfView {
 const MAX_THUMBS: usize = 300;
 
 /// Drawn pixels as GPUI takes them.
-pub(super) fn image_of(mut bitmap: blood_pdf::Bitmap, paper: Paper) -> Result<Arc<RenderImage>, Error> {
+pub(crate) fn image_of(mut bitmap: blood_pdf::Bitmap, paper: Paper) -> Result<Arc<RenderImage>, Error> {
     if let Some((paper, ink)) = paper.colors() { bitmap.recolor(paper, ink); }
     // GPUI takes BGRA. Pages are opaque, so premultiplied or not is the same.
     for p in bitmap.rgba.chunks_exact_mut(4) { p.swap(0, 2); }

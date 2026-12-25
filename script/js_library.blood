@@ -1,0 +1,686 @@
+/// The functions that the language itself brings.
+namespace script
+
+priv fn fill_globals(mut vm: Vm) fails { Stop } {
+    // Objects 1 to 8 are what others are made after.
+    for i in 0..8u64 { vm.protos[i] = add_obj(mut vm, blank(.Plain, if i == 0 { 0 } else { 1 }))? }
+    for (class, name) in [(Class.Doc, "this"), (Class.Event, "event"), (Class.App, "app"), (Class.Util, "util"), (Class.Console, "console"), (Class.Math, "Math"), (Class.Plain, "global"), (Class.Plain, "color")] {
+        let o = add_obj(mut vm, blank(class, vm.protos[P_OBJECT]))?
+        if class is .Doc { vm.doc = o }
+        if class is .Event { vm.event = o }
+        let key = atom(mut vm, name)
+        vm.globals.insert(key, .Obj(o))
+    }
+    for (name, v) in [("undefined", Val.Undef), ("NaN", Val.Num(std.f64.NAN)), ("Infinity", Val.Num(std.f64.INFINITY))] { let key = atom(mut vm, name); vm.globals.insert(key, v) }
+    let key = atom(mut vm, "color")
+    let .Obj(palette) = vm.globals.get_cloned(key) ?? .Undef else { return }
+    let parts: Vec<(str, str, Vec<f64>)> = [
+        ("transparent", "T", []), ("black", "G", [0.0]), ("white", "G", [1.0]), ("red", "RGB", [1.0, 0.0, 0.0]), ("green", "RGB", [0.0, 1.0, 0.0]), ("blue", "RGB", [0.0, 0.0, 1.0]),
+        ("cyan", "CMYK", [1.0, 0.0, 0.0, 0.0]), ("magenta", "CMYK", [0.0, 1.0, 0.0, 0.0]), ("yellow", "CMYK", [0.0, 0.0, 1.0, 0.0]), ("dkGray", "G", [0.25]), ("gray", "G", [0.5]), ("ltGray", "G", [0.75]),
+    ]
+    for c in parts {
+        let items: Vec<Val> = [text_val(mut vm, c.1)?]
+        for v in c.2 { items.push(.Num(v)) }
+        let list = new_array(mut vm, move items)?
+        let name = atom(mut vm, c.0)
+        set_prop(mut vm, palette, name, list)?
+    }
+}
+
+priv fn is_global_function(s: str) -> bool {
+    match s {
+        "parseInt" | "parseFloat" | "isNaN" | "isFinite" | "String" | "Number" | "Boolean" | "Array" | "Object" | "Function" | "Date" | "RegExp" | "Error" | "TypeError" | "RangeError" | "SyntaxError" | "eval" | "escape" | "unescape"
+        | "encodeURIComponent" | "decodeURIComponent" | "encodeURI" | "decodeURI" | "Array.isArray" | "Object.keys" | "String.fromCharCode" | "Date.now" | "Date.UTC" | "Date.parse" | "Number.isNaN" | "Number.isFinite"
+        | "Number.isInteger" | "Number.parseFloat" | "Number.parseInt" => true,
+        _ => false,
+    }
+}
+
+/// Whether values with prefix `k` have method `s`.
+priv fn has_method(k: u8, s: str) -> bool {
+    match k {
+        's' => match s {
+            "charAt" | "charCodeAt" | "indexOf" | "lastIndexOf" | "includes" | "startsWith" | "endsWith" | "slice" | "substring" | "substr" | "toUpperCase" | "toLowerCase" | "toLocaleUpperCase" | "toLocaleLowerCase" | "trim"
+            | "trimStart" | "trimEnd" | "split" | "replace" | "replaceAll" | "match" | "search" | "concat" | "repeat" | "padStart" | "padEnd" | "toString" | "valueOf" | "localeCompare" => true, _ => false },
+        'a' => match s {
+            "push" | "pop" | "shift" | "unshift" | "slice" | "splice" | "concat" | "join" | "reverse" | "sort" | "indexOf" | "lastIndexOf" | "includes" | "forEach" | "map" | "filter" | "some" | "every" | "reduce" | "find" | "findIndex"
+            | "fill" | "toString" | "hasOwnProperty" => true, _ => false },
+        'n' => match s { "toFixed" | "toString" | "toPrecision" | "valueOf" | "toLocaleString" => true, _ => false },
+        'f' => match s { "call" | "apply" | "bind" | "toString" => true, _ => false },
+        'r' => match s { "test" | "exec" | "toString" => true, _ => false },
+        'd' => (s.starts_with("get") && s.len() > 6) || (s.starts_with("set") && s.len() > 6) || (match s { "getDay" | "valueOf" | "toString" | "toDateString" | "toLocaleDateString" | "toLocaleTimeString" | "toLocaleString" | "toISOString" | "toTimeString" => true, _ => false }),
+        'o' => match s { "hasOwnProperty" | "toString" | "valueOf" => true, _ => false },
+        'M' => match s { "abs" | "ceil" | "floor" | "round" | "trunc" | "sqrt" | "cbrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "exp" | "log" | "log10" | "log2" | "pow" | "min" | "max" | "random" | "sign" | "hypot" => true, _ => false },
+        _ => has_host_method(k, s),
+    }
+}
+
+priv fn math_value(s: str) -> Option<f64> {
+    match s { "PI" => .Some(std.f64.PI), "E" => .Some(std.f64.E), "LN2" => .Some(0.6931471805599453), "LN10" => .Some(2.302585092994046), "LOG2E" => .Some(1.4426950408889634), "LOG10E" => .Some(0.4342944819032518), "SQRT2" => .Some(1.4142135623730951), "SQRT1_2" => .Some(0.7071067811865476), _ => .None }
+}
+
+priv fn arg(args: Vec<Val>, i: u64) -> Val { if i < args.len() { args[i] } else { .Undef } }
+
+priv fn num_arg(mut vm: Vm, mut w: World, args: Vec<Val>, i: u64, other: f64) -> f64 fails { Stop } {
+    if i >= args.len() || args[i] is .Undef { return other }
+    let v = number_of(mut vm, mut w, args[i])?
+    if std.f64.is_nan(v) { 0.0 } else { v }
+}
+
+priv fn str_arg(mut vm: Vm, mut w: World, args: Vec<Val>, i: u64) -> str fails { Stop } { text_of(mut vm, mut w, arg(args, i))? }
+
+priv fn method(mut vm: Vm, mut w: World, k: u8, s: str, this: Val, args: Vec<Val>) -> Val fails { Stop } {
+    match k {
+        's' => string_method(mut vm, mut w, s, this, args)?,
+        'a' => array_method(mut vm, mut w, s, this, args)?,
+        'n' => number_method(mut vm, mut w, s, this, args)?,
+        'd' => date_method(mut vm, mut w, s, this, args)?,
+        'r' => regex_method(mut vm, mut w, s, this, args)?,
+        'f' => {
+            if s == "toString" { return new_str(mut vm, "function () {}")? }
+            let on = arg(args, 0)
+            let rest: Vec<Val> = []
+            if s == "apply" { if arg(args, 1) is .Obj(l) { rest = vm.objs[l.to_u64()].items.clone() } } else { for i in 1..args.len() { rest.push(args[i]) } }
+            if s == "bind" { return this }
+            call_value(mut vm, mut w, this, on, rest)?
+        },
+        'o' => {
+            if s == "valueOf" { return this }
+            if s == "toString" { return new_str(mut vm, to_text(vm, this))? }
+            let name = str_arg(mut vm, mut w, args, 0)?
+            let .Obj(o) = this else { return .Bool(false) }
+            for p in vm.objs[o.to_u64()].props { if vm.names[p.0.to_u64()] == name { return .Bool(true) } }
+            .Bool(false)
+        },
+        'M' => .Num(math(mut vm, mut w, s, args)?),
+        _ => host_method(mut vm, mut w, k, s, this, args)?,
+    }
+}
+
+priv fn math(mut vm: Vm, mut w: World, s: str, args: Vec<Val>) -> f64 fails { Stop } {
+    let all: Vec<f64> = []
+    for a in args { all.push(number_of(mut vm, mut w, a)?) }
+    if s == "min" || s == "max" {
+        let out = if s == "min" { std.f64.INFINITY } else { std.f64.NEG_INFINITY }
+        for v in all { if std.f64.is_nan(v) { return v }; if (s == "min") == (v < out) && v != out { out = v } }
+        return out
+    }
+    if s == "random" {
+        // Nothing in a form should depend on it, so any spread will do.
+        vm.seed = (vm.seed * 48271) % 2147483647
+        return vm.seed.to_f64() / 2147483647.0
+    }
+    if s == "hypot" { let t: f64 = 0.0; for v in all { t += v * v }; return std.f64.sqrt(t) }
+    if all.is_empty() { return std.f64.NAN }
+    let v = all[0]
+    let y = if all.len() > 1 { all[1] } else { std.f64.NAN }
+    match s {
+        "abs" => std.f64.abs(v), "ceil" => v.ceil(), "floor" => v.floor(), "round" => (v + 0.5).floor(), "trunc" => v.trunc(), "sqrt" => std.f64.sqrt(v), "cbrt" => std.f64.cbrt(v), "sin" => std.f64.sin(v), "cos" => std.f64.cos(v),
+        "tan" => std.f64.tan(v), "asin" => std.f64.asin(v), "acos" => std.f64.acos(v), "atan" => std.f64.atan(v), "atan2" => std.f64.atan2(v, y), "exp" => std.f64.exp(v), "log" => std.f64.ln(v), "log10" => std.f64.log10(v),
+        "log2" => std.f64.log2(v), "pow" => std.f64.pow(v, y), _ => if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { v },
+    }
+}
+
+/// A place given by a script: from the end when below 0.
+priv fn place_in(v: f64, n: u64) -> u64 { let k = v.trunc(); if k < 0.0 { std.num.max<f64>(n.to_f64() + k, 0.0).to_u64() } else { std.num.min<f64>(k, n.to_f64()).to_u64() } }
+
+priv fn find_scalars(s: [u32], what: [u32], from: u64) -> Option<u64> {
+    let i = from
+    while i + what.len() <= s.len() {
+        let good = true
+        for k in 0..what.len() { if s[i + k] != what[k] { good = false; break } }
+        if good { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn string_method(mut vm: Vm, mut w: World, name: str, this: Val, args: Vec<Val>) -> Val fails { Stop } {
+    let text = text_of(mut vm, mut w, this)?
+    tick(mut vm, text.len() / 8)?
+    match name {
+        "toString" | "valueOf" => return new_str(mut vm, text)?,
+        "trim" => return new_str(mut vm, text.replace("\u{a0}", " ").trim())?,
+        "trimStart" => return new_str(mut vm, text.trim_start())?,
+        "trimEnd" => return new_str(mut vm, text.trim_end())?,
+        "concat" => { for a in args { text.push(text_of(mut vm, mut w, a)?) }; return new_str(mut vm, text)? },
+        "localeCompare" => { let other = str_arg(mut vm, mut w, args, 0)?; return .Num(match std.text.cmp(text, other) { .Less => -1.0, .Greater => 1.0, _ => 0.0 }) },
+        "repeat" => {
+            let n = num_arg(mut vm, mut w, args, 0, 0.0)?
+            if n < 0.0 || n * text.len().to_f64() > MAX_TEXT.to_f64() || n > 1.0e7 { fail Stop.Limit }
+            return new_str(mut vm, std.text.repeat(text, n.to_u64()))?
+        },
+        "split" => return split(mut vm, mut w, text, args)?,
+        "replace" | "replaceAll" => return replace(mut vm, mut w, text, args, name == "replaceAll")?,
+        "match" => {
+            let re = regex_arg(mut vm, mut w, arg(args, 0))?
+            let p = pattern_index(vm, re)
+            if !vm.patterns[p].global { return regex_method(mut vm, mut w, "exec", .Obj(re), [this])? }
+            let s = scalars_of(text)
+            let out: Vec<Val> = []
+            let at: u64 = 0
+            while run_pattern(mut vm, p, s.view_of(), at)? is .Some(m) {
+                out.push(new_str(mut vm, scalars_text(s.view_of()[m[0].to_u64()..m[1].to_u64()]))?)
+                at = if m[1] == m[0] { m[1].to_u64() + 1 } else { m[1].to_u64() }
+                if at > s.len() { break }
+            }
+            return if out.is_empty() { .Null } else { new_array(mut vm, move out)? }
+        },
+        "search" => {
+            let re = regex_arg(mut vm, mut w, arg(args, 0))?
+            let p = pattern_index(vm, re)
+            let s = scalars_of(text)
+            return .Num(if run_pattern(mut vm, p, s.view_of(), 0)? is .Some(m) { m[0].to_f64() } else { -1.0 })
+        },
+        _ => {},
+    }
+    let s = scalars_of(text)
+    let n = s.len()
+    match name {
+        "charAt" => { let i = num_arg(mut vm, mut w, args, 0, 0.0)?; new_str(mut vm, if i >= 0.0 && i < n.to_f64() { std.text.from_scalar(s[i.to_u64()]) } else { "" })? },
+        "charCodeAt" => { let i = num_arg(mut vm, mut w, args, 0, 0.0)?; .Num(if i >= 0.0 && i < n.to_f64() { s[i.to_u64()].to_f64() } else { std.f64.NAN }) },
+        "indexOf" | "includes" | "startsWith" | "endsWith" | "lastIndexOf" => {
+            let what = scalars_of(str_arg(mut vm, mut w, args, 0)?)
+            let from = std.num.clamp<f64>(num_arg(mut vm, mut w, args, 1, if name == "lastIndexOf" || name == "endsWith" { n.to_f64() } else { 0.0 })?, 0.0, n.to_f64()).to_u64()
+            let at: Option<u64> = .None
+            if name == "lastIndexOf" { for i in 0..(from + 1) { if from - i + what.len() <= n && begins_with(s.view_of(), what.view_of(), from - i) { at = .Some(from - i); break } } }
+            else if name == "startsWith" { return .Bool(begins_with(s.view_of(), what.view_of(), from)) }
+            else if name == "endsWith" { return .Bool(from >= what.len() && begins_with(s.view_of(), what.view_of(), from - what.len())) }
+            else { at = find_scalars(s.view_of(), what.view_of(), from) }
+            if name == "includes" { .Bool(at.is_some()) } else { .Num(if at is .Some(i) { i.to_f64() } else { -1.0 }) }
+        },
+        "slice" | "substring" | "substr" => {
+            let a = num_arg(mut vm, mut w, args, 0, 0.0)?
+            let (from, to) = (0u64, 0u64)
+            if name == "substr" {
+                from = place_in(a, n)
+                to = std.num.min<f64>(from.to_f64() + std.num.max<f64>(num_arg(mut vm, mut w, args, 1, n.to_f64())?, 0.0).trunc(), n.to_f64()).to_u64()
+            } else {
+                let b = num_arg(mut vm, mut w, args, 1, n.to_f64())?
+                if name == "slice" { from = place_in(a, n); to = place_in(b, n) } else {
+                    from = place_in(std.num.max<f64>(a, 0.0), n)
+                    to = place_in(std.num.max<f64>(b, 0.0), n)
+                    if from > to { let t = from; from = to; to = t }
+                }
+            }
+            new_str(mut vm, if from < to { scalars_text(s.view_of()[from..to]) } else { "" })?
+        },
+        "toUpperCase" | "toLocaleUpperCase" => { let out = ""; for c in s { if c == 0xdf { out.push("SS") } else { std.text.push_scalar(mut out, high(c)) } }; new_str(mut vm, move out)? },
+        "toLowerCase" | "toLocaleLowerCase" => { for c in mut s { c = low(c) }; new_str(mut vm, scalars_text(s.view_of()))? },
+        _ => {
+            // padStart and padEnd
+            let want = num_arg(mut vm, mut w, args, 0, 0.0)?
+            if want > 1.0e6 { fail Stop.Limit }
+            let fill: Vec<u32> = [32]
+            if args.len() > 1 { fill = scalars_of(str_arg(mut vm, mut w, args, 1)?) }
+            if want <= n.to_f64() || fill.is_empty() { return new_str(mut vm, text)? }
+            let pad: Vec<u32> = []
+            for i in 0..(want.to_u64() - n) { pad.push(fill[i % fill.len()]) }
+            new_str(mut vm, if name == "padStart" { "${scalars_text(pad.view_of())}$text" } else { "$text${scalars_text(pad.view_of())}" })?
+        },
+    }
+}
+
+priv fn begins_with(s: [u32], what: [u32], at: u64) -> bool {
+    if at + what.len() > s.len() { return false }
+    for k in 0..what.len() { if s[at + k] != what[k] { return false } }
+    true
+}
+
+priv fn is_regex(vm: Vm, v: Val) -> bool { v is .Obj(o) && vm.objs[o.to_u64()].class is .Regex }
+
+priv fn regex_arg(mut vm: Vm, mut w: World, v: Val) -> u32 fails { Stop } {
+    if v is .Obj(o) && is_regex(vm, v) { return o }
+    let s = if v is .Undef { "" } else { text_of(mut vm, mut w, v)? }
+    if new_regex(mut vm, s, "")? is .Obj(o) { o } else { 0 }
+}
+
+priv fn pattern_index(vm: Vm, re: u32) -> u64 { if vm.objs[re.to_u64()].items[0] is .Num(n) { n.to_u64() } else { 0 } }
+
+/// Runs a pattern, with its steps on the script's account.
+priv fn run_pattern(mut vm: Vm, p: u64, s: [u32], from: u64) -> Option<Vec<i64>> fails { Stop } {
+    let left = MAX_STEPS.saturating_sub(vm.steps)
+    let steps = left
+    let out = find_match(vm.patterns[p], s, from, mut steps)
+    if steps == 0 { vm.steps = MAX_STEPS + 1; fail Stop.Limit }
+    vm.steps += (left - steps) / 4
+    out
+}
+
+priv fn split(mut vm: Vm, mut w: World, text: str, args: Vec<Val>) -> Val fails { Stop } {
+    let out: Vec<Val> = []
+    let most = num_arg(mut vm, mut w, args, 1, 1.0e9)?.to_u64()
+    if arg(args, 0) is .Undef { let all = new_str(mut vm, text.clone())?; return new_array(mut vm, [all])? }
+    let s = scalars_of(text)
+    let from: u64 = 0
+    if is_regex(vm, args[0]) {
+        let re = regex_arg(mut vm, mut w, args[0])?
+        let p = pattern_index(vm, re)
+        let at: u64 = 0
+        while at < s.len() && run_pattern(mut vm, p, s.view_of(), at)? is .Some(m) {
+            let (a, b) = (m[0].to_u64(), m[1].to_u64())
+            if b == a && (a == from || a >= s.len()) { at += 1; if a >= s.len() { break }; if a > from { } else { continue } }
+            out.push(new_str(mut vm, scalars_text(s.view_of()[from..a]))?)
+            for g in 1..(m.len() / 2) { out.push(if m[g * 2] < 0 { .Undef } else { new_str(mut vm, scalars_text(s.view_of()[m[g * 2].to_u64()..m[g * 2 + 1].to_u64()]))? }) }
+            from = b
+            at = if b == a { b + 1 } else { b }
+        }
+    } else {
+        let what = scalars_of(str_arg(mut vm, mut w, args, 0)?)
+        if what.is_empty() { for c in s { out.push(new_str(mut vm, std.text.from_scalar(c))?) }; out.truncate(most); return new_array(mut vm, move out)? }
+        while find_scalars(s.view_of(), what.view_of(), from) is .Some(i) { out.push(new_str(mut vm, scalars_text(s.view_of()[from..i]))?); from = i + what.len() }
+    }
+    out.push(new_str(mut vm, scalars_text(s.view_of()[from..s.len()]))?)
+    out.truncate(most)
+    new_array(mut vm, move out)?
+}
+
+priv fn replace(mut vm: Vm, mut w: World, text: str, args: Vec<Val>, all: bool) -> Val fails { Stop } {
+    let s = scalars_of(text)
+    let by = arg(args, 1)
+    let run = by is .Obj(_)
+    let with = if run { "" } else { text_of(mut vm, mut w, by)? }
+    let out = ""
+    let from: u64 = 0
+    let at: u64 = 0
+    let re = is_regex(vm, arg(args, 0))
+    let p: u64 = 0
+    let what: Vec<u32> = []
+    if re { let id = regex_arg(mut vm, mut w, args[0])?; p = pattern_index(vm, id) } else { what = scalars_of(str_arg(mut vm, mut w, args, 0)?) }
+    let many = all || (re && vm.patterns[p].global)
+    while at <= s.len() {
+        let m: Vec<i64> = []
+        if re { if run_pattern(mut vm, p, s.view_of(), at)? is .Some(found) { m = found.clone() } }
+        else if find_scalars(s.view_of(), what.view_of(), at) is .Some(i) { m = [i.to_i64(), (i + what.len()).to_i64()] }
+        if m.is_empty() { break }
+        let (a, b) = (m[0].to_u64(), m[1].to_u64())
+        out.push(scalars_text(s.view_of()[from..a]))
+        if run {
+            let given: Vec<Val> = []
+            for g in 0..(m.len() / 2) { given.push(if m[g * 2] < 0 { .Undef } else { new_str(mut vm, scalars_text(s.view_of()[m[g * 2].to_u64()..m[g * 2 + 1].to_u64()]))? }) }
+            given.push(.Num(a.to_f64()))
+            given.push(new_str(mut vm, text.clone())?)
+            let v = call_value(mut vm, mut w, by, .Undef, given)?
+            out.push(text_of(mut vm, mut w, v)?)
+        } else { put_replacement(mut out, with, s.view_of(), m) }
+        if out.len() > MAX_TEXT { fail Stop.Limit }
+        from = b
+        at = b
+        if b == a { if b < s.len() { std.text.push_scalar(mut out, s[b]) }; from = std.num.min<u64>(b + 1, s.len()); at = b + 1 }
+        if !many { break }
+    }
+    out.push(scalars_text(s.view_of()[from..s.len()]))
+    new_str(mut vm, move out)?
+}
+
+/// Writes what takes a match's place, where `$1` is a group and `$&` the match.
+priv fn put_replacement(mut out: str, with: str, s: [u32], m: Vec<i64>) {
+    let i: u64 = 0
+    let r = scalars_of(with)
+    while i < r.len() {
+        if r[i] == '$' && i + 1 < r.len() {
+            let c = r[i + 1]
+            if c == '$' { out.push("$"); i += 2; continue }
+            let g = if c == '&' { 0u64 } else if c >= '1' && c <= '9' { (c - '0').to_u64() } else { 1000 }
+            if g < 10 && g == 1 && i + 2 < r.len() && r[i + 2] >= '0' && r[i + 2] <= '9' && 10 + (r[i + 2] - '0').to_u64() < m.len() / 2 { g = 10 + (r[i + 2] - '0').to_u64() }
+            if g < m.len() / 2 {
+                if m[g * 2] >= 0 { out.push(scalars_text(s[m[g * 2].to_u64()..m[g * 2 + 1].to_u64()])) }
+                i += if g > 9 { 3 } else { 2 }
+                continue
+            }
+        }
+        std.text.push_scalar(mut out, r[i])
+        i += 1
+    }
+}
+
+priv fn regex_method(mut vm: Vm, mut w: World, name: str, this: Val, args: Vec<Val>) -> Val fails { Stop } {
+    if name == "toString" { return new_str(mut vm, to_text(vm, this))? }
+    let .Obj(re) = this else { return .Null }
+    let at = re.to_u64()
+    let p = pattern_index(vm, re)
+    let s = scalars_of(str_arg(mut vm, mut w, args, 0)?)
+    let global = vm.patterns[p].global
+    let from = if global { std.num.max<f64>(vm.objs[at].num, 0.0).to_u64() } else { 0 }
+    let found = if from <= s.len() { run_pattern(mut vm, p, s.view_of(), from)? } else { Option<Vec<i64>>.None }
+    let .Some(m) = found else { vm.objs[at].num = 0.0; return if name == "test" { .Bool(false) } else { .Null } }
+    if global { vm.objs[at].num = m[1].to_f64() + (if m[1] == m[0] { 1.0 } else { 0.0 }) }
+    if name == "test" { return .Bool(true) }
+    let items: Vec<Val> = []
+    for g in 0..(m.len() / 2) { items.push(if m[g * 2] < 0 { .Undef } else { new_str(mut vm, scalars_text(s.view_of()[m[g * 2].to_u64()..m[g * 2 + 1].to_u64()]))? }) }
+    let out = new_array(mut vm, move items)?
+    if out is .Obj(o) {
+        let (index, input) = (atom(mut vm, "index"), atom(mut vm, "input"))
+        set_prop(mut vm, o, index, .Num(m[0].to_f64()))?
+        let whole = new_str(mut vm, scalars_text(s.view_of()))?
+        set_prop(mut vm, o, input, whole)?
+    }
+    out
+}
+
+priv fn number_method(mut vm: Vm, mut w: World, name: str, this: Val, args: Vec<Val>) -> Val fails { Stop } {
+    if this is .Bool(b) { return new_str(mut vm, if b { "true" } else { "false" })? }
+    let v = number_of(mut vm, mut w, this)?
+    let sign = if v < 0.0 { "-" } else { "" }
+    match name {
+        "valueOf" => .Num(v),
+        "toFixed" => {
+            let k = num_arg(mut vm, mut w, args, 0, 0.0)?
+            if k < 0.0 || k > 100.0 { return raise<Val>(mut vm, "RangeError", "toFixed takes 0 to 100")? }
+            let s = exact_text(v, k.to_u64())
+            new_str(mut vm, if (loose_number(s) ?? 0.0) == 0.0 { s } else { "$sign$s" })?
+        },
+        "toPrecision" => {
+            if arg(args, 0) is .Undef || v == 0.0 || !v.is_finite() { return new_str(mut vm, number_text(v))? }
+            let k = std.num.clamp<f64>(num_arg(mut vm, mut w, args, 0, 6.0)?, 1.0, 21.0)
+            let whole = std.f64.log10(std.f64.abs(v)).floor() + 1.0
+            new_str(mut vm, if whole > k { number_text(v) } else { "$sign${fixed_text(v, (k - whole).to_u64())}" })?
+        },
+        "toLocaleString" => { let s = number_text(std.f64.abs(v)); let dot = s.find(".") ?? s.len(); new_str(mut vm, "$sign${grouped_text(v, std.num.min<u64>(s.len() - std.num.min<u64>(dot + 1, s.len()), 3), 0)}")? },
+        _ => {
+            let base = num_arg(mut vm, mut w, args, 0, 10.0)?
+            if base == 10.0 || base < 2.0 || base > 36.0 || !v.is_finite() || std.f64.abs(v) > 9.0e15 { return new_str(mut vm, number_text(v))? }
+            let left = std.f64.abs(v).trunc().to_u64()
+            let digits: Vec<u8> = []
+            loop { let d = (left % base.to_u64()).to_u8(); digits.push(if d < 10 { '0' + d } else { 'a' + (d - 10) }); left = left / base.to_u64(); if left == 0 { break } }
+            let out = sign.clone()
+            for i in 0..digits.len() { std.text.push_scalar(mut out, digits[digits.len() - 1 - i].to_u32()) }
+            new_str(mut vm, move out)?
+        },
+    }
+}
+
+priv fn array_method(mut vm: Vm, mut w: World, name: str, this: Val, args: Vec<Val>) -> Val fails { Stop } {
+    let .Obj(o) = this else {
+        // Such as `Array.prototype.slice.call("abc")`.
+        if this is .Str(_) { let none: Vec<Val> = [text_val(mut vm, "")?]; let text = to_text(vm, this); let all = split(mut vm, mut w, text, none)?; return array_method(mut vm, mut w, name, all, args)? }
+        return raise<Val>(mut vm, "TypeError", "that is not a list")?
+    }
+    let at = o.to_u64()
+    let n = vm.objs[at].items.len()
+    tick(mut vm, n / 8)?
+    match name {
+        "push" => { charge(mut vm, args.len() * 16)?; for a in args { vm.objs[at].items.push(a) }; return .Num((n + args.len()).to_f64()) },
+        "pop" => return (try vm.objs[at].items.pop()).ok() ?? .Undef,
+        "shift" => return if n == 0 { .Undef } else { (try vm.objs[at].items.remove(0)).ok() ?? .Undef },
+        "unshift" => { let all = args.clone(); for v in vm.objs[at].items { all.push(v) }; charge(mut vm, args.len() * 16)?; let count = all.len(); vm.objs[at].items = move all; return .Num(count.to_f64()) },
+        "slice" => {
+            let from = place_in(num_arg(mut vm, mut w, args, 0, 0.0)?, n)
+            let to = place_in(num_arg(mut vm, mut w, args, 1, n.to_f64())?, n)
+            let out: Vec<Val> = []
+            for i in from..std.num.max<u64>(to, from) { out.push(vm.objs[at].items[i]) }
+            return new_array(mut vm, move out)?
+        },
+        "splice" => {
+            let from = place_in(num_arg(mut vm, mut w, args, 0, 0.0)?, n)
+            let count = if args.len() < 2 { n - from } else { std.num.clamp<f64>(num_arg(mut vm, mut w, args, 1, 0.0)?, 0.0, (n - from).to_f64()).to_u64() }
+            let (left, gone): (Vec<Val>, Vec<Val>) = ([], [])
+            for i in 0..n {
+                if i == from { for k in 2..args.len() { left.push(args[k]) } }
+                if i >= from && i < from + count { gone.push(vm.objs[at].items[i]) } else { left.push(vm.objs[at].items[i]) }
+            }
+            if from == n { for k in 2..args.len() { left.push(args[k]) } }
+            charge(mut vm, args.len() * 16)?
+            vm.objs[at].items = move left
+            return new_array(mut vm, move gone)?
+        },
+        "concat" => {
+            let out = vm.objs[at].items.clone()
+            for a in args { if a is .Obj(b) && vm.objs[b.to_u64()].class is .Array { for v in vm.objs[b.to_u64()].items { out.push(v) } } else { out.push(a) } }
+            return new_array(mut vm, move out)?
+        },
+        "join" | "toString" => {
+            let by = if arg(args, 0) is .Undef { "," } else { str_arg(mut vm, mut w, args, 0)? }
+            let out = ""
+            for i in 0..n {
+                if i > 0 { out.push(by) }
+                let v = vm.objs[at].items[i]
+                if !(v is .Undef | .Null) { out.push(text_of(mut vm, mut w, v)?) }
+                if out.len() > MAX_TEXT { fail Stop.Limit }
+                if i >= vm.objs[at].items.len() { break }
+            }
+            return new_str(mut vm, move out)?
+        },
+        "reverse" => { let all: Vec<Val> = []; for i in 0..n { all.push(vm.objs[at].items[n - 1 - i]) }; vm.objs[at].items = move all; return this },
+        "indexOf" | "includes" | "lastIndexOf" => {
+            let what = arg(args, 0)
+            let found: Option<u64> = .None
+            for i in 0..n { if same(vm, vm.objs[at].items[i], what) { found = .Some(i); if name != "lastIndexOf" { break } } }
+            return if name == "includes" { .Bool(found.is_some()) } else { .Num(if found is .Some(i) { i.to_f64() } else { -1.0 }) }
+        },
+        "fill" => { let v = arg(args, 0); for i in 0..n { vm.objs[at].items[i] = v }; return this },
+        "hasOwnProperty" => { let s = str_arg(mut vm, mut w, args, 0)?; return .Bool(s == "length" || (index_of(s) is .Some(i) && i < n)) },
+        "sort" => {
+            let items = vm.objs[at].items.clone()
+            let sorted = merge_sort(mut vm, mut w, items, arg(args, 0))?
+            vm.objs[at].items = move sorted
+            return this
+        },
+        _ => {},
+    }
+    // The rest call a function for each item.
+    let f = arg(args, 0)
+    let out: Vec<Val> = []
+    let sum = arg(args, 1)
+    for i in 0..n {
+        if i >= vm.objs[at].items.len() { break }
+        let v = vm.objs[at].items[i]
+        if name == "reduce" {
+            if i == 0 && args.len() < 2 { sum = v; continue }
+            sum = call_value(mut vm, mut w, f, .Undef, [sum, v, .Num(i.to_f64()), this])?
+            continue
+        }
+        let r = call_value(mut vm, mut w, f, arg(args, 1), [v, .Num(i.to_f64()), this])?
+        let yes = truthy(vm, r)
+        match name {
+            "map" => out.push(r),
+            "filter" => if yes { out.push(v) },
+            "some" => if yes { return .Bool(true) },
+            "every" => if !yes { return .Bool(false) },
+            "find" => if yes { return v },
+            "findIndex" => if yes { return .Num(i.to_f64()) },
+            _ => {},
+        }
+    }
+    match name { "map" | "filter" => new_array(mut vm, move out)?, "some" => .Bool(false), "every" => .Bool(true), "findIndex" => .Num(-1.0), "reduce" => sum, _ => .Undef }
+}
+
+priv fn merge_sort(mut vm: Vm, mut w: World, items: Vec<Val>, by: Val) -> Vec<Val> fails { Stop } {
+    let from = items.clone()
+    let n = from.len()
+    let width: u64 = 1
+    while width < n {
+        let to: Vec<Val> = Vec.with_capacity(n)
+        let start: u64 = 0
+        while start < n {
+            let (a, b) = (start, std.num.min<u64>(start + width, n))
+            let (mid, end) = (b, std.num.min<u64>(start + width * 2, n))
+            while a < mid || b < end {
+                tick(mut vm, 1)?
+                let left = b >= end || (a < mid && !comes_after(mut vm, mut w, from[a], from[b], by)?)
+                if left { to.push(from[a]); a += 1 } else { to.push(from[b]); b += 1 }
+            }
+            start = end
+        }
+        from = move to
+        width *= 2
+    }
+    from
+}
+
+/// Whether `a` belongs after `b`.
+priv fn comes_after(mut vm: Vm, mut w: World, a: Val, b: Val, by: Val) -> bool fails { Stop } {
+    if a is .Undef { return !(b is .Undef) }
+    if b is .Undef { return false }
+    if by is .Obj(_) { let v = call_value(mut vm, mut w, by, .Undef, [a, b])?; return number_of(mut vm, mut w, v)? > 0.0 }
+    std.text.cmp(to_text(vm, a), to_text(vm, b)) is .Greater
+}
+
+/// The number at the start of `s` in `base`, which 0 leaves open.
+priv fn parse_int(s: str, base: f64) -> f64 {
+    let t = s.trim()
+    let minus = t.starts_with("-")
+    let i: u64 = if minus || t.starts_with("+") { 1 } else { 0 }
+    let b = if base >= 2.0 && base <= 36.0 { base.to_u32() } else { 10 }
+    if (base == 0.0 || base == 16.0) && i + 1 < t.len() && t.byte(i) == '0' && (t.byte(i + 1) | 32) == 'x' { b = 16; i += 2 }
+    let from = i
+    let v: f64 = 0.0
+    while i < t.len() {
+        let c = t.byte(i)
+        let d: u32 = if is_digit(c) { (c - '0').to_u32() } else if (c | 32) >= 'a' && (c | 32) <= 'z' { ((c | 32) - 'a').to_u32() + 10 } else { 99 }
+        if d >= b { break }
+        v = v * b.to_f64() + d.to_f64()
+        i += 1
+    }
+    if i == from { std.f64.NAN } else if minus { 0.0 - v } else { v }
+}
+
+priv fn date_parts(mut vm: Vm, mut w: World, args: Vec<Val>) -> f64 fails { Stop } {
+    let v: [f64; 7] = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0..std.num.min<u64>(args.len(), 7) { v[i] = number_of(mut vm, mut w, args[i])? }
+    if v[0] >= 0.0 && v[0] <= 99.0 { v[0] += 1900.0 }
+    time_of(v[0], v[1], v[2], v[3], v[4], v[5], v[6])
+}
+
+/// A date in text, as scripts write them.
+priv fn read_date(s: str, now: f64) -> f64 {
+    let iso = s.len() >= 10 && s.byte(4) == '-'
+    date_in(if iso { "yyyy-mm-dd HH:MM:ss" } else { "m/d/yyyy HH:MM:ss" }, if iso { s[0..std.num.min<u64>(s.find(".") ?? s.len(), 19)].clone() } else { s.clone() }, now) ?? std.f64.NAN
+}
+
+priv fn construct_native(mut vm: Vm, mut w: World, name: str, args: Vec<Val>) -> Val fails { Stop } {
+    match name {
+        "Array" => if args.len() == 1 && args[0] is .Num(n) {
+            if n < 0.0 || n > 1.0e6 || n != n.trunc() { return raise<Val>(mut vm, "RangeError", "Invalid array length")? }
+            return new_array(mut vm, Vec.filled(n.to_u64(), .Undef))?
+        } else { return new_array(mut vm, args.clone())? },
+        "Object" => return if arg(args, 0) is .Obj(_) { args[0] } else { .Obj(new_plain(mut vm)?) },
+        "Date" => {
+            let o = blank(.Date, vm.protos[P_DATE])
+            o.num = if args.is_empty() { w.now } else if args.len() > 1 { date_parts(mut vm, mut w, args)? } else if args[0] is .Str(s) { read_date(vm.strs[s.to_u64()], w.now) } else { number_of(mut vm, mut w, args[0])? }
+            return .Obj(add_obj(mut vm, move o)?)
+        },
+        "RegExp" => {
+            let s = if arg(args, 0) is .Obj(r) && is_regex(vm, args[0]) { vm.names[vm.objs[r.to_u64()].code.to_u64()].clone() } else { str_arg(mut vm, mut w, args, 0)? }
+            let flags = if args.len() > 1 { str_arg(mut vm, mut w, args, 1)? } else { "" }
+            return new_regex(mut vm, s, flags)?
+        },
+        "String" | "Number" | "Boolean" => {
+            let v = call_global(mut vm, mut w, name, args)?
+            let o = blank(.Wrapped, vm.protos[if name == "String" { P_STRING } else { P_NUMBER }])
+            o.held = v
+            return .Obj(add_obj(mut vm, move o)?)
+        },
+        "Error" | "TypeError" | "RangeError" | "SyntaxError" => {
+            let o = blank(.Error, vm.protos[P_ERROR])
+            let kind = text_val(mut vm, name)?
+            let text = new_str(mut vm, if args.is_empty() { "" } else { str_arg(mut vm, mut w, args, 0)? })?
+            o.props = [(atom(mut vm, "name"), kind), (atom(mut vm, "message"), text)]
+            return .Obj(add_obj(mut vm, move o)?)
+        },
+        "Function" => {
+            let names = ""
+            for i in 0..args.len().saturating_sub(1) { if i > 0 { names.push(",") }; names.push(str_arg(mut vm, mut w, args, i)?) }
+            let body = if args.is_empty() { "" } else { str_arg(mut vm, mut w, args, args.len() - 1)? }
+            return call_global(mut vm, mut w, "eval", [new_str(mut vm, "(function($names){$body})")?])?
+        },
+        _ => {},
+    }
+    raise<Val>(mut vm, "TypeError", "$name is not a constructor")?
+}
+
+priv fn call_global(mut vm: Vm, mut w: World, name: str, args: Vec<Val>) -> Val fails { Stop } {
+    if name.starts_with("AF") { return call_helper(mut vm, mut w, name, args)? }
+    match name {
+        "String" => new_str(mut vm, if args.is_empty() { "" } else { str_arg(mut vm, mut w, args, 0)? })?,
+        "Number" => .Num(if args.is_empty() { 0.0 } else { number_of(mut vm, mut w, args[0])? }),
+        "Boolean" => .Bool(truthy(vm, arg(args, 0))),
+        "parseInt" | "Number.parseInt" => { let s = str_arg(mut vm, mut w, args, 0)?; .Num(parse_int(s, num_arg(mut vm, mut w, args, 1, 0.0)?)) },
+        "parseFloat" | "Number.parseFloat" => {
+            let s = str_arg(mut vm, mut w, args, 0)?.trim()
+            let end = number_end(s)
+            .Num(if end > 0 { digits_number(s[0..end].clone()) } else if s.starts_with("Infinity") { std.f64.INFINITY } else { std.f64.NAN })
+        },
+        "isNaN" => .Bool(std.f64.is_nan(number_of(mut vm, mut w, arg(args, 0))?)),
+        "isFinite" => .Bool(number_of(mut vm, mut w, arg(args, 0))?.is_finite()),
+        "Number.isNaN" => .Bool(arg(args, 0) is .Num(v) && std.f64.is_nan(v)),
+        "Number.isFinite" => .Bool(arg(args, 0) is .Num(v) && v.is_finite()),
+        "Number.isInteger" => .Bool(arg(args, 0) is .Num(v) && v.is_finite() && v == v.trunc()),
+        "Array.isArray" => .Bool(arg(args, 0) is .Obj(o) && vm.objs[o.to_u64()].class is .Array),
+        "Object.keys" => { let out: Vec<Val> = []; for k in keys_of(vm, arg(args, 0)) { out.push(new_str(mut vm, k.clone())?) }; new_array(mut vm, move out)? },
+        "String.fromCharCode" => { let s = ""; for a in args { let v = number_of(mut vm, mut w, a)?; std.text.push_scalar(mut s, if v >= 0.0 && v < 55296.0 { v.to_u32() } else { 0xfffd }) }; new_str(mut vm, move s)? },
+        "Date" => new_str(mut vm, date_text("ddd mmm dd yyyy HH:MM:ss", w.now))?,
+        "Date.now" => .Num(w.now),
+        "Date.UTC" => .Num(date_parts(mut vm, mut w, args)?),
+        "Date.parse" => { let s = str_arg(mut vm, mut w, args, 0)?; .Num(read_date(s, w.now)) },
+        "eval" => {
+            let .Str(s) = arg(args, 0) else { return arg(args, 0) }
+            let source = vm.strs[s.to_u64()].clone()
+            tick(mut vm, source.len())?
+            charge(mut vm, source.len() * 40)?
+            let code = parse(mut vm, source) catch { BadScript { why, .. } => return raise<Val>(mut vm, "SyntaxError", why)? }
+            let doc = vm.doc
+            deeper_call(mut vm)?
+            let v = run_global(mut vm, mut w, code, .Obj(doc))?
+            vm.depth -= 1
+            v
+        },
+        "escape" | "encodeURIComponent" | "encodeURI" => {
+            let s = str_arg(mut vm, mut w, args, 0)?
+            let out = ""
+            for b in std.bytes.of_str(s) {
+                let c = b.to_u32()
+                if std.text.is_ascii_alnum(b) || "-_.!~*'()".contains(if b < 128 { std.text.from_scalar(c) } else { " " }) || (name == "encodeURI" && b < 128 && ";/?:@&=+$,#".contains(std.text.from_scalar(c))) { std.text.push_scalar(mut out, c) }
+                else { out.push("%"); for d in [c / 16, c % 16] { std.text.push_scalar(mut out, if d < 10 { 48 + d } else { 55 + d }) } }
+            }
+            new_str(mut vm, move out)?
+        },
+        "unescape" | "decodeURIComponent" | "decodeURI" => {
+            let s = std.bytes.of_str(str_arg(mut vm, mut w, args, 0)?)
+            let out: Vec<u8> = []
+            let i: u64 = 0
+            while i < s.len() {
+                if s[i] == '%' && i + 2 < s.len() && hex_value(s[i + 1]) < 16 && hex_value(s[i + 2]) < 16 { out.push((hex_value(s[i + 1]) * 16 + hex_value(s[i + 2])).to_u8()); i += 3 } else { out.push(s[i]); i += 1 }
+            }
+            new_str(mut vm, std.text.from_utf8_lossy(out.view_of()))?
+        },
+        _ => construct_native(mut vm, mut w, name, args)?,
+    }
+}
+
+priv fn date_method(mut vm: Vm, mut w: World, name: str, this: Val, args: Vec<Val>) -> Val fails { Stop } {
+    let .Obj(o) = this else { return .Undef }
+    let at = o.to_u64()
+    let t = vm.objs[at].num
+    let bare = std.f64.is_nan(t)
+    let m = moment_of(if bare { 0.0 } else { t })
+    let part = name.replace("UTC", "")
+    let get = part.starts_with("get")
+    if get || name == "valueOf" {
+        if part == "getTimezoneOffset" { return .Num(0.0) }
+        if bare { return .Num(t) }
+        return .Num(match part {
+            "getFullYear" => m.year, "getYear" => m.year - 1900, "getMonth" => m.month, "getDate" => m.day, "getDay" => m.weekday, "getHours" => m.hour, "getMinutes" => m.minute, "getSeconds" => m.second, "getMilliseconds" => m.ms, _ => return .Num(t),
+        }.to_f64())
+    }
+    if part.starts_with("set") {
+        let v: [f64; 7] = [m.year.to_f64(), m.month.to_f64(), m.day.to_f64(), m.hour.to_f64(), m.minute.to_f64(), m.second.to_f64(), m.ms.to_f64()]
+        let from: u64 = match part { "setFullYear" => 0, "setMonth" => 1, "setDate" => 2, "setHours" => 3, "setMinutes" => 4, "setSeconds" => 5, "setMilliseconds" => 6, _ => 7 }
+        if from == 7 { vm.objs[at].num = number_of(mut vm, mut w, arg(args, 0))? } else {
+            for i in 0..args.len() { if from + i < 7 { v[from + i] = number_of(mut vm, mut w, args[i])? } }
+            vm.objs[at].num = time_of(v[0], v[1], v[2], v[3], v[4], v[5], v[6])
+        }
+        return .Num(vm.objs[at].num)
+    }
+    if bare { return new_str(mut vm, "Invalid Date")? }
+    let s = match name {
+        "toISOString" => "${date_text("yyyy-mm-dd", t)}T${date_text("HH:MM:ss", t)}.${padded(m.ms, 3)}Z",
+        "toLocaleDateString" => date_text("m/d/yyyy", t),
+        "toLocaleTimeString" => std.text.ascii_upper_str(date_text("h:MM:ss tt", t)),
+        "toLocaleString" => std.text.ascii_upper_str(date_text("m/d/yyyy, h:MM:ss tt", t)),
+        "toDateString" => date_text("ddd mmm dd yyyy", t),
+        "toTimeString" => date_text("HH:MM:ss", t),
+        _ => date_text("ddd mmm dd yyyy HH:MM:ss", t),
+    }
+    new_str(mut vm, move s)?
+}
