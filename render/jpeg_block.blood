@@ -22,7 +22,7 @@ priv fn wholes(v: simd<i16, 16>) -> simd<i32, 8> {
 priv fn paired(a: simd<i32, 8>, b: simd<i32, 8>) -> simd<i16, 16> { halves((a & lanes(0xffff)) | (b << lanes(16))) }
 
 @inline(always)
-priv fn two_rows(c: [i16; 64], q: [i16], a: u64, b: u64) -> simd<i16, 16> {
+priv fn two_rows(c: [i16], q: [i16], a: u64, b: u64) -> simd<i16, 16> {
     let x = times_row(c, q, a).to_array()
     let y = times_row(c, q, b).to_array()
     std.simd.i16x16.from_array([x[0], y[0], x[1], y[1], x[2], y[2], x[3], y[3], x[4], y[4], x[5], y[5], x[6], y[6], x[7], y[7]])
@@ -30,7 +30,7 @@ priv fn two_rows(c: [i16; 64], q: [i16], a: u64, b: u64) -> simd<i16, 16> {
 
 @inline(always)
 @overflow(wrap)
-priv fn times_row(c: [i16; 64], q: [i16], row: u64) -> simd<i16, 8> { std.simd.i16x8.load_slice(c[0..64], row * 8) * std.simd.i16x8.load_slice(q, row * 8) }
+priv fn times_row(c: [i16], q: [i16], row: u64) -> simd<i16, 8> { std.simd.i16x8.load_slice(c, row * 8) * std.simd.i16x8.load_slice(q, row * 8) }
 
 /// `a` times the lower halves plus `b` times the upper ones.
 @inline(always)
@@ -118,7 +118,7 @@ priv fn held_byte(v: simd<i32, 8>) -> simd<i32, 8> {
 /// Draws a block at full size.
 @inline(never)
 @overflow(wrap)
-priv fn draw_eight(c: [i16; 64], q: [i16], few: bool, mut to: [u8], at: u64, row: u64) {
+priv fn draw_eight(c: [i16], q: [i16], few: bool, mut to: [u8], at: u64, row: u64) {
     let none = std.simd.i16x16.splat(0)
     // Whether only the first four rows and columns of the block hold anything.
     let v = if few { full_pass(two_rows(c, q, 0, 4), two_rows(c, q, 2, 6), two_rows(c, q, 1, 3), none, true, 11) }
