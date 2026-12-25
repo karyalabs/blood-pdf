@@ -72,6 +72,7 @@ pub struct PdfWords {
     pub about: AboutWords,
     pub redact: RedactWords,
     pub lines: LineWords,
+    pub pictures: PictureWords,
     pub aloud: AloudWords,
     pub handwriting: HandwritingWords,
 }
@@ -130,6 +131,7 @@ impl Default for PdfWords {
             about: AboutWords::default(),
             redact: RedactWords::default(),
             lines: LineWords::default(),
+            pictures: PictureWords::default(),
             aloud: AloudWords::default(),
             handwriting: HandwritingWords::default(),
         }

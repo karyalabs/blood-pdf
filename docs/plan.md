@@ -307,6 +307,30 @@ What it does not do:
 though these came from the page. MuPDF read the new text rightly on 433 pages. On 25 it reads the original differently from us too, and on 9 the line ran past the page's edge.
 Acrobat and Preview have not been tried.
 
+### Changing the pictures on a page
+
+`Document.pictures` lists the pictures of a page, and `change_picture` moves, resizes, replaces or takes away one: `pdfr_pictures` and
+`pdfr_change_picture` in C, `Document::pictures`, `place_picture`, `replace_picture` and `delete_picture` in Rust. In the GPUI view it is a tool, `Tool::EditPicture`, in
+`rust/gpui/src/view/pictures.rs`: a click picks a picture, a drag moves it, its corners resize it (with Shift each side by itself), and buttons replace or
+delete it. A drag only draws a frame, and the page changes once at its end.
+
+As with words, the page runs once with a recorder (`page_pictures.blood`) that notes the operator of each picture and what cuts it. Only that operator is written
+anew. A picture keeps its own cut, transparency and colors. When something else on the page would cut it where it goes, it is
+drawn outside of that cut. The order on the page then changes a little: it may come to lie over or under its neighbors. A new picture is a JPEG file as it is, or pixels, and
+belongs to `Marks.extras` until the file is saved, so undo, redo and saving go the way of the annotations.
+
+What it does not do:
+
+- Pictures inside a form object, which several places may use, stay as they are.
+- A picture that the file cuts into strips moves strip by strip. Several cannot be picked at once.
+- A deleted or replaced picture no longer shows, but its bytes can still be in the saved file. Redaction takes content out for good.
+- A tag that describes the picture stays behind.
+
+`tools/check_pictures.py` moves, replaces and deletes a picture on the first page of each file, and compares with the original in MuPDF and PDFium outside of the places it was
+and is. In the 1,134 pdf.js files, 232 have pictures on page 1, 8,669 in all, 155 of them inside form objects. 79 pages have one that is free and smaller than half the page. On these all 79 moves, 79 replacements
+and 79 deletions were made on 2026-12-25, and nothing outside differed. In 57 drawings the moved or new picture itself looks other than
+expected. About two dozen of them were looked at, and overlapping content, blending or masks explain those. Acrobat and Preview have not been tried.
+
 ### Taking content out for good
 
 `Document.redact` marks boxes on a page, and the new file is written without what lies under them: `pdfr_redact` in C, `NewFile::redact` in Rust,

@@ -93,7 +93,8 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Save without changing the original's bytes | X (A) M | yes | |
 | Page as a picture, text as a file | X (F O) P M | yes, by calls | |
 | Change words on the page | X P M | one line at a time, in its own font: GPUI view and calls; not in the Blood viewer | 4 |
-| Move or replace pictures on the page, text that flows on to the next line | X P M | no | 4 |
+| Move, resize, replace and delete pictures on the page | X P M | yes, except pictures inside shared drawings: GPUI view and calls; not in the Blood viewer | 4 |
+| Text that flows on to the next line | X P M | no | 4 |
 | Headers, watermarks, page numbers | X | no | 4 |
 | Read scans as text (OCR) | X M | no | 4 |
 

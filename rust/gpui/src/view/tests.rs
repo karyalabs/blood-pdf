@@ -1499,3 +1499,65 @@ fn what_is_typed_into_a_line_is_in_the_saved_file(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     assert_eq!(view.read_with(cx, |v, _| v.tool()), Tool::Text);
 }
+
+/// A page of 200 by 200 points with a gray picture from (20, 20) to (60, 40).
+fn gray_picture() -> Vec<u8> { pdf(&[("q 40 0 0 20 20 160 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x7f EI Q", "")], "") }
+
+#[gpui::test]
+fn a_picture_is_dragged_resized_deleted_and_brought_back(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(gray_picture(), cx);
+    view.update(cx, |v, cx| v.set_tool(Tool::EditPicture, cx));
+    let at = |x, y, cx: &mut VisualTestContext| on_page(&view, cx, 0, x, y);
+    let is_at = |want: [f32; 4], cx: &mut VisualTestContext| {
+        let a = view.read_with(cx, |v, _| v.picked_picture()).unwrap().area;
+        assert!([a.x0, a.y0, a.x1, a.y1].iter().zip(want).all(|(a, b)| (a - b).abs() < 1.0), "{a:?} {want:?}");
+    };
+    let middle = at(40.0, 30.0, cx);
+    click(cx, middle);
+    is_at([20.0, 20.0, 60.0, 40.0], cx);
+    // A click alone changes nothing.
+    assert!(!view.read_with(cx, |v, _| v.is_edited()));
+    let to = at(70.0, 50.0, cx);
+    drag(cx, middle, to);
+    cx.run_until_parked();
+    is_at([50.0, 40.0, 90.0, 60.0], cx);
+    assert!(events.borrow().contains(&PdfEvent::Edited));
+    let (corner, out) = (at(90.0, 60.0, cx), at(130.0, 60.0, cx));
+    drag(cx, corner, out);
+    cx.run_until_parked();
+    is_at([50.0, 40.0, 130.0, 80.0], cx);
+    cx.simulate_keystrokes("delete");
+    cx.run_until_parked();
+    let count = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.document().unwrap().pictures(0).unwrap().len());
+    assert!(count(cx) == 0 && view.read_with(cx, |v, _| v.picked_picture().is_none()));
+    cx.simulate_keystrokes(command!("z"));
+    cx.run_until_parked();
+    assert_eq!(count(cx), 1);
+    // A click beside it picks nothing, and Escape leaves the tool.
+    let beside = at(10.0, 150.0, cx);
+    click(cx, beside);
+    assert!(view.read_with(cx, |v, _| v.picked_picture().is_none()));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(view.read_with(cx, |v, _| v.tool()), Tool::Text);
+}
+
+#[gpui::test]
+fn a_file_takes_the_place_of_a_picture_and_keeps_its_shape(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(gray_picture(), cx);
+    view.update(cx, |v, cx| v.set_tool(Tool::EditPicture, cx));
+    let middle = on_page(&view, cx, 0, 40.0, 30.0);
+    click(cx, middle);
+    view.update(cx, |v, cx| v.replace_picture(b"no picture".to_vec(), cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.picture_note().is_some() && !v.is_edited() && v.picked_picture().is_some()));
+    for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
+        let mut file = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(8, 8, image::Rgb([200, 0, 0])).write_to(&mut file, format).unwrap();
+        view.update(cx, |v, cx| v.replace_picture(file.into_inner(), cx));
+        cx.run_until_parked();
+        let (page, area) = view.read_with(cx, |v, _| (v.document().unwrap().render(0, 1.0).unwrap(), v.picked_picture().unwrap().area));
+        assert!((area.x0 - 30.0).abs() < 0.1 && (area.x1 - 50.0).abs() < 0.1 && (area.y1 - 40.0).abs() < 0.1, "{area:?}");
+        let dot = |x: usize, y: usize| page.rgba[(y * page.width as usize + x) * 4..][..3].to_vec();
+        assert!(dot(40, 30)[0] > 190 && dot(40, 30)[1] < 12 && dot(24, 30) == [255; 3], "{:?}", dot(40, 30));
+    }
+}

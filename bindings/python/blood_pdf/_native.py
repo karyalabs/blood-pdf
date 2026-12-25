@@ -13,6 +13,7 @@ SIGNATURES = {
     "can_undo": [c_uint64, c_void_p, c_size_t],
     "change_annotation": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t],
     "change_line": [c_uint64, c_void_p, c_size_t, c_uint64, c_uint64, c_void_p, c_size_t, c_void_p, c_size_t],
+    "change_picture": [c_uint64, c_void_p, c_size_t, c_uint64, c_uint64, c_void_p, c_size_t, c_uint64, c_uint64, c_void_p, c_size_t],
     "close": [c_uint64],
     "copy": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t],
     "delete_annotation": [c_uint64, c_void_p, c_size_t, c_uint64],
@@ -46,6 +47,7 @@ SIGNATURES = {
     "page_size": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
     "page_time": [c_uint64, c_void_p, c_size_t, c_uint64],
     "permissions": [c_uint64, c_void_p, c_size_t],
+    "pictures": [c_uint64, c_void_p, c_size_t, c_uint64],
     "press": [c_uint64, c_void_p, c_size_t, c_uint64],
     "print_copy": [c_uint64, c_void_p, c_size_t],
     "recolor": [c_void_p, c_size_t, c_uint32, c_uint32],
@@ -107,6 +109,9 @@ class Native:
 
     def change_line(self, handle, data, index, line, was, text):
         return self.checked(self.lib.pdfr_change_line(handle, data, len(data), index, line, was, len(was), text, len(text)))
+
+    def change_picture(self, handle, data, index, number, areas, w, h, bytes):
+        return self.checked(self.lib.pdfr_change_picture(handle, data, len(data), index, number, areas, len(areas), w, h, bytes, len(bytes)))
 
     def close(self, handle):
         return self.checked(self.lib.pdfr_close(handle))
@@ -206,6 +211,9 @@ class Native:
 
     def permissions(self, handle, data):
         return self.checked(self.lib.pdfr_permissions(handle, data, len(data)))
+
+    def pictures(self, handle, data, index):
+        return self.checked(self.lib.pdfr_pictures(handle, data, len(data), index))
 
     def press(self, handle, data, id):
         return self.checked(self.lib.pdfr_press(handle, data, len(data), id))

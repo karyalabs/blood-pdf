@@ -49,7 +49,7 @@ pub use layout::{Across, Fit, Flow};
 pub use sidebar::{Panel, PdfSidebar};
 #[cfg(feature = "signatures")]
 pub use signed::PdfSignatures;
-pub use view::{actions, Choose, AboutWords, AloudWords, FoundText, HandwritingWords, LineWords, MarkTool, MarkWords, Measured, Paper, PdfEvent, PdfPlace, PdfTheme, PdfView, PdfWords, PrintWords, RedactWords, Tool};
+pub use view::{actions, Choose, AboutWords, AloudWords, FoundText, HandwritingWords, LineWords, MarkTool, MarkWords, Measured, Paper, PdfEvent, PdfPlace, PdfTheme, PdfView, PdfWords, PictureWords, PrintWords, RedactWords, Tool};
 
 /// Binds the keys. They only work while a view, or something in it, has the focus. Bind the same keys to other
 /// [`actions`] afterwards to change them, in the contexts `PdfView` (the whole view) and `PdfPages` (its pages).

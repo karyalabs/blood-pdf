@@ -1,0 +1,26 @@
+/// Changing the pictures of a page over the C interface.
+namespace pdfrender.cabi
+
+/// Finds the pictures on page `index` in drawing order and returns the length of their record for `pdfr_copy`: a count, then for each the
+/// left, top, right and bottom of what it fills in points on the page as shown, four `f32`, and a byte, which is 1 for one that cannot change because it is in a
+/// drawing that other places may use.
+@export("pdfr_pictures")
+pub fn c_pictures(handle: u64, data: [u8], index: u64) -> i64 {
+    with_doc(handle, data) { mut d =>
+        if index >= d.page_count() { NO_SUCH_PAGE } else { try { d.hold(pdfrender.pictures_record(d.pictures(data, index)?)).to_i64() } catch { e => code_of(e) } }
+    }
+}
+
+/// Changes picture `number` of `pdfr_pictures`. `areas` has four numbers for what it fills now, and four more for what it is to fill; without
+/// those it goes. `bytes` may be another picture for its place: `w` by `h` pixels of red, green, blue and how much they cover, or a JPEG file when both are 0. Returns 0
+/// when it is done, and -4 when the picture cannot change or does not fill the first area. `pdfr_undo_annotation` takes it back.
+@export("pdfr_change_picture")
+pub fn c_change_picture(handle: u64, data: [u8], index: u64, number: u64, areas: [f64], w: u64, h: u64, bytes: [u8]) -> i64 {
+    if areas.len() != 4 && areas.len() != 8 { return UNSUPPORTED }
+    let was = pdfrender.Area { x0: areas[0], y0: areas[1], x1: areas[2], y1: areas[3] }
+    let to: Option<pdfrender.Area> = if areas.len() == 8 { .Some(pdfrender.Area { x0: areas[4], y0: areas[5], x1: areas[6], y1: areas[7] }) } else { .None }
+    let new: Option<pdfrender.NewPicture> = if bytes.is_empty() { .None } else { .Some(pdfrender.NewPicture { w, h, bytes }) }
+    with_doc(handle, data) { mut d =>
+        if index >= d.page_count() { NO_SUCH_PAGE } else { try { d.change_picture(data, index, number, was, to, new)?; 0i64 } catch { e => code_of(e) } }
+    }
+}

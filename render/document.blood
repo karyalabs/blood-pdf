@@ -243,7 +243,7 @@ priv fn measure_page(mut d: Document, data: [u8], index: u64, mut nothing: svg.C
 /// when there is much of it; the host is asked for its fonts again.
 priv fn Document.slim(mut d: Document, data: [u8]) {
     // What the reader has filled in or drawn is tied to objects held here.
-    if d.doc.bytes_held() < MAX_HELD || (!d.r.is_empty() && d.r[0].measuring) || !d.form.answers.is_empty() || !d.marks.pages.is_empty() || !d.redactions.is_empty() { return }
+    if d.doc.bytes_held() < MAX_HELD || (!d.r.is_empty() && d.r[0].measuring) || !d.form.answers.is_empty() || !d.marks.pages.is_empty() || !d.marks.extras.is_empty() || !d.redactions.is_empty() { return }
     let known: Option<Lock> = if d.lock is .Some(l) { .Some(same_lock(l, l.dict)) } else { .None }
     let new = if d.fixed.is_none() && known.is_some() { (try open_locked(data, [], known)).ok() } else {
         let fixed = std.mem.take(mut d.fixed)
@@ -514,12 +514,13 @@ priv fn Document.load(mut d: Document, data: [u8], index: u64) fails { pdf.Error
         let content: Vec<u8> = []
         let view = page_view(bytes, mut d.doc, info)?
         if d.marks.texts.get_cloned(info.obj_num) is .Some(p) { content = p.body.clone() } else { page_contents(bytes, mut d.doc, info, mut content)? }
+        let resources = if d.marks.extras.get_cloned(info.obj_num) is .Some(x) { Option<pdf.ObjId>.Some(x.all) } else { info.inh_resources }
         let alone = (try blends_alone(bytes, mut d.doc, info)).ok() ?? false
         need_form(mut d.form, bytes, mut d.doc)
         need_renderer(mut d.r)
         let annots = page_appearances(bytes, mut d.doc, d.form, d.marks, info, d.r[0].layers)
         d.r[0].shared = (try shared_resources(bytes, mut d.doc, info)).ok() ?? .None
-        d.loaded = .Some(LoadedPage { index, view, content: move content, resources: info.inh_resources, annots: move annots, alone })
+        d.loaded = .Some(LoadedPage { index, view, content: move content, resources, annots: move annots, alone })
         d.r[0].contents.clear()
         d.r[0].content_ids = Map.new()
         d.r[0].paint.shadings.clear()

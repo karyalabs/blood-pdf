@@ -77,6 +77,12 @@ func nativeChangeLine(handle uint64, data []byte, index uint64, line uint64, was
 	})
 }
 
+func nativeChangePicture(handle uint64, data []byte, index uint64, number uint64, areas []float64, w uint64, h uint64, bytes []byte) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_change_picture(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index), C.uint64_t(number), (*C.double)(unsafe.SliceData(areas)), C.size_t(len(areas)), C.uint64_t(w), C.uint64_t(h), (*C.uint8_t)(unsafe.SliceData(bytes)), C.size_t(len(bytes)))
+	})
+}
+
 func nativeClose(handle uint64) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_close(C.uint64_t(handle))
@@ -272,6 +278,12 @@ func nativePageTime(handle uint64, data []byte, index uint64) int64 {
 func nativePermissions(handle uint64, data []byte) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_permissions(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)))
+	})
+}
+
+func nativePictures(handle uint64, data []byte, index uint64) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_pictures(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index))
 	})
 }
 
