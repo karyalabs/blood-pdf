@@ -1,12 +1,12 @@
 //! cargo run --release --example viewer -- FILE.pdf
 //!
-//! A window with a toolbar and the outline around a `PdfView`. A filled-in form is saved next to the file, as "FILE (filled).pdf".
+//! A window with a toolbar and a sidebar around a `PdfView`. A filled-in form is saved next to the file, as "FILE (filled).pdf".
 
 use std::path::PathBuf;
 
-use blood_pdf_gpui::{actions, PdfEvent, PdfTheme, PdfView};
+use blood_pdf_gpui::{actions, Across, Flow, Paper, PdfEvent, PdfSidebar, PdfTheme, PdfView};
 use gpui::{
-    div, point, prelude::*, px, size, uniform_list, App, Bounds, Context, Entity, Focusable, KeyBinding, SharedString, Subscription,
+    div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyBinding, SharedString, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 
@@ -14,11 +14,13 @@ gpui::actions!(viewer, [Quit, Save]);
 
 struct Viewer {
     pdf: Entity<PdfView>,
+    sidebar: Entity<PdfSidebar>,
     path: PathBuf,
     file: SharedString,
     /// How saving went.
     note: SharedString,
-    outline: bool,
+    /// Whether the sidebar shows.
+    beside: bool,
     dark: bool,
     _events: Subscription,
 }
@@ -33,7 +35,7 @@ impl Viewer {
                     let title = pdf.read(cx).info().title.trim().to_string();
                     // Some programs write "untitled" when nobody gave them a title.
                     if !title.is_empty() && !title.eq_ignore_ascii_case("untitled") { window.set_window_title(&title); }
-                    viewer.outline = pdf.read(cx).outline().iter().any(|i| i.depth > 0);
+                    viewer.beside = pdf.read(cx).outline().iter().any(|i| i.depth > 0);
                 }
                 PdfEvent::Edited => viewer.note = "".into(),
                 PdfEvent::NotFilled(e) => viewer.note = format!("The field did not take that: {e}").into(),
@@ -45,7 +47,8 @@ impl Viewer {
             cx.notify();
         });
         let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned().into();
-        Self { pdf, path, file, note: "".into(), outline: false, dark: true, _events: events }
+        let sidebar = cx.new(|cx| PdfSidebar::new(pdf.clone(), cx));
+        Self { pdf, sidebar, path, file, note: "".into(), beside: false, dark: true, _events: events }
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -90,10 +93,9 @@ impl Render for Viewer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = if self.dark { PdfTheme::dark() } else { PdfTheme::light() };
         let pdf = self.pdf.read(cx);
-        let (pages, entries, edited) = (pdf.page_count(), pdf.outline().len(), pdf.is_edited());
+        let (pages, edited, presenting) = (pdf.page_count(), pdf.is_edited(), pdf.presenting());
         let place = if pages == 0 { self.file.clone() } else { format!("Page {} ({} of {pages})", pdf.page_name(pdf.current_page()), pdf.current_page() + 1).into() };
         let zoom = format!("{:.0}%", pdf.zoom() * 100.0);
-        let list = self.pdf.clone();
         div()
             .size_full()
             .flex()
@@ -102,7 +104,7 @@ impl Render for Viewer {
             .text_color(theme.text)
             .text_sm()
             .on_action(cx.listener(|v, _: &Save, window, cx| v.save(window, cx)))
-            .child(
+            .when(!presenting, |d| d.child(
                 div()
                     .flex()
                     .flex_none()
@@ -111,7 +113,7 @@ impl Render for Viewer {
                     .p_1()
                     .border_b_1()
                     .border_color(theme.border)
-                    .when(entries > 0, |d| d.child(self.button("outline", "Outline", cx, |v, _, cx| { v.outline = !v.outline; cx.notify(); })))
+                    .child(self.button("sidebar", "Sidebar", cx, |v, _, cx| { v.beside = !v.beside; cx.notify(); }))
                     .child(self.button("back", "Back", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.go_back(cx))))
                     .child(div().flex_1().truncate().text_center().child(place))
                     .child(self.note.clone())
@@ -121,6 +123,20 @@ impl Render for Viewer {
                     .child(self.button("in", "+", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.zoom_in(cx))))
                     .child(self.button("width", "Fit width", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.fit_width(cx))))
                     .child(self.button("page", "Fit page", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.fit_page(cx))))
+                    .child(self.button("layout", "Layout", cx, |v, _, cx| {
+                        v.pdf.update(cx, |p, cx| {
+                            let next = match p.flow().across { Across::One => Across::Two, Across::Two => Across::Book, Across::Book => Across::One };
+                            p.set_flow(Flow { across: next, ..p.flow() }, cx);
+                        });
+                    }))
+                    .child(self.button("turn", "Turn", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.turn(1, cx))))
+                    .child(self.button("paper", "Paper", cx, |v, _, cx| {
+                        v.pdf.update(cx, |p, cx| {
+                            let next = match p.paper() { Paper::White => Paper::Night, Paper::Night => Paper::Sepia, _ => Paper::White };
+                            p.set_paper(next, cx);
+                        });
+                    }))
+                    .child(self.button("present", "Present", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.present(window, cx))))
                     .child(self.button("find", "Find", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_search(window, cx))))
                     .child(self.button("theme", "Light or dark", cx, |v, _, cx| {
                         v.dark = !v.dark;
@@ -128,36 +144,14 @@ impl Render for Viewer {
                         v.pdf.update(cx, |p, cx| p.set_theme(theme, cx));
                         cx.notify();
                     })),
-            )
+            ))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.outline && entries > 0, |d| {
-                        d.child(
-                            uniform_list("entries", entries, move |rows, _, cx| {
-                                rows.map(|i| {
-                                    let item = &list.read(cx).outline()[i];
-                                    let (target, pdf) = (item.target.clone(), list.clone());
-                                    div()
-                                        .id(i)
-                                        .w_full()
-                                        .py_1()
-                                        .pr_2()
-                                        .pl(px(8.0 + 14.0 * item.depth.min(8) as f32))
-                                        .truncate()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(gpui::hsla(0.0, 0.0, 0.5, 0.25)))
-                                        .child(item.title.clone())
-                                        .on_click(move |_, window, cx| pdf.update(cx, |p, cx| p.follow(&target, window, cx)))
-                                })
-                                .collect()
-                            })
-                            .w(px(240.0))
-                            .h_full()
-                            .flex_none(),
-                        )
+                    .when(self.beside && !presenting, |d| {
+                        d.child(div().w(px(230.0)).h_full().flex_none().border_r_1().border_color(theme.border).child(self.sidebar.clone()))
                     })
                     .child(div().flex_1().min_w_0().h_full().child(self.pdf.clone())),
             )

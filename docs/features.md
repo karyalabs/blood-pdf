@@ -20,7 +20,7 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Links, and going back | A X F O J P M | yes | yes | yes | |
 | Password prompt | A X F O J P M | yes | yes | yes | |
 | Page labels, go to page | A X F (O) J | yes | yes | yes | |
-| Page thumbnails | A X F (O) J | yes | no | no | 1 |
+| Page thumbnails | A X F (O) J | yes | no | yes | 1 |
 | Two pages, with or without a cover page | (A) X F (O) (J) | n/a | no | yes | 1 |
 | One page at a time | (A) X F (O) (J) | n/a | no | yes | 1 |
 | Turn the view | (A) F (O) J | yes | no | yes | 1 |
@@ -30,8 +30,8 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Open the way the file asks (layout, page, panel) | (A X F O J) | yes | no | yes | 1 |
 | Print | A X F (O) J | n/a | no | no | 1 |
 | Document properties | A X F (O J) | yes | part | part | 2 |
-| Find with match case, whole word, accents | (A X F J) | no | no | no | 2 |
-| List of all hits | (A) X F | no | no | no | 2 |
+| Find with match case, whole word, accents | (A X F J) | part | no | part | 2 |
+| List of all hits | (A) X F | yes | no | yes | 2 |
 | Zoom to a box (marquee), magnifier | X F (A O) | n/a | no | no | 2 |
 | Hand tool | (A X) F (O) J | n/a | no | no | 2 |
 | Copy part of a page as an image | X F (A O) | yes | no | no | 2 |
