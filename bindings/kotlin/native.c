@@ -54,6 +54,12 @@ JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_deleteAnnotation(JNIE
     return checked(pdfr_delete_annotation((uint64_t)handle, at(env, data), (size_t)data_len, (uint64_t)id));
 }
 
+JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_export(JNIEnv *env, jclass type, jlong handle, jobject data, jlong data_len, jlong from, jlong to, jint format) {
+    (void)env, (void)type;
+    blood_thread_enter();
+    return checked(pdfr_export((uint64_t)handle, at(env, data), (size_t)data_len, (uint64_t)from, (uint64_t)to, (uint32_t)format));
+}
+
 JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_fields(JNIEnv *env, jclass type, jlong handle, jobject data, jlong data_len, jlong index) {
     (void)env, (void)type;
     blood_thread_enter();
@@ -160,6 +166,12 @@ JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_showLayer(JNIEnv *env
     (void)env, (void)type;
     blood_thread_enter();
     return checked(pdfr_show_layer((uint64_t)handle, at(env, data), (size_t)data_len, (uint64_t)i, (uint32_t)shown));
+}
+
+JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_structure(JNIEnv *env, jclass type, jlong handle, jobject data, jlong data_len, jlong index) {
+    (void)env, (void)type;
+    blood_thread_enter();
+    return checked(pdfr_structure((uint64_t)handle, at(env, data), (size_t)data_len, (uint64_t)index));
 }
 
 JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_text(JNIEnv *env, jclass type, jlong handle, jobject data, jlong data_len, jlong index, jobject size, jlong size_len) {

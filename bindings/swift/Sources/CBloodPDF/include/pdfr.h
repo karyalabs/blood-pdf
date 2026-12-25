@@ -30,6 +30,7 @@ extern int64_t pdfr_change_annotation(uint64_t handle, const uint8_t *data_ptr, 
 extern int64_t pdfr_close(uint64_t handle);
 extern int64_t pdfr_copy(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint8_t *out_ptr, size_t out_len);
 extern int64_t pdfr_delete_annotation(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t id);
+extern int64_t pdfr_export(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t from, uint64_t to, uint32_t format);
 extern int64_t pdfr_fields(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);
 extern int64_t pdfr_font_files(uint64_t slot, uint8_t *out_ptr, size_t out_len);
 extern int64_t pdfr_font_wanted(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
@@ -48,6 +49,7 @@ extern int64_t pdfr_set_on(uint64_t handle, const uint8_t *data_ptr, size_t data
 extern int64_t pdfr_set_picked(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t id, const uint32_t *rows_ptr, size_t rows_len);
 extern int64_t pdfr_set_text(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t id, const uint8_t *text_ptr, size_t text_len);
 extern int64_t pdfr_show_layer(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t i, uint32_t shown);
+extern int64_t pdfr_structure(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);
 extern int64_t pdfr_text(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index, uint64_t *size_ptr, size_t size_len);
 extern int64_t pdfr_text_copy(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint8_t *text_ptr, size_t text_len, uint32_t *offsets_ptr, size_t offsets_len, float *boxes_ptr, size_t boxes_len);
 extern int64_t pdfr_turn_view(uint64_t handle, const uint8_t *data_ptr, size_t data_len, int32_t quarters);

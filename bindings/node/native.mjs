@@ -9,6 +9,7 @@ export const changeAnnotation = (e, handle, data, record) => Number(e.pdfr_chang
 export const close = (e, handle) => Number(e.pdfr_close(BigInt(handle)));
 export const copy = (e, handle, data, out) => Number(e.pdfr_copy(BigInt(handle), data.ptr, data.len, out.ptr, out.len));
 export const deleteAnnotation = (e, handle, data, id) => Number(e.pdfr_delete_annotation(BigInt(handle), data.ptr, data.len, BigInt(id)));
+export const export = (e, handle, data, from, to, format) => Number(e.pdfr_export(BigInt(handle), data.ptr, data.len, BigInt(from), BigInt(to), format));
 export const fields = (e, handle, data, index) => Number(e.pdfr_fields(BigInt(handle), data.ptr, data.len, BigInt(index)));
 export const fontFiles = (e, slot, out) => Number(e.pdfr_font_files(BigInt(slot), out.ptr, out.len));
 export const fontWanted = (e, handle, data) => Number(e.pdfr_font_wanted(BigInt(handle), data.ptr, data.len));
@@ -27,6 +28,7 @@ export const setOn = (e, handle, data, id, on) => Number(e.pdfr_set_on(BigInt(ha
 export const setPicked = (e, handle, data, id, rows) => Number(e.pdfr_set_picked(BigInt(handle), data.ptr, data.len, BigInt(id), rows.ptr, rows.len));
 export const setText = (e, handle, data, id, text) => Number(e.pdfr_set_text(BigInt(handle), data.ptr, data.len, BigInt(id), text.ptr, text.len));
 export const showLayer = (e, handle, data, i, shown) => Number(e.pdfr_show_layer(BigInt(handle), data.ptr, data.len, BigInt(i), shown));
+export const structure = (e, handle, data, index) => Number(e.pdfr_structure(BigInt(handle), data.ptr, data.len, BigInt(index)));
 export const text = (e, handle, data, index, size) => Number(e.pdfr_text(BigInt(handle), data.ptr, data.len, BigInt(index), size.ptr, size.len));
 export const textCopy = (e, handle, data, text, offsets, boxes) => Number(e.pdfr_text_copy(BigInt(handle), data.ptr, data.len, text.ptr, text.len, offsets.ptr, offsets.len, boxes.ptr, boxes.len));
 export const turnView = (e, handle, data, quarters) => Number(e.pdfr_turn_view(BigInt(handle), data.ptr, data.len, quarters));
