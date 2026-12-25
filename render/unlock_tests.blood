@@ -25,10 +25,11 @@ test "RC4 matches a known example" {
 }
 
 /// A 20 by 20 point page whose content is `content`, encrypted as `lock` says.
-priv fn sealed_page(content: str, lock: str) -> Vec<u8> {
+priv fn sealed_page(content: str, lock: str) -> Vec<u8> { sealed_file(hex(content).view_of(), lock) }
+
+priv fn sealed_file(body: [u8], lock: str) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     let at: Vec<u64> = []
-    let body = hex(content)
     out.push_str("%PDF-1.7\n")
     for o in [
         "<</Type/Catalog/Pages 2 0 R>>",
@@ -41,7 +42,7 @@ priv fn sealed_page(content: str, lock: str) -> Vec<u8> {
         out.push_str("${at.len()} 0 obj\n$o")
         if o == "" {
             out.push_str("<</Length ${body.len()}>>\nstream\n")
-            out.push_bytes(body.view_of())
+            out.push_bytes(body)
             out.push_str("\nendstream")
         }
         out.push_str("\nendobj\n")
@@ -87,6 +88,28 @@ test "files of every encryption revision open with either password" {
             let c = d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?
             assert dot(c, 10, 10) == 0xff0000
         }
+    }
+}
+
+test "large streams are decrypted where they are" {
+    let content = std.bytes.Bytes.new()
+    for _ in 0..500 { content.push_str("1 0 0 rg 0 0 20 20 re f\n") }
+    for file in sealed_pages() {
+        let old = file.view_of()
+        let (_, lock) = unlock(old, hex("75").view_of())?
+        lock.sealing = true
+        let from = find_text(old, find_text(old, 0, "5 0 obj"), "/")
+        let about = Vec.with_capacity<u8>(1000)
+        about.push_bytes(old[from..find_text(old, from, ">>\nendobj")])
+        let big = sealed_file(crypt(lock, lock.streams, 4, 0, content.view_of()).view_of(), std.text.from_utf8(about)?)
+        let (open, _) = unlock(big.view_of(), hex("75").view_of())?
+        // What is added holds no second copy of the content.
+        assert open.len() < big.len() + 2000
+        let doc = pdf.parse_doc(open.view_of())?
+        let .Stream { data_start, data_len, .. } = pdf.arena_get(doc.arena, pdf.get_obj(open.view_of(), mut doc, 4)?) else { assert false; return }
+        assert std.bytes.eq(open.view_of()[data_start..(data_start + data_len)], content.view_of())
+        let d = Document.open_with(big.view_of(), hex("75").view_of())?
+        assert dot(d.render(big.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?, 10, 10) == 0xff0000
     }
 }
 

@@ -82,3 +82,14 @@ test "an edge that ends on the right border leaves nothing behind for the next s
     let got = shape_of(mut p, box, svg.tf_identity(), .NonZero, Px { x0: 0, y0: 0, x1: 100, y1: 40 })
     for i in 0..got.len() { assert got[i] == (if i / 100 >= 10 && i / 100 < 20 && i % 100 >= 60 && i % 100 < 70 { 255 } else { 0 }) }
 }
+
+test "a shape without columns leaves nothing behind for the next one" {
+    let p = Painter.new()
+    p.start(100, 40)
+    let line = svg.path_buf_new(3)
+    line.move_to(0.0, 1.0); line.line_to(0.0, 30.0); line.close()
+    assert shape_of(mut p, line, svg.tf_identity(), .NonZero, Px { x0: 0, y0: 0, x1: 0, y1: 40 }).is_empty()
+    let box = box_path(PageBox { x0: 60.0, y0: 10.0, x1: 70.0, y1: 20.0 })
+    let got = shape_of(mut p, box, svg.tf_identity(), .NonZero, Px { x0: 0, y0: 0, x1: 100, y1: 40 })
+    for i in 0..got.len() { assert got[i] == (if i / 100 >= 10 && i / 100 < 20 && i % 100 >= 60 && i % 100 < 70 { 255 } else { 0 }) }
+}
