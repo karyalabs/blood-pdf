@@ -302,7 +302,7 @@ priv fn answer_new(data: [u8], mut doc: pdf.Doc, form: Form, id: u64, value: Fie
             if !(kind is .List || kind is .Combo) || (rows.len() > 1 && (flags & SEVERAL == 0 || kind is .Combo)) { fail refused() }
             let count = options_of(data, mut doc, a)?.len()
             let sorted = rows.clone()
-            sorted.sort_by { x, y => x.cmp(y) }
+            pdf.arrange(mut sorted) { x, y => x.cmp(y) }
             for i in 0..sorted.len() { if sorted[i] >= count || (i > 0 && sorted[i] == sorted[i - 1]) { fail refused() } }
             Holding.Rows(move sorted)
         },

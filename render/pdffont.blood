@@ -433,7 +433,7 @@ priv fn load_composite(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, holder: pd
             i += 3
         }
     }
-    f.widths.sort_by { a, b => a.lo.cmp(b.lo) }
+    pdf.arrange(mut f.widths) { a, b => a.lo.cmp(b.lo) }
 }
 
 /// Reads `/W2`, how far glyphs of vertical text move and where they hang from.
@@ -458,7 +458,7 @@ priv fn load_down(data: [u8], mut doc: pdf.Doc, holder: pdf.ObjId, mut f: PdfFon
             i += 5
         }
     }
-    f.down.sort_by { a, b => a.lo.cmp(b.lo) }
+    pdf.arrange(mut f.down) { a, b => a.lo.cmp(b.lo) }
 }
 
 /// How far glyph `c`, `width` ems wide, moves the pen down in vertical text, and where in it the pen is.
