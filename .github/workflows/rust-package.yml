@@ -1,0 +1,71 @@
+# Publishes the Rust crates with the engine built for every desktop, so that a Rust app can use them without Blood or Clang. It runs when
+# the version in rust/Cargo.toml changes on main, and does nothing if that version is published. On another branch it only builds, by hand.
+name: Rust package
+
+on:
+  push:
+    branches: [main]
+    paths: [rust/Cargo.toml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  library:
+    strategy:
+      matrix:
+        include:
+          - { on: ubuntu-24.04, targets: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc }
+          - { on: macos-15, targets: aarch64-apple-darwin x86_64-apple-darwin }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Install Blood 0.0.22
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/install.sh" https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.22
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install Clang and the ARM libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-19 lld-19 llvm-19 gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          echo "BLOOD_CC=clang-19" >> "$GITHUB_ENV"
+      - run: |
+          blood pkg fetch
+          for target in ${{ matrix.targets }}; do
+            rustup target add "$target"
+            tools/library.sh "$target" lib
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: "lib-${{ matrix.on }}", path: lib, if-no-files-found: error }
+
+  publish:
+    needs: library
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { pattern: lib-*, path: lib, merge-multiple: true }
+      - name: Pack
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' rust/Cargo.toml | head -n 1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          tools/rust-package.sh "$version" lib "$RUNNER_TEMP"
+          echo "PACKAGE=$RUNNER_TEMP/blood-pdf-rust-$version.tar.xz" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with: { name: package, path: "${{ env.PACKAGE }}" }
+      - name: Publish
+        if: github.ref == 'refs/heads/main'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if gh release view "rust-v$VERSION" >/dev/null 2>&1; then echo "rust-v$VERSION is published already"; exit; fi
+          sum=$(sha256sum "$PACKAGE" | cut -d ' ' -f 1)
+          gh release create "rust-v$VERSION" "$PACKAGE" --target "$GITHUB_SHA" --prerelease --title "Rust crates $VERSION" --notes "\`blood-pdf\` and \`blood-pdf-gpui\` with the engine built for Linux, macOS and Windows: unpack it and depend on \`rust\` or \`rust/gpui\` by path. No Blood or Clang needed. SHA-256: \`$sum\`"
