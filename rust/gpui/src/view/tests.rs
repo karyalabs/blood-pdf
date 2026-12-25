@@ -810,8 +810,26 @@ fn properties_name_what_there_is(cx: &mut TestAppContext) {
     assert_eq!(all[0], ("Pages".into(), "3".into()));
     assert_eq!(all[1].1, "71 × 71 mm");
     assert!(view.read_with(cx, |v, _| v.about));
+    assert!(all.contains(&("Fonts here".into(), "Helvetica (Type 1, not in the file)".into())));
     cx.simulate_keystrokes("escape");
     assert!(!view.read_with(cx, |v, _| v.about));
+}
+
+#[gpui::test]
+fn slides_keep_the_times_of_the_file(cx: &mut TestAppContext) {
+    let file = String::from_utf8(sample()).unwrap().replacen("<</Type/Page/", "<</Type/Page/Dur 3/", 1);
+    assert!(file.contains("/Dur 3"));
+    let (view, _, cx) = show(file.into_bytes(), cx);
+    cx.simulate_keystrokes("f5");
+    cx.run_until_parked();
+    let after = |seconds, cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_secs(seconds));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| v.current_page())
+    };
+    assert_eq!((after(2, cx), after(2, cx)), (0, 1));
+    // The next one has none, and waits for the reader.
+    assert_eq!(after(60, cx), 1);
 }
 
 #[gpui::test]

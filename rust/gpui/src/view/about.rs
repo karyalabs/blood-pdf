@@ -1,5 +1,6 @@
 //! The box that says what the document is.
 
+use blood_pdf::FontInfo;
 use gpui::AnyElement;
 
 use super::*;
@@ -20,6 +21,9 @@ pub struct AboutWords {
     pub pages: SharedString,
     pub page_size: SharedString,
     pub file_size: SharedString,
+    /// The fonts of the page the reader is on, and what to say of one that is not in the file.
+    pub fonts: SharedString,
+    pub not_embedded: SharedString,
     /// What its author does not allow, and the names for that.
     pub not_allowed: SharedString,
     pub printing: SharedString,
@@ -44,6 +48,8 @@ impl Default for AboutWords {
             pages: "Pages".into(),
             page_size: "Page size".into(),
             file_size: "File size".into(),
+            fonts: "Fonts here".into(),
+            not_embedded: "not in the file".into(),
             not_allowed: "Not allowed".into(),
             printing: "printing".into(),
             changing: "changing pages".into(),
@@ -98,6 +104,7 @@ impl PdfView {
             (&words.pages, self.page_count().to_string()),
             (&words.page_size, if self.page_count() == 0 { String::new() } else { paper(self.layout.size_of(self.current_page())) }),
             (&words.file_size, bytes(self.bytes.len())),
+            (&words.fonts, self.font_names()),
             (&words.not_allowed, refused.join(", ")),
         ];
         all.into_iter().filter(|p| !p.1.trim().is_empty()).map(|p| (p.0.clone(), p.1)).collect()
@@ -106,7 +113,27 @@ impl PdfView {
     /// Shows [`PdfView::properties`] in a box over the pages, or takes it away.
     pub fn show_properties(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.about = shown && self.document().is_some();
+        if self.about { self.read_fonts(cx); }
         cx.notify();
+    }
+
+    /// Asks for the fonts of the page the reader is on.
+    fn read_fonts(&mut self, cx: &mut Context<Self>) {
+        let page = self.current_page();
+        if self.fonts.as_ref().is_some_and(|f| f.0 == page) { return; }
+        self.answer(cx, move |doc| doc.fonts(page).unwrap_or_default(), move |view, fonts, cx| {
+            view.fonts = Some((page, fonts.unwrap_or_default()));
+            cx.notify();
+        });
+    }
+
+    fn font_names(&self) -> String {
+        let Some((_, fonts)) = self.fonts.as_ref().filter(|f| f.0 == self.current_page()) else { return String::new() };
+        let name = |f: &FontInfo| {
+            let kind = if f.embedded { f.kind.clone() } else { format!("{}, {}", f.kind, self.words.about.not_embedded) };
+            format!("{} ({kind})", f.name).trim_start().to_string()
+        };
+        fonts.iter().map(name).collect::<Vec<_>>().join(", ")
     }
 
     pub(super) fn about_box(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
