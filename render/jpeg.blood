@@ -87,10 +87,14 @@ priv fn flatten_channels(s: [u8], at: JpegLayout, first: u64, end: u64) -> Vec<u
 /// Decodes to one, three or four samples for each pixel, at `need` eighths of full size. Lines outside of `show` may be left out.
 priv fn jpeg_samples(raw: [u8], transform: Option<u64>, need: u32, show: PictureSlice) -> (Samples, u32) fails { pdf.Error } {
     let file = tidy_jpeg(raw, transform)?
-    if scan_samples(file.view_of(), need, show, true) is .Some(s) { return (move s, need) }
+    if scan_samples(file.view_of(), need, show, false) is .Some(s) { return (move s, need) }
     let at = jpeg_layout(file.view_of())?
     if at.channels != 4 {
-        let i = jpeg_pixels(file.view_of(), need)?
+        // Odd files are for the other decoder, which also gets past some damage. What it turns down is mended, on the way if it can be.
+        let options = image.JpegOptions { scale: need }
+        let first = (try image.jpeg_decode_with(file.view_of(), JPEG_CAPS, options)).ok()
+        if first is .None && scan_samples(file.view_of(), need, show, true) is .Some(s) { return (move s, need) }
+        let i = first ?? jpeg_pixels(file.view_of(), need)?
         let w = i.w.to_u64()
         return (Samples { w, h: i.h.to_u64(), n: at.channels, step: 4, bits: 8, row: w * 4, bytes: std.mem.take(mut i.pixels) }, need)
     }
