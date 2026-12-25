@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blood_pdf::{find_with, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Permissions, Rect, Target, Tile};
+use blood_pdf::{find_with, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Permissions, Rect, Source, Target, Tile};
 use gpui::{
     div, prelude::*, px, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, Pixels,
     RenderImage, Role, SharedString, Subscription, Task, Toggled, Window,
@@ -325,7 +325,7 @@ pub struct PdfView {
     patience: host::Patience,
     pub(crate) workers: Workers,
     state: State,
-    bytes: Arc<[u8]>,
+    bytes: Source,
     /// Counts up whenever what was drawn or read no longer holds.
     pub(crate) epoch: u64,
     /// Counts the documents opened.
@@ -416,7 +416,7 @@ fn threads() -> usize {
 
 impl PdfView {
     /// Shows `bytes`, a PDF file. It opens on another thread; [`PdfEvent`] says how that went.
-    pub fn new(bytes: impl Into<Arc<[u8]>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(bytes: impl Into<Source>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut view = Self::empty(window, cx);
         view.open(bytes, cx);
         view
@@ -457,7 +457,7 @@ impl PdfView {
             patience: host::Patience::default(),
             workers: Workers::new(threads()),
             state: State::Opening,
-            bytes: Arc::new([]),
+            bytes: Source::default(),
             epoch: 0,
             opened: 0,
             layout: Layout::new(Vec::new()),
@@ -519,7 +519,7 @@ impl PdfView {
     }
 
     /// Shows another file in place of this one.
-    pub fn open(&mut self, bytes: impl Into<Arc<[u8]>>, cx: &mut Context<Self>) {
+    pub fn open(&mut self, bytes: impl Into<Source>, cx: &mut Context<Self>) {
         self.bytes = bytes.into();
         self.clear();
         self.state = State::Opening;
