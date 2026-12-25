@@ -238,7 +238,8 @@ priv fn erase_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f: Fra
     let b = if device_box(r.path, gs.ctm) is .Some(p) { svg.BBox { valid: true, min_x: p.x0, min_y: p.y0, max_x: p.x1, max_y: p.y1 } } else { svg.bbox_empty() }
     let used: Option<CellPattern> = if fill && gs.fill.pattern > 0 { r.eraser.patterns[gs.fill.pattern - 1].tiles } else { .None }
     let marked = is_marked(r.eraser, b, if stroke { reach } else { 0.0 })
-    if !marked && !(if used is .Some(t) { r.eraser.doomed.contains(t.id) } else { false }) { return }
+    let (gone_fill, gone_stroke) = (fill && is_doomed(r.eraser, gs.fill), stroke && is_doomed(r.eraser, gs.stroke))
+    if !marked && !gone_fill && !gone_stroke { return }
     let clips = r.pending_clip
     if !fill && !stroke && clips.is_none() {
         for (from, to) in shapes { swap_text(mut r.eraser, from, to, " ") }
@@ -252,20 +253,32 @@ priv fn erase_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f: Fra
     // Even where the path is all there, the pattern in it was seen through the area.
     if marked && fill && gs.fill.pattern > 0 { drop_pattern(mut r.eraser, gs.fill, b) }
     if cut_lines && gs.stroke.pattern > 0 { drop_pattern(mut r.eraser, gs.stroke, b) }
-    let cells: Option<Vec<u8>> = if used is .Some(t) && r.eraser.doomed.contains(t.id) { fill_with_cells(mut r, data, mut doc, gs, f, t, filled, even) } else { .None }
-    if !cut_filled && !cut_lines && cells.is_none() { return }
+    let cells: Option<Vec<u8>> = if used is .Some(t) && gone_fill && gs.fill_alpha == gs.stroke_alpha { fill_with_cells(mut r, data, mut doc, gs, f, t, filled, even) } else { .None }
+    if !cut_filled && !cut_lines && !gone_fill && !gone_stroke { return }
     for (from, to) in shapes { swap_text(mut r.eraser, from, to, " ") }
     let out = std.bytes.Bytes.new()
     if undone(gs.ctm) is .Some(back) {
         if cells is .Some(c) { out.push_bytes(c.view_of()) }
+        else if gone_fill { if !filled.is_empty() { let image = snap_shape(mut r, data, mut doc, gs, f, filled, back, if even { "f*" } else { "f" }, 0.0); out.push_bytes(image.view_of()) } }
         else if fill && !filled.is_empty() { put_shards(mut out, filled, back); out.push_str(if even { "f* " } else { "f " }) }
-        if stroke && !lines.is_empty() { put_shards(mut out, lines, back); out.push_str("S ") }
+        if gone_stroke { if !lines.is_empty() { let image = snap_shape(mut r, data, mut doc, gs, f, lines, back, "S", reach * std.num.max<f64>(gs.miter, 2.0)); out.push_bytes(image.view_of()) } }
+        else if stroke && !lines.is_empty() { put_shards(mut out, lines, back); out.push_str("S ") }
         if clips is .Some(rule) {
             if filled.is_empty() { out.push_str("0 0 0 0 re ") } else { put_shards(mut out, filled, back) }
             out.push_str(if rule == .EvenOdd { "W* n" } else { "W n" })
         }
     }
     swap_hit(mut r.eraser, out.view_of())
+}
+
+/// Shows a picture of `shape` painted by `op`, which reaches `more` past it.
+priv fn snap_shape(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f: Frame, shape: Vec<Shard>, back: svg.Transform, op: str, more: f64) -> Vec<u8> {
+    let b = svg.bbox_empty()
+    for p in shape { svg.bbox_include(mut b, p.box.min_x - more, p.box.min_y - more); svg.bbox_include(mut b, p.box.max_x + more, p.box.max_y + more) }
+    let body = std.bytes.Bytes.new()
+    put_shards(mut body, shape, back)
+    body.push_str(op)
+    picture_of(mut r, data, mut doc, gs, f, b, body.view_of())
 }
 
 /// The most cells of a pattern that are drawn one by one.
@@ -290,7 +303,13 @@ priv fn fill_with_cells(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f
     let clips = r.pending_clip
     out.push_str("q ")
     put_shards(mut out, shape, back)
+    // A cell starts out in the state of a new page.
     out.push_str(if even { "W* n " } else { "W n " })
+    out.push_str("1 w 0 J 0 j 10 M [] 0 d ")
+    for op in ["rg ", "RG "] {
+        for v in rgb_parts(t.color) { put_fine(mut out, v) }
+        out.push_str(op)
+    }
     let nothing: [u8; 0] = []
     let common: Option<str> = .None
     let done = true
@@ -304,10 +323,8 @@ priv fn fill_with_cells(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f
             if name.is_none() {
                 // Going through many large cells could reach the limit for all of the page.
                 if r.nested + r.contents[n].body.len() > MAX_NESTED_BYTES / 2 { done = false; break }
-                let inner = gs
-                inner.ctm = svg.tf_mul(to, t.own)
-                inner.fill = Paint { color: 0xff00_0000u32 }
-                inner.stroke = inner.fill
+                let inner = gs_new(svg.tf_mul(to, t.own))
+                inner.clip = gs.clip
                 let .Some(c) = erase_form(mut r, data, mut doc, mut nothing, 0, t.id, inner, f) else { done = false; break }
                 let fresh = fresh_name(mut r, data, mut doc, "XObject", f)
                 r.eraser.cuts[r.eraser.now].made.push(Made { kind: .Form, name: fresh.clone(), from: .Some(t.id), cut: c, image: .None })

@@ -1,0 +1,59 @@
+namespace font
+
+priv fn cut_font(d: [u8], keep: [u32], mapped: bool) -> Font fails { Error } {
+    let .Some(s) = subset(d, keep, mapped) else { fail .Unsupported }
+    Font.parse(s.bytes.clone())?
+}
+
+test "a TrueType font keeps what is used and its parts" {
+    let whole = tiny_truetype()
+    let f = Font.parse(whole.clone())?
+    let one = cut_font(whole.view_of(), [1], true)?
+    assert one.glyph_count() == 3 && drawn(one, 1)? == drawn(f, 1)? && drawn(one, 2)?.is_empty()
+    assert one.glyph_for_char(0x41) == .Some(1u32) && one.advance(1) == 600.0
+    // The second glyph is made of the first.
+    let two = cut_font(whole.view_of(), [2, 77], false)?
+    assert drawn(two, 1)? == drawn(f, 1)? && drawn(two, 2)? == drawn(f, 2)? && two.glyph_for_char(0x41).is_none()
+}
+
+test "a CFF font keeps what is used and its accents" {
+    let plain = tiny_cff([189, 149, 159, 21, 32, 10, 140, 141, 142, 143, 30, 14], [169, 6, 11])
+    let f = Font.parse(plain.clone())?
+    let one = cut_font(plain.view_of(), [1], true)?
+    assert drawn(one, 1)? == drawn(f, 1)? && one.advance(1) == 650.0
+    assert drawn(one, 2)?.is_empty() && !drawn(f, 2)?.is_empty()
+    let accented = tiny_cff([146, 148, 247, 92, 247, 92, 14], [11])
+    let both = cut_font(accented.view_of(), [1], true)?
+    assert drawn(both, 1)?.len() == 6
+}
+
+test "a Type 1 font keeps what is used by name" {
+    let binary = std.bytes.of_str(TYPE1_HEAD)
+    binary.push_bytes(b"currentfile eexec\r")
+    let padded: Vec<u8> = [0, 0, 0, 0]
+    padded.push_bytes(tiny_type1(.Some(CHARSTRING_KEY)))
+    padded.push_bytes(b"mark currentfile closefile\n")
+    binary.push_bytes(encrypt(padded, EEXEC_KEY))
+    let f = Font.parse(binary.clone())?
+    let .Some(cut) = subset(binary.view_of(), [2], true) else { assert false; return }
+    assert cut.clear + cut.secret == cut.bytes.len() && cut.bytes.len() < binary.len()
+    let one = Font.parse(cut.bytes.clone())?
+    assert one.glyph_count() == 2 && one.glyph_for_name("square").is_none()
+    let .Some(bend) = one.glyph_for_name("bend") else { assert false; return }
+    assert drawn(one, bend)? == drawn(f, 2)? && one.advance(bend) == f.advance(2)
+    // Without the encrypted part it is no font that others could read.
+    let clear = std.bytes.of_str(TYPE1_HEAD)
+    clear.push_bytes(tiny_type1(.None))
+    assert subset(clear.view_of(), [2], true).is_none()
+}
+
+test "damaged fonts are cut or left alone, and never trap" {
+    for whole in [tiny_truetype(), tiny_cff([146, 148, 247, 92, 247, 92, 14], [11])] {
+        for n in 0..whole.len() { let _ = subset(whole.view_of()[0..n], [1, 2], true) }
+        for i in 0..whole.len() {
+            let bad = whole.clone()
+            bad[i] = bad[i] ^ 0xff
+            let _ = subset(bad.view_of(), [1, 2], true)
+        }
+    }
+}

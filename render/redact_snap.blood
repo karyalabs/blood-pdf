@@ -1,0 +1,134 @@
+/// Pictures of what cannot be cut. A mesh of colors, or a pattern with a drawing in it, is one piece that shows through all it paints,
+/// so where an area covers a part of that, the whole has to leave the file. What was painted with it outside the areas is drawn once
+/// more on its own, and goes into the new file as an image.
+namespace pdfrender
+
+/// Something to draw on its own, once the page has been gone through.
+priv struct Snap {
+    priv gs: Gs,
+    /// The transform that patterns go by.
+    priv base: svg.Transform,
+    priv resources: Option<pdf.ObjId>,
+    /// The content that draws it.
+    priv body: Vec<u8>,
+    /// Where it is on the page.
+    priv box: Area,
+    /// The image it becomes: the cut that names it, and its number there.
+    priv cut: u64,
+    priv made: u64,
+}
+
+/// Pixels to a point, and the most of them in one picture.
+priv const SNAP_SCALE: f64 = 3.0
+priv const SNAP_PIXELS: f64 = 8.0e6
+
+/// Has `body` drawn on its own, as it looks in the state `gs`, and returns the content that shows the picture of it. Empty when none of it
+/// can be seen.
+priv fn picture_of(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f: Frame, b: svg.BBox, body: [u8]) -> Vec<u8> {
+    let .Some(back) = undone(gs.ctm) else { return [] }
+    let s = r.eraser.sight
+    let at = Area { x0: s.x0, y0: s.y0, x1: s.x1, y1: s.y1 }
+    if b.valid && b.min_x.is_finite() && b.min_y.is_finite() && b.max_x.is_finite() && b.max_y.is_finite() {
+        at = Area { x0: std.num.max<f64>(s.x0, b.min_x - 0.5), y0: std.num.max<f64>(s.y0, b.min_y - 0.5), x1: std.num.min<f64>(s.x1, b.max_x + 0.5), y1: std.num.min<f64>(s.y1, b.max_y + 0.5) }
+    }
+    if at.x1 <= at.x0 || at.y1 <= at.y0 { return [] }
+    // On whole points, so that pictures of neighbors have their pixels in the same places.
+    at = Area { x0: std.f64.floor(at.x0), y0: std.f64.floor(at.y0), x1: std.f64.ceil(at.x1), y1: std.f64.ceil(at.y1) }
+    let name = fresh_name(mut r, data, mut doc, "XObject", f)
+    let c = r.eraser.now
+    r.eraser.cuts[c].made.push(Made { kind: .Image, name: name.clone(), from: .None, cut: 0, image: .None })
+    r.eraser.snaps.push(Snap { gs, base: f.base, resources: f.resources, body: body.to_vec(), box: at, cut: c, made: r.eraser.cuts[c].made.len() - 1 })
+    let m = svg.tf_mul(back, svg.Transform { a: at.x1 - at.x0, b: 0.0, c: 0.0, d: at.y0 - at.y1, e: at.x0, f: at.y1 })
+    let out = std.bytes.Bytes.new()
+    out.push_str("q ")
+    for v in [m.a, m.b, m.c, m.d, m.e, m.f] { put_fine(mut out, v) }
+    out.push_str("cm /$name Do Q ")
+    taken_bytes(move out)
+}
+
+/// Whether `p` is a pattern that has to leave the file.
+priv fn is_doomed(e: Eraser, p: Paint) -> bool {
+    if p.pattern == 0 || p.pattern > e.patterns.len() || !e.patterns[p.pattern - 1].full { return false }
+    if e.patterns[p.pattern - 1].id is .Some(id) { e.doomed.contains(id) } else { false }
+}
+
+/// The paint that stands behind number `p` among the patterns in use, for drawing.
+priv fn real_paint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, p: Paint, space: u64, to: svg.Transform) -> Paint {
+    if p.pattern == 0 || p.pattern > r.eraser.patterns.len() { return p }
+    let k = p.pattern - 1
+    let base = svg.tf_mul(to, r.eraser.patterns[k].base)
+    r.name = r.eraser.patterns[k].name.clone()
+    r.nums = r.eraser.patterns[k].nums.clone()
+    let resources = r.eraser.cuts[r.eraser.patterns[k].cut].resources
+    pattern_paint(mut r, data, mut doc, space, Frame { resources, floor: 0, depth: 0, content: 0, base })
+}
+
+/// Draws the pictures that were asked for.
+priv fn take_snaps(mut r: Renderer, data: [u8], mut doc: pdf.Doc) {
+    let all = std.mem.take(mut r.eraser.snaps)
+    let count: u64 = 0
+    for s in all {
+        count += 1
+        let (w, h) = (s.box.x1 - s.box.x0, s.box.y1 - s.box.y0)
+        let scale = std.num.min<f64>(SNAP_SCALE, std.f64.sqrt(SNAP_PIXELS / (w * h)))
+        let cols = std.num.max<u64>(std.f64.round(w * scale).to_u64(), 1)
+        let rows = std.num.max<u64>(std.f64.round(h * scale).to_u64(), 1)
+        let (kx, ky) = (cols.to_f64() / w, rows.to_f64() / h)
+        let to = svg.Transform { a: kx, b: 0.0, c: 0.0, d: ky, e: 0.0 - s.box.x0 * kx, f: 0.0 - s.box.y0 * ky }
+        let pixels = Vec.filled<u8>(cols * rows * 4, 0)
+        let canvas = pixels.slice_mut(0, cols * rows * 4)
+        r.stack.clear()
+        r.paint.clips.clear()
+        r.text_clip.clear()
+        r.nested = 0
+        r.open = 0
+        r.hidden = false
+        r.pen = svg.tf_identity()
+        r.line_start = r.pen
+        r.patterns.clear()
+        r.tiles.clear()
+        r.paint.start(cols, rows)
+        r.paint.waiting.open = false
+        r.paint.tint = tint_new()
+        r.paint.mix.masks.clear()
+        r.paint.mix.later.clear()
+        r.paint.mix.mask_bytes = 0
+        let gs = s.gs
+        gs.ctm = svg.tf_mul(to, gs.ctm)
+        // These apply to the picture when it is shown.
+        gs.clip = 0
+        gs.mask = 0
+        gs.curve = 0
+        gs.fill_alpha = 255
+        gs.stroke_alpha = 255
+        gs.mode = .Normal
+        gs.over_fill = false
+        gs.over_stroke = false
+        gs.fill = real_paint(mut r, data, mut doc, gs.fill, gs.fill_space, to)
+        gs.stroke = real_paint(mut r, data, mut doc, gs.stroke, gs.stroke_space, to)
+        run(mut r, data, mut doc, mut canvas, cols, s.body.view_of(), gs, Frame { resources: s.resources, floor: 0, depth: 0, content: SNAP_CONTENT + count, base: svg.tf_mul(to, s.base) })
+        r.paint.settle(mut canvas, cols)
+        // Nothing of what an area covers may be in the picture, not even at its edge.
+        for a in r.eraser.areas {
+            let (x0, x1) = (cell_of((a.x0 - s.box.x0) * kx, cols), cell_of(std.f64.ceil((a.x1 - s.box.x0) * kx), cols))
+            let (y0, y1) = (cell_of((a.y0 - s.box.y0) * ky, rows), cell_of(std.f64.ceil((a.y1 - s.box.y0) * ky), rows))
+            if x1 <= x0 { continue }
+            for y in y0..y1 { std.slice.fill<u8>(mut canvas[(y * cols + x0) * 4..(y * cols + x1) * 4], 0) }
+        }
+        let rgb = Vec.with_capacity<u8>(cols * rows * 3)
+        let cover = Vec.with_capacity<u8>(cols * rows)
+        for i in 0..(cols * rows) {
+            let v = canvas[i * 4 + 3].to_u64()
+            cover.push(canvas[i * 4 + 3])
+            for k in 0..3u64 { rgb.push(if v == 0 { 255 } else { std.num.min<u64>((canvas[i * 4 + k].to_u64() * 255 + v / 2) / v, 255).to_u8() }) }
+        }
+        let image = NewImage { w: cols, h: rows, kind: "/ColorSpace/DeviceRGB/BitsPerComponent 8", body: move rgb, jpeg: false, mask: .Some(Plane { w: cols, h: rows, px: move cover }), matte: .None, smooth: false }
+        r.eraser.cuts[s.cut].made[s.made].image = .Some(move image)
+    }
+}
+
+/// Numbers past those of all other content, for what is kept by the place it stands in.
+priv const SNAP_CONTENT: u64 = 1_000_000_000
+
+/// The whole number at or below `v`, from 0 to `n`.
+priv fn cell_of(v: f64, n: u64) -> u64 { if v <= 0.0 { 0 } else if v >= n.to_f64() { n } else { std.f64.floor(v).to_u64() } }

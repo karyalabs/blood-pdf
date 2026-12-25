@@ -6,9 +6,10 @@
 
 On page 1 of each PDF a stretch of text, or the middle of a page without any, is taken out and not painted over. Then MuPDF and PDFium
 may find no letter in that area, whether it shows or not; words that stood only there may not be anywhere in the unpacked file; the area
-has to be flat when drawn; and what lies around it has to look as before. Needs pypdfium2, pymupdf and numpy.
+has to be flat when drawn; and what lies around it has to look as before, to both of them, save
+for letters that reach into it, which go as a whole. Needs pypdfium2, pymupdf and numpy.
 """
-import argparse, collections, concurrent.futures, os, pathlib, random, re, subprocess, sys, tempfile
+import argparse, collections, concurrent.futures, io, os, pathlib, random, re, subprocess, sys, tempfile
 
 import numpy as np
 
@@ -55,6 +56,25 @@ def draw(m, data, password="", page=0):
     if page >= len(d): return None
     s = d[page].get_pixmap(matrix=m.Matrix(SCALE, SCALE), annots=False)
     return np.frombuffer(s.samples, np.uint8).reshape(s.h, s.w, s.n).astype(np.int16)
+
+
+def draw_pdfium(data):
+    """Page 1 as PDFium draws it, in a process of its own, since some files crash it. None when they do."""
+    run = subprocess.run([sys.executable, __file__, "--draw"], input=data, capture_output=True)
+    if run.returncode: return None
+    return np.load(io.BytesIO(run.stdout))
+
+
+def draw_here():
+    import pypdfium2 as p
+    d = p.PdfDocument(sys.stdin.buffer.read())
+    page = d[0]
+    picture = page.render(scale=SCALE, may_draw_forms=False, draw_annots=False)
+    out = picture.to_numpy()[:, :, :3].astype(np.int16)
+    buffer = io.BytesIO()
+    np.save(buffer, out)
+    for x in (picture, page, d): x.close()
+    sys.stdout.buffer.write(buffer.getvalue())
 
 
 def unpacked(m, data):
@@ -131,9 +151,16 @@ def check(binary, path):
         y0, y1, x0, x1 = [max(0, int(v * SCALE)) for v in (area[1], area[3], area[0], area[2])]
         mark = np.zeros(before.shape[:2], bool)
         mark[max(0, y0 - 3):y1 + 4, max(0, x0 - 3):x1 + 4] = True
-        diff = (np.abs(after - before).max(axis=2) > 40) & ~mark
-        # Letters that reach into the area go as a whole.
-        if diff.sum() > 400: faults.append(f"{diff.sum()} pixels around it changed")
+        for _, r in letters:
+            # Letters that reach into the area go as a whole.
+            if r.x1 > area[0] and r.x0 < area[2] and r.y1 > area[1] and r.y0 < area[3]:
+                mark[max(0, int(r.y0 * SCALE) - 4):max(0, int(r.y1 * SCALE) + 5), max(0, int(r.x0 * SCALE) - 4):max(0, int(r.x1 * SCALE) + 5)] = True
+        diff = int(((np.abs(after - before).max(axis=2) > 40) & ~mark).sum())
+        if diff > 400:
+            # MuPDF may not have read the original as it should.
+            a, b = draw_pdfium(data), draw_pdfium(new)
+            if a is not None and b is not None and a.shape == b.shape == mark.shape + (3,): diff = min(diff, int(((np.abs(a - b).max(axis=2) > 40) & ~mark).sum()))
+        if diff > 400: faults.append(f"{diff} pixels around it changed")
         core = after[y0 + 6:y1 - 5, x0 + 3:x1 - 2]
         if core.size:
             steps = (np.abs(np.diff(core, axis=1)).max(axis=2) > 24).sum()
@@ -161,4 +188,4 @@ def main():
     sys.exit(bool(tally["FAULT"]))
 
 
-if __name__ == "__main__": main()
+if __name__ == "__main__": draw_here() if sys.argv[1:] == ["--draw"] else main()

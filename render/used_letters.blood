@@ -1,0 +1,312 @@
+/// Which letters of which fonts the pages of a new file show, and fonts cut down to those. Every content stream that the pages can reach
+/// is read, whether it shows now or not: hidden layers, all faces of a button, patterns and letters that are drawings themselves.
+namespace pdfrender
+
+/// Streams within streams that are followed.
+priv const MAX_CONTENT_DEPTH: u64 = 24
+
+/// A font dictionary with a font program, and the codes shown with it.
+priv struct Lettered {
+    priv dict: pdf.ObjId,
+    /// The dictionary that has the descriptor: the font's own or, for a composite font, that of its descendant.
+    priv holder: pdf.ObjId,
+    priv descriptor: pdf.ObjId,
+    priv program: pdf.ObjId,
+    priv font: PdfFont,
+    priv mapped: bool,
+    priv codes: Vec<u64>,
+    priv known: Set<u64>,
+    /// To be left as it is.
+    priv whole: bool,
+}
+
+priv struct UsedLetters {
+    priv fonts: Vec<Lettered>,
+    /// The place of each font dictionary in `fonts`; past its end for those that are left alone.
+    priv by_id: Map<pdf.ObjId, u64>,
+    /// Content that was read, with the resources it was read with.
+    priv seen: Set<(pdf.ObjId, pdf.ObjId)>,
+    priv walked: Set<pdf.ObjId>,
+    /// Some text shows with a font that is not known, so none can be cut.
+    priv lost: bool,
+}
+
+/// Finds out which letters pages `picks` show and cuts the document's fonts down to them, in `n.cut`.
+priv fn cut_fonts(mut n: NewFile, data: [u8], mut doc: pdf.Doc, infos: Vec<pdf.PageInfo>, root: pdf.ObjId, picks: [Pick]) {
+    n.cut.clear()
+    n.tagged.clear()
+    // The original's pages are read here, so letters that only a removed text had would stay and tell of it.
+    if n.clean { return }
+    // Pages and appearances that programs can put in later show letters nobody sees now.
+    if part_of(data, mut doc, root, "Names") is .Some(names) {
+        for key in ["Templates", "Pages", "AP"] { if raw_entry(data, doc, names, key).is_some() { return } }
+    }
+    let l = UsedLetters { fonts: [], by_id: Map.new(), seen: Set.new(), walked: Set.new(), lost: false }
+    // What is typed into a form may be any letter.
+    if part_of(data, mut doc, root, "AcroForm") is .Some(form) { spare_fonts(mut l, data, mut doc, form) }
+    let done: Set<u64> = Set.new()
+    for p in picks {
+        if l.lost { return }
+        if !done.insert(p.page) { continue }
+        let info = infos[p.page]
+        let resources: Option<pdf.ObjId> = if info.inh_resources is .Some(r) { (try pdf.resolve_obj(data, mut doc, r)).ok() } else { .None }
+        let content: Vec<u8> = []
+        if (try page_contents(data, mut doc, info, mut content)).is_err() { return }
+        walk_resources(mut l, data, mut doc, resources, 0)
+        note_letters(mut l, data, mut doc, content.view_of(), resources)
+        let .Some(page) = (try pdf.get_obj(data, mut doc, info.obj_num)).ok() else { return }
+        let .Some(list) = part_of(data, mut doc, page, "Annots") else { continue }
+        for i in 0..array_len(doc, list) {
+            let .Some(a) = (try array_item(data, mut doc, list, i)).ok() ?? .None else { continue }
+            if part_of(data, mut doc, a, "DR") is .Some(_) { spare_fonts(mut l, data, mut doc, a) }
+            if part_of(data, mut doc, a, "AP") is .Some(ap) { walk_faces(mut l, data, mut doc, ap, resources, 0) }
+            if part_of(data, mut doc, a, "MK") is .Some(mk) { walk_faces(mut l, data, mut doc, mk, resources, 0) }
+        }
+    }
+    if !l.lost { cut_programs(mut n, data, mut doc, l) }
+}
+
+/// Leaves the fonts alone that `dict` lists in its `DR`.
+priv fn spare_fonts(mut l: UsedLetters, data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) {
+    let .Some(dr) = part_of(data, mut doc, dict, "DR") else { return }
+    let .Some(fonts) = part_of(data, mut doc, dr, "Font") else { return }
+    for id in values_of(data, mut doc, fonts) {
+        if lettered_font(mut l, data, mut doc, id) is .Some(at) { spare_program(mut l, l.fonts[at].program) }
+    }
+}
+
+/// Leaves a font program alone, for all fonts that use it.
+priv fn spare_program(mut l: UsedLetters, program: pdf.ObjId) {
+    for i in 0..l.fonts.len() { if l.fonts[i].program == program { l.fonts[i].whole = true } }
+}
+
+/// The entry `key` of a dictionary, resolved; `None` too when it cannot be read.
+priv fn part_of(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<pdf.ObjId> {
+    match try dict_find(data, mut doc, dict, key) { .Ok(v) => v, .Err(_) => .None }
+}
+
+/// The values of a dictionary, resolved.
+priv fn values_of(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Vec<pdf.ObjId> {
+    let out: Vec<pdf.ObjId> = []
+    let .Dict { start, len } = pdf.arena_get(doc.arena, dict) else { return out }
+    for i in 0..len.to_u64() {
+        let e = doc.arena.entries()[start.to_u64() + i]
+        if (try pdf.resolve_obj(data, mut doc, e.val)).ok() is .Some(id) { out.push(id) }
+    }
+    out
+}
+
+/// Reads the appearances in `dict`, some of which are in dictionaries by state.
+priv fn walk_faces(mut l: UsedLetters, data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, page: Option<pdf.ObjId>, depth: u64) {
+    if depth > 3 { return }
+    for id in values_of(data, mut doc, dict) {
+        match pdf.arena_get(doc.arena, id) {
+            .Stream { .. } => walk_content(mut l, data, mut doc, id, page, 0),
+            .Dict { .. } => walk_faces(mut l, data, mut doc, id, page, depth + 1),
+            _ => {},
+        }
+    }
+}
+
+/// Reads a form, a pattern or a letter that is a drawing. Without resources of its own it has those it is used with.
+priv fn walk_content(mut l: UsedLetters, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, around: Option<pdf.ObjId>, depth: u64) {
+    if depth > MAX_CONTENT_DEPTH { l.lost = true; return }
+    let .Stream { dict, .. } = pdf.arena_get(doc.arena, id) else { return }
+    let resources = part_of(data, mut doc, dict, "Resources")
+    if resources.is_none() { resources = around }
+    if !l.seen.insert((id, resources ?? id)) { return }
+    let .Some(s) = (try stream_bytes(data, mut doc, id)).ok() ?? .None else { return }
+    walk_resources(mut l, data, mut doc, resources, depth + 1)
+    note_letters(mut l, data, mut doc, s.view_of(), resources)
+}
+
+/// Reads all content that a resource dictionary offers.
+priv fn walk_resources(mut l: UsedLetters, data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>, depth: u64) {
+    let .Some(all) = resources else { return }
+    if !l.walked.insert(all) { return }
+    for key in ["XObject", "Pattern", "ExtGState", "Font"] {
+        let .Some(dict) = part_of(data, mut doc, all, key) else { continue }
+        for id in values_of(data, mut doc, dict) {
+            if key == "XObject" || key == "Pattern" {
+                let .Stream { dict: d, .. } = pdf.arena_get(doc.arena, id) else { continue }
+                if key == "Pattern" || ((try name_at(data, mut doc, d, "Subtype")).ok() ?? "") != "Image" { walk_content(mut l, data, mut doc, id, resources, depth) }
+            } else if key == "ExtGState" {
+                // A state can choose a font too, which happens next to never.
+                if raw_entry(data, doc, id, "Font").is_some() { l.lost = true }
+                if part_of(data, mut doc, id, "SMask") is .Some(mask) && part_of(data, mut doc, mask, "G") is .Some(g) { walk_content(mut l, data, mut doc, g, resources, depth) }
+            } else if ((try name_at(data, mut doc, id, "Subtype")).ok() ?? "") == "Type3" {
+                let own = part_of(data, mut doc, id, "Resources")
+                if own.is_none() { own = resources }
+                walk_resources(mut l, data, mut doc, own, depth + 1)
+                let .Some(procs) = part_of(data, mut doc, id, "CharProcs") else { continue }
+                for one in values_of(data, mut doc, procs) { walk_content(mut l, data, mut doc, one, own, depth + 1) }
+            }
+        }
+    }
+}
+
+/// The font whose dictionary is `dict`, when it has a program that can be read.
+priv fn lettered_font(mut l: UsedLetters, data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Option<u64> {
+    if l.by_id.get_cloned(dict) is .Some(at) { return if at < l.fonts.len() { .Some(at) } else { .None } }
+    if load_lettered(data, mut doc, dict) is .Some(f) {
+        l.fonts.push(move f)
+        l.by_id.insert(dict, l.fonts.len() - 1)
+        return .Some(l.fonts.len() - 1)
+    }
+    l.by_id.insert(dict, std.u64.MAX)
+    .None
+}
+
+priv fn load_lettered(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Option<Lettered> {
+    let holder = dict
+    if (try dict_find(data, mut doc, dict, "DescendantFonts")).ok()? is .Some(list) { holder = ((try array_item(data, mut doc, list, 0)).ok()?)? }
+    let descriptor = ((try dict_find(data, mut doc, holder, "FontDescriptor")).ok()?)?
+    let program: Option<pdf.ObjId> = .None
+    for key in ["FontFile", "FontFile2", "FontFile3"] {
+        if (try dict_find(data, mut doc, descriptor, key)).ok()? is .Some(id) {
+            // With two of them, programs differ on which counts.
+            if program.is_some() { return .None }
+            program = .Some(id)
+        }
+    }
+    let font = (try load_font(data, mut doc, dict)).ok()?
+    if font.program.is_none() || font.kind is .Type3 { return .None }
+    let mapped = font.kind is .Simple || raw_entry(data, doc, dict, "ToUnicode").is_none() || !(font.codes.kind is .Identity | .Ranges)
+    .Some(Lettered { dict, holder, descriptor, program: program?, font: move font, mapped, codes: [], known: Set.new(), whole: false })
+}
+
+/// Notes the codes that content `s` shows.
+priv fn note_letters(mut l: UsedLetters, data: [u8], mut doc: pdf.Doc, s: [u8], resources: Option<pdf.ObjId>) {
+    let fonts: Option<pdf.ObjId> = if resources is .Some(r) { part_of(data, mut doc, r, "Font") } else { .None }
+    let name: Vec<u8> = []
+    let strs: Vec<u8> = []
+    let texts: Vec<(u64, u64)> = []
+    // Outside, none was chosen; inside, whether it is one to cut.
+    let now: Option<Option<u64>> = .None
+    let stack: Vec<Option<Option<u64>>> = []
+    let p: u64 = 0
+    while p < s.len() && !l.lost {
+        let c = s[p]
+        if is_ws(c) { p += 1; continue }
+        if c == '%' { p = skip_until(s, p, '\n'); continue }
+        if c == '(' || (c == '<' && !(p + 1 < s.len() && s[p + 1] == '<')) {
+            let from = strs.len()
+            p = if c == '(' { read_literal(s, p, mut strs) } else { read_hex(s, p, mut strs) }
+            texts.push((from, strs.len()))
+            continue
+        }
+        if c == '/' { p = read_name(s, p, mut name); continue }
+        if is_delim(c) { p += if c == '<' { 2 } else { 1 }; continue }
+        let a = p
+        while p < s.len() && !is_ws(s[p]) && !is_delim(s[p]) { p += 1 }
+        if (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' { continue }
+        if op_is(s, a, p, "q") { stack.push(now) }
+        else if op_is(s, a, p, "Q") { if (try stack.pop()).ok() is .Some(before) { now = before } }
+        else if op_is(s, a, p, "BI") {
+            while p + 1 < s.len() && !(s[p] == 'I' && s[p + 1] == 'D' && is_ws(s[p - 1]) && (p + 2 == s.len() || is_ws(s[p + 2]))) { p += 1 }
+            p = std.num.min<u64>(inline_end(s, std.num.min<u64>(p + 3, s.len())) + 2, s.len())
+        }
+        else if op_is(s, a, p, "Tf") {
+            let dict: Option<pdf.ObjId> = .None
+            if fonts is .Some(all) && (try std.text.from_utf8_slice(name.view_of())) is .Ok(key) { dict = part_of(data, mut doc, all, key) }
+            now = if dict is .Some(d) { .Some(lettered_font(mut l, data, mut doc, d)) } else { .None }
+        }
+        else if op_is(s, a, p, "Tj") || op_is(s, a, p, "TJ") || op_is(s, a, p, "'") || op_is(s, a, p, "\"") {
+            for t in texts {
+                if t.0 == t.1 { continue }
+                let .Some(chosen) = now else { l.lost = true; return }
+                let .Some(at) = chosen else { break }
+                let text = strs.view_of()[t.0..t.1]
+                let i: u64 = 0
+                while i < text.len() {
+                    let code = font_code(l.fonts[at].font, text, i)
+                    note_code(mut l.fonts[at], code)
+                    if code.size > 1 && l.fonts[at].font.codes.kind is .Ranges {
+                        // Bytes that are not in the code space are read one by one elsewhere.
+                        for b in i..std.num.min<u64>(i + code.size, text.len()) { note_code(mut l.fonts[at], Code { value: text[b].to_u32(), size: 1 }) }
+                    }
+                    i += code.size
+                }
+            }
+        }
+        texts.clear()
+        strs.clear()
+    }
+}
+
+priv fn note_code(mut f: Lettered, c: Code) {
+    let packed = (c.value.to_u64() << 3) | c.size
+    if f.known.insert(packed) { f.codes.push(packed) }
+}
+
+/// All glyphs that some program may take for code `c`. They do not all look in the same places.
+priv fn likely_glyphs(f: PdfFont, c: Code, mut out: Vec<u32>) {
+    let .Some(p) = f.program else { return }
+    if own_glyph(f, p, c) is .Some(g) { out.push(g) }
+    if f.kind is .Composite {
+        let .Some(cid) = code_cid(f.codes, c) else { return }
+        if f.cid_to_gid.is_none() { out.push(cid) }
+        if p.glyph_for_cid(cid) is .Some(g) { out.push(g) }
+        return
+    }
+    let code = c.value.to_u8()
+    if p.glyph_for_code(code) is .Some(g) { out.push(g) }
+    if p.glyph_for_symbol(code) is .Some(g) { out.push(g) }
+    if p.glyph_for_char(c.value) is .Some(g) { out.push(g) }
+    let names: Vec<str> = []
+    if code_name(f, c.value) is .Some(name) { names.push(name) }
+    for e in [font.Encoding.Standard, font.Encoding.WinAnsi, font.Encoding.MacRoman] { if e.name(code) is .Some(name) { names.push(name) } }
+    for name in names {
+        if p.glyph_for_name(name) is .Some(g) { out.push(g) }
+        if numbered_glyph(name) is .Some(g) { out.push(g) }
+    }
+    // Some know no `a.sc` and go by its letter, or by the text that a code stands for.
+    let letters: Vec<u32> = []
+    for name in names { font.push_unicode(name, mut letters) }
+    let _ = code_text(f, c, mut letters)
+    for u in letters { if p.glyph_for_char(u) is .Some(g) { out.push(g) } }
+}
+
+priv fn cut_programs(mut n: NewFile, data: [u8], mut doc: pdf.Doc, l: UsedLetters) {
+    let done: Set<pdf.ObjId> = Set.new()
+    for i in 0..l.fonts.len() {
+        let program = l.fonts[i].program
+        if !done.insert(program) { continue }
+        let keep: Vec<u32> = []
+        let mapped = false
+        let whole = false
+        for k in i..l.fonts.len() {
+            if l.fonts[k].program != program { continue }
+            if l.fonts[k].mapped { mapped = true }
+            if l.fonts[k].whole { whole = true }
+            for code in l.fonts[k].codes {
+                likely_glyphs(l.fonts[k].font, Code { value: (code >> 3).to_u32(), size: code & 7 }, mut keep)
+            }
+        }
+        if whole { continue }
+        let .Some(cut) = cut_program(mut n, data, mut doc, program, keep.view_of(), mapped) else { continue }
+        n.cut.insert(program, move cut)
+        keep.sort()
+        let h = std.bytes.Bytes.new()
+        for g in keep { h.push_u32_be(g) }
+        let sum = std.crypto.md5(h.view_of())
+        let tag: str = ""
+        for b in 0..6u64 { let at = (sum[b] % 26).to_u64(); tag.push("ABCDEFGHIJKLMNOPQRSTUVWXYZ"[at..at + 1]) }
+        for k in i..l.fonts.len() {
+            if l.fonts[k].program != program { continue }
+            for id in [l.fonts[k].dict, l.fonts[k].holder, l.fonts[k].descriptor] { n.tagged.insert(id, tag.clone()) }
+        }
+    }
+}
+
+/// The font program with only the glyphs `keep`, when that is worth it.
+priv fn cut_program(mut n: NewFile, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, keep: [u32], mapped: bool) -> Option<Repacked> {
+    let .Stream { dict, data_len, .. } = pdf.arena_get(doc.arena, id) else { return .None }
+    if raw_entry(data, doc, dict, "F").is_some() { return .None }
+    let whole = ((try stream_bytes(data, mut doc, id)).ok()?)?
+    let made = font.subset(whole.view_of(), keep, mapped)?
+    let body = deflated(mut n, made.bytes.view_of())
+    if body.len() * 20 >= data_len * 19 { return .None }
+    let lengths = if made.clear > 0 { "/Length1 ${made.clear}/Length2 ${made.secret}/Length3 0" } else { "/Length1 ${made.bytes.len()}" }
+    .Some(Repacked { drop: ["Length", "Filter", "DecodeParms", "Length1", "Length2", "Length3"], entries: "/Filter/FlateDecode$lengths", body: move body })
+}

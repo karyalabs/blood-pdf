@@ -1,6 +1,9 @@
 //! Puts one static library together from two builds of the engine: one for speed, and one for size, of which only the functions named in
 //! `cold.txt` are taken. In each build the functions that the other one provides are made undefined, so that the linker finds
 //! them there and drops the bodies left over. On the way each jump table gets a section of its own. For 64-bit ELF; the functions of both builds have the same names.
+#[path = "mix_mac.rs"]
+mod mac;
+
 use std::collections::HashSet;
 
 const SYMTAB: u32 = 2;
@@ -27,6 +30,13 @@ fn members(archive: &[u8]) -> Option<Vec<Member>> {
             "/" | "/SYM64/" => {}
             "//" => long = data,
             _ => {
+                // Apple's archives have a long name in front of the data.
+                if let Some(length) = name.strip_prefix("#1/") {
+                    let (name, data) = data.split_at_checked(length.parse().ok()?)?;
+                    let name = std::str::from_utf8(name).ok()?.trim_end_matches('\0');
+                    if !name.starts_with("__.SYMDEF") { out.push(Member { name: name.to_owned(), data: data.to_vec() }) }
+                    continue;
+                }
                 let name = match name.strip_prefix('/') {
                     Some(from) => { let rest = &long[from.parse::<usize>().ok()?..]; std::str::from_utf8(&rest[..rest.iter().position(|c| *c == b'\n')?]).ok()? }
                     None => name,
@@ -195,7 +205,7 @@ fn split_tables(b: &[u8]) -> Option<Vec<u8>> {
 
 /// The name of a function without what Blood adds to tell instances and versions apart.
 fn plain(symbol: &str) -> Option<&str> {
-    let name = symbol.strip_prefix("blood$")?.rsplit_once('$')?.0;
+    let name = symbol.strip_prefix("blood$").or(symbol.strip_prefix("_blood$"))?.rsplit_once('$')?.0;
     Some(match name.rsplit_once('_') { Some((n, hash)) if hash.len() >= 12 && hash.bytes().all(|c| c.is_ascii_hexdigit()) => n, _ => name })
 }
 
@@ -203,21 +213,26 @@ fn plain(symbol: &str) -> Option<&str> {
 pub fn mix(fast: &[u8], small: &[u8], cold: &str) -> Option<Vec<u8>> {
     let cold: HashSet<&str> = cold.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
     let (mut fast, mut small) = (members(fast)?, members(small)?);
+    let mac = fast.first()?.data.starts_with(mac::MAGIC);
+    let defined = |b: &[u8], each: &mut dyn FnMut(&str)| if mac { mac::defined(b, false, each) } else { defined(b, |_, name| each(name)) };
+    let undefine = |b: &mut Vec<u8>, gone: &dyn Fn(&str) -> bool| if mac { mac::undefine(b, gone) } else { undefine(b, gone) };
     for m in fast.iter_mut().chain(&mut small) { if let Some(split) = split_tables(&m.data) { m.data = split } }
     let names = |all: &[Member]| -> Option<HashSet<String>> {
         let mut out = HashSet::new();
-        for m in all { defined(&m.data, |_, name| { out.insert(name.to_owned()); })? }
+        for m in all { defined(&m.data, &mut |name| { out.insert(name.to_owned()); })? }
         Some(out)
     };
     let (in_fast, in_small) = (names(&fast)?, names(&small)?);
     let from_small = |name: &str| in_small.contains(name) && plain(name).is_some_and(|n| cold.contains(n));
-    for m in &mut fast { undefine(&mut m.data, |name| from_small(name))? }
-    for m in &mut small { undefine(&mut m.data, |name| in_fast.contains(name) && !from_small(name))? }
+    for m in &mut fast { undefine(&mut m.data, &from_small)? }
+    for m in &mut small { undefine(&mut m.data, &|name| in_fast.contains(name) && !from_small(name))? }
 
+    let all = fast.iter().map(|m| ("f", m)).chain(small.iter().map(|m| ("s", m)));
+    if mac { return mac::archive(all) }
     let (mut long, mut body) = (Vec::new(), Vec::new());
     // The index of which member has which symbol. GNU ld refuses an archive without one.
     let (mut places, mut index) = (Vec::new(), Vec::new());
-    for (tag, m) in fast.iter().map(|m| ("f", m)).chain(small.iter().map(|m| ("s", m))) {
+    for (tag, m) in all {
         symbols(&m.data, true, |_, name| {
             places.push(body.len());
             index.extend_from_slice(name.as_bytes());

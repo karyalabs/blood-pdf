@@ -66,6 +66,7 @@ priv fn glyf_points(d: [u8], s: Sfnt, gid: u64, depth: u64, mut budget: u64, mut
     loop {
         let flags = read_u16(g, p)?
         let child = read_u16(g, p + 2)?
+        out.parts.push(child)
         p += 4
         let arg1: i64 = 0
         let arg2: i64 = 0

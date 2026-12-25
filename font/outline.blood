@@ -69,10 +69,12 @@ pub struct Outline {
     priv aux: Vec<f64>,
     // Type 1 flex points, as x, y pairs.
     priv flex: Vec<f64>,
+    /// The glyphs that the ones drawn were put together from.
+    priv parts: Vec<u64>,
 }
 
 pub fn Outline.new() -> Outline {
-    Outline { segs: [], points: [], flags: [], stack: [], aux: [], flex: [] }
+    Outline { segs: [], points: [], flags: [], stack: [], aux: [], flex: [], parts: [] }
 }
 
 pub fn Outline.is_empty(o: Outline) -> bool { o.segs.is_empty() }
