@@ -168,7 +168,7 @@ impl PdfSidebar {
                 .gap_1()
                 .cursor_pointer()
                 .when(chosen, |d| d.bg(theme.selection))
-                .hover(|s| s.bg(theme.text.opacity(0.08)))
+                .when(!chosen, |d| d.hover(|s| s.bg(theme.text.opacity(0.08))))
                 .when(pdf.can_change_pages(), |d| {
                     d.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                         .drag_over::<DraggedPages>(move |s, dragged, _, _| {
