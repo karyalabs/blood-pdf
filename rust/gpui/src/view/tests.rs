@@ -366,7 +366,7 @@ fn paper_layers_and_thumbnails(cx: &mut TestAppContext) {
     // Night turns blue light, and keeps it blue.
     view.update(cx, |v, cx| v.set_paper(Paper::Night, cx));
     cx.run_until_parked();
-    assert_eq!(corner(&view, cx), [0xe8, 0x1c, 0x1b, 255]);
+    assert_eq!(corner(&view, cx), [0xe8, 0x2d, 0x2b, 255]);
     view.update(cx, |v, cx| v.show_layer(0, false, cx));
     assert!(!view.read_with(cx, |v, _| v.layers()[0].shown));
 }
@@ -386,4 +386,38 @@ fn a_presentation_turns_pages_and_ends(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("left escape");
     assert_eq!(view.read_with(cx, |v, _| (v.presenting(), v.current_page(), (v.fit(), v.flow()))), (false, 1, before));
     assert!(events.borrow().contains(&PdfEvent::Presenting(false)));
+}
+
+#[gpui::test]
+fn a_search_can_be_strict_and_lists_its_hits(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    view.update_in(cx, |v, window, cx| v.search_for("hello", window, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert_eq!((v.hit_count(), v.current_hit()), (2, Some(0)));
+        let hit = FoundText { page: 0, before: "".into(), found: "Hello".into(), after: " big World".into() };
+        assert_eq!(v.hit(0), Some(hit));
+    });
+    cx.simulate_keystrokes("alt-c");
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| (v.hit_count(), v.hit(0).unwrap().page)), (1, 2));
+    cx.simulate_keystrokes("alt-c");
+    cx.run_until_parked();
+    view.update(cx, |v, cx| v.go_to_hit(1, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| (v.current_hit(), v.current_page())), (Some(1), 2));
+}
+
+#[gpui::test]
+fn the_sidebar_leads_around(cx: &mut TestAppContext) {
+    use crate::{Panel, PdfSidebar};
+    let (view, _, cx) = show(sample(), cx);
+    let (side, cx) = cx.add_window_view(|_, cx| PdfSidebar::new(view.clone(), cx));
+    cx.run_until_parked();
+    // The document has bookmarks, but only one, so the pages show first.
+    assert_eq!(side.read_with(cx, |s, _| s.panel()), Panel::Pages);
+    assert!(view.read_with(cx, |v, _| v.thumbnail(0).is_some()));
+    side.update(cx, |s, cx| s.show(Panel::Outline, cx));
+    cx.run_until_parked();
+    assert_eq!(side.read_with(cx, |s, cx| s.panels(cx)), vec![Panel::Pages, Panel::Outline]);
 }

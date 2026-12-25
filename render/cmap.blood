@@ -45,6 +45,8 @@ priv struct CodeMap {
     priv ranges: Vec<CidRange>,
     /// The CID of a space, for a predefined CMap.
     priv space: u32,
+    /// Characters by code, for the encodings of China, Japan, Korea and Taiwan.
+    priv chars: Vec<u16>,
     /// Characters that take no table: those the older part of a Chinese or Korean encoding left out.
     priv extra: Vec<u16>,
 }
@@ -80,12 +82,13 @@ priv fn cmap_named(name: str) -> CodeMap {
     let kind: CodeKind = if name == "Identity-H" || name == "Identity-V" || name == "Identity" { .Identity }
         else if name.starts_with("Uni") && (name.contains("UTF16") || name.contains("UCS2")) { .Utf16 }
         else { code_kind(name) }
+    let chars = chars_of(kind)
     let extra: Vec<u16> = match kind {
-        .Gbk => left_out(GB_CHARS, 0x4e00, 0x9fa5),
-        .Uhc => left_out(KS_CHARS, 0xac00, 0xd7a3),
+        .Gbk => left_out(chars.view_of(), 0x4e00, 0x9fa5),
+        .Uhc => left_out(chars.view_of(), 0xac00, 0xd7a3),
         _ => [],
     }
-    CodeMap { kind, vertical: name.ends_with("-V") || name == "V", spaces: [], ranges: [], space: space_cid(name, kind), extra: move extra }
+    CodeMap { kind, vertical: name.ends_with("-V") || name == "V", spaces: [], ranges: [], space: space_cid(name, kind), chars: move chars, extra: move extra }
 }
 
 /// Reads one token at `p`. Hex strings are decoded onto the end of `buf`.
@@ -123,7 +126,7 @@ priv fn code_value(b: [u8]) -> u32 {
 }
 
 priv fn cmap_parse(s: [u8]) -> CodeMap {
-    let m = CodeMap { kind: .Ranges, vertical: false, spaces: [], ranges: [], space: 1, extra: [] }
+    let m = CodeMap { kind: .Ranges, vertical: false, spaces: [], ranges: [], space: 1, chars: [], extra: [] }
     let buf: Vec<u8> = []
     let p: u64 = 0
     let last_name = (0u64, 0u64)
@@ -239,7 +242,7 @@ priv fn code_cid(m: CodeMap, c: Code) -> Option<u32> {
             if (c.size == 1 || m.kind is .Utf16) && c.value >= 0x20 && c.value < 0x7f { return .Some(m.space + c.value - 0x20) }
             if m.kind is .ShiftJis || m.kind is .EucJp || m.kind is .Jis {
                 if legacy_char(m, c) is .Some(ch) && ch >= 0xff61 && ch < 0xffa0 { return .Some(ch - 0xff61 + 327) }
-                if c.size == 2 { let (row, cell) = jis_cell(m.kind, c.value); return japan_cid(row, cell) }
+                if c.size == 2 { let (row, cell) = jis_cell(m.kind, c.value); return japan_cid(m.chars.view_of(), row, cell) }
             }
             .None
         },

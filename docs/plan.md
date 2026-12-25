@@ -174,6 +174,22 @@ A typed number may have the marks and the currency its field shows, which Acroba
 
 Left out for now: rich text styles, cloudy borders, icons on push buttons, signing, and saving a file that was both damaged and encrypted.
 
+## Changing annotations
+
+`Document.annotations` lists the comments of a page, and `add_annotation`, `change_annotation`, `delete_annotation` and `undo_annotation`
+change them, by the same names in Rust. `render/marks.blood` keeps a list for each page that changed, beside the parsed file: a changed
+annotation is a new dictionary in memory, drawn like one that brings no stream, and undoing puts the page's old list back. `marks_save.blood`
+writes them down. Moving keeps the drawing that a file brings, anything that shows gets a new one, and entries that this does not know
+stay as they are. Answers (`IRT`) go when what they answer goes.
+
+Every saved annotation has a drawing, so programs that make none show it too. Letters that only a font of the host's has are saved as
+shapes, since no font is embedded. `rust/examples/annotate.rs` puts one of each kind on a page; PDFium, MuPDF and Poppler show that
+page as we do. Its copies of the pdf.js and PDFBox test files open in qpdf and PDFium with all their annotations.
+
+Handles number what is added in order, so the Rust crate brings each thread's handle up to date by making the same changes again.
+
+Left out for now: attaching files, pictures as stamps, rich text, callouts, and cloudy borders.
+
 ## Encryption
 
 `pkg/pdf` refuses encrypted files. `render/unlock.blood` makes a decrypted copy that it accepts: the
@@ -184,6 +200,26 @@ work, with the user's or the owner's password, and streams may name a crypt filt
 `Document.open_with`, `Document::open_with_password` in Rust and `BLOOD_PDF_PASSWORD` for the tools take
 the password. A missing or wrong one gives its own error, so a host can ask for it. Left out: files
 locked to certificates, passwords that need Unicode normalization (type them as they normalize).
+
+## Signatures
+
+`sign/` checks signatures. It is a package of its own, which neither `render/` nor the static library needs, so a program that does not
+use it does not grow. `render/signed.blood` finds the signatures and tells what each covers and what was done to the document later. It
+compares the document as it was signed with the document as it is, object by object from the catalog on, and tells apart data for
+checking, more signatures, filled-in fields, notes, and everything else.
+
+`sign/check.blood` puts the result in plain words. A signature is valid only when each of these passed: the signed part is unchanged,
+nothing but signatures and data for checking was added later (or what a certifying signature allows), the method is sound (no SHA-1, no
+short RSA keys), someone trusted vouches for the signer, the time holds, and the certificate was not revoked. If one could not be made,
+the result is "unsure" and says which. So a signature whose file does not bring proof about revocation is never shown as valid.
+
+Trust and the time come from the host (`hosttrust/`): the system's certificates, and the files that `BLOOD_PDF_TRUST` names. Nothing is
+asked over the network. RSA is in `sign/rsa.blood`, because Blood's `pkg/tls` has it only as TLS allows it; it passes the 1,349 Wycheproof
+vectors that `tools/wycheproof.py` runs. The elliptic curves P-256 and P-384 are Blood's own, and so are Ed25519 and the digests. None of
+this has been audited.
+
+Left out: other curves such as P-521 and Brainpool, limits on names in certificates, changes to encrypted files after signing (reported
+as not known), and several signers in one signature.
 
 ## Viewer
 
@@ -209,8 +245,8 @@ Left out for now: signing, links to other files, and reaching links without a po
 ## GPUI view
 
 `rust/gpui` is a crate of its own, `blood-pdf-gpui`, so that `blood-pdf` stays free of GPUI. `PdfView` is a GPUI view that fills the
-element it is put in: scrolling, zoom, selection and copy, search, links, Back, the password box, and filling in forms. The toolbar and the outline are up to
-the host; `examples/viewer.rs` has both. It uses GPUI 0.3 from crates.io and needs Rust 1.100.
+element it is put in: scrolling, zoom, selection and copy, search, links, Back, the password box, and filling in forms. `PdfSidebar` is a second view,
+for beside it: small pictures of the pages, the outline, the layers, and what a search found (`sidebar.rs`). The toolbar is up to the host; `examples/viewer.rs` has both. It uses GPUI 0.3 from crates.io and needs Rust 1.100.
 
 The design follows the Blood viewer: `layout.rs`, `finder.rs` and `words.rs` need no window and have their tests, `view.rs` holds the state,
 `paint.rs` paints and listens to the pointer. Pages are drawn and read on up to three threads of the view's own, with 8 MB of stack, since macOS
