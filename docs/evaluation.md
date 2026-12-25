@@ -204,40 +204,48 @@ This VM is slower than the one of the trial, where the dense page took
 
 ### Against the other engines, 25 December
 
-Page 1 of the test files at 2x, one thread, on the 4-core Linux VM, after PR 95. All engines ran in one pass, three files at a time, so
+Page 1 of the test files at 2x, one thread, on the 4-core Linux VM, after PR 156. All engines ran in one pass, three files at a time, so
 that they met the same machine: its speed drifts by tens of percent within an hour, and times from different runs cannot be
-compared. Each time is the best of 8. "First" is opening the file and drawing the page, "again" the second draw. Files count where
-both engines gave a time.
+compared. Each time is the best of 8. "First" is opening the file and drawing the page, "again" the second draw. Every engine, ours too, draws into a new
+bitmap each time. Files count where both engines gave a time. hayro was timed in steps of 0.01 ms, the others finer.
 
 | Files where ours is at least as fast | First | Again | Our time over theirs, median, first / again |
 | --- | --- | --- | --- |
-| PDFium 161 | 1,070 of 1,233 | 1,159 of 1,233 | 0.46 / 0.40 |
-| MuPDF 1.28 | 1,172 of 1,228 | 886 of 1,228 | 0.25 / 0.49 |
-| hayro 0.10 | 749 of 1,241 | 1,083 of 1,241 | 0.83 / 0.54 |
+| PDFium 161 | 1,209 of 1,233 | 1,221 of 1,233 | 0.31 / 0.20 |
+| MuPDF 1.28 | 1,220 of 1,228 | 1,157 of 1,228 | 0.17 / 0.28 |
+| hayro 0.10 | 1,126 of 1,241 | 1,210 of 1,241 | 0.53 / 0.27 |
 
-The fastest of the three beats us on 495 of 1,246 files again, 73 of them by more than 1 ms, and on 534 the first time, 211 by more
-than 1 ms. Many of these files were used to find what to speed up, so they flatter us. `bench/` has files that were not, and there hayro and
-PDFium were ahead on the first draw by about a fifth.
+The fastest of the three beats us on 105 of 1,246 files again, 10 of them by more than 1 ms, and on 124 the first time, 32 by more
+than 1 ms. After PR 95 these were 495, 73, 534 and 211. On about half of the files left, drawn again, the engines are within a tenth of each other, mostly on nearly empty pages.
+Many of the test files were used to find what to speed up, so these counts flatter us. For a claim, use `bench/`, which also has files that were not.
 
 | Page, drawn again, in ms | Ours | PDFium | MuPDF | hayro |
 | --- | --- | --- | --- | --- |
-| `issue16263` (one picture many times) | 3.6 | 1,926 | 7.8 | failed |
-| `perf_text_labels` (1,984 sizes) | 7.3 | 21.7 | 83.0 | 38.3 |
-| `perf_text_type3_vector` | 2.8 | 50.1 | 2.9 | 103.6 |
-| `perf_patterns_tiling_colored` | 23.2 | 26.3 | 29.5 | 28.1 |
-| `perf_patterns_tiling_images` | 30.6 | 43.4 | 23.5 | 59.3 |
-| `perf_shadings_axial_radial` | 21.5 | 176.1 | 73.2 | 18.2 |
-| `perf_shadings_mesh_patches` | 47.0 | 662.7 | 38.0 | 246.9 |
-| `perf_transparency_blend_modes` | 59.2 | 487.0 | 397.6 | 49.6 |
-| `perf_images_scan_gray` | 17.3 | 23.9 | 13.0 | 20.8 |
-| `perf_text_transformed` (rotated text) | 77.7 | 99.1 | 201.3 | 53.5 |
-| `issue1905` (knockout groups) | 169.2 | 318.6 | 1,093.7 | 99.3 |
-| `issue12810` | 181.7 | 209.4 | 221.8 | 92.9 |
+| `issue16263` (one picture many times) | 1.7 | 1,295.1 | 6.5 | failed |
+| `perf_text_labels` (1,984 sizes) | 4.2 | 18.5 | 46.9 | 31.9 |
+| `perf_text_type3_vector` | 2.1 | 44.7 | 2.5 | 92.7 |
+| `perf_patterns_tiling_colored` | 17.9 | 22.8 | 25.5 | 23.2 |
+| `perf_patterns_tiling_images` | 19.9 | 33.7 | 19.9 | 50.4 |
+| `perf_shadings_axial_radial` | 15.4 | 153.0 | 63.3 | 14.4 |
+| `perf_shadings_mesh_patches` | 28.2 | 553.0 | 28.2 | 207.7 |
+| `perf_transparency_blend_modes` | 36.9 | 416.8 | 213.8 | 39.6 |
+| `perf_images_scan_gray` | 10.3 | 20.4 | 11.0 | 17.9 |
+| `perf_text_transformed` (rotated text) | 8.7 | 87.4 | 126.2 | 48.0 |
+| `issue12963` (full-page photo at 300 dpi) | 15.1 | 33.8 | 24.9 | 21.6 |
+| `issue1905` (knockout groups) | 114.5 | 235.2 | 504.0 | 77.4 |
+| `issue12810` | 87.4 | 117.6 | 197.2 | 80.9 |
+
+Still clearly behind on the first draw: `bug1978317` (opening), `issue1905` (a knockout group as large as its 40 MB layer), `issue12810` and `issue12295` (dense
+lines), files with passwords, and Chinese or Japanese text whose font is not in the file. Tried without gain: memory pages of 2 MB, painting letters once
+without keeping them, coarser strokes.
+
+A damaged file must not stop the engine. 232,000 copies of the test files with changed numbers and bytes, their streams unpacked first, were drawn on the code
+of PR 155: none crashed and none took longer than 12 seconds.
 
 From the third draw on, a scan or photo that fills the page comes from a kept copy, which takes about 4 ms and up to 8 MB.
 
-A page must look the same every time it is drawn. Of the 1,251 test files that draw, page 1 is the same in the first, second and third
-draw for all but `perf_transparency_group_stacks`, where 8 values are one level of 255 off.
+A page must look the same every time it is drawn. Of the 1,251 test files that draw, page 1 is the same in the first and third
+draw at 1x and 2x for all but `perf_transparency_group_stacks`, where a few values are one or two levels of 255 off.
 
 ### On a Mac
 
