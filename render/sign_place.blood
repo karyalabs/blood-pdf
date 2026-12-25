@@ -72,7 +72,7 @@ pub fn Document.place_signature(mut d: Document, data: [u8], w: SignaturePlace) 
         let count: u64 = 1
         while name.is_empty() || w.field.is_empty() && taken_name(fields, name) { name = "Signature$count"; count += 1 }
         let n = new_number(mut t, bytes, mut d.doc)
-        let info = d.pages[w.page]
+        let info = d.pages.at(bytes, mut d.doc, w.page)?
         let page = pdf.get_obj(bytes, mut d.doc, info.obj_num)?
         let page_num = info.obj_num
         let page_gen = info.gen
