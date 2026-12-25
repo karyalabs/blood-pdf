@@ -1,0 +1,314 @@
+/// A small JavaScript interpreter for the scripts that call more than the standard functions. It knows the language as forms use it: all of
+/// ES5 but getters and `with`, and `let`, `const`, arrows, templates and `for of` from later. Nothing refers to it but `run_all`, so
+/// a program that never names `run_all` does not carry it.
+///
+/// Every step and every piece of memory counts against a limit, and a script that passes it stops.
+namespace script
+
+/// Steps one event may take, bytes it may use, and how deep calls and expressions may nest.
+priv const MAX_STEPS: u64 = 3_000_000
+priv const MAX_BYTES: u64 = 48 * 1024 * 1024
+priv const MAX_DEPTH: u64 = 400
+
+@derive(Copy)
+priv enum Val { Undef, Null, Bool(bool), Num(f64), Str(u32), Obj(u32) }
+
+@derive(Copy, Eq)
+priv enum Class { Plain, Array, Func, Native, Date, Regex, Error, Field, Doc, App, Event, Util, Console, Math, Wrapped }
+
+priv struct Obj {
+    priv class: Class,
+    /// 0 for none.
+    priv proto: u32,
+    priv props: Vec<(u32, Val)>,
+    priv items: Vec<Val>,
+    /// A time, or where a regular expression goes on.
+    priv num: f64,
+    /// A function's code, a native's name, a field's name, or what is wrapped.
+    priv code: u32,
+    /// A function's scope, or a regular expression's flags.
+    priv scope: u32,
+    /// An arrow's `this`, or what is wrapped.
+    priv held: Val,
+}
+
+priv struct Scope {
+    priv vars: Vec<(u32, Val)>,
+    priv up: u32,
+}
+
+/// Code of a function, as `parse` makes it.
+priv struct Code {
+    priv name: u32,
+    priv params: Vec<(u32, u32)>,
+    priv vars: Vec<u32>,
+    /// Functions declared inside, which exist from the start.
+    priv inner: Vec<(u32, u32)>,
+    priv body: List,
+    priv arrow: bool,
+    priv uses_arguments: bool,
+}
+
+/// A stretch of `Vm.kids`.
+@derive(Copy)
+priv struct List {
+    priv from: u32,
+    priv len: u32,
+}
+
+@derive(Copy, Eq)
+priv enum Op { Add, Sub, Mul, Div, Mod, Pow, Shl, Shr, Ushr, And, Or, Xor, Eq, Ne, Same, NotSame, Lt, Gt, Le, Ge, In, Instance, Assign, Not, Flip, Plus, Minus, Typeof, Void, Delete }
+
+/// An expression or a statement. Numbers name other nodes, 0 for none.
+@derive(Copy)
+priv enum Node {
+    Nothing,
+    Num(f64),
+    Str(u32),
+    Name(u32),
+    This,
+    True,
+    False,
+    Null,
+    Array(List),
+    /// Name nodes or computed keys, each followed by its value.
+    Object(List),
+    Func(u32),
+    Regex(u32, u32),
+    Unary(Op, u32),
+    /// Before the value or after it, up or down.
+    Step(bool, f64, u32),
+    Binary(Op, u32, u32),
+    And(u32, u32),
+    Or(u32, u32),
+    Nullish(u32, u32),
+    Assign(Op, u32, u32),
+    Cond(u32, u32, u32),
+    Call(u32, List),
+    New(u32, List),
+    Member(u32, u32),
+    /// `?.`
+    Maybe(u32, u32),
+    Index(u32, u32),
+    Comma(u32, u32),
+    /// `true` for `let` and `const`, which belong to their block.
+    Declare(bool, u32, u32),
+    Block(List, bool),
+    /// Several declarations.
+    Several(List),
+    If(u32, u32, u32),
+    For(List, u32),
+    /// Walks keys, or values when `true`. The target is a declaration or an expression.
+    Each(bool, u32, u32, u32),
+    While(u32, u32),
+    Until(u32, u32),
+    Return(u32),
+    Break(u32),
+    Continue(u32),
+    Throw(u32),
+    /// Block, the name for what was thrown, catch, finally.
+    Try(u32, u32, u32, u32),
+    /// Cases are a test, 0 for `default`, and a block.
+    Switch(u32, List),
+    Label(u32, u32),
+}
+
+/// Why a script stopped. What was thrown is in `Vm.thrown`; a limit cannot be caught.
+@derive(Copy, Eq, Show)
+priv enum Stop { Thrown, Limit }
+
+pub struct Vm {
+    priv names: Vec<str>,
+    priv atoms: Map<str, u32>,
+    priv strs: Vec<str>,
+    priv nodes: Vec<Node>,
+    priv kids: Vec<u32>,
+    priv codes: Vec<Code>,
+    priv objs: Vec<Obj>,
+    /// The first is the global one.
+    priv scopes: Vec<Scope>,
+    priv thrown: Val,
+    priv steps: u64,
+    priv bytes: u64,
+    /// Everything since the interpreter started, for nothing is ever freed one by one.
+    priv total: u64,
+    priv depth: u64,
+    /// Scripts that were read before, by their text.
+    priv known: Map<str, u32>,
+    priv fields: Map<str, u32>,
+    priv protos: [u32; 8],
+    priv doc: u32,
+    priv event: u32,
+    priv globals: Map<u32, Val>,
+    priv patterns: Vec<Pattern>,
+    priv pattern_of: Map<str, u64>,
+    priv seed: u64,
+}
+
+priv fn atom(mut vm: Vm, s: str) -> u32 {
+    if vm.atoms.get_cloned(s) is .Some(n) { return n }
+    let n = vm.names.len().to_u32()
+    vm.names.push(s.clone())
+    vm.atoms.insert(s.clone(), n)
+    n
+}
+
+priv fn charge(mut vm: Vm, bytes: u64) fails { Stop } {
+    vm.bytes += bytes
+    vm.total += bytes
+    if vm.bytes > MAX_BYTES { fail Stop.Limit }
+}
+
+/// Counts `n` steps.
+priv fn tick(mut vm: Vm, n: u64) fails { Stop } {
+    vm.steps += n
+    if vm.steps > MAX_STEPS { fail Stop.Limit }
+}
+
+priv fn new_str(mut vm: Vm, move s: str) -> Val fails { Stop } {
+    charge(mut vm, s.len() + 24)?
+    vm.strs.push(move s)
+    .Str((vm.strs.len() - 1).to_u32())
+}
+
+/// Text that is known not to grow without end.
+priv fn text_val(mut vm: Vm, s: str) -> Val fails { Stop } { new_str(mut vm, s.clone())? }
+
+priv fn blank(class: Class, proto: u32) -> Obj { Obj { class, proto, props: [], items: [], num: 0.0, code: 0, scope: 0, held: .Undef } }
+
+priv fn add_obj(mut vm: Vm, move o: Obj) -> u32 fails { Stop } {
+    charge(mut vm, 128 + o.items.len() * 16)?
+    vm.objs.push(move o)
+    (vm.objs.len() - 1).to_u32()
+}
+
+// Where the prototypes are in `Vm.protos`.
+priv const P_OBJECT: u64 = 0
+priv const P_ARRAY: u64 = 1
+priv const P_FUNCTION: u64 = 2
+priv const P_STRING: u64 = 3
+priv const P_NUMBER: u64 = 4
+priv const P_DATE: u64 = 5
+priv const P_REGEX: u64 = 6
+priv const P_ERROR: u64 = 7
+
+priv fn new_plain(mut vm: Vm) -> u32 fails { Stop } { let p = vm.protos[P_OBJECT]; add_obj(mut vm, blank(.Plain, p))? }
+
+priv fn new_array(mut vm: Vm, move items: Vec<Val>) -> Val fails { Stop } {
+    let o = blank(.Array, vm.protos[P_ARRAY])
+    o.items = move items
+    .Obj(add_obj(mut vm, move o)?)
+}
+
+priv fn native(mut vm: Vm, name: str) -> Val fails { Stop } {
+    let o = blank(.Native, vm.protos[P_FUNCTION])
+    o.code = atom(mut vm, name)
+    .Obj(add_obj(mut vm, move o)?)
+}
+
+/// Throws an error of the given kind.
+priv fn raise<T>(mut vm: Vm, kind: str, message: str) -> T fails { Stop } {
+    let o = blank(.Error, vm.protos[P_ERROR])
+    let id = add_obj(mut vm, move o)?
+    let k = text_val(mut vm, kind)?
+    let m = text_val(mut vm, message)?
+    let (name, text) = (atom(mut vm, "name"), atom(mut vm, "message"))
+    vm.objs[id.to_u64()].props.push((name, k))
+    vm.objs[id.to_u64()].props.push((text, m))
+    vm.thrown = .Obj(id)
+    fail Stop.Thrown
+}
+
+priv fn vm_new() -> Vm {
+    let vm = Vm {
+        names: [], atoms: Map.new(), strs: [], nodes: [.Nothing], kids: [], codes: [], objs: [blank(.Plain, 0)], scopes: [Scope { vars: [], up: 0 }],
+        thrown: .Undef, steps: 0, bytes: 0, total: 0, depth: 0, known: Map.new(), fields: Map.new(), protos: [0u32; 8], doc: 0, event: 0, globals: Map.new(), patterns: [], pattern_of: Map.new(), seed: 20261225,
+    }
+    let _ = atom(mut vm, "")
+    let _ = try fill_globals(mut vm)
+    vm
+}
+
+/// Runs `source` whatever it does. Tells whether it could be read at all. Scripts of the document run first, once.
+pub fn run_all(mut w: World, source: str) -> bool {
+    if w.vm.is_none() && w.library.is_empty() && run_plain(mut w, source) { return true }
+    // A script of the document may bring a function under a standard name.
+    if w.stopped >= 3 { return false }
+    let vm = std.mem.take(mut w.vm) ?? start_vm(mut w)
+    if vm.total > MAX_BYTES * 2 { vm = start_vm(mut w) }
+    let good = run_source(mut vm, mut w, source)
+    w.vm = .Some(move vm)
+    good
+}
+
+/// Has the scripts of the document run, for what they do when it is opened.
+pub fn start_all(mut w: World) { if w.vm.is_none() && !w.library.is_empty() { let vm = start_vm(mut w); w.vm = .Some(move vm) } }
+
+priv fn start_vm(mut w: World) -> Vm {
+    let vm = vm_new()
+    let event = std.mem.replace(mut w.event, Event { name: "Open" })
+    for i in 0..w.library.len() { let source = w.library[i].clone(); let _ = run_source(mut vm, mut w, source) }
+    w.event = move event
+    vm
+}
+
+priv fn run_source(mut vm: Vm, mut w: World, source: str) -> bool {
+    vm.steps = 0
+    vm.bytes = 0
+    vm.depth = 0
+    let code = vm.known.get_cloned(source) ?? std.u32.MAX
+    if code == std.u32.MAX {
+        code = parse(mut vm, source) catch { BadScript { why, at } => { w.say("SyntaxError: $why at $at"); return false } }
+        vm.known.insert(source.clone(), code)
+        vm.total += source.len() * 40
+    }
+    let doc = vm.doc
+    try { let _ = run_global(mut vm, mut w, code, .Obj(doc))? } catch {
+        Stop.Limit => { w.stopped += 1; w.say("The script was stopped: it took too long or too much memory.") },
+        Stop.Thrown => { let t = vm.thrown; let s = to_text(vm, t) ; w.say(s) },
+    }
+    true
+}
+
+/// Runs code whose variables are the global ones.
+priv fn run_global(mut vm: Vm, mut w: World, code: u32, this: Val) -> Val fails { Stop } {
+    let c = code.to_u64()
+    for i in 0..vm.codes[c].vars.len() { let n = vm.codes[c].vars[i]; if !has_var(vm, 0, n) { vm.scopes[0].vars.push((n, .Undef)) } }
+    declare_inner(mut vm, code, 0, this)?
+    let last: Val = .Undef
+    let body = vm.codes[c].body
+    for i in 0..body.len.to_u64() {
+        let n = vm.kids[body.from.to_u64() + i]
+        // `eval` answers the last expression.
+        if vm.nodes[n.to_u64()] is .Declare(_, _, _) | .Several(_) | .Block(_, _) | .If(_, _, _) | .For(_, _) | .Each(_, _, _, _) | .While(_, _) | .Until(_, _) | .Return(_) | .Throw(_) | .Try(_, _, _, _) | .Switch(_, _) | .Label(_, _) | .Nothing | .Break(_) | .Continue(_) {
+            if exec(mut vm, mut w, n, 0, this)? is .Return(v) { return v }
+        } else { last = eval(mut vm, mut w, n, 0, this)? }
+    }
+    last
+}
+
+priv fn has_var(vm: Vm, scope: u32, name: u32) -> bool { for v in vm.scopes[scope.to_u64()].vars { if v.0 == name { return true } }; false }
+
+/// Makes the functions that `code` declares.
+priv fn declare_inner(mut vm: Vm, code: u32, scope: u32, this: Val) fails { Stop } {
+    for i in 0..vm.codes[code.to_u64()].inner.len() {
+        let (name, inner) = vm.codes[code.to_u64()].inner[i]
+        let f = closure(mut vm, inner, scope, this)?
+        set_own(mut vm, scope, name, f)
+    }
+}
+
+priv fn closure(mut vm: Vm, code: u32, scope: u32, this: Val) -> Val fails { Stop } {
+    let o = blank(.Func, vm.protos[P_FUNCTION])
+    o.code = code
+    o.scope = scope
+    o.held = this
+    .Obj(add_obj(mut vm, move o)?)
+}
+
+/// Gives a variable of `scope` itself a value.
+priv fn set_own(mut vm: Vm, scope: u32, name: u32, v: Val) {
+    let s = scope.to_u64()
+    for i in 0..vm.scopes[s].vars.len() { if vm.scopes[s].vars[i].0 == name { vm.scopes[s].vars[i].1 = v; return } }
+    vm.scopes[s].vars.push((name, v))
+}

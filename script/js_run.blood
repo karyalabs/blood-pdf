@@ -1,0 +1,527 @@
+/// Runs the nodes of a script.
+namespace script
+
+/// How a statement ended.
+@derive(Copy)
+priv enum Flow { On, Break(u32), Continue(u32), Return(Val) }
+
+priv fn deeper_call(mut vm: Vm) fails { Stop } {
+    vm.depth += 1
+    if vm.depth > MAX_DEPTH { raise<()>(mut vm, "RangeError", "too much recursion")? }
+}
+
+priv fn kid(vm: Vm, l: List, i: u64) -> u32 { vm.kids[l.from.to_u64() + i] }
+
+priv fn exec(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val) -> Flow fails { Stop } {
+    tick(mut vm, 1)?
+    let depth = vm.depth
+    match vm.nodes[n.to_u64()] {
+        .Nothing => .On,
+        .Declare(own, name, v) => {
+            if v == 0 && !own { return .On }
+            let value = if v == 0 { Val.Undef } else { eval(mut vm, mut w, v, scope, this)? }
+            if own { set_own(mut vm, scope, name, value) } else { assign_name(mut vm, scope, name, value) }
+            .On
+        },
+        .Several(l) => { for i in 0..l.len.to_u64() { let k = kid(vm, l, i); let _ = exec(mut vm, mut w, k, scope, this)? }; .On },
+        .Block(l, own) => {
+            deeper_call(mut vm)?
+            let inner = if own { new_scope(mut vm, scope)? } else { scope }
+            for i in 0..l.len.to_u64() {
+                let k = kid(vm, l, i)
+                let f = exec(mut vm, mut w, k, inner, this)?
+                if !(f is .On) { vm.depth = depth; return f }
+            }
+            vm.depth = depth
+            .On
+        },
+        .If(cond, yes, no) => { let t = eval(mut vm, mut w, cond, scope, this)?; let k = if truthy(vm, t) { yes } else { no }; exec(mut vm, mut w, k, scope, this)? },
+        .Return(v) => .Return(if v == 0 { .Undef } else { eval(mut vm, mut w, v, scope, this)? }),
+        .Break(l) => .Break(l),
+        .Continue(l) => .Continue(l),
+        .Throw(v) => { vm.thrown = eval(mut vm, mut w, v, scope, this)?; fail Stop.Thrown },
+        .While(_, _) | .Until(_, _) | .For(_, _) | .Each(_, _, _, _) => run_loop(mut vm, mut w, n, scope, this, 0)?,
+        .Label(name, body) => {
+            let f = if vm.nodes[body.to_u64()] is .While(_, _) | .Until(_, _) | .For(_, _) | .Each(_, _, _, _) { run_loop(mut vm, mut w, body, scope, this, name)? } else { exec(mut vm, mut w, body, scope, this)? }
+            if f is .Break(l) && l == name { .On } else { f }
+        },
+        .Try(body, name, caught, last) => {
+            let out: Flow = .On
+            let stop: Option<Stop> = .None
+            out = exec(mut vm, mut w, body, scope, this) catch { e => { stop = .Some(e); .On } }
+            vm.depth = depth
+            if stop is .Some(s) && s is .Thrown && caught != 0 {
+                stop = .None
+                let inner = new_scope(mut vm, scope)?
+                let t = vm.thrown
+                if name != 0 { set_own(mut vm, inner, name, t) }
+                out = exec(mut vm, mut w, caught, inner, this) catch { e => { stop = .Some(e); .On } }
+                vm.depth = depth
+            }
+            if last != 0 && !(stop is .Some(s) && s is .Limit) {
+                let t = vm.thrown
+                let f = exec(mut vm, mut w, last, scope, this)?
+                if !(f is .On) { return f }
+                vm.thrown = t
+            }
+            if stop is .Some(s) { fail s }
+            out
+        },
+        .Switch(on, l) => {
+            let v = eval(mut vm, mut w, on, scope, this)?
+            let count = l.len.to_u64() / 2
+            let from = count
+            for i in 0..count {
+                let cond = kid(vm, l, i * 2)
+                if cond == 0 { continue }
+                let t = eval(mut vm, mut w, cond, scope, this)?
+                if same(vm, v, t) { from = i; break }
+            }
+            if from == count { for i in 0..count { if kid(vm, l, i * 2) == 0 { from = i } } }
+            for i in from..count {
+                let body = kid(vm, l, i * 2 + 1)
+                let f = exec(mut vm, mut w, body, scope, this)?
+                if f is .Break(b) && b == 0 { return .On }
+                if !(f is .On) { return f }
+            }
+            .On
+        },
+        _ => { let _ = eval(mut vm, mut w, n, scope, this)?; .On },
+    }
+}
+
+/// Whether a loop called `label` goes on after `f`, and what it answers when not.
+priv fn loop_on(f: Flow, label: u32) -> Option<Flow> {
+    match f {
+        .On => .None,
+        .Continue(l) => if l == 0 || l == label { .None } else { .Some(f) },
+        .Break(l) => if l == 0 || l == label { .Some(.On) } else { .Some(f) },
+        .Return(_) => .Some(f),
+    }
+}
+
+priv fn run_loop(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val, label: u32) -> Flow fails { Stop } {
+    match vm.nodes[n.to_u64()] {
+        .While(cond, body) => {
+            loop {
+                let t = eval(mut vm, mut w, cond, scope, this)?
+                if !truthy(vm, t) { return .On }
+                if loop_on(exec(mut vm, mut w, body, scope, this)?, label) is .Some(f) { return f }
+            }
+        },
+        .Until(cond, body) => {
+            loop {
+                if loop_on(exec(mut vm, mut w, body, scope, this)?, label) is .Some(f) { return f }
+                let t = eval(mut vm, mut w, cond, scope, this)?
+                if !truthy(vm, t) { return .On }
+            }
+        },
+        .For(head, body) => {
+            let (first, cond, step) = (kid(vm, head, 0), kid(vm, head, 1), kid(vm, head, 2))
+            let own = declares(vm, first)
+            let inner = if own { new_scope(mut vm, scope)? } else { scope }
+            if first != 0 { let _ = exec(mut vm, mut w, first, inner, this)? }
+            loop {
+                if cond != 0 { let t = eval(mut vm, mut w, cond, inner, this)?; if !truthy(vm, t) { return .On } }
+                let functions = vm.objs.len()
+                if loop_on(exec(mut vm, mut w, body, inner, this)?, label) is .Some(f) { return f }
+                // A function made in this round keeps the round's own variables.
+                if own && vm.objs.len() > functions {
+                    let next = new_scope(mut vm, scope)?
+                    for i in 0..vm.scopes[inner.to_u64()].vars.len() { let v = vm.scopes[inner.to_u64()].vars[i]; vm.scopes[next.to_u64()].vars.push(v) }
+                    inner = next
+                }
+                if step != 0 { let _ = eval(mut vm, mut w, step, inner, this)? }
+            }
+        },
+        .Each(values, target, over, body) => {
+            let o = eval(mut vm, mut w, over, scope, this)?
+            let all: Vec<Val> = []
+            if values {
+                if o is .Str(s) { for c in scalars_of(vm.strs[s.to_u64()]) { let t = new_str(mut vm, std.text.from_scalar(c))?; all.push(t) } }
+                else if o is .Obj(id) { all = vm.objs[id.to_u64()].items.clone() }
+                else { raise<()>(mut vm, "TypeError", "that is not a list")? }
+            } else { for k in keys_of(vm, o) { let t = new_str(mut vm, k.clone())?; all.push(t) } }
+            charge(mut vm, all.len() * 16)?
+            for v in all {
+                let inner = scope
+                if vm.nodes[target.to_u64()] is .Declare(own, name, _) {
+                    if own { inner = new_scope(mut vm, scope)?; set_own(mut vm, inner, name, v) } else { assign_name(mut vm, scope, name, v) }
+                } else { store(mut vm, mut w, target, scope, this, v)? }
+                if loop_on(exec(mut vm, mut w, body, inner, this)?, label) is .Some(f) { return f }
+            }
+            .On
+        },
+        _ => .On,
+    }
+}
+
+priv fn new_scope(mut vm: Vm, up: u32) -> u32 fails { Stop } {
+    charge(mut vm, 64)?
+    vm.scopes.push(Scope { vars: [], up })
+    (vm.scopes.len() - 1).to_u32()
+}
+
+/// Where a variable is: its scope and its place there.
+priv fn find_var(mut vm: Vm, scope: u32, name: u32) -> Option<(u64, u64)> {
+    let s = scope.to_u64()
+    loop {
+        let n = vm.scopes[s].vars.len()
+        for i in 0..n { if vm.scopes[s].vars[i].0 == name { vm.steps += i / 8; return .Some((s, i)) } }
+        vm.steps += n / 8
+        if s == 0 { return .None }
+        s = vm.scopes[s].up.to_u64()
+    }
+}
+
+priv fn assign_name(mut vm: Vm, scope: u32, name: u32, v: Val) {
+    if find_var(mut vm, scope, name) is .Some(at) { vm.scopes[at.0].vars[at.1].1 = v } else { vm.scopes[0].vars.push((name, v)) }
+}
+
+priv fn name_value(mut vm: Vm, mut w: World, scope: u32, name: u32) -> Option<Val> fails { Stop } {
+    if find_var(mut vm, scope, name) is .Some(at) { return .Some(vm.scopes[at.0].vars[at.1].1) }
+    if vm.globals.get_cloned(name) is .Some(v) { return .Some(v) }
+    let s = vm.names[name.to_u64()].clone()
+    // The document is the global object.
+    if doc_value(mut vm, mut w, s)? is .Some(v) { return .Some(v) }
+    if s.starts_with("AF") || is_global_function(s) { let f = native(mut vm, s)?; vm.globals.insert(name, f); return .Some(f) }
+    .None
+}
+
+/// Gives what node `n` names the value `v`.
+priv fn store(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val, v: Val) fails { Stop } {
+    match vm.nodes[n.to_u64()] {
+        .Name(name) => {
+            if find_var(mut vm, scope, name).is_none() && set_doc(mut vm, mut w, vm.names[name.to_u64()].clone(), v)? { return }
+            assign_name(mut vm, scope, name, v)
+        },
+        .Member(o, name) => { let on = eval(mut vm, mut w, o, scope, this)?; set_member(mut vm, mut w, on, name, v)? },
+        .Index(o, i) => { let on = eval(mut vm, mut w, o, scope, this)?; let k = eval(mut vm, mut w, i, scope, this)?; set_at(mut vm, mut w, on, k, v)? },
+        _ => {},
+    }
+}
+
+priv fn eval(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val) -> Val fails { Stop } {
+    tick(mut vm, 1)?
+    if vm.nodes[n.to_u64()] is .Num(v) { return .Num(v) }
+    deeper_call(mut vm)?
+    let v = eval_node(mut vm, mut w, n, scope, this)?
+    vm.depth -= 1
+    v
+}
+
+priv fn eval_node(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val) -> Val fails { Stop } {
+    match vm.nodes[n.to_u64()] {
+        .Num(v) => .Num(v),
+        .Str(s) => { let t = vm.names[s.to_u64()].clone(); new_str(mut vm, t)? },
+        .Name(name) => {
+            if name_value(mut vm, mut w, scope, name)? is .Some(v) { return v }
+            let s = vm.names[name.to_u64()].clone()
+            raise<Val>(mut vm, "ReferenceError", "$s is not defined")?
+        },
+        .This => this,
+        .True => .Bool(true),
+        .False => .Bool(false),
+        .Null => .Null,
+        .Func(code) => closure(mut vm, code, scope, this)?,
+        .Cond(cond, yes, no) => { let t = eval(mut vm, mut w, cond, scope, this)?; let k = if truthy(vm, t) { yes } else { no }; eval(mut vm, mut w, k, scope, this)? },
+        .And(a, b) => { let v = eval(mut vm, mut w, a, scope, this)?; if truthy(vm, v) { eval(mut vm, mut w, b, scope, this)? } else { v } },
+        .Or(a, b) => { let v = eval(mut vm, mut w, a, scope, this)?; if truthy(vm, v) { v } else { eval(mut vm, mut w, b, scope, this)? } },
+        .Nullish(a, b) => { let v = eval(mut vm, mut w, a, scope, this)?; if v is .Undef | .Null { eval(mut vm, mut w, b, scope, this)? } else { v } },
+        .Comma(a, b) => { let _ = eval(mut vm, mut w, a, scope, this)?; eval(mut vm, mut w, b, scope, this)? },
+        .Binary(op, a, b) => {
+            // A long sum leans to the left; it is walked, so that its length does not count as depth.
+            let rest: Vec<(Op, u32)> = [(op, b)]
+            let first = a
+            while vm.nodes[first.to_u64()] is .Binary(o, l, r) { rest.push((o, r)); first = l }
+            let x = eval(mut vm, mut w, first, scope, this)?
+            while (try rest.pop()).ok() is .Some(step) {
+                let y = eval(mut vm, mut w, step.1, scope, this)?
+                x = operate(mut vm, mut w, step.0, x, y)?
+            }
+            x
+        },
+        .Member(o, name) => { let on = eval(mut vm, mut w, o, scope, this)?; get_member(mut vm, mut w, on, name)? },
+        .Maybe(o, name) => { let on = eval(mut vm, mut w, o, scope, this)?; if on is .Undef | .Null { .Undef } else { get_member(mut vm, mut w, on, name)? } },
+        .Index(o, i) => { let on = eval(mut vm, mut w, o, scope, this)?; let k = eval(mut vm, mut w, i, scope, this)?; get_at(mut vm, mut w, on, k)? },
+        .Unary(op, a) => unary_value(mut vm, mut w, op, a, scope, this)?,
+        .Step(before, by, a) => {
+            let had = eval(mut vm, mut w, a, scope, this)?
+            let v = number_of(mut vm, mut w, had)?
+            store(mut vm, mut w, a, scope, this, .Num(v + by))?
+            .Num(if before { v + by } else { v })
+        },
+        .Assign(op, a, b) => {
+            let v: Val = .Undef
+            if op is .Assign { v = eval(mut vm, mut w, b, scope, this)? } else {
+                let had = eval(mut vm, mut w, a, scope, this)?
+                let by = eval(mut vm, mut w, b, scope, this)?
+                v = operate(mut vm, mut w, op, had, by)?
+            }
+            store(mut vm, mut w, a, scope, this, v)?
+            v
+        },
+        .Array(l) => {
+            let items: Vec<Val> = []
+            for i in 0..l.len.to_u64() { let k = kid(vm, l, i); items.push(if k == 0 { .Undef } else { eval(mut vm, mut w, k, scope, this)? }) }
+            new_array(mut vm, move items)?
+        },
+        .Object(l) => {
+            let o = new_plain(mut vm)?
+            for i in 0..(l.len.to_u64() / 2) {
+                let (a, b) = (kid(vm, l, i * 2), kid(vm, l, i * 2 + 1))
+                let key = eval(mut vm, mut w, a, scope, this)?
+                let v = eval(mut vm, mut w, b, scope, this)?
+                set_at(mut vm, mut w, .Obj(o), key, v)?
+            }
+            .Obj(o)
+        },
+        .Regex(source, flags) => { let (s, f) = (vm.names[source.to_u64()].clone(), vm.names[flags.to_u64()].clone()); new_regex(mut vm, s, f)? },
+        .Call(f, l) => call_node(mut vm, mut w, f, l, scope, this)?,
+        .New(f, l) => {
+            let on = eval(mut vm, mut w, f, scope, this)?
+            let args = arg_values(mut vm, mut w, l, scope, this)?
+            construct(mut vm, mut w, on, args)?
+        },
+        _ => .Undef,
+    }
+}
+
+priv fn arg_values(mut vm: Vm, mut w: World, l: List, scope: u32, this: Val) -> Vec<Val> fails { Stop } {
+    let out: Vec<Val> = Vec.with_capacity(l.len.to_u64())
+    for i in 0..l.len.to_u64() { let k = kid(vm, l, i); out.push(eval(mut vm, mut w, k, scope, this)?) }
+    out
+}
+
+priv fn call_node(mut vm: Vm, mut w: World, f: u32, l: List, scope: u32, this: Val) -> Val fails { Stop } {
+    deeper_call(mut vm)?
+    let depth = vm.depth
+    let out: Val = .Undef
+    match vm.nodes[f.to_u64()] {
+        .Member(o, name) | .Maybe(o, name) => {
+            let on = eval(mut vm, mut w, o, scope, this)?
+            if on is .Undef | .Null && vm.nodes[f.to_u64()] is .Maybe(_, _) { vm.depth = depth - 1; return .Undef }
+            let args = arg_values(mut vm, mut w, l, scope, this)?
+            out = call_member(mut vm, mut w, on, name, args)?
+        },
+        .Index(o, i) => {
+            let on = eval(mut vm, mut w, o, scope, this)?
+            let k = eval(mut vm, mut w, i, scope, this)?
+            let args = arg_values(mut vm, mut w, l, scope, this)?
+            let g = get_at(mut vm, mut w, on, k)?
+            out = call_value(mut vm, mut w, g, on, args)?
+        },
+        _ => {
+            let g = eval(mut vm, mut w, f, scope, this)?
+            let args = arg_values(mut vm, mut w, l, scope, this)?
+            let doc = vm.doc
+            out = call_value(mut vm, mut w, g, .Obj(doc), args)?
+        },
+    }
+    vm.depth = depth - 1
+    out
+}
+
+/// Calls method `name` of `on`.
+priv fn call_member(mut vm: Vm, mut w: World, on: Val, name: u32, args: Vec<Val>) -> Val fails { Stop } {
+    // What a script put there comes first.
+    if own_value(mut vm, on, name) is .Some(f) { return call_value(mut vm, mut w, f, on, args)? }
+    let s = vm.names[name.to_u64()].clone()
+    let k = prefix_of(vm, on)
+    if has_method(k, s) { return method(mut vm, mut w, k, s, on, args)? }
+    let f = get_member(mut vm, mut w, on, name)?
+    if f is .Undef && (k == 'F' || k == 'D' || k == 'A' || k == 'U' || k == 'C' || k == 'E') { w.say("$s() does nothing here"); return .Undef }
+    if f is .Undef { return raise<Val>(mut vm, "TypeError", "$s is not a function")? }
+    call_value(mut vm, mut w, f, on, args)?
+}
+
+priv fn call_value(mut vm: Vm, mut w: World, f: Val, this: Val, args: Vec<Val>) -> Val fails { Stop } {
+    if f is .Obj(id) {
+        let i = id.to_u64()
+        if vm.objs[i].class is .Func { return invoke(mut vm, mut w, i, this, args)? }
+        if vm.objs[i].class is .Native {
+            let name = vm.names[vm.objs[i].code.to_u64()].clone()
+            if name.len() > 2 && name.byte(1) == ':' { return method(mut vm, mut w, name.byte(0), name[2..name.len()].clone(), this, args)? }
+            return call_global(mut vm, mut w, name, args)?
+        }
+    }
+    raise<Val>(mut vm, "TypeError", "that is not a function")?
+}
+
+priv fn invoke(mut vm: Vm, mut w: World, f: u64, this: Val, args: Vec<Val>) -> Val fails { Stop } {
+    deeper_call(mut vm)?
+    let depth = vm.depth
+    let code = vm.objs[f].code
+    let c = code.to_u64()
+    let up = vm.objs[f].scope
+    let arrow = vm.codes[c].arrow
+    let own_this = if arrow { vm.objs[f].held } else { this }
+    let objects = vm.objs.len()
+    let scope = new_scope(mut vm, up)?
+    let s = scope.to_u64()
+    if vm.codes[c].name != 0 && !arrow {
+        // A function can call itself by its name.
+        let own = vm.codes[c].name
+        if find_var(mut vm, up, own).is_none() { vm.scopes[s].vars.push((own, .Obj(f.to_u32()))) }
+    }
+    for i in 0..vm.codes[c].params.len() {
+        let (name, other) = vm.codes[c].params[i]
+        let v = if i < args.len() { args[i] } else { Val.Undef }
+        if v is .Undef && other != 0 { v = eval(mut vm, mut w, other, scope, own_this)? }
+        set_own(mut vm, scope, name, v)
+    }
+    if vm.codes[c].uses_arguments { let all = new_array(mut vm, args.clone())?; let name = atom(mut vm, "arguments"); set_own(mut vm, scope, name, all) }
+    for i in 0..vm.codes[c].vars.len() { let n = vm.codes[c].vars[i]; if !has_var(vm, scope, n) { vm.scopes[s].vars.push((n, .Undef)) } }
+    declare_inner(mut vm, code, scope, own_this)?
+    let out: Val = .Undef
+    let body = vm.codes[c].body
+    for i in 0..body.len.to_u64() {
+        let k = kid(vm, body, i)
+        if exec(mut vm, mut w, k, scope, own_this)? is .Return(v) { out = v; break }
+    }
+    vm.depth = depth - 1
+    // Nothing can refer to the scope of a call that made no object.
+    if vm.objs.len() == objects && vm.scopes.len() == s + 1 { let _ = vm.scopes.pop()  catch { NotFound { .. } => blank_scope() }; vm.bytes = vm.bytes.saturating_sub(64); vm.total = vm.total.saturating_sub(64) }
+    out
+}
+
+priv fn blank_scope() -> Scope { Scope { vars: [], up: 0 } }
+
+priv fn construct(mut vm: Vm, mut w: World, f: Val, args: Vec<Val>) -> Val fails { Stop } {
+    if f is .Obj(id) {
+        let i = id.to_u64()
+        if vm.objs[i].class is .Func {
+            let key = atom(mut vm, "prototype")
+            let proto = get_member(mut vm, mut w, f, key)?
+            let o = blank(.Plain, if proto is .Obj(p) { p } else { vm.protos[P_OBJECT] })
+            let made = add_obj(mut vm, move o)?
+            let out = invoke(mut vm, mut w, i, .Obj(made), args)?
+            return if out is .Obj(_) { out } else { .Obj(made) }
+        }
+        if vm.objs[i].class is .Native { let name = vm.names[vm.objs[i].code.to_u64()].clone(); return construct_native(mut vm, mut w, name, args)? }
+    }
+    raise<Val>(mut vm, "TypeError", "that is not a constructor")?
+}
+
+priv fn unary_value(mut vm: Vm, mut w: World, op: Op, a: u32, scope: u32, this: Val) -> Val fails { Stop } {
+    if op is .Delete {
+        match vm.nodes[a.to_u64()] {
+            .Member(o, name) => { let on = eval(mut vm, mut w, o, scope, this)?; remove_own(mut vm, on, name) },
+            .Index(o, i) => {
+                let on = eval(mut vm, mut w, o, scope, this)?
+                let k = eval(mut vm, mut w, i, scope, this)?
+                let s = text_of(mut vm, mut w, k)?
+                let name = atom(mut vm, s)
+                remove_own(mut vm, on, name)
+            },
+            _ => {},
+        }
+        return .Bool(true)
+    }
+    if op is .Typeof {
+        if vm.nodes[a.to_u64()] is .Name(name) && name_value(mut vm, mut w, scope, name)?.is_none() { return new_str(mut vm, "undefined")? }
+        let v = eval(mut vm, mut w, a, scope, this)?
+        let s = match v {
+            .Undef => "undefined", .Null => "object", .Bool(_) => "boolean", .Num(_) => "number", .Str(_) => "string",
+            .Obj(o) => if vm.objs[o.to_u64()].class is .Func | .Native { "function" } else { "object" },
+        }
+        return new_str(mut vm, s)?
+    }
+    deeper_call(mut vm)?
+    let v = eval(mut vm, mut w, a, scope, this)?
+    vm.depth -= 1
+    match op {
+        .Not => .Bool(!truthy(vm, v)),
+        .Minus => .Num(-number_of(mut vm, mut w, v)?),
+        .Plus => .Num(number_of(mut vm, mut w, v)?),
+        .Flip => .Num((~whole32(number_of(mut vm, mut w, v)?)).to_f64()),
+        _ => .Undef,
+    }
+}
+
+/// `v` as 32 bits with a sign.
+priv fn whole32(v: f64) -> i64 {
+    if !v.is_finite() { return 0 }
+    let m = v.trunc() % 4_294_967_296.0
+    let n = m.to_i64()
+    n = ((n % 4_294_967_296) + 4_294_967_296) % 4_294_967_296
+    if n >= 2_147_483_648 { n - 4_294_967_296 } else { n }
+}
+
+priv fn operate(mut vm: Vm, mut w: World, op: Op, x: Val, y: Val) -> Val fails { Stop } {
+    match op {
+        .Add => {
+            if x is .Num(a) && y is .Num(b) { return .Num(a + b) }
+            let a = primitive(mut vm, mut w, x)?
+            let b = primitive(mut vm, mut w, y)?
+            if a is .Str(_) || b is .Str(_) {
+                let s = to_text(vm, a)
+                s.push(to_text(vm, b))
+                tick(mut vm, s.len() / 64)?
+                return new_str(mut vm, move s)?
+            }
+            return .Num(plain_number(vm, a) + plain_number(vm, b))
+        },
+        .Same => return .Bool(same(vm, x, y)),
+        .NotSame => return .Bool(!same(vm, x, y)),
+        .Eq => return .Bool(loose(mut vm, mut w, x, y)?),
+        .Ne => return .Bool(!loose(mut vm, mut w, x, y)?),
+        .Lt | .Gt | .Le | .Ge => {
+            let a = primitive(mut vm, mut w, x)?
+            let b = primitive(mut vm, mut w, y)?
+            if a is .Str(s) && b is .Str(t) {
+                let c = std.text.cmp(vm.strs[s.to_u64()], vm.strs[t.to_u64()])
+                return .Bool(match op { .Lt => c is .Less, .Gt => c is .Greater, .Le => !(c is .Greater), _ => !(c is .Less) })
+            }
+            let (p, q) = (plain_number(vm, a), plain_number(vm, b))
+            return .Bool(match op { .Lt => p < q, .Gt => p > q, .Le => p <= q, _ => p >= q })
+        },
+        .In => {
+            let s = text_of(mut vm, mut w, x)?
+            for k in keys_of(vm, y) { if k == s { return .Bool(true) } }
+            return .Bool(y is .Obj(_) && has_method(prefix_of(vm, y), s))
+        },
+        .Instance => return .Bool(is_instance(mut vm, mut w, x, y)?),
+        _ => {},
+    }
+    let a = number_of(mut vm, mut w, x)?
+    let b = number_of(mut vm, mut w, y)?
+    .Num(match op {
+        .Sub => a - b,
+        .Mul => a * b,
+        .Div => a / b,
+        .Mod => if b == 0.0 || !a.is_finite() || std.f64.is_nan(b) { std.f64.NAN } else if !b.is_finite() { a } else { a % b },
+        .Pow => std.f64.pow(a, b),
+        .And => (whole32(a) & whole32(b)).to_f64(),
+        .Or => (whole32(a) | whole32(b)).to_f64(),
+        .Xor => (whole32(a) ^ whole32(b)).to_f64(),
+        .Shl => whole32((whole32(a) * (1i64 << (whole32(b) & 31))).to_f64()).to_f64(),
+        .Shr => (whole32(a) >> (whole32(b) & 31)).to_f64(),
+        .Ushr => ((whole32(a) & 0xffff_ffff) >> (whole32(b) & 31)).to_f64(),
+        _ => std.f64.NAN,
+    })
+}
+
+priv fn truthy(vm: Vm, v: Val) -> bool {
+    match v { .Undef | .Null => false, .Bool(b) => b, .Num(n) => n != 0.0 && !std.f64.is_nan(n), .Str(s) => !vm.strs[s.to_u64()].is_empty(), .Obj(_) => true }
+}
+
+priv fn same(vm: Vm, x: Val, y: Val) -> bool {
+    match x {
+        .Undef => y is .Undef,
+        .Null => y is .Null,
+        .Bool(a) => y is .Bool(b) && a == b,
+        .Num(a) => y is .Num(b) && a == b,
+        .Str(a) => y is .Str(b) && (a == b || vm.strs[a.to_u64()] == vm.strs[b.to_u64()]),
+        .Obj(a) => y is .Obj(b) && a == b,
+    }
+}
+
+priv fn loose(mut vm: Vm, mut w: World, x: Val, y: Val) -> bool fails { Stop } {
+    if x is .Undef | .Null || y is .Undef | .Null { return x is .Undef | .Null && y is .Undef | .Null }
+    if (x is .Obj(_) && y is .Obj(_)) || (x is .Str(_) && y is .Str(_)) { return same(vm, x, y) }
+    let a = primitive(mut vm, mut w, x)?
+    let b = primitive(mut vm, mut w, y)?
+    if a is .Str(_) && b is .Str(_) { return same(vm, a, b) }
+    plain_number(vm, a) == plain_number(vm, b)
+}

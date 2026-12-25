@@ -1,0 +1,224 @@
+/// Splits a script into words.
+namespace script
+
+@derive(Copy, Eq)
+priv enum Sort { End, Num, Str, Word, Sign, Regex, Template }
+
+@derive(Copy)
+priv struct Tok {
+    priv kind: Sort,
+    priv num: f64,
+    /// The text; for a regular expression its pattern, for a template its number.
+    priv text: u32,
+    priv flags: u32,
+    /// Whether a line ends before it.
+    priv fresh: bool,
+    priv at: u64,
+}
+
+/// Why a script cannot be read.
+priv struct BadScript {
+    priv why: str,
+    priv at: u64,
+}
+
+priv struct Lexed {
+    priv toks: Vec<Tok>,
+    /// Text and expressions of templates in turn, starting and ending with text.
+    priv templates: Vec<Vec<str>>,
+}
+
+/// Bytes a script may have.
+priv const MAX_SOURCE: u64 = 2 * 1024 * 1024
+
+priv const SIGNS: [str; 53] = [
+    ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=",
+    "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**",
+    "{", "}", "(", ")", "[", "]", ";", ",", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "!", "~",
+]
+
+priv fn starts_name(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c >= 128 }
+
+/// The value of `017`, as old scripts write octal numbers.
+priv fn octal_number(s: str) -> Option<f64> {
+    let v: f64 = 0.0
+    for b in std.bytes.of_str(s) { if b < '0' || b > '7' { return .None }; v = v * 8.0 + (b - '0').to_f64() }
+    .Some(v)
+}
+
+priv fn hex_value(c: u8) -> u32 { if is_digit(c) { (c - '0').to_u32() } else if (c | 32) >= 'a' && (c | 32) <= 'f' { ((c | 32) - 'a').to_u32() + 10 } else { 99 } }
+
+/// Reads the escape after the backslash at `i`, and answers where it ends.
+priv fn read_escape(s: str, i: u64, mut out: str) -> u64 {
+    if i + 1 >= s.len() { return s.len() }
+    let c = s.byte(i + 1)
+    let wide: u64 = match c { 'x' => 2, 'u' => 4, _ => 0 }
+    if wide > 0 {
+        let from = i + 2
+        let v: u32 = 0
+        let end = from + wide
+        if c == 'u' && from < s.len() && s.byte(from) == '{' {
+            end = from + 1
+            while end < s.len() && hex_value(s.byte(end)) < 16 && v < 0x110000 { v = v * 16 + hex_value(s.byte(end)); end += 1 }
+            end += 1
+        } else {
+            if end > s.len() { return s.len() }
+            for k in from..end { if hex_value(s.byte(k)) > 15 { return i + 2 }; v = v * 16 + hex_value(s.byte(k)) }
+        }
+        std.text.push_scalar(mut out, if v < 0x110000 && !(v >= 0xd800 && v < 0xe000) { v } else { 0xfffd })
+        return std.num.min<u64>(end, s.len())
+    }
+    if c >= '0' && c <= '7' {
+        let v: u32 = 0
+        let k = i + 1
+        while k < s.len() && k < i + 4 && s.byte(k) >= '0' && s.byte(k) <= '7' { v = v * 8 + (s.byte(k) - '0').to_u32(); k += 1 }
+        std.text.push_scalar(mut out, v)
+        return k
+    }
+    match c {
+        'n' => out.push("\n"), 't' => out.push("\t"), 'r' => out.push("\r"), 'b' => std.text.push_scalar(mut out, 8), 'f' => std.text.push_scalar(mut out, 12), 'v' => std.text.push_scalar(mut out, 11),
+        '\n' => {},
+        '\r' => return if i + 2 < s.len() && s.byte(i + 2) == '\n' { i + 3 } else { i + 2 },
+        _ => {
+            let end = i + 2
+            while end < s.len() && !s.is_char_boundary(end) { end += 1 }
+            out.push(s[(i + 1)..end])
+            return end
+        },
+    }
+    i + 2
+}
+
+/// The end of the template's expression that starts at `i`.
+priv fn expression_end(s: str, from: u64) -> u64 {
+    let deep: u64 = 0
+    let i = from
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '{' { deep += 1 } else if c == '}' { if deep == 0 { return i }; deep -= 1 }
+        else if c == '"' || c == '\'' { i += 1; while i < s.len() && s.byte(i) != c { if s.byte(i) == '\\' { i += 1 }; i += 1 } }
+        i += 1
+    }
+    i
+}
+
+priv fn lex(mut vm: Vm, s: str) -> Lexed fails { BadScript } {
+    if s.len() > MAX_SOURCE { fail BadScript { why: "the script is too long", at: 0 } }
+    let out = Lexed { toks: [], templates: [] }
+    let i: u64 = 0
+    let fresh = false
+    // Whether a slash starts a regular expression here.
+    let value = false
+    let n = s.len()
+    while i < n {
+        let c = s.byte(i)
+        if c == '\n' || c == '\r' { fresh = true; i += 1; continue }
+        if c <= ' ' { i += 1; continue }
+        if c == 0xc2 && i + 1 < n && s.byte(i + 1) == 0xa0 { i += 2; continue }
+        if c == 0xef && std.text.matches_at(s, i, "\u{feff}") { i += 3; continue }
+        if std.text.matches_at(s, i, "//") || std.text.matches_at(s, i, "<!--") { while i < n && s.byte(i) != '\n' && s.byte(i) != '\r' { i += 1 }; continue }
+        if std.text.matches_at(s, i, "/*") {
+            let end = s.find_from("*/", i + 2) ?? n
+            for k in i..end { if s.byte(k) == '\n' || s.byte(k) == '\r' { fresh = true } }
+            i = std.num.min<u64>(end + 2, n)
+            continue
+        }
+        let t = Tok { kind: .End, num: 0.0, text: 0, flags: 0, fresh, at: i }
+        fresh = false
+        let from = i
+        if is_digit(c) || (c == '.' && i + 1 < n && is_digit(s.byte(i + 1))) {
+            t.kind = .Num
+            if c == '0' && i + 1 < n && (s.byte(i + 1) | 32) == 'x' {
+                i += 2
+                while i < n && hex_value(s.byte(i)) < 16 { t.num = t.num * 16.0 + hex_value(s.byte(i)).to_f64(); i += 1 }
+            } else {
+                let dot = false
+                while i < n && (is_digit(s.byte(i)) || (s.byte(i) == '.' && !dot)) { if s.byte(i) == '.' { dot = true }; i += 1 }
+                if i < n && (s.byte(i) | 32) == 'e' {
+                    let k = i + 1
+                    if k < n && (s.byte(k) == '-' || s.byte(k) == '+') { k += 1 }
+                    if k < n && is_digit(s.byte(k)) { while k < n && is_digit(s.byte(k)) { k += 1 }; i = k }
+                }
+                t.num = js_number(s[from..i].clone())
+                if c == '0' && i > from + 1 && !dot { t.num = octal_number(s[from..i].clone()) ?? t.num }
+                if std.f64.is_nan(t.num) { fail BadScript { why: "a number that is none", at: from } }
+            }
+            value = true
+        } else if starts_name(c) {
+            while i < n && (starts_name(s.byte(i)) || is_digit(s.byte(i))) { i += 1 }
+            let word = s[from..i].clone()
+            t.kind = .Word
+            t.text = atom(mut vm, word)
+            value = !(match word { "return" | "typeof" | "case" | "in" | "of" | "new" | "delete" | "void" | "throw" | "else" | "do" | "instanceof" => true, _ => false })
+        } else if c == '"' || c == '\'' {
+            let text = ""
+            i += 1
+            let run = i
+            while i < n && s.byte(i) != c {
+                if s.byte(i) == '\n' { fail BadScript { why: "text without an end", at: from } }
+                if s.byte(i) == '\\' { text.push(s[run..i]); i = read_escape(s, i, mut text); run = i } else { i += 1 }
+            }
+            if i >= n { fail BadScript { why: "text without an end", at: from } }
+            text.push(s[run..i])
+            i += 1
+            t.kind = .Str
+            t.text = atom(mut vm, text)
+            value = true
+        } else if c == '`' {
+            let parts: Vec<str> = []
+            let text = ""
+            i += 1
+            let run = i
+            while i < n && s.byte(i) != '`' {
+                if s.byte(i) == '\\' { text.push(s[run..i]); i = read_escape(s, i, mut text); run = i }
+                else if std.text.matches_at(s, i, "${"$"}{") {
+                    text.push(s[run..i])
+                    parts.push(std.mem.replace(mut text, ""))
+                    let end = expression_end(s, i + 2)
+                    if end >= n { fail BadScript { why: "a template without an end", at: from } }
+                    parts.push(s[(i + 2)..end].clone())
+                    i = end + 1
+                    run = i
+                } else { i += 1 }
+            }
+            if i >= n { fail BadScript { why: "a template without an end", at: from } }
+            text.push(s[run..i])
+            parts.push(move text)
+            i += 1
+            t.kind = .Template
+            t.text = out.templates.len().to_u32()
+            out.templates.push(move parts)
+            value = true
+        } else if c == '/' && !value {
+            i += 1
+            let within = false
+            while i < n && (within || s.byte(i) != '/') {
+                let d = s.byte(i)
+                if d == '\n' { fail BadScript { why: "a pattern without an end", at: from } }
+                if d == '\\' { i += 1 } else if d == '[' { within = true } else if d == ']' { within = false }
+                i += 1
+            }
+            if i >= n { fail BadScript { why: "a pattern without an end", at: from } }
+            t.kind = .Regex
+            t.text = atom(mut vm, s[(from + 1)..i].clone())
+            i += 1
+            let flags = i
+            while i < n && starts_name(s.byte(i)) { i += 1 }
+            t.flags = atom(mut vm, s[flags..i].clone())
+            value = true
+        } else {
+            let found = ""
+            for sign in SIGNS { if std.text.matches_at(s, i, sign) { found = sign.clone(); break } }
+            if found.is_empty() { if c == '?' || c == ':' || c == '=' || c == '.' { found = s[i..(i + 1)].clone() } else { fail BadScript { why: "a sign that means nothing here", at: i } } }
+            // `a?.5:1`
+            if found == "?." && i + 2 < n && is_digit(s.byte(i + 2)) { found = "?" }
+            i += found.len()
+            t.kind = .Sign
+            t.text = atom(mut vm, found)
+            value = found == ")" || found == "]"
+        }
+        out.toks.push(t)
+    }
+    out.toks.push(Tok { kind: .End, num: 0.0, text: 0, flags: 0, fresh: true, at: n })
+    out
+}
