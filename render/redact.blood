@@ -1,0 +1,604 @@
+/// Takes content out of pages for good: the letters, the pixels and the pieces of drawings that lie under given areas, whether they
+/// show or not. This half goes through a page's content as if to read it, and writes down what has to change: `redact_file.blood`
+/// writes the new file from that.
+///
+/// Whatever cannot be looked into, such as an image in a broken format, is taken for something to hide and goes as a whole.
+namespace pdfrender
+
+/// A page to take content out of.
+@derive(Eq, Show)
+priv struct Redaction {
+    priv page: u64,
+    /// In points from the top left corner of the page as shown.
+    priv areas: Vec<Area>,
+    /// The color to paint over the areas, 0xRRGGBB.
+    priv color: Option<u32>,
+    /// How the view was turned then.
+    priv turned: i64,
+}
+
+/// New text in place of a stretch of content.
+priv struct Swap {
+    priv from: u64,
+    priv to: u64,
+    priv text: Vec<u8>,
+}
+
+@derive(Copy, Eq)
+priv enum MadeKind { Form, State, Image }
+
+/// Something new that the changed content refers to by `name`.
+priv struct Made {
+    priv kind: MadeKind,
+    priv name: str,
+    /// What it stands in for.
+    priv from: Option<pdf.ObjId>,
+    /// The number of its content in `Eraser.cuts`.
+    priv cut: u64,
+    priv image: Option<NewImage>,
+}
+
+/// A stream of content that is being gone through, and what becomes of it.
+priv struct Cut {
+    /// The form it is; `None` for the page.
+    priv source: Option<pdf.ObjId>,
+    priv resources: Option<pdf.ObjId>,
+    priv swaps: Vec<Swap>,
+    /// How many things were taken out.
+    priv hits: u64,
+    priv made: Vec<Made>,
+    /// Patterns that must not stay.
+    priv dropped: Set<Vec<u8>>,
+    /// The operators that built the path so far.
+    priv shapes: Vec<(u64, u64)>,
+    priv body: Vec<u8>,
+}
+
+/// A pattern in use: the content whose resources name it, and its name.
+priv struct UsedPattern {
+    priv cut: u64,
+    priv name: Vec<u8>,
+    /// It holds content of its own, or a picture made of patches.
+    priv full: bool,
+    /// Its cells, when it is one of tiles with colors of their own.
+    priv tiles: Option<CellPattern>,
+}
+
+@derive(Copy)
+priv struct CellPattern {
+    priv id: pdf.ObjId,
+    /// From the pattern to the page.
+    priv place: svg.Transform,
+    priv x_step: f64,
+    priv y_step: f64,
+    priv box: PageBox,
+    /// What the pattern says of its place itself, undone.
+    priv own: svg.Transform,
+}
+
+priv struct Eraser {
+    priv areas: Vec<Area>,
+    /// What the page shows. Letters wholly out of it go too: when a page was split by cropping, each part still has all of the text.
+    priv sight: Area,
+    /// Nothing is marked on this page. The areas are all that lies out of sight, and count for pictures in `known`.
+    priv margin: bool,
+    /// Pictures that lost a part on another page.
+    priv known: Set<pdf.ObjId>,
+    /// Those that do here.
+    priv wiped: Vec<pdf.ObjId>,
+    priv cuts: Vec<Cut>,
+    priv now: u64,
+    /// The operator being run, with its operands.
+    priv from: u64,
+    priv to: u64,
+    priv op: Vec<u8>,
+    priv patterns: Vec<UsedPattern>,
+    /// Patterns that lie under an area somewhere. Whatever they fill gets their cells one by one instead.
+    priv doomed: Set<pdf.ObjId>,
+    /// There are new ones, so what came before has to be gone through again.
+    priv again: bool,
+    priv names: u64,
+    /// The letters taken out, with blanks between words.
+    priv words: Vec<u32>,
+    /// Where the pen was after the last of them.
+    priv last: svg.Pt,
+    /// Since the last `BT`, letters that would have become a clip were taken out, and others were left.
+    priv clip_lost: bool,
+    priv clip_left: bool,
+    /// Something was too deep or too large to go through.
+    priv lost: bool,
+}
+
+priv fn eraser_new(areas: [Area]) -> Eraser {
+    Eraser {
+        areas: areas.to_vec(), sight: Area { x0: -1.0e9, y0: -1.0e9, x1: 1.0e9, y1: 1.0e9 }, margin: false, known: Set.new(), wiped: [], cuts: [], now: 0, from: 0, to: 0, op: [], patterns: [], doomed: Set.new(), again: false, names: 0, words: [], last: svg.Pt { x: 0.0, y: 0.0 }, clip_lost: false, clip_left: false, lost: false,
+    }
+}
+
+priv fn cut_new(source: Option<pdf.ObjId>, resources: Option<pdf.ObjId>) -> Cut {
+    Cut { source, resources, swaps: [], hits: 0, made: [], dropped: Set.new(), shapes: [], body: [] }
+}
+
+/// Takes what lies in `areas` out of page `index` when a `NewFile` next takes that page, and paints them with `color`, 0xRRGGBB, if
+/// given. Areas are in points from the top left corner of the page as shown. A second call for the same page takes the place of the
+/// first; no areas undo it.
+///
+/// Like `render`, it may need a font first: check `font_wanted` after, and call again.
+pub fn Document.redact(mut d: Document, data: [u8], index: u64, areas: [Area], color: Option<u32>) fails { pdf.Error } {
+    let sound: Vec<Area> = []
+    for a in areas {
+        if !(a.x0.is_finite() && a.y0.is_finite() && a.x1.is_finite() && a.y1.is_finite()) { fail .Unsupported { what: "an area without bounds" } }
+        let b = Area { x0: std.num.min<f64>(a.x0, a.x1), y0: std.num.min<f64>(a.y0, a.y1), x1: std.num.max<f64>(a.x0, a.x1), y1: std.num.max<f64>(a.y0, a.y1) }
+        if b.x1 > b.x0 && b.y1 > b.y0 { sound.push(b) }
+    }
+    let rest: Vec<Redaction> = []
+    for r in std.mem.take(mut d.redactions) { if r.page != index { rest.push(r.clone()) } }
+    d.redactions = move rest
+    if sound.is_empty() { return }
+    make_sound(mut d, data)
+    let _ = erase_page(mut d, data, index, sound.view_of(), .None)?
+    if d.r[0].fonts.wanted.is_none() { d.redactions.push(Redaction { page: index, areas: move sound, color, turned: d.turned }) }
+}
+
+/// Whether anything is marked to be taken out.
+pub fn Document.is_redacted(d: Document) -> bool { !d.redactions.is_empty() }
+
+/// Goes through page `index`. What becomes of it is the first of the cuts. With `known` it is a page without marks, and those are the
+/// pictures that lost a part on another.
+priv fn erase_page(mut d: Document, data: [u8], index: u64, areas: [Area], known: Option<Set<pdf.ObjId>>) -> Eraser fails { pdf.Error } {
+    load_page(mut d, data, index)?
+    let (w, h) = d.page_size(data, index)?
+    need_renderer(mut d.r)
+    let far = 1.0e5
+    let around: [Area; 4] = [
+        Area { x0: 0.0 - far, y0: 0.0 - far, x1: far, y1: 0.0 }, Area { x0: 0.0 - far, y0: h, x1: far, y1: far },
+        Area { x0: 0.0 - far, y0: 0.0, x1: 0.0, y1: h }, Area { x0: w, y0: 0.0, x1: far, y1: h },
+    ]
+    let doomed: Set<pdf.ObjId> = Set.new()
+    for _ in 0..MOST_ROUNDS {
+        d.r[0].eraser = if known.is_some() { eraser_new(around) } else { eraser_new(areas) }
+        d.r[0].eraser.sight = Area { x0: 0.0, y0: 0.0, x1: w, y1: h }
+        if known is .Some(k) { d.r[0].eraser.margin = true; d.r[0].eraser.known = k.clone() }
+        d.r[0].eraser.doomed = move doomed
+        erase_once(mut d, data)
+        if !d.r[0].eraser.again { break }
+        doomed = std.mem.take(mut d.r[0].eraser.doomed)
+    }
+    let e = std.mem.replace(mut d.r[0].eraser, eraser_new([]))
+    if e.lost || e.again { fail .LimitExceeded { what: "content to go through" } }
+    e
+}
+
+/// Each round but the last finds a pattern within one that the round before found.
+priv const MOST_ROUNDS: u64 = 12
+
+priv fn erase_once(mut d: Document, data: [u8]) {
+    d.r[0].sink = page_text_new(1.0, 1.0)
+    d.r[0].collect = true
+    d.r[0].erasing = true
+    let nothing: [u8; 0] = []
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    if d.loaded is .Some(l) {
+        d.r[0].eraser.cuts.push(cut_new(.None, l.resources))
+        run_page(mut d.r[0], bytes, mut d.doc, l.content.view_of(), l.resources, [], d.form, l.view.transform(1.0), mut nothing, 0)
+    }
+    d.r[0].collect = false
+    d.r[0].erasing = false
+    d.r[0].sink = page_text_new(1.0, 1.0)
+}
+
+priv fn swap_text(mut e: Eraser, from: u64, to: u64, text: [u8]) {
+    e.cuts[e.now].swaps.push(Swap { from, to, text: text.to_vec() })
+}
+
+/// Puts `text` in place of the operator that runs now.
+priv fn swap_op(mut e: Eraser, text: [u8]) {
+    let (from, to) = (e.from, e.to)
+    swap_text(mut e, from, to, text)
+}
+
+priv fn swap_hit(mut e: Eraser, text: [u8]) {
+    swap_op(mut e, text)
+    e.cuts[e.now].hits += 1
+}
+
+/// Whether box `b`, grown by `by` on every side, reaches into an area.
+priv fn is_marked(e: Eraser, b: svg.BBox, by: f64) -> bool {
+    // What has no place on the page might be anywhere.
+    if !b.valid || !(b.min_x.is_finite() && b.min_y.is_finite() && b.max_x.is_finite() && b.max_y.is_finite()) { return true }
+    for a in e.areas { if b.max_x + by > a.x0 && b.min_x - by < a.x1 && b.max_y + by > a.y0 && b.min_y - by < a.y1 { return true } }
+    false
+}
+
+/// The operators that keep their place when nothing about them is special. Whatever else stands in content is no operator, but could
+/// hold words all the same.
+priv const PLAIN_OPS: str = " b B b* B* BDC BI BMC BT BX c cm CS cs d d0 d1 Do DP EMC ET EX f F f* G g gs h i j J K k l m M MP n q Q re RG rg ri s S SC sc SCN scn sh T* Tc Td TD Tf Tj TJ TL Tm Tr Ts Tw Tz v w W W* y ' \" "
+
+priv fn is_plain_op(op: [u8]) -> bool {
+    let word = std.bytes.of_str(" ")
+    word.push_bytes(op)
+    word.push_byte(' ')
+    holds(std.bytes.of_str(PLAIN_OPS).view_of(), word.view_of())
+}
+
+priv fn holds(s: [u8], part: [u8]) -> bool {
+    if part.len() > s.len() { return false }
+    for i in 0..(s.len() - part.len() + 1) { if s[i] == part[0] && std.bytes.eq(s[i..(i + part.len())], part) { return true } }
+    false
+}
+
+/// Looks at an operator before it runs. `s` is the content, and the operator is `s[a..b]` with its operands from `given` on.
+priv fn erase_op(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, s: [u8], given: u64, a: u64, b: u64, f: Frame) {
+    let op = s[a..b]
+    r.eraser.from = given
+    r.eraser.to = b
+    r.eraser.op.clear()
+    r.eraser.op.push_bytes(op)
+    if !is_plain_op(op) { swap_op(mut r.eraser, " "); return }
+    let shows = op_is(s, a, b, "Tj") || op_is(s, a, b, "TJ") || op_is(s, a, b, "'") || op_is(s, a, b, "\"")
+    let named = op[0] == 'B' && op.len() == 3 || op_is(s, a, b, "DP") || op_is(s, a, b, "MP")
+    if !shows && !named {
+        // Strings have no business here.
+        let words = for it in r.items { if it is .Text { .. } { break true } } else { false }
+        if words { swap_op(mut r.eraser, op); return }
+    }
+    if op_is(s, a, b, "DP") || op_is(s, a, b, "MP") { swap_op(mut r.eraser, " "); return }
+    if op_is(s, a, b, "BDC") {
+        // The entries of marked content may say again what the content shows. The name of a layer is all that matters.
+        if !std.bytes.eq(r.tag.view_of(), "OC") || r.name.is_empty() || holds(s[given..a], "<<") { swap_op(mut r.eraser, " /Span BMC ") }
+        return
+    }
+    if op.len() == 1 {
+        match op[0] {
+            'm' | 'l' | 'c' | 'v' | 'y' | 'h' => { r.eraser.cuts[r.eraser.now].shapes.push((given, b)); return },
+            // One that has nothing to restore could end what is put around the content.
+            'Q' => { if r.stack.len() <= f.floor { swap_op(mut r.eraser, " ") }; return },
+            'f' | 'F' | 'S' | 's' | 'B' | 'b' | 'n' if r.eraser.margin => r.eraser.cuts[r.eraser.now].shapes.clear(),
+            'f' | 'F' => erase_path(mut r, data, mut doc, gs, f, true, false, false, false),
+            'S' => erase_path(mut r, data, mut doc, gs, f, false, true, false, false),
+            's' => erase_path(mut r, data, mut doc, gs, f, false, true, true, false),
+            'B' => erase_path(mut r, data, mut doc, gs, f, true, true, false, false),
+            'b' => erase_path(mut r, data, mut doc, gs, f, true, true, true, false),
+            'n' => erase_path(mut r, data, mut doc, gs, f, false, false, false, false),
+            _ => {},
+        }
+        return
+    }
+    if r.eraser.margin && (op[0] == 'f' || op[0] == 'B' && op[1] == '*' || op[0] == 'b' || op[0] == 's') { return }
+    if op_is(s, a, b, "BT") { r.eraser.clip_lost = false; r.eraser.clip_left = false }
+    // With no letter left, nothing may show through them.
+    else if op_is(s, a, b, "ET") { if r.eraser.clip_lost && !r.eraser.clip_left { swap_hit(mut r.eraser, "ET 0 0 0 0 re W n") } }
+    else if op_is(s, a, b, "re") { r.eraser.cuts[r.eraser.now].shapes.push((given, b)) }
+    else if op_is(s, a, b, "f*") { erase_path(mut r, data, mut doc, gs, f, true, false, false, true) }
+    else if op_is(s, a, b, "B*") { erase_path(mut r, data, mut doc, gs, f, true, true, false, true) }
+    else if op_is(s, a, b, "b*") { erase_path(mut r, data, mut doc, gs, f, true, true, true, true) }
+    else if op_is(s, a, b, "sh") {
+        erase_shading(mut r, data, mut doc, gs, f)
+    }
+}
+
+/// `sh`: patches can make up a picture, so they go when any is under an area. Colors that run evenly tell nothing, but the clip around them
+/// may, so they are kept off the areas.
+priv fn erase_shading(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f: Frame) {
+    let .Some(id) = resource(data, mut doc, f.resources, "Shading", r.name.view_of()) else { return }
+    if !is_smooth(data, mut doc, id) {
+        let b = svg.bbox_empty()
+        if shading_number(mut r, data, mut doc, id) is .Some(n) && r.paint.shadings[n].kind is .Mesh {
+            for c in r.paint.shadings[n].mesh.corners { let p = gs.ctm.apply(c.x, c.y); svg.bbox_include(mut b, p.x, p.y) }
+            for q in r.paint.shadings[n].mesh.patches { for i in 0..16u64 { let p = gs.ctm.apply(q.xs[i], q.ys[i]); svg.bbox_include(mut b, p.x, p.y) } }
+        }
+        if is_marked(r.eraser, b, 0.0) { swap_hit(mut r.eraser, " ") }
+        return
+    }
+    let .Some(back) = undone(gs.ctm) else { swap_hit(mut r.eraser, " "); return }
+    let out = std.bytes.Bytes.new()
+    out.push_str("q ")
+    for a in r.eraser.areas {
+        for b in [Area { x0: -1.0e5, y0: -1.0e5, x1: 1.0e5, y1: 1.0e5 }, a] {
+            put_spot(mut out, back, b.x0, b.y0)
+            out.push_str("m ")
+            for (x, y) in [(b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] { put_spot(mut out, back, x, y); out.push_str("l ") }
+            out.push_str("h ")
+        }
+        out.push_str("W* n ")
+    }
+    put_name(mut out, r.name.view_of())
+    out.push_str(" sh Q")
+    swap_hit(mut r.eraser, out.view_of())
+}
+
+/// Whether shading `id` is one that runs evenly from color to color.
+priv fn is_smooth(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> bool {
+    let dict = match pdf.arena_get(doc.arena, id) { .Stream { dict, .. } => dict, _ => id }
+    let kind = ((try number_at(data, mut doc, dict, "ShadingType")).ok() ?? .None) ?? 0.0
+    if kind == 1.0 {
+        // One that calculates its colors, and has no table of samples for them.
+        let .Some(f) = (try dict_find(data, mut doc, dict, "Function")).ok() ?? .None else { return false }
+        let one = match pdf.arena_get(doc.arena, f) { .Stream { dict: d, .. } => d, _ => f }
+        return ((try number_at(data, mut doc, one, "FunctionType")).ok() ?? .None) == .Some(4.0)
+    }
+    kind == 2.0 || kind == 3.0
+}
+
+/// Ends the content `s` that ran, and puts it together with its changes. `given` is where the last operator ended.
+priv fn end_cut(mut r: Renderer, s: [u8], given: u64, f: Frame) {
+    // Operands that no operator took.
+    swap_text(mut r.eraser, given, s.len(), " ")
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let c = r.eraser.now
+    // Where two start at the same place the longer one has the other in it.
+    r.eraser.cuts[c].swaps.sort_by { a, b => if a.from == b.from { b.to.cmp(a.to) } else { a.from.cmp(b.from) } }
+    let at: u64 = 0
+    for w in r.eraser.cuts[c].swaps {
+        if w.from < at || w.to < w.from { continue }
+        out.push_bytes(s[at..w.from])
+        out.push_byte(' ')
+        out.push_bytes(w.text.view_of())
+        out.push_byte(' ')
+        at = w.to
+    }
+    if at < s.len() { out.push_bytes(s[at..s.len()]) }
+    let open = r.stack.len()
+    while open > f.floor { out.push_str("\nQ"); open -= 1 }
+    r.eraser.cuts[c].body = taken_bytes(move out)
+    r.eraser.cuts[c].swaps.clear()
+}
+
+/// A name for something new that the resources in force do not have.
+priv fn fresh_name(mut r: Renderer, data: [u8], mut doc: pdf.Doc, kind: str, f: Frame) -> str {
+    while true {
+        r.eraser.names += 1
+        let name = "Cut${r.eraser.names}"
+        if resource(data, mut doc, f.resources, kind, std.bytes.of_str(name).view_of()).is_none() { return name }
+    }
+    ""
+}
+
+/// Goes through form `id`. Returns its number among the cuts, or `None` when it cannot be read.
+priv fn erase_form(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, id: pdf.ObjId, gs: Gs, f: Frame) -> Option<u64> {
+    let n = content_number(mut r, data, mut doc, id)?
+    let resources = if r.contents[n].resources.is_some() { r.contents[n].resources } else { f.resources }
+    let outer = r.eraser.now
+    let (from, to) = (r.eraser.from, r.eraser.to)
+    r.eraser.cuts.push(cut_new(.Some(id), resources))
+    let own = r.eraser.cuts.len() - 1
+    r.eraser.now = own
+    run_form(mut r, data, mut doc, mut canvas, canvas_w, id, gs, f)
+    r.eraser.now = outer
+    r.eraser.from = from
+    r.eraser.to = to
+    .Some(own)
+}
+
+/// `Do` on a form.
+priv fn erase_do(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, id: pdf.ObjId, gs: Gs, f: Frame) {
+    let .Some(c) = erase_form(mut r, data, mut doc, mut canvas, canvas_w, id, gs, f) else { swap_hit(mut r.eraser, " "); return }
+    if r.eraser.cuts[c].hits == 0 { return }
+    let name = fresh_name(mut r, data, mut doc, "XObject", f)
+    r.eraser.cuts[r.eraser.now].made.push(Made { kind: .Form, name: name.clone(), from: .Some(id), cut: c, image: .None })
+    swap_hit(mut r.eraser, std.bytes.of_str("/$name Do").view_of())
+}
+
+/// `gs`: a soft mask is content too.
+priv fn erase_state(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, state: pdf.ObjId, gs: Gs, f: Frame) {
+    let .Some(mask) = (try dict_find(data, mut doc, state, "SMask")).ok() ?? .None else { return }
+    if !(pdf.arena_get(doc.arena, mask) is .Dict { .. }) { return }
+    let .Some(group) = (try dict_find(data, mut doc, mask, "G")).ok() ?? .None else { return }
+    let kept = std.mem.replace(mut r.path, svg.path_buf_new(0))
+    let c = erase_form(mut r, data, mut doc, mut canvas, canvas_w, group, gs, f)
+    r.path = move kept
+    if c is .Some(n) && r.eraser.cuts[n].hits == 0 { return }
+    let .Some(n) = c else { swap_hit(mut r.eraser, " "); return }
+    let name = fresh_name(mut r, data, mut doc, "ExtGState", f)
+    r.eraser.cuts[r.eraser.now].made.push(Made { kind: .State, name: name.clone(), from: .Some(state), cut: n, image: .None })
+    swap_hit(mut r.eraser, std.bytes.of_str("/$name gs").view_of())
+}
+
+/// The paint for the pattern the last name operand names.
+priv fn erase_pattern(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame) -> Paint {
+    let full = true
+    if resource(data, mut doc, f.resources, "Pattern", r.name.view_of()) is .Some(id) {
+        if ((try dict_find(data, mut doc, id, "Shading")).ok() ?? .None) is .Some(s) { full = !is_smooth(data, mut doc, s) }
+    }
+    let tiles: Option<CellPattern> = .None
+    if full && resource(data, mut doc, f.resources, "Pattern", r.name.view_of()) is .Some(id) && ((try load_pattern(mut r, data, mut doc, id, 0, f.base)).ok() ?? .None) is .Some(p) && p.kind is .Tiles { content, x_step, y_step, colored } {
+        if colored && r.contents[content].bbox is .Some(b) && undone(r.contents[content].matrix) is .Some(own) { tiles = .Some(CellPattern { id, place: p.place, x_step, y_step, box: b, own }) }
+        if r.eraser.doomed.contains(id) {
+            let c = r.eraser.now
+            let name = r.name.clone()
+            let _ = r.eraser.cuts[c].dropped.insert(move name)
+            r.eraser.cuts[c].hits += 1
+        }
+    }
+    r.eraser.patterns.push(UsedPattern { cut: r.eraser.now, name: r.name.clone(), full, tiles })
+    Paint { color: 0xff00_0000u32, pattern: r.eraser.patterns.len() }
+}
+
+/// Cells of a pattern up to this size, in points, that repeat at least so often each way across what they paint are a texture, which
+/// tells nothing of the place it is in.
+priv const TEXTURE_CELL: f64 = 36.0
+priv const TEXTURE_CELLS: f64 = 3.0
+
+/// Whether tiles `t` are a texture for something within `b`.
+priv fn is_texture(t: CellPattern, b: svg.BBox) -> bool {
+    let c = turned_box(t.place, 0.0, 0.0, t.x_step, t.y_step)
+    let (w, h) = (c.max_x - c.min_x, c.max_y - c.min_y)
+    b.valid && w <= TEXTURE_CELL && h <= TEXTURE_CELL && b.max_x - b.min_x >= w * TEXTURE_CELLS && b.max_y - b.min_y >= h * TEXTURE_CELLS
+}
+
+/// Something under an area is painted with `p`. `b` is around it, or not valid when that is not known.
+priv fn drop_pattern(mut e: Eraser, p: Paint, b: svg.BBox) {
+    if p.pattern == 0 || p.pattern > e.patterns.len() || !e.patterns[p.pattern - 1].full { return }
+    let c = e.patterns[p.pattern - 1].cut
+    if e.patterns[p.pattern - 1].tiles is .Some(t) {
+        if is_texture(t, b) { return }
+        if e.doomed.insert(t.id) { e.again = true }
+    }
+    let name = e.patterns[p.pattern - 1].name.clone()
+    let _ = e.cuts[c].dropped.insert(move name)
+    e.cuts[c].hits += 1
+}
+
+/// Like `is_marked`, for a shape with four corners that need not stand upright.
+priv fn quad_marked(e: Eraser, pts: [svg.Pt; 4]) -> bool {
+    let b = svg.bbox_empty()
+    for p in pts { svg.bbox_include(mut b, p.x, p.y) }
+    if !is_marked(e, b, 0.0) { return false }
+    if !b.valid || !b.min_x.is_finite() || !b.max_x.is_finite() || !b.min_y.is_finite() || !b.max_y.is_finite() { return true }
+    for a in e.areas {
+        let left = half_of(half_of(pts, false, a.x0, true).view_of(), false, a.x1, false)
+        if !half_of(half_of(left.view_of(), true, a.y0, true).view_of(), true, a.y1, false).is_empty() { return true }
+    }
+    false
+}
+
+/// The part of a letter's height, above the line it stands on, that tells whether an area covers it. Lines often stand so close that
+/// the full height of one reaches into the next.
+priv const TELLING: f64 = 0.65
+/// Letters whose outline is larger than this, in ems, are pictures.
+priv const PICTURE_EMS: f64 = 2.5
+
+/// Whether the letter that `place` puts on the page lies under an area.
+priv fn letter_marked(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, fi: u64, g: u64, c: Code, place: svg.Transform, vertical: bool, down: DownRun) -> bool {
+    let tf = svg.tf_mul(gs.ctm, place)
+    if !tf.is_finite() { return true }
+    let width = r.fonts.fonts[fi].glyphs[g].width
+    let w = if std.f64.abs(width) < 0.05 { 0.3 } else { width }
+    let (y0, y1): (f64, f64) = if vertical { (down.y + down.drop * 0.92, down.y + down.drop * 0.08) } else { (0.0, TELLING) }
+    let quad = [tf.apply(w * 0.08, y0), tf.apply(w * 0.92, y0), tf.apply(w * 0.92, y1), tf.apply(w * 0.08, y1)]
+    let s = r.eraser.sight
+    let out = svg.bbox_empty()
+    for p in quad { svg.bbox_include(mut out, p.x, p.y) }
+    if out.max_x < s.x0 || out.min_x > s.x1 || out.max_y < s.y0 || out.min_y > s.y1 { return true }
+    if r.eraser.margin { return false }
+    if quad_marked(r.eraser, quad) { return true }
+    if r.fonts.fonts[fi].kind is .Type3 {
+        // The box a glyph gives for itself.
+        let .Some(procs) = r.fonts.fonts[fi].procs else { return false }
+        let .Some(name) = code_name(r.fonts.fonts[fi], c.value) else { return false }
+        let .Some(id) = (try dict_find(data, mut doc, procs, name)).ok() ?? .None else { return false }
+        let .Some(n) = content_number(mut r, data, mut doc, id) else { return true }
+        let v = first_numbers(r.contents[n].body.view_of())
+        // A glyph that gives none may reach anywhere, unless it is one of a font of letters.
+        if v.len() < 6 { return false }
+        let own = turned_box(svg.tf_mul(tf, r.fonts.fonts[fi].matrix), v[2], v[3], v[4], v[5])
+        let size = turned_box(tf, 0.0, 0.0, PICTURE_EMS, PICTURE_EMS)
+        return own.max_x - own.min_x + own.max_y - own.min_y > size.max_x - size.min_x + size.max_y - size.min_y && is_marked(r.eraser, own, 0.0)
+    }
+    if r.fonts.fonts[fi].program.is_none() { return false }
+    let .Some(i) = glyph_shape(mut r.fonts, fi, g, c) else { return false }
+    let own = svg.path_bbox(r.fonts.fonts[fi].shapes[i])
+    if !own.valid || (own.max_x - own.min_x < PICTURE_EMS && own.max_y - own.min_y < PICTURE_EMS) { return false }
+    is_marked(r.eraser, turned_box(tf, own.min_x, own.min_y, own.max_x, own.max_y), 0.0)
+}
+
+/// The numbers that content starts with.
+priv fn first_numbers(s: [u8]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let p: u64 = 0
+    while p < s.len() && out.len() < 8 {
+        if is_ws(s[p]) { p += 1; continue }
+        let (v, e) = read_num(s, p)
+        if e == p { break }
+        out.push(v)
+        p = e
+    }
+    out
+}
+
+/// A number as content has them, to seven decimals.
+priv fn put_fine(mut out: std.bytes.Bytes, v: f64) {
+    let n = (std.num.clamp<f64>(if v.is_finite() { v } else { 0.0 }, -1.0e9, 1.0e9) * 1.0e7).round().to_i64()
+    if n < 0 { out.push_byte('-'); n = 0 - n }
+    out.push_u64((n / 10_000_000).to_u64())
+    let rest = (n % 10_000_000).to_u64()
+    if rest != 0 {
+        out.push_byte('.')
+        let unit: u64 = 1_000_000
+        while rest > 0 { out.push_byte('0' + (rest / unit).to_u8()); rest = rest % unit; unit = unit / 10 }
+    }
+    out.push_byte(' ')
+}
+
+/// Shows the operands of a text-showing operator without the letters under an area. The pen moves as far as it did with them.
+priv fn erase_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs) {
+    let t = gs.text
+    // Text in no font shows nowhere and could be anything.
+    if t.font == 0 { if !r.items.is_empty() { swap_hit(mut r.eraser, " ") }; return }
+    let fi = t.font - 1
+    let vertical = r.fonts.fonts[fi].kind is .Composite && r.fonts.fonts[fi].codes.vertical
+    let items = std.mem.take(mut r.items)
+    let strs = std.mem.take(mut r.strs)
+    let out = std.bytes.Bytes.new()
+    if r.eraser.op.len() == 1 {
+        if r.eraser.op[0] == '"' {
+            put_fine(mut out, t.word_gap)
+            out.push_str("Tw ")
+            put_fine(mut out, t.char_gap)
+            out.push_str("Tc ")
+        }
+        out.push_str("T* ")
+    }
+    out.push_byte('[')
+    let sized = svg.Transform { a: t.size * t.stretch, b: 0.0, c: 0.0, d: t.size, e: 0.0, f: t.rise }
+    let hits: u64 = 0
+    // How far the letters taken out moved the pen, in thousandths of an em.
+    let gap: f64 = 0.0
+    let open = false
+    for it in items {
+        match it {
+            .Shift(v) => {
+                move_pen(mut r, t, vertical, 0.0 - v / 1000.0 * t.size)
+                gap += v
+            },
+            .Text { from, to } => {
+                let s = strs.view_of()[from..to]
+                let at: u64 = 0
+                while at < s.len() {
+                    let c = font_code(r.fonts.fonts[fi], s, at)
+                    let start = at
+                    at = std.num.min<u64>(at + std.num.max<u64>(c.size, 1), s.len())
+                    let found = glyph_number(mut r.fonts, fi, c)
+                    if r.fonts.wanted.is_some() { return }
+                    // Without the letter it cannot be told where the rest goes.
+                    let .Some(g) = found else { hits += 1; break }
+                    let width = r.fonts.fonts[fi].glyphs[g].width
+                    let down = if vertical { hanging(r.fonts.fonts[fi], c, width) } else { DownRun { lo: 0, hi: 0, drop: 0.0, x: 0.0, y: 0.0 } }
+                    let place = svg.tf_mul(r.pen, if vertical { svg.tf_mul(sized, svg.tf_translate(0.0 - down.x, 0.0 - down.y)) } else { sized })
+                    let marked = letter_marked(mut r, data, mut doc, gs, fi, g, c, place, vertical, down)
+                    if r.fonts.wanted.is_some() { return }
+                    let begin = gs.ctm.apply(r.pen.e, r.pen.f)
+                    let far = (if vertical { down.drop * t.size } else { width * t.size }) + t.char_gap + (if c.size == 1 && c.value == ' ' { t.word_gap } else { 0.0 })
+                    move_pen(mut r, t, vertical, far)
+                    if t.mode >= 4 { if marked { r.eraser.clip_lost = true } else { r.eraser.clip_left = true } }
+                    if marked {
+                        hits += 1
+                        if t.size != 0.0 { gap -= far / t.size * 1000.0 }
+                        glyph_text(mut r.fonts.fonts[fi], g, c, mut r.scalars)
+                        let said = r.fonts.fonts[fi].glyphs[g]
+                        let em = std.num.max<f64>(std.f64.abs(t.size) * gs.ctm.max_scale(), 0.1)
+                        if length_of(svg.Pt { x: begin.x - r.eraser.last.x, y: begin.y - r.eraser.last.y }) > em * 0.18 { r.eraser.words.push(' ') }
+                        for k in said.said.to_u64()..(said.said + said.said_len).to_u64() { r.eraser.words.push(r.fonts.fonts[fi].said[k]) }
+                        r.eraser.last = gs.ctm.apply(r.pen.e, r.pen.f)
+                        if gs.fill.pattern > 0 { drop_pattern(mut r.eraser, gs.fill, svg.bbox_empty()) }
+                        if gs.stroke.pattern > 0 { drop_pattern(mut r.eraser, gs.stroke, svg.bbox_empty()) }
+                        continue
+                    }
+                    if std.f64.abs(gap) > 1e-9 {
+                        if open { out.push_byte('>'); open = false }
+                        put_fine(mut out, gap)
+                        gap = 0.0
+                    }
+                    if !open { out.push_byte('<'); open = true }
+                    for b in s[start..at] { push_hex(mut out, b) }
+                }
+            },
+        }
+    }
+    if open { out.push_byte('>') }
+    if std.f64.abs(gap) > 1e-9 { put_fine(mut out, gap) }
+    out.push_str("]TJ")
+    r.items = move items
+    r.strs = move strs
+    if hits > 0 { swap_hit(mut r.eraser, out.view_of()) }
+}

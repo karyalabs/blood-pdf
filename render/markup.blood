@@ -68,10 +68,18 @@ priv fn markup_content(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form
             put_op(mut o, [], paint_name(fill, b.width > 0.0, false))
         },
         _ => {
-            // Some notes give only the corner their icon hangs from.
-            let at = list_at(data, mut doc, a, "Rect", 4)? ?? []
-            if at.len() == 4 && rect.is_none() && kind == "Text" { rect = .Some(PageBox { x0: at[0], y0: at[3] - NOTE_SIZE, x1: at[0] + NOTE_SIZE, y1: at[3] }) }
-            let .Some(box) = rect else { return .None }
+            // Some notes give only the corner their icon hangs from, or a box too small to see it in.
+            if kind == "Text" {
+                let corner: Option<(f64, f64)> = .None
+                if rect is .Some(r) {
+                    if std.num.min<f64>(r.x1 - r.x0, r.y1 - r.y0) < NOTE_LEAST { corner = .Some((r.x0, r.y1)) }
+                } else {
+                    let at = list_at(data, mut doc, a, "Rect", 4)? ?? []
+                    if at.len() == 4 { corner = .Some((at[0], at[3])) }
+                }
+                if corner is .Some((x, y)) { rect = .Some(PageBox { x0: x, y0: y - NOTE_SIZE, x1: x + NOTE_SIZE, y1: y }) }
+            }
+            let .Some(box) = (if kind == "Caret" { inner_box(data, mut doc, a, rect, 0.0)? } else { rect }) else { return .None }
             icon(data, mut doc, a, kind, box, mut o)?
         },
     }
@@ -79,6 +87,9 @@ priv fn markup_content(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form
 }
 
 priv const NOTE_SIZE: f64 = 20.0
+
+/// A smaller box than this only says where a note is.
+priv const NOTE_LEAST: f64 = 8.0
 
 /// Numbers read at most from a list of points.
 priv const MAX_POINTS: u64 = 200_000

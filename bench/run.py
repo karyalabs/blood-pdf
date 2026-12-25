@@ -48,7 +48,7 @@ NAMES = {
 ENGINES = [e for e in FAMILY if MAC or not e.startswith("apple")]
 
 # Test suites of projects that read PDFs, at fixed commits. We never tuned on "new" ones. We did tune on "seen" ones, so
-# they are reported apart. Files that are in both count as seen.
+# they are reported apart. Files that are in both count as seen, and so does every file in looked-at.txt.
 SOURCES = {
     "pdfjs": ("seen", "https://github.com/mozilla/pdf.js", "8b034f23759af5fa3b9e6d86d46a109be2c72d13"),
     "pdfbox": ("seen", "https://github.com/apache/pdfbox", "a65601e338e67cd9fad5c436e5804cffece38b96"),
@@ -191,7 +191,7 @@ def build(args):
 
 
 def fetch(args):
-    """Takes `per_source` files of each source: those whose path has the lowest hash, so nobody picks."""
+    """Takes `per_source` files of each source: those whose path has the lowest hash, so nobody picks. Files that we have looked at come on top."""
     if args.files:
         files = sorted(p for p in args.files.expanduser().rglob("*") if p.suffix.lower() == ".pdf")
         return [{"name": str(p.relative_to(args.files.expanduser())), "path": str(p), "source": "yours", "set": "new"} for p in files]
@@ -215,27 +215,43 @@ def fetch(args):
         trees[name] = tree
         if kind == "seen":
             seen |= {blob for blob, _ in tree}
+    looked_at = {line.split()[0] for line in (HERE / "looked-at.txt").read_text().splitlines() if line and line[0] != "#"}
     taken = set()
     for name, (kind, _, commit) in SOURCES.items():
         order = sorted(trees[name], key=lambda t: hashlib.sha256(f"{args.seed}/{name}/{t[1]}".encode()).hexdigest())
-        mine = []
+        picked = {"new": [], "seen": []}
         for blob, path in order:
             if blob in taken or (kind == "new" and blob in seen):
                 continue
+            group = picked["seen" if blob in looked_at else kind]
+            if args.per_source and len(group) == args.per_source:
+                continue
             taken.add(blob)
-            mine.append((blob, path))
-            if args.per_source and len(mine) == args.per_source:
-                break
+            group.append((blob, path))
+        mine = [(kind, *file) for kind, group in picked.items() for file in group]
         repo = args.work / "files" / name
-        missing = [p for _, p in mine if not (repo / p).exists()]
+        missing = [p for _, _, p in mine if not (repo / p).exists()]
         if missing:
             sh(["git", "-C", repo, "checkout", "-q", commit, "--", *missing])
-        chosen += [{"name": f"{name}/{p}", "path": str(repo / p), "source": name, "set": kind, "blob": b} for b, p in mine]
+        chosen += [{"name": f"{name}/{p}", "path": str(repo / p), "source": name, "set": k, "blob": b} for k, b, p in mine]
         print(f"{name}: {len(mine)} of {len(trees[name])} files")
     return chosen
 
 
 # ---------------------------------------------------------------- running
+
+
+def warm_file(args):
+    """What an engine draws before the timing of a warm start."""
+    repo, name = args.work / "files/pdfjs", "test/pdfs/tracemonkey.pdf"
+    if not repo.exists():
+        sh(["git", "init", "-q", repo])
+        sh(["git", "-C", repo, "remote", "add", "origin", SOURCES["pdfjs"][1]])
+        sh(["git", "-C", repo, "fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", SOURCES["pdfjs"][2]])
+        sh(["git", "-C", repo, "config", "remote.origin.promisor", "true"])
+    if not (repo / name).exists():
+        sh(["git", "-C", repo, "checkout", "-q", SOURCES["pdfjs"][2], "--", name])
+    return repo / name
 
 
 class PdfJs:
@@ -246,10 +262,7 @@ class PdfJs:
 
     def ask(self, **request):
         if self.proc is None or self.proc.poll() is not None:
-            warm = self.args.work / "files/pdfjs/test/pdfs/tracemonkey.pdf"
-            if not warm.exists():
-                sh(["git", "-C", self.args.work / "files/pdfjs", "checkout", "-q", SOURCES["pdfjs"][2], "--", "test/pdfs/tracemonkey.pdf"])
-            self.proc = subprocess.Popen(["node", str(HERE / "pdfjs/bench.mjs"), str(warm)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            self.proc = subprocess.Popen(["node", str(HERE / "pdfjs/bench.mjs"), str(warm_file(self.args))], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             self.browser = json.loads(self.proc.stdout.readline())["browser"]
         self.proc.stdin.write(json.dumps({"timeout": self.args.timeout, **request}) + "\n")
         self.proc.stdin.flush()
@@ -361,10 +374,10 @@ def check(args, files):
 
 
 def time_all(args, files, results):
-    js = PdfJs(args)
+    js, other = PdfJs(args), warm_file(args)
     cores = args.workers
     native = [e for e in args.engines if e != "pdfjs"]
-    timed = {f["name"]: {e: {"page": [], "doc": [], "docs": []} for e in args.engines} for f in files}
+    timed = {f["name"]: {e: {"page": [], "warm": [], "doc": [], "docs": []} for e in args.engines} for f in files}
     total = args.rounds * len(files)
     begin = time.time()
     # What else the machine was doing, once the check's own work has worn off.
@@ -385,6 +398,8 @@ def time_all(args, files, results):
                 else:
                     page = drive(args, e, "page", f["path"], args.scale, args.redraws)
                     doc = drive(args, e, "doc", f["path"], args.scale, 1, args.max_pages) if page["ok"] else page
+                # pdf.js is always warm.
+                t["warm"].append(page if e == "pdfjs" or not page["ok"] else drive(args, e, "warm", f["path"], args.scale, other))
                 t["page"].append(page)
                 t["doc"].append(doc)
                 if e in native and page["ok"] and doc["ok"] and doc["pages"] > 1:
@@ -505,6 +520,7 @@ MEASURES = {
     "open": "Open the file",
     "first": "First draw of page 1",
     "start": "Open and first draw together",
+    "warm": "The same in a running program",
     "redraw": "Draw page 1 again",
     "doc": "Whole document, one worker",
     "docs": "Whole document, all workers",
@@ -520,6 +536,9 @@ def values(results, name, engine):
         out["open"] = mid([p["open"] for p in pages])
         out["first"] = mid([p["first"] for p in pages])
         out["start"] = mid([p["init"] + p["open"] + p["first"] for p in pages])
+        warm = [w for w in t.get("warm", []) if w.get("ok")]
+        if warm and len(warm) == len(t["warm"]):
+            out["warm"] = mid([w["open"] + w["first"] for w in warm])
         if all(p["redraws"] for p in pages):
             out["redraw"] = mid([mid(p["redraws"]) for p in pages])
         if "peak_kb" in pages[0]:
@@ -566,10 +585,12 @@ def report(args, results):
     say(f"Written by `bench/run.py`. {results['date']}, {m.get('cpu', '?')}, {m['cores']} cores, {m['system']}"
         + (", a virtual machine" if m.get("virtual machine") else "") + f". {len(results['files'])} files, {s['scale']} pixels per point, {s['rounds']} rounds. "
         f"The machine's load just before was {results['load']:.1f}. Engine versions: " + ", ".join(results["versions"].values()) + ".\n")
+    if results["load"] > m["cores"] / 16 + 0.5:
+        say("**The machine was busy with something else, so these numbers are not for quoting.**\n")
     say("How it is measured, and what is wrong with it, is in [README.md](README.md). Every ratio below is the other engine's time divided by ours: "
         "above 1 we are faster, below 1 we are slower.\n")
 
-    for kind, title in (("new", "Files we never tuned on"), ("seen", "Files we did tune on")):
+    for kind, title in (("new", "Files we never tuned on"), ("seen", "Files we tuned on or have looked at")):
         names = [f["name"] for f in results["files"] if f["set"] == kind]
         if not names:
             continue
@@ -664,7 +685,7 @@ def report(args, results):
     say("Drawn again, a page should look the same. It was not the same to the last bit for: " + (", ".join(differ) or "nobody") + ".\n")
 
     say("## Where we lose\n")
-    for k in ("start", "redraw", "doc"):
+    for k in ("start", "warm", "redraw", "doc"):
         lost = []
         for n in vals:
             ours = vals[n]["blood"].get(k)
@@ -705,6 +726,12 @@ def report(args, results):
 
 
 # ---------------------------------------------------------------- main
+
+
+def save(args, results):
+    """Without the paths, which say things about the machine that nobody needs."""
+    files = [{k: v for k, v in f.items() if k != "path"} for f in results["files"]]
+    args.out.write_text(json.dumps({**results, "files": files}))
 
 
 def main():
@@ -754,7 +781,7 @@ def main():
         "versions": {e: output([args.work / "bin" / e, "version"]).strip() for e in args.engines if e != "pdfjs"},
     }
     results["checks"] = check(args, files)
-    args.out.write_text(json.dumps(results))
+    save(args, results)
     if args.step == "check":
         return
     # Let the machine calm down after the check, which uses every core.
@@ -763,7 +790,7 @@ def main():
     if "pdfjs" in args.engines:
         results["versions"]["pdfjs"] = "pdf.js " + json.loads((HERE / "pdfjs/node_modules/pdfjs-dist/package.json").read_text())["version"] + f" in Chromium {results['browser']}"
     results["sizes"] = sizes(args)
-    args.out.write_text(json.dumps(results))
+    save(args, results)
     report(args, results)
 
 

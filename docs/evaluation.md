@@ -398,6 +398,18 @@ The compiler puts the jump tables of all functions of an object file in one sect
 sake of one. `rust/mix.rs` gives each table a section of its own. Pixels, text and saved files are again the same on all 1,274 files, and the
 times are within 1.5% of those before.
 
+On Apple Silicon only the first of the two is needed, since a Mac's linker leaves out functions one by one (`rust/mix_mac.rs`). On an M4 Max,
+main before it against the branch with it, the crate with all default features:
+
+| | Before | Now | Now, without the optional parts |
+| --- | --- | --- | --- |
+| Every function of the engine | 3.05 MB | 2.84 MB | 2.39 MB |
+| A reader | 2.54 MB | 2.31 MB | 1.88 MB |
+| Opens and draws | 2.32 MB | 2.13 MB | 1.68 MB |
+
+`python3 tools/mixed.py` compares both builds. On the Mac all 1,274 files come out the same, and a typical file takes 1.4% longer to open, 0.3% to draw the first
+time, 0.1% to draw again and 3.9% for its text.
+
 The command line tool, the shared library and other systems do not have this yet.
 
 The Brotli reader gives the same bytes as Blood's `pkg/brotli` on 3,990 streams of many settings. On 159,600 broken copies the two

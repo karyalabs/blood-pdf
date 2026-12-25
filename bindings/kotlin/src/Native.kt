@@ -49,6 +49,7 @@ internal object Native {
     @JvmStatic external fun press(handle: Long, data: ByteBuffer?, dataLen: Long, id: Long): Long
     @JvmStatic external fun printCopy(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun recolor(pixels: ByteBuffer?, pixelsLen: Long, paper: Int, ink: Int): Long
+    @JvmStatic external fun redact(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long, areas: ByteBuffer?, areasLen: Long, color: Long): Long
     @JvmStatic external fun render(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long, scale: Double, x: Int, y: Int, w: Int, h: Int, out: ByteBuffer?, outLen: Long): Long
     @JvmStatic external fun requests(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun reset(handle: Long, data: ByteBuffer?, dataLen: Long): Long

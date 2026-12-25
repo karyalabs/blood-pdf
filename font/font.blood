@@ -119,6 +119,7 @@ priv fn known_glyph(f: Font, gid: Option<u64>) -> Option<u32> {
 /// failure, so a caller may skip the glyph and go on.
 pub fn Font.outline(f: Font, gid: u32, mut out: Outline) fails { Error } {
     out.segs.clear()
+    out.parts.clear()
     errdefer out.segs.clear()
     let g = gid.to_u64()
     match f.format {
@@ -150,6 +151,13 @@ pub fn Font.glyph_for_char(f: Font, ch: u32) -> Option<u32> {
         if f.glyph_name(gid) is .Some(name) && single_unicode(name) is .Some(u) && u == ch { return .Some(gid) }
     }
     .None
+}
+
+/// The first character from `ch` on that the font's Unicode `cmap` may have a glyph for: `ch` itself, or one after a gap.
+pub fn Font.mapped_from(f: Font, ch: u32) -> u32 {
+    let .Some(c) = f.sfnt.unicode else { return ch }
+    if c.format != 4 || !c.sorted || ch > 0xffff { return ch }
+    cmap4_from(f.data, c.at, ch.to_u64()) ?? ch
 }
 
 /// The glyph the font itself gives a one-byte code: its built-in encoding, or for TrueType the

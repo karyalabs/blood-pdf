@@ -1,0 +1,252 @@
+/// Cuts a font program down to the glyphs that are used. Glyphs keep their numbers, so whatever refers to them still holds; the
+/// others become empty.
+namespace font
+
+pub struct Subset {
+    pub bytes: Vec<u8>,
+    /// For Type 1, the lengths of the part in the clear and of the encrypted one; otherwise 0.
+    pub clear: u64 = 0,
+    pub secret: u64 = 0,
+}
+
+/// The font program `raw` with only the glyphs `keep` and those they are made of. `mapped` keeps what maps characters to glyphs.
+/// `None` when that cannot be done, or the glyphs would not come out the same.
+pub fn subset(raw: [u8], keep: [u32], mapped: bool) -> Option<Subset> {
+    let f = (try Font.parse(raw.to_vec())).ok()?
+    let count = f.glyph_count()
+    let used: Set<u64> = Set.new()
+    let all: Vec<u64> = [0]
+    let _ = used.insert(0)
+    for g in keep { if g < count && used.insert(g.to_u64()) { all.push(g.to_u64()) } }
+    let out = Outline.new()
+    let i: u64 = 0
+    while i < all.len() {
+        // A glyph that cannot be drawn here may be one elsewhere, so its parts have to be known.
+        if i > 0 && (try f.outline(all[i].to_u32(), mut out)).is_err() { return .None }
+        for p in out.parts { if used.insert(p) { all.push(p) } }
+        i += 1
+    }
+    let made = match f.format {
+        .Type1 => subset_type1(raw, f.type1, used)?,
+        .Cff => (try subset_cff(raw, f, used, mapped)).ok()?,
+        _ => (try subset_truetype(raw, f.sfnt, used, mapped)).ok()?,
+    }
+    if same_glyphs(f, (try Font.parse(made.bytes.clone())).ok()?, all.view_of()) { .Some(move made) } else { .None }
+}
+
+priv fn same_glyphs(f: Font, g: Font, all: [u64]) -> bool {
+    let a = Outline.new()
+    let b = Outline.new()
+    let out = Vec.with_capacity<u32>(0)
+    if f.format == .Type1 {
+        // Their numbers are ours alone, and shift; programs go by name.
+        for i in all { if f.glyph_name(i.to_u32()) is .Some(name) { out.push(g.glyph_for_name(name) ?? std.u32.MAX) } else { return false } }
+    } else { for i in all { out.push(i.to_u32()) } }
+    for i in 0..all.len() {
+        let first = (try f.outline(all[i].to_u32(), mut a)).is_ok()
+        if first != (try g.outline(out[i], mut b)).is_ok() { return false }
+        if first && (a.segs != b.segs || f.advance(all[i].to_u32()) != g.advance(out[i])) { return false }
+    }
+    true
+}
+
+/// The table `tag` of an sfnt file.
+priv fn table_of(d: [u8], base: u64, tag: str) -> [u8] fails { Error } {
+    let name = std.bytes.of_str(tag)
+    for i in 0..read_u16(d, base + 4)? {
+        let rec = base + 12 + i * 16
+        if rec + 16 > d.len() { break }
+        if d[rec..rec + 4].eq(name.view_of()) { return span_of(d, Span { at: read_u32(d, rec + 8)?, len: read_u32(d, rec + 12)? }) }
+    }
+    d[0..0]
+}
+
+priv fn table_sum(t: [u8]) -> u32 {
+    let sum: u32 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let v: u32 = 0
+        for k in 0..4u64 { v = (v << 8) | (if i + k < t.len() { t[i + k].to_u32() } else { 0 }) }
+        sum = sum.wrapping_add(v)
+        i += 4
+    }
+    sum
+}
+
+/// An sfnt file of these tables, which come in the order of their names.
+priv fn sfnt_of(version: u32, tables: [(str, Vec<u8>)]) -> Vec<u8> {
+    let n = tables.len()
+    let log: u64 = 0
+    while (2u64 << log) <= n { log += 1 }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(version)
+    out.push_u16_be(n.to_u16())
+    out.push_u16_be((16u64 << log).to_u16())
+    out.push_u16_be(log.to_u16())
+    out.push_u16_be((n * 16 - (16u64 << log)).to_u16())
+    let at = 12 + n * 16
+    let head: Option<u64> = .None
+    for t in tables {
+        out.push_str(t.0)
+        out.push_u32_be(table_sum(t.1.view_of()))
+        out.push_u32_be(at.to_u32())
+        out.push_u32_be(t.1.len().to_u32())
+        if t.0 == "head" { head = .Some(at) }
+        at += (t.1.len() + 3) / 4 * 4
+    }
+    for t in tables {
+        out.push_bytes(t.1)
+        for _ in t.1.len()..(t.1.len() + 3) / 4 * 4 { out.push_byte(0) }
+    }
+    let made = std.bytes.Bytes.into_vec(move out)
+    if head is .Some(h) && h + 12 <= made.len() { store_u32(mut made, h + 8, 0xb1b0_afbau32.wrapping_sub(table_sum(made.view_of()))) }
+    made
+}
+
+priv fn store_u32(mut d: Vec<u8>, at: u64, v: u32) {
+    d[at] = (v >> 24).to_u8()
+    d[at + 1] = ((v >> 16) & 0xff).to_u8()
+    d[at + 2] = ((v >> 8) & 0xff).to_u8()
+    d[at + 3] = (v & 0xff).to_u8()
+}
+
+/// `hmtx` with nothing for the glyphs that are gone.
+priv fn trimmed_metrics(hmtx: [u8], s: Sfnt, used: Set<u64>) -> Vec<u8> {
+    let out = hmtx.to_vec()
+    for g in 0..s.num_glyphs {
+        if used.contains(g) { continue }
+        let (at, size): (u64, u64) = if g < s.num_advances { (g * 4, 4) } else { (s.num_advances * 4 + (g - s.num_advances) * 2, 2) }
+        // The last advance also holds for all glyphs after it.
+        if g + 1 == s.num_advances || at + size > out.len() { continue }
+        for k in 0..size { out[at + k] = 0 }
+    }
+    out
+}
+
+priv fn subset_truetype(d: [u8], s: Sfnt, used: Set<u64>, mapped: bool) -> Subset fails { Error } {
+    let base = face_offset(d, 0)?
+    let glyf: Vec<u8> = []
+    let ends: Vec<u64> = [0]
+    for g in 0..s.num_glyphs {
+        if used.contains(g) {
+            glyf.push_bytes(glyf_data(d, s, g)?)
+            while glyf.len() % 4 != 0 { glyf.push(0) }
+        }
+        ends.push(glyf.len())
+    }
+    let long = glyf.len() > 0x1_fffe
+    let loca = std.bytes.Bytes.new()
+    for e in ends { if long { loca.push_u32_be(e.to_u32()) } else { loca.push_u16_be((e / 2).to_u16()) } }
+    let tables: Vec<(str, Vec<u8>)> = []
+    for tag in ["cmap", "cvt ", "fpgm", "glyf", "head", "hhea", "hmtx", "loca", "maxp", "post", "prep"] {
+        if tag == "glyf" { tables.push(("glyf", glyf.clone())); continue }
+        if tag == "loca" { tables.push(("loca", loca.view_of().to_vec())); continue }
+        if !mapped && (tag == "cmap" || tag == "post") { continue }
+        let t = table_of(d, base, tag)?
+        if t.is_empty() {
+            if tag == "head" || tag == "hhea" || tag == "hmtx" || tag == "maxp" { fail .Unsupported }
+            continue
+        }
+        let own = if tag == "hmtx" { trimmed_metrics(t, s, used) } else { t.to_vec() }
+        if tag == "head" {
+            if own.len() < 54 { fail .Truncated }
+            own[50] = 0
+            own[51] = if long { 1 } else { 0 }
+            store_u32(mut own, 8, 0)
+        }
+        tables.push((tag.clone(), move own))
+    }
+    Subset { bytes: sfnt_of(0x1_0000, tables.view_of()) }
+}
+
+/// Glyphs of a CFF font that are gone become the shortest there is, `endchar`, over the whole room they had. Offsets are all over
+/// such a font, and stay right this way; what is left compresses to next to nothing.
+priv fn subset_cff(d: [u8], f: Font, used: Set<u64>, mapped: bool) -> Subset fails { Error } {
+    let cff = span_of(d, f.cff_at).to_vec()
+    let x = f.cff.charstrings
+    for g in 0..x.count {
+        if used.contains(g) { continue }
+        let from = x.data + read_uint(cff.view_of(), x.offsets + g * x.off_size, x.off_size)?
+        let to = x.data + read_uint(cff.view_of(), x.offsets + (g + 1) * x.off_size, x.off_size)?
+        if from <= x.data || to < from || to > cff.len() { fail .Malformed }
+        for i in from..to { cff[i] = 14 }
+    }
+    if f.cff_at.at == 0 && f.cff_at.len == d.len() { return Subset { bytes: move cff } }
+    let base = face_offset(d, 0)?
+    let tables: Vec<(str, Vec<u8>)> = [("CFF ", move cff)]
+    // A bare font would do for drawing, but the PDF says which kind of file this is.
+    for tag in ["OS/2", "cmap", "head", "hhea", "hmtx", "maxp", "name", "post"] {
+        if !mapped && tag == "cmap" { continue }
+        let t = table_of(d, base, tag)?
+        if !t.is_empty() { tables.push((tag.clone(), if tag == "hmtx" { trimmed_metrics(t, f.sfnt, used) } else { t.to_vec() })) }
+    }
+    Subset { bytes: sfnt_of(0x4f54_544f, tables.view_of()) }
+}
+
+priv fn seal_type1(d: [u8], key: u32, mut out: Vec<u8>) {
+    let r = key
+    for b in d {
+        let c = b.to_u32() ^ (r >> 8)
+        out.push(c.to_u8())
+        r = ((c + r) * 52845 + 22719) & 0xffff
+    }
+}
+
+priv fn subset_type1(raw: [u8], f: Type1, used: Set<u64>) -> Option<Subset> {
+    let text = f.text.view_of()
+    // `type1_text` puts the decrypted part right behind the clear one, which ends in a line end of its own.
+    let clear: u64 = 0
+    let plain = strip_pfb(raw)
+    while clear + 5 <= plain.len() && !plain.view_of()[clear..clear + 5].eq(b"eexec") { clear += 1 }
+    if clear + 5 > plain.len() { return .None }
+    let p = clear + 1
+    let body = std.bytes.Bytes.new()
+    // What the encryption hides its start with. The first byte must not look like a digit once encrypted.
+    for _ in 0..4u64 { body.push_byte(0) }
+    let begin = p
+    let scratch = type1_empty()
+    let done = false
+    let end: Option<u64> = .None
+    let len_iv: Option<u64> = .None
+    loop {
+        let t = next_token(text, mut p)
+        if t.len == 0 { break }
+        if token_is(text, t, "closefile") { end = .Some(p); break }
+        if text[t.at] != '/' { continue }
+        if token_is(text, t, "/Subrs") { read_subrs(text, mut p, len_iv, mut scratch); continue }
+        if !token_is(text, t, "/CharStrings") { continue }
+        // A font made from another holds two sets.
+        if done { return .None }
+        done = true
+        let n = next_token(text, mut p)
+        let _ = token_count(text, n)?
+        body.push_bytes(text[begin..n.at])
+        let kept: u64 = 0
+        for g in 0..f.glyphs.len() { if used.contains(g) { kept += 1 } }
+        body.push_str("$kept")
+        // Each glyph goes from its name to the next one's.
+        let from = p
+        let last: Option<(u64, u64)> = .None
+        let g: u64 = 0
+        loop {
+            let one = next_token(text, mut p)
+            if one.len == 0 { return .None }
+            let over = token_is(text, one, "end")
+            if !over && text[one.at] != '/' { continue }
+            if last is .Some(l) { if used.contains(l.0) { body.push_bytes(text[l.1..one.at]) } } else { body.push_bytes(text[from..one.at]) }
+            if over { begin = one.at; break }
+            last = .Some((g, one.at))
+            g += 1
+            if read_binary(text, mut p, len_iv, mut scratch).is_none() { return .None }
+        }
+        if g != f.glyphs.len() { return .None }
+    }
+    if !done { return .None }
+    body.push_bytes(text[begin..end?])
+    body.push_byte('\n')
+    let out = plain.view_of()[0..clear].to_vec()
+    out.push_bytes(b"eexec\n")
+    let head = out.len()
+    seal_type1(body.view_of(), EEXEC_KEY, mut out)
+    .Some(Subset { clear: head, secret: out.len() - head, bytes: move out })
+}

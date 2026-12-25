@@ -110,6 +110,13 @@ pub struct NewFile {
     priv quality: u32,
     /// How large the images of the document being taken show, in points.
     priv sizes: Map<pdf.ObjId, (f64, f64)>,
+    /// Fonts of that document that are cut down, by their program, and the letters put before the names in their dictionaries.
+    priv cut: Map<pdf.ObjId, Repacked>,
+    priv tagged: Map<pdf.ObjId, str>,
+    /// Content was taken out of a page, and no copy of it may stay; see `redact_file.blood`.
+    priv clean: bool,
+    /// The words that were taken out.
+    priv gone: Vec<str>,
     priv packer: std.compress.deflate.CompressScratch,
 }
 
@@ -118,6 +125,7 @@ pub fn NewFile.new() -> NewFile {
         out: std.bytes.Bytes.new(), table: [], plain: std.bytes.Bytes.new(), packed: [], next: NEW_ROOT + 1, streams: Map.new(), pages: [], page_names: [],
         early: [], started: false, guarding: .Same, seal: .None, lock_text: [], fresh_key: [], id: [], root_text: [], names_text: [], info_text: [], details: [], metadata: .None,
         outline: [], files: [], left_out: [], form: NewForm {}, layers: NewLayers {}, smaller: false, dots: 0.0, quality: 0, sizes: Map.new(),
+        cut: Map.new(), tagged: Map.new(), clean: false, gone: [],
         packer: std.compress.deflate.CompressScratch.new(),
     }
     // The second line tells programs that the file is not text.

@@ -6,7 +6,7 @@ python3 bench/run.py
 
 One command: it downloads the other engines, builds a driver around each, downloads the test files, checks who draws what
 right, times everything, and writes `bench/work/report.md` and `results.json` with every single sample. It needs git, make,
-clang, Python 3.9 or newer, Rust, Blood 0.0.22 and Node. It takes about an hour at the default size; `--per-source 5 --rounds 3` is a
+clang, Python 3.9 or newer, Rust, Blood 0.0.22 and Node. It takes a few hours at the default size; `--per-source 5 --rounds 3` is a
 short run. The latest report is in [RESULTS.md](RESULTS.md).
 
 Do you think the files were picked to suit us? `--seed anything-you-like` draws others from the same sources, `--per-source 0`
@@ -51,6 +51,7 @@ commercial engines (Foxit, Apryse, Adobe), whose licenses or builds we can't put
 | Open | The file's bytes are in memory | The number of pages and the size of page 1 are known |
 | First draw | that | The pixels of page 1 are there. Fonts and images are read for the first time |
 | Open and first draw together | also counts the library's own start (`FPDF_InitLibrary`, a MuPDF context, `blood_pdf::start`) | what a person waits for |
+| The same in a running program | A process that has drawn another file three times opens this one | The pixels of page 1 are there. Without what an engine or the system does once per process, which on a Mac is much for some |
 | Draw again | Page 1 is drawn once more in the same process | the middle of 5. **Caches make this number small; it says how zooming and scrolling back feel, not how fast an engine draws** |
 | Whole document | The process has the bytes | Every page, up to the 50th, is drawn once |
 
@@ -72,7 +73,8 @@ It lists every file with every engine's time, and the pages we get wrong.
 
 12 test suites of projects that read PDFs, at fixed commits. From each, `run.py` takes the 25 files whose path has the lowest SHA-256 with the seed, so
 nobody chose them. pdf.js's and PDFBox's files are reported apart, because we tuned on them; so did hayro's author. The other ten we never
-tuned on. A file that is in both groups counts as tuned on. Left out: veraPDF's 2,906 and iText's 7,116 files, nearly all of them tiny pages made
+tuned on. A file that is in both groups counts as tuned on. So does every file whose result we have read, because we then went on to fix
+what it showed: [looked-at.txt](looked-at.txt) lists them, and they are measured on top of the 25. Left out: veraPDF's 2,906 and iText's 7,116 files, nearly all of them tiny pages made
 by a program to test one rule, and hayro's own suite.
 
 ## What is wrong with it
@@ -87,6 +89,8 @@ by a program to test one rule, and hayro's own suite.
 - An engine draws text whose font the file does not carry with whatever font it has: PDFium, MuPDF, hayro, pdfboss and pdf.js bring some along; Poppler and
   ours use the system's. That changes the size and a little of the time.
 - Memory counts the pages of shared libraries that were touched. Don't compare it between machines. On Linux it is the peak resident size, on a Mac the peak footprint. pdf.js is not measured.
+- "Open and first draw together" charges an engine for loading itself: shared libraries, the system's font service, frameworks. That matters to a tool that starts for each file and
+  hardly to a viewer. Quote it with the running program's number beside it. pdf.js is warm in both, since a cold browser would say nothing about it.
 - A virtual machine is a poor clock. Published numbers should come from a real one with nothing else running; the report prints the machine's load.
 
 ## Sizes

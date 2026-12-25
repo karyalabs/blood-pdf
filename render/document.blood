@@ -52,6 +52,8 @@ pub struct Document {
     priv rights: u32,
     /// Quarter turns that `turn_view` added to every page, 0 to 3.
     priv turned: i64,
+    /// What a new file made of this leaves out; see `redact`.
+    priv redactions: Vec<Redaction>,
 }
 
 /// Keeps `bytes` for `copy_held`, and answers how many there are.
@@ -155,7 +157,7 @@ priv fn open_doc(data: [u8], move fixed: Option<Vec<u8>>, mended: bool, move doc
         r[0].overprints = overprints
     }
     if pages.len() == 0 && !mended { fail .InvalidPageTree { msg: "no pages" } }
-    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None, tags: .None, form: form_blank(), marks: marks_new(), lock: .None, locked: false, rights: MAY_ALL, turned: 0 }
+    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None, tags: .None, form: form_blank(), marks: marks_new(), lock: .None, locked: false, rights: MAY_ALL, turned: 0, redactions: [] }
 }
 
 priv fn need_renderer(mut r: Vec<Renderer>) { if r.is_empty() { r.push(Renderer.new()) } }
@@ -226,6 +228,9 @@ priv fn make_sound(mut d: Document, data: [u8]) {
     if !sound { d.repair(data) }
 }
 
+/// `Document.load` for other files.
+priv fn load_page(mut d: Document, data: [u8], index: u64) fails { pdf.Error } { d.load(data, index)? }
+
 /// Runs page `index` for `measure_images`, one point to a pixel.
 priv fn measure_page(mut d: Document, data: [u8], index: u64, mut nothing: svg.Canvas) {
     if (try d.load(data, index)).is_err() { return }
@@ -238,7 +243,7 @@ priv fn measure_page(mut d: Document, data: [u8], index: u64, mut nothing: svg.C
 /// when there is much of it; the host is asked for its fonts again.
 priv fn Document.slim(mut d: Document, data: [u8]) {
     // What the reader has filled in or drawn is tied to objects held here.
-    if d.doc.bytes_held() < MAX_HELD || (!d.r.is_empty() && d.r[0].measuring) || !d.form.answers.is_empty() || !d.marks.pages.is_empty() { return }
+    if d.doc.bytes_held() < MAX_HELD || (!d.r.is_empty() && d.r[0].measuring) || !d.form.answers.is_empty() || !d.marks.pages.is_empty() || !d.redactions.is_empty() { return }
     let known: Option<Lock> = if d.lock is .Some(l) { .Some(same_lock(l, l.dict)) } else { .None }
     let new = if d.fixed.is_none() && known.is_some() { (try open_locked(data, [], known)).ok() } else {
         let fixed = std.mem.take(mut d.fixed)
@@ -337,8 +342,10 @@ pub fn Document.whole_page(mut d: Document, data: [u8], index: u64, scale: f64) 
 /// Draws `tile` of page `index` at `scale` pixels per point, on white. Check `font_wanted` after: when
 /// it names a font, the drawing is not finished.
 pub fn Document.render(mut d: Document, data: [u8], index: u64, scale: f64, tile: Tile) -> svg.Canvas fails { pdf.Error } {
-    let canvas = svg.canvas_try_new(tile.w, tile.h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
-    d.render_into(data, index, scale, tile, mut canvas.pixels)?
+    let n = svg.validate_canvas_size(tile.w, tile.h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
+    let alone = d.load_alone(data, index)?
+    let canvas = svg.Canvas { width: tile.w, height: tile.h, pixels: Vec.filled<u8>(n, if alone { 0 } else { 255 }) }
+    d.draw_tile(data, scale, tile, alone, mut canvas.pixels)
     canvas
 }
 
@@ -346,11 +353,21 @@ pub fn Document.render(mut d: Document, data: [u8], index: u64, scale: f64, tile
 pub fn Document.render_into(mut d: Document, data: [u8], index: u64, scale: f64, tile: Tile, mut out: [u8]) fails { pdf.Error } {
     let _ = svg.validate_canvas_size(tile.w, tile.h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
     let n = tile.w * tile.h * 4
-    d.load(data, index)?
-    let alone = if d.loaded is .Some(l) { l.alone } else { false }
+    let alone = d.load_alone(data, index)?
     paint_over(mut out[0..n], if alone { 0 } else { 0xffff_ffff })
-    d.run_loaded(data, svg.tf_translate(0.0 - tile.x.to_f64(), 0.0 - tile.y.to_f64()), scale, mut out[0..n], tile.w)
-    if alone { put_on_white(mut out[0..n]) }
+    d.draw_tile(data, scale, tile, alone, mut out[0..n])
+}
+
+/// Loads page `index`, and tells whether it must be drawn on nothing first and put on white after.
+priv fn Document.load_alone(mut d: Document, data: [u8], index: u64) -> bool fails { pdf.Error } {
+    d.load(data, index)?
+    if d.loaded is .Some(l) { l.alone } else { false }
+}
+
+/// Draws `tile` of the loaded page on `out`, which is white, or holds nothing for a page that is drawn `alone`.
+priv fn Document.draw_tile(mut d: Document, data: [u8], scale: f64, tile: Tile, alone: bool, mut out: [u8]) {
+    d.run_loaded(data, svg.tf_translate(0.0 - tile.x.to_f64(), 0.0 - tile.y.to_f64()), scale, mut out, tile.w)
+    if alone { put_on_white(mut out) }
 }
 
 /// How many rows of `canvas_w` pixels a canvas has. None when the page is only measured.

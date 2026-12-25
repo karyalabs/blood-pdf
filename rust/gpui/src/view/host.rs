@@ -70,6 +70,7 @@ pub struct PdfWords {
     pub print: PrintWords,
     pub marks: MarkWords,
     pub about: AboutWords,
+    pub redact: RedactWords,
 }
 
 impl Default for PdfWords {
@@ -124,6 +125,7 @@ impl Default for PdfWords {
             print: PrintWords::default(),
             marks: MarkWords::default(),
             about: AboutWords::default(),
+            redact: RedactWords::default(),
         }
     }
 }

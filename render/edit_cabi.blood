@@ -10,6 +10,7 @@ priv const UNSUPPORTED: i64 = -4
 priv const LIMIT: i64 = -5
 priv const BUSY: i64 = -6
 priv const BAD_HANDLE: i64 = -7
+priv const FONT_WANTED: i64 = -8
 
 /// A new file, and its bytes once it is finished.
 pub struct Editing {
@@ -78,14 +79,14 @@ pub fn c_edit_detail(handle: u64, which: u32, text: [u8]) -> i64 {
 pub fn c_edit_leave_out(handle: u64, index: u64) -> i64 { with_edit(handle) { mut e => e.file.leave_out(index); 0 } }
 
 /// Takes pages of the document behind `doc`, opened from `data`. `picks` has two numbers for each: the page, and quarter turns
-/// clockwise. Returns the number of the first in the new file; the others follow.
+/// clockwise. After `pdfr_redact` it returns -8 when it needs a font first. Returns the number of the first in the new file; the others follow.
 @export("pdfr_edit_take")
 pub fn c_edit_take(handle: u64, doc: u64, data: [u8], picks: [u32]) -> i64 {
     let list: Vec<pdfrender.Pick> = []
     for i in 0..(picks.len() / 2) { list.push(pdfrender.Pick { page: picks[i * 2].to_u64(), turns: (picks[i * 2 + 1] % 4).to_u64() }) }
     match std.hot.try_box_claim<pdfrender.Document>(doc) {
         .Claimed(d) => {
-            let r = if d.matches(data) { with_edit(handle) { mut e => try { e.file.take(mut d, data, list.view_of())?.to_i64() } catch { x => code_of(x) } } } else { BAD_HANDLE }
+            let r = if d.matches(data) { with_edit(handle) { mut e => try { e.file.take(mut d, data, list.view_of())?.to_i64() } catch { x => if d.is_redacted() && d.font_wanted().is_some() { FONT_WANTED } else { code_of(x) } } } } else { BAD_HANDLE }
             std.hot.box_put(doc, move d)
             r
         },
