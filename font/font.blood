@@ -113,6 +113,7 @@ priv fn known_glyph(f: Font, gid: Option<u64>) -> Option<u32> {
 /// failure, so a caller may skip the glyph and go on.
 pub fn Font.outline(f: Font, gid: u32, mut out: Outline) fails { Error } {
     out.segs.clear()
+    out.parts.clear()
     errdefer out.segs.clear()
     let g = gid.to_u64()
     match f.format {

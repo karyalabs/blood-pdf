@@ -1,0 +1,98 @@
+namespace pdfrender
+
+priv fn words_hex(xs: [u64]) -> str {
+    let out = std.bytes.Bytes.new()
+    for x in xs { out.push_u16_be((x & 0xffff).to_u16()) }
+    std.text.to_hex(out.view_of().to_vec())
+}
+
+/// A TrueType font in hex, with 40 glyphs of 30 points each, all but the first.
+priv fn forty_glyphs() -> str {
+    let glyph: u64 = 10 + 2 + 2 + 30 + 120
+    let glyf = ""
+    let loca: Vec<u64> = [0, 0]
+    let seed: u64 = 7
+    for g in 1..40u64 {
+        glyf.push(words_hex([1, 0, 0, 900, 900, 29, 0]))
+        for _ in 0..30u64 { glyf.push("01") }
+        for _ in 0..60u64 { seed = (seed * 1103515245 + 12345) & 0x7fff_ffff; glyf.push(words_hex([(seed >> 12) % 200])) }
+        loca.push(g * glyph / 2)
+    }
+    let head: Vec<u64> = []
+    for i in 0..27u64 { head.push(if i == 9 { 1000 } else { 0 }) }
+    let hhea: Vec<u64> = []
+    for i in 0..18u64 { hhea.push(if i == 17 { 1 } else { 0 }) }
+    let hmtx: Vec<u64> = [500]
+    for _ in 0..40u64 { hmtx.push(0) }
+    let tables = [("676c7966", glyf), ("68656164", words_hex(head.view_of())), ("68686561", words_hex(hhea.view_of())), ("686d7478", words_hex(hmtx.view_of())),
+        ("6c6f6361", words_hex(loca.view_of())), ("6d617870", words_hex([1, 0, 40]))]
+    let out = words_hex([1, 0, 6, 0, 0, 0])
+    let at: u64 = 12 + 6 * 16
+    for t in tables {
+        let n = t.1.len() / 2
+        out.push("${t.0}${words_hex([0, 0, at >> 16, at, n >> 16, n])}")
+        at += n
+    }
+    for t in tables { out.push(t.1) }
+    out
+}
+
+/// Three pages that show glyphs 2, 3, and 4 in a form, and a check box that shows 5 in one of its states.
+priv fn lettered_file(root: str, more: str) -> Vec<u8> {
+    let own = "/Resources<</Font<</F 6 0 R>>/XObject<</X 11 0 R>>$more>>"
+    nav_file(root, ["/Contents 8 0 R$own", "/Contents 9 0 R$own", "/Contents 10 0 R/Resources<</XObject<</X 11 0 R>>>>/Annots[<</Subtype/Widget/Rect[0 0 9 9]/AP<</N<</On 12 0 R>>>>>>]"], [
+        "<</Type/Font/Subtype/Type0/BaseFont/Forty/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Forty/CIDToGIDMap/Identity/FontDescriptor 7 0 R>>]>>",
+        "<</Type/FontDescriptor/FontName/Forty/Flags 4/FontFile2 13 0 R>>",
+        stream("", "BT /F 9 Tf <0002> Tj ET"), stream("", "BT /F 9 Tf q [<00>5<03>] TJ Q ET"), stream("", "/X Do"),
+        stream("/Subtype/Form/BBox[0 0 9 9]/Resources<</Font<</G 6 0 R>>>>", "BT /G 9 Tf (\\000\\004) Tj ET"),
+        stream("/Subtype/Form/BBox[0 0 9 9]/Resources<</Font<</G 6 0 R>>>>", "BT /G 9 Tf (\\000\\005) Tj ET"),
+        stream("/Filter/ASCIIHexDecode", forty_glyphs()),
+    ])
+}
+
+/// The glyphs that the font in a file has left.
+priv fn letters_left(file: [u8]) -> str fails { pdf.Error, font.Error } {
+    let d = Document.open(file)?
+    let out: Vec<str> = []
+    for k in 1..40u64 {
+        let .Ok(id) = (try pdf.get_obj(file, mut d.doc, k.to_u32())) else { continue }
+        let .Some(program) = part_of(file, mut d.doc, id, "FontFile2") else { continue }
+        let .Some(bytes) = stream_bytes(file, mut d.doc, program)? else { continue }
+        let f = font.Font.parse(move bytes)?
+        let o = font.Outline.new()
+        for g in 0..40u32 { f.outline(g, mut o)?; if !o.is_empty() { out.push("$g") } }
+    }
+    std.text.join(out, " ")
+}
+
+priv fn smaller(file: [u8], pages: [u64]) -> Vec<u8> fails { pdf.Error } {
+    let n = NewFile.new()
+    n.make_smaller(0.0, 0)
+    let d = Document.open(file)?
+    let picks: Vec<Pick> = []
+    for p in pages { picks.push(Pick { page: p }) }
+    let first = n.take(mut d, file, picks.view_of())?
+    let order: Vec<u64> = []
+    for i in 0..pages.len() { order.push(first + i) }
+    n.finish(order.view_of())?
+}
+
+test "fonts are cut down to the letters of the pages taken" {
+    let file = lettered_file("", "")
+    // The form comes along with the first pages, since their resources have it.
+    assert letters_left(smaller(file.view_of(), [0])?.view_of())? == "2 4"
+    assert letters_left(smaller(file.view_of(), [1, 0])?.view_of())? == "2 3 4"
+    let last = smaller(file.view_of(), [2])?
+    assert letters_left(last.view_of())? == "4 5" && last.len() < 2000
+    let plain = mend(last.view_of())?
+    assert has_text(plain.view_of(), "+Forty") && !has_text(plain.view_of(), "/Forty")
+    // Not when nobody asked for a smaller file.
+    assert letters_left(edited(file.view_of(), [Pick { page: 0 }])?.view_of())?.ends_with("38 39")
+}
+
+test "fonts stay whole when it is not known which letters are needed" {
+    let typed = lettered_file("/AcroForm<</Fields[]/DR<</Font<</F 6 0 R>>>>>>", "")
+    let chosen = lettered_file("", "/ExtGState<</S<</Font[6 0 R 9]>>>>")
+    let templates = lettered_file("/Names<</Templates<</Names[]>>>>", "")
+    for file in [typed, chosen, templates] { assert letters_left(smaller(file.view_of(), [0])?.view_of())?.ends_with("38 39") }
+}

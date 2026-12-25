@@ -81,6 +81,7 @@ priv fn type2_accented(d: [u8], c: Cff, pr: Private, dx: f64, dy: f64, base: u8,
     let parts: [(u8, f64, f64); 2] = [(accent, dx, dy), (base, 0.0, 0.0)]
     for part in parts {
         let .Some(gid) = sid_glyph(c.charset, encoding_id(.Standard, part.0)) else { fail .NoGlyph }
+        out.parts.push(gid)
         let sub = pen_new(0.0)
         sub.x = part.1
         sub.y = part.2

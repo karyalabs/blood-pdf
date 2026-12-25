@@ -513,6 +513,7 @@ priv fn type1_accented(f: Type1, dx: f64, dy: f64, base: u8, accent: u8, mut st:
     let parts: [(u8, f64, f64); 2] = [(base, 0.0, 0.0), (accent, dx, dy)]
     for part in parts {
         let .Some(gid) = named_glyph(f.text, f.glyphs, encoding_id(.Standard, part.0)) else { fail .NoGlyph }
+        out.parts.push(gid.to_u64())
         let sub = pen_new(0.0)
         sub.x = part.1
         sub.y = part.2
