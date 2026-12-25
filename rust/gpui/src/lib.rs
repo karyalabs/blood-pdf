@@ -56,6 +56,10 @@ pub use view::{actions, Choose, AboutWords, AloudWords, FoundText, HandwritingWo
 /// Binds the keys. They only work while a view, or something in it, has the focus. Bind the same keys to other
 /// [`actions`] afterwards to change them, in the contexts `PdfView` (the whole view) and `PdfPages` (its pages).
 pub fn init(cx: &mut gpui::App) {
-    cx.bind_keys(input::key_bindings());
+    cx.bind_keys(text_keys());
     cx.bind_keys(view::key_bindings());
 }
+
+/// The keys of the view's text boxes: the fields of a form, and the pages in the print box. For a host that binds the view's other keys
+/// itself instead of calling [`init`]; without these nothing typed there can be deleted.
+pub fn text_keys() -> Vec<gpui::KeyBinding> { input::key_bindings() }

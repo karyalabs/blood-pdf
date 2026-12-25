@@ -107,7 +107,6 @@ impl PdfView {
             InputEvent::Changed => view.say(None, cx),
             InputEvent::Moved { .. } => {}
         });
-        window.focus(&pages.focus_handle(cx), cx);
         // Some programs write "untitled" when nobody gave them a title.
         let title = if self.info.title.trim().eq_ignore_ascii_case("untitled") { String::new() } else { self.info.title.clone() };
         let job = PrintJob { title, ..PrintJob::default() };
@@ -115,16 +114,24 @@ impl PdfView {
         self.print = Some(PrintBox { printers: None, job, pages, busy: false, trouble: None, _events: events });
         cx.notify();
         let Some(found) = found else { return };
-        cx.spawn(async move |view, cx| {
+        // The box for pages shows only once there are printers. Until then the pages keep the keyboard, so that Escape works and a host
+        // does not see the focus go to something that is not there.
+        cx.spawn_in(window, async move |view, cx| {
             let found = found.await.unwrap_or_default();
-            let _ = view.update(cx, |view, cx| {
-                let Some(ask) = &mut view.print else { return };
-                if let Some(first) = found.first() { ask.job.printer = first.name.clone(); }
-                ask.printers = Some(found);
-                cx.notify();
-            });
+            let _ = view.update_in(cx, |view, window, cx| view.offer(found, window, cx));
         })
         .detach();
+    }
+
+    /// The system has said which printers there are.
+    fn offer(&mut self, found: Vec<Printer>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ask) = &mut self.print else { return };
+        if let Some(first) = found.first() {
+            ask.job.printer = first.name.clone();
+            window.focus(&ask.pages.focus_handle(cx), cx);
+        }
+        ask.printers = Some(found);
+        cx.notify();
     }
 
     pub fn close_print(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -180,9 +187,8 @@ impl PdfView {
     }
 
     #[cfg(test)]
-    pub(super) fn pretend_printer(&mut self, name: &str, cx: &mut Context<Self>) {
-        if let Some(ask) = &mut self.print { ask.printers = Some(vec![Printer { name: name.into(), default: true }]); }
-        cx.notify();
+    pub(super) fn pretend_printer(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.offer(vec![Printer { name: name.into(), default: true }], window, cx);
     }
 
     #[cfg(test)]
@@ -200,7 +206,11 @@ impl PdfView {
         let row = |name: &SharedString| div().flex().items_center().gap_1().child(div().w(px(90.0)).flex_none().child(name.clone()));
         let panel = div().w(px(440.0)).max_w_full().max_h_full().flex().flex_col().gap_3().p_4().rounded_lg().bg(theme.panel).border_1().border_color(theme.border).occlude();
         let cancel = self.button("cancel-print", words.cancel.clone(), cx, |v, window, cx| v.close_print(window, cx));
-        let end = |d: gpui::Div| div().absolute().size_full().flex().items_center().justify_center().occlude().child(d).into_any_element();
+        // A click on a button leaves the keyboard where it is.
+        let end = |d: gpui::Div| {
+            div().absolute().size_full().flex().items_center().justify_center().occlude().child(d)
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()).into_any_element()
+        };
         let trouble = match &ask.printers {
             _ if !self.may_print() => Some(&words.not_allowed),
             None => Some(&words.looking),

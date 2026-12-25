@@ -3,7 +3,7 @@
 use std::{collections::VecDeque, sync::{Arc, Mutex, MutexGuard, PoisonError}};
 
 use blood_pdf::{AnnotationId, Document, Error, Field, FieldId, FieldKind, FieldValue, Rect, Request};
-use gpui::{div, prelude::*, px, AnyElement, Context, Entity, Focusable, Subscription, Task, Window};
+use gpui::{div, prelude::*, px, AnyElement, Context, Entity, Focusable, MouseButton, Subscription, Task, Window};
 
 use crate::{
     input::{Input, InputEvent},
@@ -119,7 +119,8 @@ impl PdfView {
         cx.foreground_executor().spawn(async move { file.await.unwrap_or(Err(Error::Internal)) })
     }
 
-    pub(crate) fn in_field(&self) -> bool { self.form.open.is_some() }
+    /// Whether the reader is in a field. What is typed there is not in the document before [`PdfView::leave_field`].
+    pub fn in_field(&self) -> bool { self.form.open.is_some() }
 
     /// Goes into a field: turns a box over, or opens a place to type or pick in.
     pub(crate) fn enter_field(&mut self, page: usize, field: Field, click: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -156,7 +157,7 @@ impl PdfView {
     }
 
     /// Leaves the open field and keeps what was typed.
-    pub(crate) fn leave_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn leave_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.form.open else { return };
         let typed = open.input.as_ref().map(|i| many_lines(i.0.read(cx).text())).filter(|t| *t != open.field.value);
         let field = open.field.clone();
@@ -312,6 +313,8 @@ impl PdfView {
                 .border_1()
                 .border_color(theme.border)
                 .occlude()
+                // The keyboard stays in the field.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .children(open.field.options.iter().enumerate().map(|(i, option)| {
                     div()
                         .id(i)

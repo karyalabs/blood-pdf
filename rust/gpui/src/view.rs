@@ -393,6 +393,7 @@ pub struct PdfView {
     host_controls: bool,
     /// Nothing in the document can be changed.
     read_only: bool,
+    fill_in_only: bool,
     patience: host::Patience,
     pub(crate) workers: Workers,
     state: State,
@@ -545,6 +546,7 @@ impl PdfView {
             words: PdfWords::default(),
             host_controls: false,
             read_only: false,
+            fill_in_only: false,
             patience: host::Patience::default(),
             workers: Workers::new(threads()),
             state: State::Opening,
