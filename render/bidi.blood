@@ -183,6 +183,7 @@ priv fn text_in_reading_order(mut t: PageText) {
     let text = std.bytes.Bytes.new()
     let chars: Vec<TextChar> = []
     let scalars: Vec<u32> = []
+    let looks: Vec<Look> = []
     for i in order {
         let c = if flip[i] { mirrored(t.scalars[i]) } else { t.scalars[i] }
         let at = t.chars[i]
@@ -190,10 +191,12 @@ priv fn text_in_reading_order(mut t: PageText) {
         at.len = text.push_scalar(c).to_u32()
         chars.push(at)
         scalars.push(c)
+        looks.push(t.looks[i])
     }
     t.text = move text
     t.chars = move chars
     t.scalars = move scalars
+    t.looks = move looks
 }
 
 /// Appends the characters `from..to`, one line, to `order` in reading order.

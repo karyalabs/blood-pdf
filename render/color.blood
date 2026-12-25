@@ -230,7 +230,7 @@ priv fn space_color(st: Spaces, s: u64, v: [f64]) -> u32 {
         .Matrixed(p) => matrixed_rgb(p, st.light.view_of(), v),
         .Gridded(g) => gridded_rgb(g, v),
         .Indexed { colors } => {
-            let i = whole(v[0])
+            let i = whole(std.f64.floor(v[0] + 0.5))
             colors[if i < 0 { 0 } else { std.num.min<u64>(i.to_u64(), colors.len() - 1) }]
         },
         .Tint { inks, other, tint, .. } => {

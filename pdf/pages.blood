@@ -9,6 +9,8 @@ priv const LAZY_PAGES: u64 = 4096
 pub struct PageInfo {
     pub obj_num: u32,
     pub gen: u16,
+    /// `inh_resources` is the page's own.
+    pub has_resources: bool,
     /// The page's own attributes, or else those it takes from the nodes above it.
     pub inh_mediabox: Option<ObjId>,
     pub inh_cropbox: Option<ObjId>,
@@ -29,6 +31,7 @@ priv struct InheritedAttrs {
 priv struct Node {
     priv page: bool,
     priv attrs: InheritedAttrs,
+    priv own_resources: bool,
     /// Its kids among the arena's items.
     priv start: u64,
     priv kids: u64,
@@ -114,14 +117,15 @@ priv fn read_node(data: [u8], mut doc: Doc, num: u32, gen: u16, above: Inherited
             _ => fail .InvalidPageTree { msg: "invalid /Rotate value" },
         }
     }
+    let own = present(data, mut doc, resources)?
     let attrs = InheritedAttrs {
         mediabox: either(present(data, mut doc, mediabox)?, above.mediabox),
         cropbox: either(present(data, mut doc, cropbox)?, above.cropbox),
-        resources: either(present(data, mut doc, resources)?, above.resources),
+        resources: either(own, above.resources),
         rotate: either(turn, above.rotate),
     }
     let os = doc.objstm_pool.view_of()
-    if obj_is_name(data, doc.arena, os, kind, "Page") { return Node { page: true, attrs, start: 0, kids: 0, count: .Some(1) } }
+    if obj_is_name(data, doc.arena, os, kind, "Page") { return Node { page: true, attrs, own_resources: own.is_some(), start: 0, kids: 0, count: .Some(1) } }
     if !obj_is_name(data, doc.arena, os, kind, "Pages") { fail .InvalidPageTree { msg: "unexpected /Type in page tree" } }
     let .Some(kids) = kids else { fail .InvalidPageTree { msg: "/Pages node missing /Kids" } }
     let to = resolve_obj(data, mut doc, kids)?
@@ -131,7 +135,7 @@ priv fn read_node(data: [u8], mut doc: Doc, num: u32, gen: u16, above: Inherited
         let v = resolve_obj(data, mut doc, c)?
         if arena_get(doc.arena, v) is .Int(v) { if v >= 0 && v.to_u64() <= MAX_PAGES { said = .Some(v.to_u64()) } }
     }
-    Node { page: false, attrs, start: first.to_u64(), kids: n.to_u64(), count: said }
+    Node { page: false, attrs, own_resources: own.is_some(), start: first.to_u64(), kids: n.to_u64(), count: said }
 }
 
 priv fn kid_ref(doc: Doc, n: Node, k: u64) -> (u32, u16) fails { Error } {
@@ -178,7 +182,7 @@ priv fn walk_node(data: [u8], mut doc: Doc, num: u32, gen: u16, above: Inherited
 }
 
 priv fn page_info(num: u32, gen: u16, n: Node) -> PageInfo {
-    PageInfo { obj_num: num, gen, inh_mediabox: n.attrs.mediabox, inh_cropbox: n.attrs.cropbox, inh_resources: n.attrs.resources, inh_rotate: n.attrs.rotate }
+    PageInfo { obj_num: num, gen, has_resources: n.own_resources, inh_mediabox: n.attrs.mediabox, inh_cropbox: n.attrs.cropbox, inh_resources: n.attrs.resources, inh_rotate: n.attrs.rotate }
 }
 
 /// Finds out how many pages there are.

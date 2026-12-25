@@ -170,8 +170,8 @@ mod tests {
     fn search_can_be_strict() {
         let strict = |match_case, whole_words| find_with("Cat concat cat's cats CAT", "cat", FindOptions { match_case, whole_words });
         assert_eq!(strict(false, false).len(), 5);
-        assert_eq!(strict(true, false), vec![7..10, 11..14, 18..21]);
-        assert_eq!(strict(false, true), vec![0..3, 11..14, 23..26]);
+        assert_eq!(strict(true, false), vec![7..10, 11..14, 17..20]);
+        assert_eq!(strict(false, true), vec![0..3, 11..14, 22..25]);
         assert_eq!(find_with("a+b x+", "+", FindOptions { match_case: true, whole_words: true }).len(), 2);
     }
 
