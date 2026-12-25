@@ -32,6 +32,8 @@ mod layout;
 mod paint;
 pub mod printer;
 mod sidebar;
+#[cfg(feature = "signatures")]
+mod signed;
 mod stops;
 mod view;
 mod words;
@@ -40,6 +42,8 @@ mod workers;
 pub use blood_pdf;
 pub use layout::{Across, Fit, Flow};
 pub use sidebar::{Panel, PdfSidebar};
+#[cfg(feature = "signatures")]
+pub use signed::PdfSignatures;
 pub use view::{actions, AboutWords, FoundText, Paper, PdfEvent, PdfPlace, PdfTheme, PdfView, PdfWords, PrintWords, Tool};
 
 /// Binds the keys. They only work while a view, or something in it, has the focus. Bind the same keys to other
