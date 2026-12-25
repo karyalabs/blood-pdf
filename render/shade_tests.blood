@@ -150,3 +150,36 @@ test "runs of blank and of full bits scale like bits looked at one by one" {
         for i in 0..a.len() { assert std.num.max<u8>(a[i], b[i]) - std.num.min<u8>(a[i], b[i]) <= 1 }
     }
 }
+
+test "a program gives 64 points at once what it gives each" {
+    let programs = [
+        "{ 2 copy mul 360 mul sin 0.5 mul 0.5 add 3 1 roll exch 720 mul cos 0.5 mul 0.5 add exch 540 mul sin 0.5 mul 0.5 add }",
+        "{ 4 mul floor exch 4 mul floor add 2 mod dup 1 exch sub 0.3 }",
+        // The points go different ways here, and here all go one way.
+        "{ 2 copy gt { exch } if 1 index 0.5 }", "{ pop pop 1 2 lt { 0.25 0.5 0.75 } { 1 1 1 } ifelse }",
+        // This goes wrong: the stack runs out.
+        "{ pop pop pop 1 }", "{ 0 div exch 0 idiv 1 }", "{ dup 0.5 sub sqrt exch 2 index atan 360 div }",
+    ]
+    let all_kinds: Vec<Function> = [Function {
+        domain: [0.0, 1.0, 0.0, 1.0], range: [0.0, 1.0, 0.0, 0.5],
+        rule: .Sampled { sizes: [3, 2], encode: [0.0, 2.0, 1.0, 0.0], values: [0.0f32, 0.9f32, 1.0f32, 0.1f32, 0.3f32, 0.6f32, 0.7f32, 0.2f32, 0.5f32, 0.8f32, 0.2f32, 0.4f32], outputs: 2 },
+    }]
+    for text in programs { all_kinds.push(Function { domain: [0.0, 1.0, 0.0, 1.0], range: [0.0, 1.0, 0.0, 1.0, 0.0, 1.0], rule: .Program(compile(std.bytes.of_str(text))?) }) }
+    for f in all_kinds {
+        for n in [1u64, 5, 64] {
+            let x: [f64; 128] = [0.0; 128]
+            for j in 0..n { x[j] = (j * 7 % 64).to_f64() / 50.0; x[LANES + j] = (j * 13 % 64).to_f64() / 63.0 }
+            let all: Vec<f64> = []
+            let spare: Vec<f64> = []
+            eval_lanes(f, x[0..128], n, mut all, mut spare)
+            for j in 0..n {
+                let one: Vec<f64> = []
+                eval_function(f, [x[j], x[LANES + j]], mut one)
+                for k in 0..one.len() {
+                    let v = all[k * LANES + j]
+                    assert v == one[k] || v != v && one[k] != one[k]
+                }
+            }
+        }
+    }
+}
