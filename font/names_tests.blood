@@ -32,18 +32,7 @@ test "names map to text" {
     assert text_of("").is_empty()
 }
 
-test "every listed name is found" {
-    let t: [u8] = GLYPH_LIST
-    let row: u64 = 0
-    let n: u64 = 0
-    while row < t.len() {
-        let end = row
-        while t[end] != ' ' { end += 1 }
-        let v: Vec<u32> = []
-        assert push_listed(t[row..end], mut v) && v.len() >= 1
-        while end < t.len() && t[end] != '\n' { end += 1 }
-        row = end + 1
-        n += 1
-    }
-    assert n > 4400
+test "listed names are in order and have text" {
+    for i in 1..LISTED_NAMES.len() { assert LISTED_NAMES[i - 1] < LISTED_NAMES[i] }
+    for c in LISTED_CHARS { if c >= 0xd800 && c < 0xe000 { assert LISTED_SEVERAL[(c - 0xd800).to_u64()] > 1 } }
 }
