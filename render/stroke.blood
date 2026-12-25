@@ -1,0 +1,485 @@
+/// The outline of a stroke. This is `pkg/svg`'s (see NOTICE.md) but for the corners: where a line hardly turns, as it does
+/// everywhere along a curve, the two sides just meet in a point. `pkg/svg` goes to the middle of the line and back at each
+/// corner, which gives the same shape with three times the edges.
+namespace pdfrender
+
+priv const MAX_STROKE_POINTS: u64 = 262_144
+
+/// Room to work in, reused from stroke to stroke.
+priv struct Pen {
+    priv pts: Vec<svg.Pt>,
+    priv left: Vec<svg.Pt>,
+    priv right: Vec<svg.Pt>,
+    priv curve_stack: Vec<f64>,
+}
+
+priv fn pen_new() -> Pen { Pen { pts: [], left: [], right: [], curve_stack: [] } }
+
+priv fn push_unique_pt(mut pts: Vec<svg.Pt>, x: f64, y: f64, eps: f64) {
+    let n = pts.len()
+    if n >= MAX_STROKE_POINTS { return }
+    if n > 0 {
+        let prev = pts[n - 1]
+        if std.f64.abs(x - prev.x) <= eps && std.f64.abs(y - prev.y) <= eps { return }
+    }
+    pts.push(svg.Pt { x, y })
+}
+
+priv fn flatten_cubic_pts(
+    mut sc: Pen,
+    x0: f64, y0: f64,
+    x1: f64, y1: f64,
+    x2: f64, y2: f64,
+    x3: f64, y3: f64,
+    tol2: f64,
+    eps: f64,
+    mut emitted: u64,
+) {
+    if emitted >= MAX_STROKE_POINTS { return }
+    let limit = 16.0 * tol2
+    if cubic_is_flat(x0, y0, x1, y1, x2, y2, x3, y3, limit) {
+        emitted = emitted.saturating_add(1u64)
+        push_unique_pt(mut sc.pts, x3, y3, eps)
+        return
+    }
+    if sc.curve_stack.len() < 512 { sc.curve_stack = Vec.filled<f64>(512, 0.0) }
+    let stack = sc.curve_stack.slice_mut(0, 512)
+    let sp = cubic_push_pair(mut stack, 0, x0, y0, x1, y1, x2, y2, x3, y3)
+    let rem = MAX_STROKE_POINTS - emitted
+    let cap = if rem < 4096u64 { rem } else { 4096u64 }
+    let iters: u64 = 1
+    let cx0: f64 = 0.0; let cy0: f64 = 0.0; let cx3: f64 = 0.0; let cy3: f64 = 0.0
+    while sp >= 8 && iters < cap && sc.pts.len() < MAX_STROKE_POINTS {
+        iters += 1
+        if cubic_pop_or_split(mut stack, mut sp, limit, mut cx0, mut cy0, mut cx3, mut cy3) {
+            push_unique_pt(mut sc.pts, cx3, cy3, eps)
+        }
+    }
+    emitted = std.num.min(MAX_STROKE_POINTS, emitted.saturating_add(iters))
+    while sp >= 8 {
+        sp -= 8
+        push_unique_pt(mut sc.pts, stack[sp + 6], stack[sp + 7], eps)
+    }
+}
+
+priv fn push_arc_fan(mut dst: Vec<svg.Pt>, cx: f64, cy: f64, hw: f64, a0: f64, sweep: f64, tol: f64) {
+    let abs_sw = std.f64.abs(sweep)
+    if !abs_sw.is_finite() || abs_sw < 1e-4 || !a0.is_finite() || !hw.is_finite() { return }
+    let ratio = if hw > tol { 1.0 - tol / hw } else { 0.0 }
+    let max_step = if ratio > 0.0 { 2.0 * std.f64.acos(fmin_fin(ratio, 1.0)) } else { 0.5 }
+    let step_lim = fmax_fin(fmin_fin(max_step, 0.7), 0.08)
+    let segs_f = std.f64.ceil(abs_sw / step_lim)
+    let segs = if !(segs_f >= 1.0) { 1u64 } else if segs_f > 256.0 { 256u64 } else { segs_f.to_u64() }
+    let da = sweep / segs.to_f64()
+    for k in 1..segs {
+        if dst.len() >= MAX_STROKE_POINTS { break }
+        let ang = a0 + k.to_f64() * da
+        dst.push(svg.Pt { x: cx + hw * std.f64.cos(ang), y: cy + hw * std.f64.sin(ang) })
+    }
+}
+
+priv fn push_round_join(mut dst: Vec<svg.Pt>, cx: f64, cy: f64, hw: f64, n0: svg.Pt, n1: svg.Pt, cw_pos: bool, tol: f64) {
+    let a0 = std.f64.atan2(n0.y, n0.x)
+    let a1 = std.f64.atan2(n1.y, n1.x)
+    let sweep = a1 - a0
+    if cw_pos {
+        if sweep < 0.0 { sweep += std.f64.TAU }
+    } else {
+        if sweep > 0.0 { sweep -= std.f64.TAU }
+    }
+    push_arc_fan(mut dst, cx, cy, hw, a0, sweep, tol)
+}
+
+priv fn push_outer_join(
+    mut dst: Vec<svg.Pt>,
+    p: svg.Pt,
+    hw: f64,
+    n0: svg.Pt,
+    n1: svg.Pt,
+    join: svg.LineJoin,
+    miter_limit: f64,
+    cw_pos: bool,
+    tol: f64,
+) {
+    if dst.len() >= MAX_STROKE_POINTS { return }
+    dst.push(svg.Pt { x: p.x + n0.x * hw, y: p.y + n0.y * hw })
+    match join {
+        .Bevel => {}
+        .Round => push_round_join(mut dst, p.x, p.y, hw, n0, n1, cw_pos, tol)
+        .Miter => {
+            let dot = n0.x * n1.x + n0.y * n1.y
+            let denom = 1.0 + dot
+            if denom.is_finite() && denom > 1e-8 && miter_limit.is_finite() && miter_limit >= 1.0 {
+                let inv_sin_half_sq = 2.0 / denom
+                if inv_sin_half_sq <= miter_limit * miter_limit {
+                    let scale = hw / denom
+                    let mx = p.x + (n0.x + n1.x) * scale
+                    let my = p.y + (n0.y + n1.y) * scale
+                    if scale.is_finite() && mx.is_finite() && my.is_finite() && dst.len() < MAX_STROKE_POINTS {
+                        dst.push(svg.Pt { x: mx, y: my })
+                    }
+                }
+            }
+        }
+    }
+    if dst.len() < MAX_STROKE_POINTS {
+        dst.push(svg.Pt { x: p.x + n1.x * hw, y: p.y + n1.y * hw })
+    }
+}
+
+priv fn push_inner_join(mut dst: Vec<svg.Pt>, p: svg.Pt, hw: f64, n0: svg.Pt, n1: svg.Pt) {
+    if dst.len() + 3u64 > MAX_STROKE_POINTS { return }
+    dst.push(svg.Pt { x: p.x + n0.x * hw, y: p.y + n0.y * hw })
+    dst.push(p)
+    dst.push(svg.Pt { x: p.x + n1.x * hw, y: p.y + n1.y * hw })
+}
+
+/// A stretch of the line: the direction across it, and how long it is.
+@derive(Copy)
+priv struct Stretch { priv n: svg.Pt, priv long: f64 }
+
+priv fn stretch(a: svg.Pt, b: svg.Pt) -> Stretch {
+    let none = Stretch { n: svg.Pt { x: 0.0, y: 1.0 }, long: 0.0 }
+    if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() { return none }
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let half: f64 = 1.0
+    if !dx.is_finite() || !dy.is_finite() {
+        dx = b.x * 0.5 - a.x * 0.5
+        dy = b.y * 0.5 - a.y * 0.5
+        half = 0.5
+    }
+    let m = std.f64.max(dx.abs(), dy.abs())
+    if m == 0.0 { return none }
+    let ux = dx / m
+    let uy = dy / m
+    let r = std.f64.sqrt(ux * ux + uy * uy)
+    if m < 1e-12 && m * r < 1e-12 { none } else { Stretch { n: svg.Pt { x: -uy / r, y: ux / r }, long: m * r / half } }
+}
+
+priv fn emit_cap(mut out: svg.PathBuf, p: svg.Pt, n_from: svg.Pt, hw: f64, cap: svg.LineCap, tol: f64, mut tmp: Vec<svg.Pt>) {
+    // Outward tangent at endpoint: for d=(dx, dy), n=(-dy, dx), so d=(n.y, -n.x).
+    let tx = n_from.y
+    let ty = -n_from.x
+    match cap {
+        .Butt => {}
+        .Square => {
+            if out.cmds.len() + 3u64 <= MAX_STROKE_POINTS {
+                out.line_to(p.x + (n_from.x + tx) * hw, p.y + (n_from.y + ty) * hw)
+                out.line_to(p.x + (-n_from.x + tx) * hw, p.y + (-n_from.y + ty) * hw)
+            }
+        }
+        .Round => {
+            tmp.clear()
+            let a0 = std.f64.atan2(n_from.y, n_from.x)
+            push_arc_fan(mut tmp, p.x, p.y, hw, a0, -std.f64.PI, tol)
+            for q in tmp {
+                if out.cmds.len() + 1u64 >= MAX_STROKE_POINTS { break }
+                out.line_to(q.x, q.y)
+            }
+        }
+    }
+}
+
+/// How far, in shares of the tolerance, a point may stand in for a round or a cut corner.
+priv const CORNER: f64 = 0.2
+
+priv fn emit_join_pair(mut sc: Pen, p: svg.Pt, from: Stretch, to: Stretch, hw: f64, st: svg.StrokeStyle, tol: f64) {
+    let n0 = from.n
+    let n1 = to.n
+    let cross = n0.x * n1.y - n0.y * n1.x
+    let dot = n0.x * n1.x + n0.y * n1.y
+    if std.f64.abs(cross) < 1e-4 && dot > 0.999 {
+        sc.left.push(svg.Pt { x: p.x + n1.x * hw, y: p.y + n1.y * hw })
+        sc.right.push(svg.Pt { x: p.x - n1.x * hw, y: p.y - n1.y * hw })
+        return
+    }
+    // Where the two sides meet, seen from `p`.
+    let k = hw / (1.0 + dot)
+    let mx = (n0.x + n1.x) * k
+    let my = (n0.y + n1.y) * k
+    // The inner sides meet if both stretches reach that far. The next corners may need as much of them again.
+    let sharp = !(dot > 0.0)
+    let meet = !sharp && std.f64.abs(cross) * k * 2.0 <= std.num.min<f64>(from.long, to.long)
+    let tip = !sharp && match st.join {
+        .Miter => st.miter_limit >= 1.0 && 2.0 <= st.miter_limit * st.miter_limit * (1.0 + dot)
+        // The tip sticks out by a quarter of this, or by half beyond a cut corner.
+        .Round | .Bevel => hw * (1.0 - dot) <= tol * CORNER
+    }
+    let cw = cross > 0.0
+    let l = if cw { meet } else { tip }
+    let r = if cw { tip } else { meet }
+    let rn0 = svg.Pt { x: -n0.x, y: -n0.y }
+    let rn1 = svg.Pt { x: -n1.x, y: -n1.y }
+    if l { sc.left.push(svg.Pt { x: p.x + mx, y: p.y + my }) }
+    else if cw { push_inner_join(mut sc.left, p, hw, n0, n1) }
+    else { push_outer_join(mut sc.left, p, hw, n0, n1, st.join, st.miter_limit, false, tol) }
+    if r { sc.right.push(svg.Pt { x: p.x - mx, y: p.y - my }) }
+    else if cw { push_outer_join(mut sc.right, p, hw, rn0, rn1, st.join, st.miter_limit, true, tol) }
+    else { push_inner_join(mut sc.right, p, hw, rn0, rn1) }
+}
+
+@inline
+priv fn both_finite(x: f64, y: f64) -> bool { x.is_finite() && y.is_finite() }
+
+priv fn discard_if_nonfinite(mut out: svg.PathBuf, mark: u64, mut emitted: u64) {
+    emitted = std.num.min(MAX_STROKE_POINTS, emitted.saturating_add(out.cmds.len() - mark))
+    for i in mark..out.cmds.len() {
+        let ok = match out.cmds[i] {
+            .Move { x, y } => both_finite(x, y)
+            .Line { x, y } => both_finite(x, y)
+            .Quad { cx, cy, x, y } => both_finite(cx, cy) && both_finite(x, y)
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => both_finite(c1x, c1y) && both_finite(c2x, c2y) && both_finite(x, y)
+            .Close => true
+        }
+        if !ok {
+            out.cmds.truncate(mark)
+            return
+        }
+    }
+}
+
+priv fn emit_subpath_stroke(mut sc: Pen, closed: bool, st: svg.StrokeStyle, tol: f64, eps: f64, mut emitted: u64, mut out: svg.PathBuf) {
+    let n = sc.pts.len()
+    if n == 0 || emitted >= MAX_STROKE_POINTS { return }
+    if out.cmds.len() + 2u64 > MAX_STROKE_POINTS {
+        emitted = MAX_STROKE_POINTS
+        return
+    }
+    let mark = out.cmds.len()
+    let hw = st.width * 0.5
+    if closed && n > 1 {
+        let f = sc.pts[0]
+        let l = sc.pts[n - 1]
+        if std.f64.abs(f.x - l.x) <= eps && std.f64.abs(f.y - l.y) <= eps {
+            sc.pts.truncate(n - 1)
+            n -= 1
+        }
+    }
+    if n == 1 {
+        let need: u64 = match st.cap {
+            .Butt => return
+            .Square => 5u64
+            .Round => 6u64
+        }
+        if out.cmds.len() + need > MAX_STROKE_POINTS {
+            emitted = MAX_STROKE_POINTS
+            return
+        }
+        let p = sc.pts[0]
+        match st.cap {
+            .Butt => {}
+            .Square => {
+                out.move_to(p.x - hw, p.y - hw)
+                out.line_to(p.x - hw, p.y + hw)
+                out.line_to(p.x + hw, p.y + hw)
+                out.line_to(p.x + hw, p.y - hw)
+                out.close()
+            }
+            .Round => {
+                let k = hw * 0.5522847498307936
+                out.move_to(p.x + hw, p.y)
+                out.cubic_to(p.x + hw, p.y - k, p.x + k, p.y - hw, p.x, p.y - hw)
+                out.cubic_to(p.x - k, p.y - hw, p.x - hw, p.y - k, p.x - hw, p.y)
+                out.cubic_to(p.x - hw, p.y + k, p.x - k, p.y + hw, p.x, p.y + hw)
+                out.cubic_to(p.x + k, p.y + hw, p.x + hw, p.y + k, p.x + hw, p.y)
+                out.close()
+            }
+        }
+        discard_if_nonfinite(mut out, mark, mut emitted)
+        return
+    }
+    sc.left.clear()
+    sc.right.clear()
+    if closed {
+        let n_prev = stretch(sc.pts[n - 1], sc.pts[0])
+        for i in 0..n {
+            if sc.left.len() >= MAX_STROKE_POINTS || sc.right.len() >= MAX_STROKE_POINTS {
+                emitted = MAX_STROKE_POINTS
+                break
+            }
+            let curr = sc.pts[i]
+            let next = sc.pts[if i + 1 == n { 0 } else { i + 1 }]
+            let n_next = stretch(curr, next)
+            emit_join_pair(mut sc, curr, n_prev, n_next, hw, st, tol)
+            n_prev = n_next
+        }
+        if sc.left.len() >= 3 {
+            if out.cmds.len() + 2u64 <= MAX_STROKE_POINTS {
+                out.move_to(sc.left[0].x, sc.left[0].y)
+                for i in 1..sc.left.len() {
+                    if out.cmds.len() + 1u64 >= MAX_STROKE_POINTS {
+                        emitted = MAX_STROKE_POINTS
+                        break
+                    }
+                    out.line_to(sc.left[i].x, sc.left[i].y)
+                }
+                out.close()
+            } else {
+                emitted = MAX_STROKE_POINTS
+            }
+        }
+        let rn = sc.right.len()
+        if rn >= 3 {
+            if out.cmds.len() + 2u64 <= MAX_STROKE_POINTS {
+                out.move_to(sc.right[rn - 1].x, sc.right[rn - 1].y)
+                let i = rn - 1
+                while i > 0 {
+                    if out.cmds.len() + 1u64 >= MAX_STROKE_POINTS {
+                        emitted = MAX_STROKE_POINTS
+                        break
+                    }
+                    i -= 1
+                    out.line_to(sc.right[i].x, sc.right[i].y)
+                }
+                out.close()
+            } else {
+                emitted = MAX_STROKE_POINTS
+            }
+        }
+    } else {
+        let n_first = stretch(sc.pts[0], sc.pts[1])
+        sc.left.push(svg.Pt { x: sc.pts[0].x + n_first.n.x * hw, y: sc.pts[0].y + n_first.n.y * hw })
+        sc.right.push(svg.Pt { x: sc.pts[0].x - n_first.n.x * hw, y: sc.pts[0].y - n_first.n.y * hw })
+        let n_prev = n_first
+        let i: u64 = 1
+        while i + 1 < n {
+            if sc.left.len() >= MAX_STROKE_POINTS || sc.right.len() >= MAX_STROKE_POINTS {
+                emitted = MAX_STROKE_POINTS
+                break
+            }
+            let n_next = stretch(sc.pts[i], sc.pts[i + 1])
+            emit_join_pair(mut sc, sc.pts[i], n_prev, n_next, hw, st, tol)
+            n_prev = n_next
+            i += 1
+        }
+        let n_last = n_prev
+        if sc.left.len() < MAX_STROKE_POINTS {
+            sc.left.push(svg.Pt { x: sc.pts[n - 1].x + n_last.n.x * hw, y: sc.pts[n - 1].y + n_last.n.y * hw })
+        }
+        if sc.right.len() < MAX_STROKE_POINTS {
+            sc.right.push(svg.Pt { x: sc.pts[n - 1].x - n_last.n.x * hw, y: sc.pts[n - 1].y - n_last.n.y * hw })
+        }
+        let end_pt = sc.pts[n - 1]
+        let start_pt = sc.pts[0]
+
+        out.move_to(sc.left[0].x, sc.left[0].y)
+        for k in 1..sc.left.len() {
+            if out.cmds.len() + 1u64 >= MAX_STROKE_POINTS {
+                emitted = MAX_STROKE_POINTS
+                break
+            }
+            out.line_to(sc.left[k].x, sc.left[k].y)
+        }
+        if out.cmds.len() + 1u64 < MAX_STROKE_POINTS {
+            emit_cap(mut out, end_pt, n_last.n, hw, st.cap, tol, mut sc.pts)
+        } else {
+            emitted = MAX_STROKE_POINTS
+        }
+        let rk = sc.right.len()
+        while rk > 0 {
+            if out.cmds.len() + 1u64 >= MAX_STROKE_POINTS {
+                emitted = MAX_STROKE_POINTS
+                break
+            }
+            rk -= 1
+            out.line_to(sc.right[rk].x, sc.right[rk].y)
+        }
+        let n_start_rev = svg.Pt { x: -n_first.n.x, y: -n_first.n.y }
+        if out.cmds.len() + 1u64 < MAX_STROKE_POINTS {
+            emit_cap(mut out, start_pt, n_start_rev, hw, st.cap, tol, mut sc.pts)
+        } else {
+            emitted = MAX_STROKE_POINTS
+        }
+        out.close()
+    }
+    discard_if_nonfinite(mut out, mark, mut emitted)
+}
+
+@inline
+priv fn resume_stroke_sub(
+    mut pts: Vec<svg.Pt>, mut has_sub: bool, mut has_closed: bool,
+    sx: f64, sy: f64, mut cx: f64, mut cy: f64,
+) -> bool {
+    if !has_sub && has_closed {
+        pts.clear()
+        pts.push(svg.Pt { x: sx, y: sy })
+        has_sub = true; has_closed = false; cx = sx; cy = sy
+    }
+    has_sub
+}
+
+/// Puts the outline of `src`, stroked, in `out`. Both are in user space.
+priv fn expand_stroke(src: svg.PathBuf, st: svg.StrokeStyle, tol: f64, mut sc: Pen, mut out: svg.PathBuf) {
+    out.clear()
+    if !st.width.is_finite() || st.width <= 1e-9 || !tol.is_finite() || tol <= 0.0 || src.cmds.len() == 0 { return }
+    let emitted: u64 = 0
+    let tol2 = tol * tol
+    let eps = tol * 0.05
+    sc.pts.clear()
+    let has_sub = false
+    let has_seg = false
+    let has_closed = false
+    let cx: f64 = 0.0
+    let cy: f64 = 0.0
+    let sx: f64 = 0.0
+    let sy: f64 = 0.0
+
+    for cmd in src.cmds {
+        if out.cmds.len() + 2u64 > MAX_STROKE_POINTS || emitted >= MAX_STROKE_POINTS {
+            emitted = MAX_STROKE_POINTS
+            break
+        }
+        match cmd {
+            .Move { x, y } => {
+                if has_sub && has_seg {
+                    emit_subpath_stroke(mut sc, false, st, tol, eps, mut emitted, mut out)
+                }
+                sc.pts.clear()
+                sc.pts.push(svg.Pt { x, y })
+                has_sub = true
+                has_seg = false
+                has_closed = false
+                cx = x; cy = y; sx = x; sy = y
+            }
+            .Line { x, y } => {
+                if resume_stroke_sub(mut sc.pts, mut has_sub, mut has_closed, sx, sy, mut cx, mut cy) {
+                    push_unique_pt(mut sc.pts, x, y, eps)
+                    has_seg = true
+                    cx = x; cy = y
+                }
+            }
+            .Quad { cx: qx, cy: qy, x, y } => {
+                if resume_stroke_sub(mut sc.pts, mut has_sub, mut has_closed, sx, sy, mut cx, mut cy) {
+                    let c1x = cx + (2.0 / 3.0) * (qx - cx)
+                    let c1y = cy + (2.0 / 3.0) * (qy - cy)
+                    let c2x = x + (2.0 / 3.0) * (qx - x)
+                    let c2y = y + (2.0 / 3.0) * (qy - y)
+                    flatten_cubic_pts(mut sc, cx, cy, c1x, c1y, c2x, c2y, x, y, tol2, eps, mut emitted)
+                    has_seg = true
+                    cx = x; cy = y
+                }
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                if resume_stroke_sub(mut sc.pts, mut has_sub, mut has_closed, sx, sy, mut cx, mut cy) {
+                    flatten_cubic_pts(mut sc, cx, cy, c1x, c1y, c2x, c2y, x, y, tol2, eps, mut emitted)
+                    has_seg = true
+                    cx = x; cy = y
+                }
+            }
+            .Close => {
+                if has_sub {
+                    emit_subpath_stroke(mut sc, true, st, tol, eps, mut emitted, mut out)
+                    sc.pts.clear()
+                    has_sub = false
+                    has_seg = false
+                    has_closed = true
+                    cx = sx; cy = sy
+                }
+            }
+        }
+    }
+    if has_sub && has_seg {
+        emit_subpath_stroke(mut sc, false, st, tol, eps, mut emitted, mut out)
+    }
+}

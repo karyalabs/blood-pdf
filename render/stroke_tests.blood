@@ -1,0 +1,61 @@
+namespace pdfrender
+
+/// The outline of `path` by this file's stroker, and by the one of `pkg/svg`.
+priv fn both_outlines(path: svg.PathBuf, st: svg.StrokeStyle) -> (svg.PathBuf, svg.PathBuf) {
+    let ours = svg.path_buf_new(16)
+    let theirs = svg.path_buf_new(16)
+    let pen = pen_new()
+    let scratch = svg.stroke_scratch_new()
+    expand_stroke(path, st, 0.25, mut pen, mut ours)
+    svg.expand_stroke(path, st, 0.25, mut scratch, mut theirs)
+    (move ours, move theirs)
+}
+
+/// Coverage of `path` on 64 by 64 pixels, each the mean of `n` by `n` smaller ones.
+priv fn covered(path: svg.PathBuf, n: u64) -> Vec<u8> {
+    let ras = raster_new()
+    let w = 64 * n
+    build_edges(path, svg.tf_scale(n.to_f64(), n.to_f64()), w, w, mut ras)
+    let sums = Vec.filled<u64>(64 * 64, 0)
+    let row = Vec.filled<u8>(w, 0)
+    for y in ras.min_y..ras.max_y {
+        std.slice.fill<u8>(mut row.slice_mut(0, w), 0)
+        let _ = ras.cover(y, false, mut row.slice_mut(0, w))
+        for x in 0..w { sums[y / n * 64 + x / n] += row[x].to_u64() }
+    }
+    let out: Vec<u8> = []
+    for v in sums { out.push((v / (n * n)).to_u8()) }
+    out
+}
+
+priv fn most_apart(a: Vec<u8>, b: Vec<u8>) -> u8 {
+    let most: u8 = 0
+    for i in 0..a.len() { most = std.num.max<u8>(most, std.num.max<u8>(a[i], b[i]) - std.num.min<u8>(a[i], b[i])) }
+    most
+}
+
+test "a stroked curve takes far fewer edges and looks the same" {
+    let path = svg.path_buf_new(4)
+    path.move_to(8.0, 50.0)
+    path.cubic_to(10.0, 0.0, 50.0, 0.0, 56.0, 50.0)
+    for join in [svg.LineJoin.Miter, svg.LineJoin.Round, svg.LineJoin.Bevel] {
+        let (ours, theirs) = both_outlines(path, svg.StrokeStyle { width: 5.0, cap: .Butt, join, miter_limit: 10.0 })
+        assert ours.cmds.len() * (if join == .Miter { 2u64 } else { 1 }) < theirs.cmds.len()
+        assert most_apart(covered(ours, 8), covered(theirs, 8)) < 6
+    }
+}
+
+test "corners keep their shape" {
+    for join in [svg.LineJoin.Miter, svg.LineJoin.Round, svg.LineJoin.Bevel] {
+        for closed in [false, true] {
+            // Right angles, one so sharp that no miter fits, and stretches shorter than the line is wide.
+            let path = svg.path_buf_new(8)
+            path.move_to(10.0, 10.0)
+            let points: [(f64, f64); 8] = [(50.0, 10.0), (50.0, 30.0), (12.0, 26.0), (52.0, 24.0), (54.0, 50.0), (52.0, 52.0), (51.0, 50.0), (20.0, 54.0)]
+            for p in points { path.line_to(p.0, p.1) }
+            if closed { path.close() }
+            let (ours, theirs) = both_outlines(path, svg.StrokeStyle { width: 6.0, cap: .Round, join, miter_limit: 4.0 })
+            assert most_apart(covered(ours, 8), covered(theirs, 8)) < 6
+        }
+    }
+}

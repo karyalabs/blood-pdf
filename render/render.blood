@@ -61,7 +61,7 @@ pub struct Renderer {
     priv path: svg.PathBuf,
     priv stroked: svg.PathBuf,
     priv paint: Painter,
-    priv ssc: svg.StrokeScratch,
+    priv ssc: Pen,
     priv stack: Vec<Gs>,
     priv nums: Vec<f64>,
     /// Set by `W` or `W*`; the next painting operator clips to its path.
@@ -110,7 +110,7 @@ pub fn Renderer.new() -> Renderer {
         path: svg.path_buf_new(256),
         stroked: svg.path_buf_new(256),
         paint: Painter.new(),
-        ssc: svg.stroke_scratch_new(),
+        ssc: pen_new(),
         stack: [],
         nums: Vec.with_capacity<f64>(16),
         pending_clip: .None,
@@ -226,8 +226,8 @@ priv fn stroke_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: s
     r.stroked.clear()
     if gs.dash > 0 {
         dash_path(r.path, r.dashes[gs.dash - 1], gs.dash_phase, tol, mut r.dashed)
-        svg.expand_stroke(r.dashed, st, tol, mut r.ssc, mut r.stroked)
-    } else { svg.expand_stroke(r.path, st, tol, mut r.ssc, mut r.stroked) }
+        expand_stroke(r.dashed, st, tol, mut r.ssc, mut r.stroked)
+    } else { expand_stroke(r.path, st, tol, mut r.ssc, mut r.stroked) }
     paint_fill(mut r.paint, mut canvas, gs.clip, r.stroked, gs.ctm, .NonZero, stroke_ink(r, gs))
 }
 

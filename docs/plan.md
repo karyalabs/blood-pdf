@@ -21,10 +21,11 @@ by Poppler as reference, pixel difference and text match per file.
 5. **Long tail.** JPX (done), JBIG2 (done), CCITT (done), damaged JPEGs (done), CJK encodings (done), right-to-left text order (done), hidden layers (done),
    annotations and form fields without an appearance (done), page labels and document details (done), repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
-6. **Speed** (done, but for the gate on one thread). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
-   between, `render/letters.blood` keeps the coverage of each letter, and `render/waiting.blood` gathers plain
+6. **Speed** (done). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
+   between, `render/letters.blood` keeps the coverage of each letter, `render/stroke.blood` outlines strokes with few edges, and `render/waiting.blood` gathers plain
    shapes on large pages to draw them strip by strip. The Rust crate draws a page on several threads, and `render/jpeg_scan.blood` reads JPEGs in one pass. Gate: dense vector
-   page at 2x at or under hayro on the same machine: met with two threads, not yet with one. See "Speed" in `docs/evaluation.md`.
+   page at 2x at or under hayro on the same machine: met with two threads, and about level with one (36 ms
+   against 36 on the Linux VM; not yet timed again on a Mac). See "Speed" in `docs/evaluation.md`.
 
 ## Text
 
