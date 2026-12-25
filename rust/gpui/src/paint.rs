@@ -46,6 +46,8 @@ fn compose(view: &mut PdfView, bounds: Bounds<Pixels>, window: &mut Window, cx: 
     let visible = view.layout.visible_pages();
     let mut marks = Vec::new();
     for page in visible.clone() {
+        let tint = view.theme().field;
+        marks.extend(view.fillable(page).into_iter().map(|area| (place(view.layout.area_spot(page, area)), tint)));
         marks.extend(view.highlights(page).into_iter().map(|(area, color)| (place(view.layout.area_spot(page, area)), color)));
     }
     let bar = 8.0 * k;
@@ -61,7 +63,7 @@ fn compose(view: &mut PdfView, bounds: Bounds<Pixels>, window: &mut Window, cx: 
             (place(Spot { x: view.layout.vw - bar - 3.0 * k, y: top, w: bar, h: height }), gpui::hsla(0.0, 0.0, 0.45, if held { 0.9 } else { 0.6 }))
         }),
         cursor: match view.over {
-            Over::Link { .. } => CursorStyle::PointingHand,
+            Over::Link { .. } | Over::Field { .. } => CursorStyle::PointingHand,
             Over::Text => CursorStyle::IBeam,
             Over::Nothing | Over::Bar => CursorStyle::Arrow,
         },
@@ -97,7 +99,9 @@ fn listen(view: &Entity<PdfView>, bounds: Bounds<Pixels>, hitbox: &Hitbox, windo
             if phase != DispatchPhase::Bubble || e.button != MouseButton::Left || !hitbox.is_hovered(window) { return; }
             let (x, y) = place(e.position);
             window.capture_pointer(hitbox.id);
-            view.update(cx, |view, cx| view.press(x, y, e.click_count, e.modifiers.shift, cx));
+            view.update(cx, |view, cx| view.press(x, y, e.click_count, e.modifiers.shift, window, cx));
+            // The press would give the keyboard to the pages, but the box that just opened has it.
+            if view.read(cx).in_field() { window.prevent_default(); }
         }
     });
     window.on_mouse_event({

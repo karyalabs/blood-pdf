@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blood_pdf::{find, Document, Error, Info, Link, OutlineItem, PageText, Rect, Target, Tile};
+use blood_pdf::{find, Document, Error, Field, Info, Link, OutlineItem, PageText, Rect, Target, Tile};
 use gpui::{
     div, prelude::*, px, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, Pixels,
     RenderImage, SharedString, Subscription, Task, Window,
@@ -16,6 +16,7 @@ use image::{Frame, RgbaImage};
 
 use crate::{
     finder::Finder,
+    form::{can_fill, Form},
     input::{Input, InputEvent},
     layout::{Fit, Layout, Mark, Spot, TileKey, TILE},
     paint::pages,
@@ -29,7 +30,8 @@ pub mod actions {
         pdf,
         [
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
-            LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown, GoBack, Dismiss,
+            LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
+            GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss,
         ]
     );
 }
@@ -51,7 +53,10 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("pageup", ScreenUp, view),
         KeyBinding::new(command!("c"), Copy, pages),
         KeyBinding::new(command!("a"), SelectAll, pages),
-        KeyBinding::new("space", ScreenDown, pages),
+        KeyBinding::new("space", Toggle, pages),
+        KeyBinding::new("tab", NextField, pages),
+        KeyBinding::new("shift-tab", PreviousField, pages),
+        KeyBinding::new("enter", LeaveField, pages),
         KeyBinding::new("shift-space", ScreenUp, pages),
         KeyBinding::new("down", LineDown, pages),
         KeyBinding::new("up", LineUp, pages),
@@ -77,6 +82,10 @@ pub enum PdfEvent {
     /// The reader is on another page.
     PageChanged(usize),
     ZoomChanged,
+    /// The reader filled in a field. [`PdfView::save`] gives the new file.
+    Edited,
+    /// A field did not take what the reader put in.
+    NotFilled(Error),
     /// A link leads to another file, which the view does not open: `path` as the document has it, and a page of it.
     /// It comes from the document, so check it.
     FileLink { path: String, page: Option<usize> },
@@ -95,6 +104,8 @@ pub struct PdfTheme {
     pub selection: Hsla,
     pub hit: Hsla,
     pub current_hit: Hsla,
+    /// Over fields that can be filled in.
+    pub field: Hsla,
 }
 
 impl PdfTheme {
@@ -107,6 +118,7 @@ impl PdfTheme {
             selection: gpui::rgba(0x3b82f659).into(),
             hit: gpui::rgba(0xfacc1566).into(),
             current_hit: gpui::rgba(0xf9731699).into(),
+            field: gpui::rgba(0x3b82f61f).into(),
         }
     }
 
@@ -165,9 +177,10 @@ struct Drawn {
     used: u64,
 }
 
-struct PageData {
+pub(crate) struct PageData {
     text: Arc<PageText>,
     links: Vec<Link>,
+    pub fields: Vec<Field>,
     epoch: u64,
     used: u64,
 }
@@ -210,6 +223,8 @@ pub(crate) enum Over {
     Text,
     /// Link `i` of a page.
     Link { page: usize, i: usize },
+    /// Field `i` of a page, one the reader can fill in.
+    Field { page: usize, i: usize },
     Bar,
 }
 
@@ -227,13 +242,15 @@ type OpenAddress = Box<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// Shows one PDF. See the crate's documentation.
 pub struct PdfView {
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     theme: PdfTheme,
-    workers: Workers,
+    pub(crate) workers: Workers,
     state: State,
     bytes: Arc<[u8]>,
     /// Counts up whenever what was drawn or read no longer holds.
     epoch: u64,
+    /// Counts the documents opened.
+    pub(crate) opened: u64,
     pub(crate) layout: Layout,
     labels: Vec<String>,
     outline: Vec<OutlineItem>,
@@ -242,7 +259,7 @@ pub struct PdfView {
     tiles: HashMap<TileKey, Drawn>,
     drawing: HashSet<TileKey>,
     failed: HashMap<usize, Error>,
-    pages: HashMap<usize, PageData>,
+    pub(crate) pages: HashMap<usize, PageData>,
     reading: HashSet<usize>,
     /// The text of each page searched so far.
     plain: Vec<Option<Arc<str>>>,
@@ -268,6 +285,9 @@ pub struct PdfView {
     open_address: OpenAddress,
     /// What the host was last told.
     told: (usize, f64),
+    pub(crate) form: Form,
+    /// The search for the next field.
+    pub(crate) hopping: Task<()>,
     opening: Task<()>,
     copying: Task<()>,
     _subscriptions: [Subscription; 3],
@@ -307,12 +327,13 @@ impl PdfView {
             cx.subscribe_in(&query, window, |view, _, event, window, cx| match event {
                 InputEvent::Changed => view.search(cx),
                 InputEvent::Submitted { back } => view.step_hit(!back, cx),
+                InputEvent::Moved { .. } => {}
                 InputEvent::Cancelled => view.close_search(window, cx),
             }),
             cx.subscribe_in(&password, window, |view, _, event, _, cx| match event {
                 InputEvent::Submitted { .. } => view.try_password(cx),
                 InputEvent::Changed => { view.wrong_password = false; cx.notify(); }
-                InputEvent::Cancelled => {}
+                InputEvent::Moved { .. } | InputEvent::Cancelled => {}
             }),
             cx.on_release_in(window, |view, window, _| {
                 for image in view.trash.drain(..).chain(view.tiles.drain().map(|t| t.1.image)) { let _ = window.drop_image(image); }
@@ -325,6 +346,7 @@ impl PdfView {
             state: State::Opening,
             bytes: Arc::new([]),
             epoch: 0,
+            opened: 0,
             layout: Layout::new(Vec::new()),
             labels: Vec::new(),
             outline: Vec::new(),
@@ -353,6 +375,8 @@ impl PdfView {
             wrong_password: false,
             open_address: Box::new(|address, _, cx| cx.open_url(address)),
             told: (0, 0.0),
+            form: Form::default(),
+            hopping: Task::ready(()),
             opening: Task::ready(()),
             copying: Task::ready(()),
             _subscriptions: subscriptions,
@@ -414,6 +438,9 @@ impl PdfView {
     /// Forgets the document.
     fn clear(&mut self) {
         self.epoch += 1;
+        self.opened += 1;
+        self.form = Form::default();
+        self.hopping = Task::ready(());
         self.trash.extend(self.tiles.drain().map(|t| t.1.image));
         self.drawing.clear();
         self.reading.clear();
@@ -437,15 +464,22 @@ impl PdfView {
 
     /// Draws and reads the pages again, after the host filled in a field of [`PdfView::document`].
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.redraw(cx);
+        self.plain.fill(None);
+        if self.finding { self.search(cx); }
+    }
+
+    /// Like `refresh`, but the search stays where it is.
+    pub(crate) fn redraw(&mut self, cx: &mut Context<Self>) {
         self.epoch += 1;
         self.drawing.clear();
         self.reading.clear();
         self.failed.clear();
         self.searching = false;
-        self.plain.fill(None);
-        if self.finding { self.search(cx); }
         cx.notify();
     }
+
+    pub(crate) fn theme(&self) -> &PdfTheme { &self.theme }
 
     // What a host reads.
 
@@ -707,15 +741,15 @@ impl PdfView {
 
     fn read_page(&mut self, page: usize, cx: &mut Context<Self>) {
         self.reading.insert(page);
-        let read = move |doc: &Document| (doc.text(page).unwrap_or_default(), doc.links(page).unwrap_or_default());
+        let read = move |doc: &Document| (doc.text(page).unwrap_or_default(), doc.links(page).unwrap_or_default(), doc.fields(page).unwrap_or_default());
         self.answer(cx, read, move |view, read, cx| {
             view.reading.remove(&page);
-            let (text, links) = read.unwrap_or_default();
+            let (text, links, fields) = read.unwrap_or_default();
             if view.pages.len() >= MAX_PAGES {
                 let oldest = view.pages.iter().min_by_key(|p| p.1.used).map(|p| *p.0);
                 oldest.map(|p| view.pages.remove(&p));
             }
-            view.pages.insert(page, PageData { text: Arc::new(text), links, epoch: view.epoch, used: view.frame });
+            view.pages.insert(page, PageData { text: Arc::new(text), links, fields, epoch: view.epoch, used: view.frame });
             cx.notify();
         });
     }
@@ -839,6 +873,7 @@ impl PdfView {
         let m = self.layout.mark_at(x, y);
         let Some(data) = self.pages.get(&m.page) else { return Over::Nothing };
         let inside = |r: &Rect| m.x >= r.x0 && m.x <= r.x1 && m.y >= r.y0 && m.y <= r.y1;
+        if let Some(i) = data.fields.iter().rposition(|f| can_fill(f) && inside(&f.area)) { return Over::Field { page: m.page, i }; }
         // Later links lie on top of earlier ones.
         if let Some(i) = data.links.iter().rposition(|l| l.target != Target::Nothing && l.areas.iter().any(inside)) {
             return Over::Link { page: m.page, i };
@@ -848,7 +883,7 @@ impl PdfView {
 
     fn over_bar(&self, x: f64) -> bool { self.layout.thumb().is_some() && x >= self.layout.vw - 14.0 * self.layout.backing }
 
-    pub(crate) fn press(&mut self, x: f64, y: f64, clicks: usize, extend: bool, cx: &mut Context<Self>) {
+    pub(crate) fn press(&mut self, x: f64, y: f64, clicks: usize, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.document().is_none() { return; }
         if let Some((top, height)) = self.layout.thumb().filter(|_| self.over_bar(x)) {
             let grip = if y >= top && y <= top + height { y - top } else { height / 2.0 };
@@ -856,7 +891,14 @@ impl PdfView {
             self.layout.drag_thumb(y - grip);
             return self.moved(cx);
         }
-        self.pressed = match self.under(x, y) {
+        let under = self.under(x, y);
+        if let Over::Field { page, i } = under {
+            self.selection = None;
+            if let Some(field) = self.pages.get(&page).and_then(|p| p.fields.get(i)).cloned() { self.enter_field(page, field, true, window, cx); }
+            return cx.notify();
+        }
+        self.leave_field(window, cx);
+        self.pressed = match under {
             Over::Link { page, i } if clicks == 1 && !extend => Some((page, i, x, y)),
             _ => None,
         };
@@ -951,6 +993,7 @@ impl PdfView {
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.open.is_some() { return self.drop_field(window, cx); }
         if self.finding { return self.close_search(window, cx); }
         self.selection = None;
         cx.notify();
@@ -1064,13 +1107,18 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &PreviousPage, _, cx| v.go_to_page(v.current_page().saturating_sub(1), cx)))
             .on_action(cx.listener(|v, _: &FirstPage, _, cx| v.go_to_page(0, cx)))
             .on_action(cx.listener(|v, _: &LastPage, _, cx| v.go_to_page(v.page_count().saturating_sub(1), cx)))
-            .on_action(cx.listener(|v, _: &LineUp, _, cx| v.scroll_points(0.0, -LINE, cx)))
-            .on_action(cx.listener(|v, _: &LineDown, _, cx| v.scroll_points(0.0, LINE, cx)))
+            .on_action(cx.listener(|v, _: &LineUp, _, cx| if !v.move_row(false, cx) { v.scroll_points(0.0, -LINE, cx) }))
+            .on_action(cx.listener(|v, _: &LineDown, _, cx| if !v.move_row(true, cx) { v.scroll_points(0.0, LINE, cx) }))
             .on_action(cx.listener(|v, _: &LineLeft, _, cx| v.scroll_points(-LINE, 0.0, cx)))
             .on_action(cx.listener(|v, _: &LineRight, _, cx| v.scroll_points(LINE, 0.0, cx)))
             .on_action(cx.listener(|v, _: &ScreenUp, _, cx| v.scroll_screens(-0.9, cx)))
             .on_action(cx.listener(|v, _: &ScreenDown, _, cx| v.scroll_screens(0.9, cx)))
             .on_action(cx.listener(|v, _: &GoBack, _, cx| v.go_back(cx)))
+            .on_action(cx.listener(|v, _: &Toggle, window, cx| if !v.toggle_field(window, cx) { v.scroll_screens(0.9, cx) }))
+            // Outside a form these keys are the host's.
+            .on_action(cx.listener(|v, _: &NextField, window, cx| if v.in_field() { v.next_field(true, window, cx) } else { cx.propagate() }))
+            .on_action(cx.listener(|v, _: &PreviousField, window, cx| if v.in_field() { v.next_field(false, window, cx) } else { cx.propagate() }))
+            .on_action(cx.listener(|v, _: &LeaveField, window, cx| if v.in_field() { v.leave_field(window, cx) } else { cx.propagate() }))
             .on_action(cx.listener(|v, _: &Dismiss, window, cx| v.dismiss(window, cx)))
             .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|v, _, _, cx| v.go_back(cx)))
             .when(self.finding && self.document().is_some(), |d| d.child(self.search_bar(cx)))
@@ -1079,10 +1127,9 @@ impl Render for PdfView {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    // Not around the password box, where keys such as the space bar have to type.
-                    .when(self.document().is_some(), |d| d.key_context("PdfPages"))
-                    .track_focus(&self.focus)
-                    .child(pages(cx.entity()))
+                    // Only around the pages: in the boxes over them, keys such as the space bar have to type.
+                    .child(div().absolute().size_full().key_context("PdfPages").track_focus(&self.focus).child(pages(cx.entity())))
+                    .children(self.field_box(cx))
                     .children(self.notice(cx))
                     .children(self.hint().map(|hint| {
                         div()

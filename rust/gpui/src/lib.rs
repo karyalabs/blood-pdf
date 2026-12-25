@@ -1,4 +1,5 @@
-//! A GPUI view that shows a PDF: scrolling, zooming, selecting and copying text, search, links and passwords.
+//! A GPUI view that shows a PDF: scrolling, zooming, selecting and copying text, search, links, passwords and
+//! filling in forms.
 //!
 //! Call [`init`] once for the keys, then put a [`PdfView`] in a window:
 //!
@@ -24,6 +25,7 @@ macro_rules! word {
 }
 
 mod finder;
+mod form;
 mod input;
 mod layout;
 mod paint;
