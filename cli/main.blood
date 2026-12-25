@@ -169,17 +169,22 @@ priv fn print_parts(mut doc: pdfrender.Document, data: [u8], page: u64) needs { 
 /// blood-pdf FILE 0 signatures
 /// blood-pdf FILE PAGE fields         (0 prints every page)
 /// blood-pdf FILE 0 fill OUT.pdf NAME=VALUE ...
+/// blood-pdf FILE 0 attachments       (lists them)
+/// blood-pdf FILE N attachment OUT    (writes the Nth)
+/// blood-pdf edit OUT.pdf ...         (see `edit.blood`)
 /// The password of an encrypted file comes from BLOOD_PDF_PASSWORD.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.TlsRoots, std.sys.Random } {
     let a = std.os.args()
     if signing(a) is .Some(code) { return code }
+    if a.len() > 0 && a[0] == "edit" { return run_edit(a.view_of()[1..a.len()]) }
+    let files = (a.len() == 3 && a[2] == "attachments") || (a.len() == 4 && a[2] == "attachment")
     let text = a.len() == 3 && a[2] == "text"
     let links = a.len() == 3 && a[2] == "links"
     let outline = a.len() == 3 && a[2] == "outline"
     let info = a.len() == 3 && a[2] == "info"
     let export = a.len() == 3 && (a[2] == "plain" || a[2] == "markdown" || a[2] == "html" || a[2] == "parts")
     let fields = a.len() == 3 && a[2] == "fields"
-    if a.len() < 4 && !text && !links && !outline && !info && !fields && !export { std.sys.Stdio.eprintln("usage: blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE SCALE time RUNS | FILE PAGE text|plain|markdown|html|parts|links|fields|outline|info | FILE 0 fill OUT.pdf NAME=VALUE ..."); return 2 }
+    if a.len() < 4 && !text && !links && !outline && !info && !fields && !export && !files { std.sys.Stdio.eprintln("usage: blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE SCALE time RUNS | FILE PAGE text|plain|markdown|html|parts|links|fields|outline|info | FILE 0 fill OUT.pdf NAME=VALUE ... | FILE 0 attachments | FILE N attachment OUT | edit OUT.pdf ..."); return 2 }
     // Mapped, so that only the parts of a large file that a page needs are read.
     let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(a[0])) catch { _ => { std.sys.Stdio.eprintln("read failed"); return 1 } }
     let code = run(a.view_of(), map.view_of())
@@ -194,6 +199,7 @@ priv fn run(a: [str], bytes: [u8]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sy
     let info = a.len() == 3 && a[2] == "info"
     let fields = a.len() == 3 && a[2] == "fields"
     let export = a.len() == 3 && (a[2] == "plain" || a[2] == "markdown" || a[2] == "html" || a[2] == "parts")
+    let files = (a.len() == 3 && a[2] == "attachments") || (a.len() == 4 && a[2] == "attachment")
     let page = std.num.parse_u64(a[1]) ?? 1
     let scale = std.num.parse_f64(a[2]) ?? 1.0
     let password = std.bytes.of_str(std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? "")
@@ -202,6 +208,7 @@ priv fn run(a: [str], bytes: [u8]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sy
         return 0
     }
     let doc = pdfrender.Document.open_with(bytes, password.view_of()) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); return 1 } }
+    if files { return attached(mut doc, bytes, if a.len() == 4 { page } else { 0 }, if a.len() == 4 { a[3].clone() } else { "" }) }
     let first = if page == 0 { 0 } else { page - 1 }
     let last = if page == 0 { doc.page_count() } else { page }
     if last > doc.page_count() { std.sys.Stdio.eprintln("no page $page of ${doc.page_count()}"); return 1 }

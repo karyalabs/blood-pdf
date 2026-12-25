@@ -196,6 +196,10 @@ priv fn in_space(r: CodeSpace, value: u32) -> bool {
 /// The code at `at`, which must be inside `s`.
 priv fn code_next(m: CodeMap, s: [u8], at: u64) -> Code {
     let left = s.len() - at
+    if left >= 2 && m.spaces.len() == 1 && m.kind is .Ranges && m.spaces[0].size == 2 {
+        let value = (s[at].to_u32() << 8) | s[at + 1].to_u32()
+        if (m.spaces[0].lo == 0 && m.spaces[0].hi == 0xffff) || in_space(m.spaces[0], value) { return Code { value, size: 2 } }
+    }
     if m.kind is .Utf16 && left >= 4 && s[at] & 0xfc == 0xd8 { return Code { value: code_value(s[at..at + 4]), size: 4 } }
     if !(m.kind is .Ranges) || m.spaces.is_empty() {
         let size: u64 = if left < 2 { 1 } else if m.kind is .Ranges || m.kind is .Identity || m.kind is .Utf16 || m.kind is .Unknown { 2 } else { legacy_size(m.kind, s[at]) }
@@ -329,6 +333,13 @@ priv fn unicode_push(m: UnicodeMap, code: u32, mut out: Vec<u32>) -> bool {
 /// Decodes the hex string that opens at `p0` onto `out` and returns where it ends.
 priv fn read_hex(s: [u8], p0: u64, mut out: Vec<u8>) -> u64 {
     let p = p0 + 1
+    while p + 1 < s.len() {
+        let h = std.enc.HEX_VALUES[s[p].to_u64()]
+        let l = std.enc.HEX_VALUES[s[p + 1].to_u64()]
+        if (h | l) >= 16 { break }
+        out.push(h * 16 + l)
+        p += 2
+    }
     let high: Option<u8> = .None
     while p < s.len() && s[p] != '>' {
         let c = s[p]

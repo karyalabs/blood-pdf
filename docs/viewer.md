@@ -30,7 +30,10 @@ wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
 | Click a link; Ctrl with `[` | Follow it; go back |
 | Click a field, Tab, Shift Tab | Fill in a form: open a field, the next one, the one before |
 | Enter, Space, arrows up and down in a field | End a line or finish the field; change a check box; pick from a list |
-| Ctrl with `S` | Save a filled-in copy |
+| Ctrl with `E` | Show or hide the annotation tools |
+| Click an annotation; Delete | Pick it, then drag, resize, recolor or answer it; delete it |
+| Ctrl with `Z` / Shift and `Z` | Undo, redo a change to an annotation |
+| Ctrl with `S` | Save a copy with what was filled in and annotated |
 | Escape | Leave a field as it was, leave the search, or drop the selection |
 
 Web and mail links open in the system's own programs, and the window shows an address before you click it.

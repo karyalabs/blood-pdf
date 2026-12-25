@@ -15,7 +15,8 @@ pages, reads their text, fills in forms, and runs on desktops, phones and the we
   shadings, patterns, layers, and print colors. A page can be drawn whole, in tiles, or on several threads.
 - **Reads them:** text with a box for every character, tagged structure, links, outline, page labels, and export as text.
 - **Works with forms:** shows fields, fills them in, and saves a copy without touching the original's bytes.
-- **Marks them up:** adds, changes and undoes highlights, notes, ink and shapes (in the engine; not in the windows yet).
+- **Marks them up:** adds, changes and undoes highlights, notes, ink and shapes (in the engine and the Blood viewer; not in the GPUI view yet).
+- **Edits files** from the command line: reorders, turns, merges and takes out pages.
 - **Copes with bad files:** encrypted files open with their password, and damaged ones are mended where that is possible.
 - **Checks and adds signatures** from the command line.
 
@@ -33,6 +34,7 @@ blood build cli.main --strip-blame -o blood-pdf
 
 ./blood-pdf FILE.pdf 1 2 page.ppm     # draw page 1 at twice its size
 ./blood-pdf FILE.pdf 1 text           # print its text; also: markdown, html, links, fields, outline, info
+./blood-pdf edit out.pdf a.pdf 3,1-2 b.pdf   # pages of files into a new one; `edit` alone lists what else it does
 ```
 
 No PDF at hand? `python3 tools/make_test_pdfs.py /tmp/pdfs` makes a few (it needs `pip install reportlab`).
@@ -90,6 +92,25 @@ One package can be used alone, such as the font engine. Pin a commit:
 ```
 Dep { name: "font", source: .Git { url: "https://github.com/karyalabs/blood-pdf.git", rev: "COMMIT", path: "font" } }
 ```
+
+### Leaving parts out
+
+An app that will never meet some kinds of file can be smaller. Everything is in by default; the Rust crate (and `blood-pdf-gpui`) has a Cargo
+feature for each part, so list the ones to keep:
+
+```toml
+blood-pdf = { git = "https://github.com/karyalabs/blood-pdf", default-features = false, features = ["jbig2", "jpeg2000"] }
+```
+
+| Feature | Saves about | Without it |
+| --- | --- | --- |
+| `jpeg2000` | 100 KB | JPEG 2000 images are left out |
+| `brotli` | 75 KB | Brotli streams (new in 2025) are not read |
+| `jbig2` | 70 KB | JBIG2 scans are left out |
+| `east-asian` | 40 KB | Text in Shift-JIS, EUC, GBK, Big5 and UHC draws and copies only if its font and text map are in the file |
+
+Without the crate, set the same parts to `false` in `render/parts.blood`. Functions of the crate that an app does not call, such as filling in forms,
+are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.
 
 ## Platforms
 

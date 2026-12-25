@@ -13,3 +13,8 @@
   engine, or `pkg/pdf` filters) as an issue on anomalyco/blood that links this repository.
 - This is a Karya Labs repo: CI, releases and process follow `karyalabs/matty`
   `docs/engineering-process.md`. Keep CI minimal and fast.
+- Keep the engine small. Run `python3 tools/size.py` before and after a feature, and give both numbers in the pull request.
+  `--symbols` lists what takes the space. Tables go in packed (see `unpack_chars` in `render/cjk.blood`).
+- A feature that many apps can do without (a codec, a big table) becomes an optional part: add a function to
+  `render/parts.blood`, start the code's one entrance with `if !has_part() { fail ... }`, and add the feature to `PARTS` in
+  `rust/build.rs`, both `Cargo.toml` files under `rust/`, and the table in the README. It stays on by default.
