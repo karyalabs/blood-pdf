@@ -206,6 +206,7 @@ impl Render for Viewer {
                     .child(self.button("about", "About", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.show_properties(true, cx))))
                     .child(self.button("print", "Print", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_print(window, cx))))
                     .child(self.button("annotate", "Annotate", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.set_annotating(!p.annotating(), window, cx))))
+                    .child(self.button("scans", "Read scans", cx, |v, _, cx| v.pdf.update(cx, |p, cx| if p.scans_read().is_some() { p.stop_reading_scans(cx) } else { p.read_scans(cx) })))
                     .child(self.button("find", "Find", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_search(window, cx))))
                     .child(self.button("theme", "Light or dark", cx, |v, _, cx| {
                         v.dark = !v.dark;

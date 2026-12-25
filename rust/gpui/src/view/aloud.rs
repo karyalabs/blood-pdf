@@ -60,6 +60,8 @@ enum From {
 
 pub(super) struct Aloud {
     speaker: Arc<dyn Speaker>,
+    /// What to do once a scan is read.
+    waiting: Option<(u64, usize, From)>,
     /// Whether it was begun; it may be paused.
     on: bool,
     playing: bool,
@@ -82,7 +84,7 @@ pub(super) struct Aloud {
 impl Default for Aloud {
     fn default() -> Self {
         Self {
-            speaker: Arc::new(SystemVoices::default()), on: false, playing: false, page: 0, at: 0, sentences: Vec::new(), saying: None, turn: 0, voice: None, speed: 1.0,
+            speaker: Arc::new(SystemVoices::default()), waiting: None, on: false, playing: false, page: 0, at: 0, sentences: Vec::new(), saying: None, turn: 0, voice: None, speed: 1.0,
             voices: None, choosing: false, trouble: None, quitting: None,
         }
     }
@@ -213,11 +215,24 @@ impl PdfView {
         Rect { x0: at(-s.x), y0: at(-s.y), x1: at(self.layout.vw - s.x), y1: at(self.layout.vh - s.y) }
     }
 
+    /// Whether reading aloud goes on once `page` is read.
+    pub(super) fn waits_for(&self, page: usize) -> bool { self.aloud.on && self.aloud.waiting.as_ref().is_some_and(|w| w.0 == self.aloud.turn && w.1 == page) }
+
+    /// The text of `page` is there, if it has any.
+    pub(super) fn scan_awaited(&mut self, page: usize, cx: &mut Context<Self>) {
+        let Some((turn, _, from)) = self.aloud.waiting.take_if(|w| w.1 == page) else { return };
+        if self.aloud.turn != turn || !self.aloud.on { return; }
+        self.find_sentence(page, from, cx);
+    }
+
     /// Looks for a sentence on `page`, and on the pages after it or, for the last one, before it. Then says it, or waits when paused.
     fn find_sentence(&mut self, page: usize, from: From, cx: &mut Context<Self>) {
         self.aloud.hush();
         let Some(doc) = self.document().cloned() else { return };
         let turn = self.aloud.turn;
+        // The text of a scan has to be read before it can be read out.
+        self.aloud.waiting = self.await_scan(page).then_some((turn, page, from));
+        if self.aloud.waiting.is_some() { return self.read_next_scan(cx); }
         let found = self.workers.run(move || look(&doc, page, from));
         self.keep_watch(cx);
         cx.spawn(async move |view, cx| {

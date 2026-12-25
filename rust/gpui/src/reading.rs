@@ -56,6 +56,8 @@ struct Page {
     blocks: Vec<Block>,
     /// Pictures of the figures, by the number of their block, with the width to show them at.
     pictures: BTreeMap<usize, (Arc<RenderImage>, f32)>,
+    /// With the text that was found in its pictures.
+    scanned: bool,
     epoch: u64,
 }
 
@@ -261,9 +263,9 @@ impl PdfView {
     }
 
     fn read_prose(&mut self, page: usize, density: f64, cx: &mut Context<Self>) {
-        let epoch = self.epoch;
+        let (epoch, scanned) = (self.epoch, self.is_scanned(page));
         let Some(p) = &mut self.prose else { return };
-        if p.reading.contains(&page) || p.pages.get(&page).is_some_and(|p| p.epoch == epoch) { return; }
+        if p.reading.contains(&page) || p.pages.get(&page).is_some_and(|p| p.epoch == epoch && p.scanned == scanned) { return; }
         p.reading.insert(page);
         let paper = self.paper();
         let read = move |doc: &Document| {
@@ -282,7 +284,7 @@ impl PdfView {
             let Some(p) = &mut view.prose else { return };
             p.reading.remove(&page);
             let (blocks, pictures) = read.and_then(|r| r.ok()).unwrap_or_default();
-            let mut old: Vec<Page> = p.pages.insert(page, Page { blocks, pictures, epoch }).into_iter().collect();
+            let mut old: Vec<Page> = p.pages.insert(page, Page { blocks, pictures, scanned, epoch }).into_iter().collect();
             if p.pages.len() > KEPT {
                 let far = p.pages.keys().copied().max_by_key(|i| i.abs_diff(page));
                 old.extend(far.and_then(|i| p.pages.remove(&i)));

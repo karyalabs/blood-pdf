@@ -7,7 +7,7 @@ description = "A GPUI view that shows PDFs, drawn by blood-pdf."
 license = "MIT"
 
 [features]
-default = ["jpeg2000", "jbig2", "brotli", "east-asian", "scripts"]
+default = ["jpeg2000", "jbig2", "brotli", "east-asian", "scripts", "scans"]
 jpeg2000 = ["blood-pdf/jpeg2000"]
 scripts = ["blood-pdf/scripts"]
 # Typed names for drawn signatures in scripts such as Devanagari and Arabic. Always there on Linux, where GPUI has the code for it anyway.
@@ -15,6 +15,8 @@ shaping = ["blood-pdf/shaping"]
 jbig2 = ["blood-pdf/jbig2"]
 brotli = ["blood-pdf/brotli"]
 east-asian = ["blood-pdf/east-asian"]
+# Has the system read text in scans. Without it a host can still bring a reader of its own.
+scans = ["blood-pdf/scans"]
 # `PdfSignatures`, and with it checking and signing. Not there by default.
 signatures = ["blood-pdf/signatures"]
 
