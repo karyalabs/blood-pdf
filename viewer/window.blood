@@ -93,6 +93,8 @@ pub enum Msg {
     /// About the ways to look at the document.
     Looks { msg: LookMsg }
     Print { msg: PrintMsg }
+    /// About changing the pages.
+    Pages { msg: PageMsg }
     /// Shows or hides the document's properties.
     ToggleDetails
     /// Leaves a text field, closes the search or drops the selection, whichever there is.
@@ -185,20 +187,25 @@ pub struct App {
     /// The author lets readers print.
     pub may_print: bool,
     pub details: Details,
+    pub sorting: Sorting,
 }
 
 priv fn page_of(t: pdfrender.Target) -> Option<u64> { if t is .Page(d) { .Some(d.page) } else { .None } }
 
-priv fn App.new(move title: str, move sizes: Vec<(f64, f64)>, move items: Vec<pdfrender.OutlineItem>, move labels: Vec<str>) -> App {
+priv fn entries_of(items: [pdfrender.OutlineItem]) -> Vec<viewer.layout.Entry> {
     let entries: Vec<viewer.layout.Entry> = []
     for it in items { entries.push(viewer.layout.Entry { depth: it.depth, open: it.open, page: page_of(it.target) }) }
+    entries
+}
+
+priv fn App.new(move title: str, move sizes: Vec<(f64, f64)>, move items: Vec<pdfrender.OutlineItem>, move labels: Vec<str>) -> App {
     let plain: Vec<Option<str>> = []
     for _ in 0..sizes.len() { plain.push(.None) }
     App {
         layout: viewer.layout.Layout.new(move sizes), title: move title, labels: move labels, tiles: [], failed: [], words: [], plain: move plain,
         typing: .Nothing, page_field: ui.TextField {}, finding: false, query: ui.TextField {}, finder: viewer.layout.Finder.new(), matching: viewer.layout.Matching {},
         reveal: false, selection: .None, drag: .None, over: .Nothing, stop: .None, stepping: .None, pressed: .None, address: .None, copying: false,
-        outline: viewer.layout.Outline { entries: move entries }, items: move items, outline_open: false, outline_y: 0.0, back: [], form: Filling.new(), marking: Marking {}, looks: Looks {}, prose: Prose {}, printing: Printing {}, may_print: true, details: Details {},
+        outline: viewer.layout.Outline { entries: entries_of(items) }, items: move items, outline_open: false, outline_y: 0.0, back: [], form: Filling.new(), marking: Marking {}, looks: Looks {}, prose: Prose {}, printing: Printing {}, may_print: true, details: Details {}, sorting: Sorting {},
         signed: Signed { looked: false, reports: [], open: false, first: 0 },
     }
 }
@@ -295,7 +302,7 @@ pub fn App.selected(a: App, page: u64) -> viewer.layout.Run {
     if page == first { viewer.layout.Run { from: p.from, to: std.u64.MAX } } else { viewer.layout.Run { from: 0, to: p.to } }
 }
 
-priv fn App.search(mut a: App) {
+pub fn App.search(mut a: App) {
     a.finder.start(a.query.value, a.layout.current(), a.layout.page_count(), a.matching)
 }
 
@@ -407,6 +414,7 @@ priv fn take(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Marks { msg } => update_marks(mut a, move msg, mut cmds),
         .Looks { msg } => update_looks(mut a, msg),
         .Print { msg } => update_print(mut a, move msg, mut cmds),
+        .Pages { msg } => update_pages(mut a, msg),
         .ToggleDetails => { a.details.open = !a.details.open; a.details.wanted = a.details.open },
         .Save => { a.end_remark(true); a.leave_field(); a.focus_field(mut cmds); a.form.saving = true },
         .Escape => if a.form.asking is .Some(_) { a.form.asking = .None } else if a.stop is .Some(_) { a.stop = .None } else if a.prose.on && !a.finding && a.typing is .Nothing { a.toggle_prose() } else if a.form.is_open() { a.drop_field(); a.focus_field(mut cmds) } else if a.marking.writing.is_some() { a.end_remark(false); cmds.focus(ui.Id.none()) } else {
@@ -599,6 +607,7 @@ priv enum Did {
 priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) -> Did needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.TlsRoots } {
     if a.form.answers.len() > 0 { fill_in(mut a, mut doc, data, mut fonts, mut sh, turn); return .Shown }
     if a.marking.jobs.len() > 0 { change_marks(mut a, mut doc, data, mut fonts, mut sh, turn); return .Shown }
+    if a.sorting.jobs.len() > 0 { change_pages(mut a, mut doc, data, mut fonts); return .Shown }
     if a.looks.jobs.len() > 0 { change_looks(mut a, mut doc, data, mut sh); return .Shown }
     if a.follow_page() { return .Shown }
     if a.printing.ask { find_printers(mut a); return .Shown }
@@ -654,13 +663,15 @@ pub fn show(title: str, path: str, data: [u8], password: str) -> u8 needs { ui.W
     if !sh.is_open() { return 2 }
     defer sh.close()
     let _ = sh.set_min_size(880.0, 320.0)
-    if opened is .None { opened = ask_password(title, data, mut sh, password != "")? }
+    let key = std.bytes.of_str(password).view_of().to_vec()
+    if opened is .None { opened = ask_password(title, data, mut sh, password != "", mut key)? }
     let .Some(doc) = move opened else { return 0 }
-    read(title, path, data, mut doc, mut sh)?
+    read(title, path, data, mut doc, mut sh, move key)?
     0
 }
 
-priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.TlsRoots } fails { pdf.Error } {
+priv fn read(title: str, path: str, opened: [u8], mut doc: pdfrender.Document, mut sh: ui.Window, move password: Vec<u8>) needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.TlsRoots } fails { pdf.Error } {
+    let data = opened
     let sizes: Vec<(f64, f64)> = []
     for i in 0..doc.page_count() { sizes.push(doc.page_size(data, i)?) }
     // The document's own title, when it has one, says more than the file's name. Some programs write this one
@@ -671,6 +682,9 @@ priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut
     let a = App.new(move shown, move sizes, (try doc.outline(data)).ok() ?? [], (try doc.page_labels(data)).ok() ?? [])
     a.form.path = path.clone()
     a.looks.layers = doc.layers()
+    a.sorting.may = doc.permissions() & (pdfrender.MAY_ASSEMBLE | pdfrender.MAY_CHANGE) != 0
+    a.sorting.password = move password
+    a.sorting.files = (try doc.attachments(data)).ok() ?? []
     a.may_print = doc.permissions() & pdfrender.MAY_PRINT != 0
     if (try doc.opening(data)).ok() is .Some(o) { a.begin(o) }
     doc.set_clock(local_now())
@@ -682,8 +696,14 @@ priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut
     let ev = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let fonts = hostfonts.HostFonts.new()
     let turn: u64 = 0
+    // The file with its pages changed, once they are.
+    let now: Vec<u8> = []
+    // The program that asks for a file, and what the file is for.
+    let picking: Vec<std.sys.IoChild> = []
+    let picked: (Asked, u64) = (.Insert, 0)
     loop {
         turn += 1
+        let data = if a.sorting.changed { now.view_of() } else { opened }
         let vp = w.vp()
         let backing = if sh.window_display() is .Some(d) && d.scale > 0.0 { d.scale.to_f64() } else { 1.0 }
         let vh = std.num.max<f64>((vp.h - a.bars_height()).to_f64(), 1.0)
@@ -706,6 +726,13 @@ priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut
         let scrolled = a.drag_scroll() || scroll_prose(mut a, mut w)
         let did = work(mut a, mut doc, data, mut fonts, mut sh, turn)
         if scrolled || did is .Shown { w.invalidate() }
+        if std.mem.take(mut a.sorting.ask) is .Some(asked) && picking.is_empty() {
+            picked = asked
+            if ask_file() is .Some(child) { picking.push(move child) } else { a.form.note = "There is no program here to choose a file with. Install zenity or kdialog."; w.invalidate() }
+        }
+        if picking.len() > 0 && (try picking[0].try_wait()).ok() is .Some(.Some(_)) {
+            if (try picking.pop()).ok() is .Some(done) { a.take_answer(picked, said_by(move done)); w.invalidate() }
+        }
         if a.form.refocus { a.form.refocus = false; ui.dispatch_with(mut w, mut a, Msg.Refocus, draw, update) }
         let kind = w.step_host_with(a, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
@@ -713,10 +740,24 @@ priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut
         let _ = sh.set_cursor(shape)
         let into = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
         // Nothing changes without input, so only work left or an animation cuts the wait short.
-        let wait: u64 = if !(did is .Nothing) { 0 } else if scrolled || w.wants_frame() { 16 } else { 1000 }
+        let wait: u64 = if !(did is .Nothing) { 0 } else if scrolled || w.wants_frame() { 16 } else if picking.len() > 0 { 100 } else { 1000 }
         if !sh.poll_inputs_with(wait, mut into, mut w, mut a, ui.OutlineText {}, draw, update) { break }
+        if std.mem.take(mut a.sorting.fresh) is .Some(f) {
+            if (try pdfrender.Document.open_with(f.bytes.view_of(), a.sorting.password.view_of())).ok() is .Some(next) {
+                next.set_clock(local_now())
+                next.start_with(f.bytes.view_of(), script.run_all)
+                let _ = next.take_changed()
+                a.take_in(mut next, f.bytes.view_of(), f, mut sh)
+                doc = move next
+                now = std.mem.take(mut f.bytes)
+                a.sorting.changed = true
+            } else { a.form.note = "The changed file can't be read, so the pages stay as they were." }
+            w.invalidate()
+        }
     }
-    keep_last(a, data)
+    for child in move picking { std.sys.IoChild.abort(move child) }
+    let data = if a.sorting.changed { now.view_of() } else { opened }
+    if !a.sorting.changed { keep_last(a, data) }
     // The window's own close button does not wait for an answer, so what was filled in goes to a copy.
     a.leave_field()
     a.end_remark(true)

@@ -42,7 +42,7 @@ priv fn agree(mut a: App, asked: Asking) needs { std.sys.Fs } {
     if asked.open != "" { a.address = .Some(asked.open.clone()); return }
     let n: u64 = 1
     loop {
-        let to = "${viewer.layout.copy_path(a.form.path, n)}.${asked.ending}".replace("(filled", "(form data").replace(".pdf.", ".")
+        let to = "${viewer.layout.copy_path(a.form.path, "filled", n)}.${asked.ending}".replace("(filled", "(form data").replace(".pdf.", ".")
         n += 1
         if (try std.sys.Fs.stat(to)).ok() is .Some(_) { continue }
         std.sys.Fs.write_atomic(to, asked.keep.view_of()) catch { std.sys.IoError { .. } => { a.form.note = "Can't write next to the original file. Is its folder read-only?"; return } }
