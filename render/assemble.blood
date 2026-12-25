@@ -244,6 +244,8 @@ pub fn NewFile.take(mut n: NewFile, mut d: Document, data: [u8], picks: [Pick]) 
     make_sound(mut d, data)
     n.sizes = if n.smaller && n.dots > 0.0 { measure_images(mut d, data, picks) } else { Map.new() }
     let removals = find_removals(mut n, mut d, data, picks)?
+    let additions = std.mem.take(mut n.additions)
+    if n.clean && !additions.is_empty() { fail .Unsupported { what: "adding content to pages while some is taken out" } }
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let root = catalog(bytes, mut d.doc)?
     let infos = all_pages(bytes, mut d.doc, mut d.pages)?
@@ -288,7 +290,7 @@ pub fn NewFile.take(mut n: NewFile, mut d: Document, data: [u8], picks: [Pick]) 
         let shown = view
         view.turns = (view.turns + picks[k].turns) % 4
         let removal = for i in 0..removals.len() { if removals[i].redaction.page == picks[k].page { break Option.Some(i) } } else { .None }
-        copy_page(mut n, mut t, bytes, mut d.doc, info, view.turns, nums[k], removal, removals, shown)?
+        copy_page(mut n, mut t, bytes, mut d.doc, info, picks[k].page, view.turns, nums[k], removal, removals, shown, additions)?
         n.pages.push(NewPage { num: nums[k], view })
         n.page_names.push(names[picks[k].page].clone())
     }
@@ -364,7 +366,7 @@ priv fn put_shared_fonts(mut out: std.bytes.Bytes, mut n: NewFile, mut t: Taking
     }
 }
 
-priv fn copy_page(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo, turns: u64, num: u64, removal: Option<u64>, removals: Vec<Removal>, shown: PageView) fails { pdf.Error } {
+priv fn copy_page(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo, index: u64, turns: u64, num: u64, removal: Option<u64>, removals: Vec<Removal>, shown: PageView, additions: Vec<Addition>) fails { pdf.Error } {
     let id = pdf.get_obj(data, mut doc, p.obj_num)?
     let again = t.map.get_cloned(p.obj_num) != .Some(num)
     let drop: Vec<str> = ["Type", "Parent", "Resources", "MediaBox", "CropBox", "Rotate"]
@@ -372,11 +374,14 @@ priv fn copy_page(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, p
     if n.clean { drop_all_but(mut drop, data, doc, id, KEPT_IN_PAGE) }
     if again { for key in ["Annots", "StructParents", "B"] { drop.push(key.clone()) } }
     t.shared = (try shared_resources(data, mut doc, p)).ok() ?? .None
+    let added: Vec<Addition> = []
+    for a in additions { if a.page == index { added.push(a.clone()) } }
+    if !added.is_empty() { drop.push("Contents") }
     let out = std.bytes.Bytes.new()
     out.push_str("<</Type/Page/Parent $PAGE_TREE 0 R")
     copy_entries(mut out, mut n, mut t, data, mut doc, id, 0, drop.view_of())
     for (key, value) in [("MediaBox", p.inh_mediabox), ("CropBox", p.inh_cropbox), ("Resources", p.inh_resources)] {
-        if n.clean && key == "Resources" { continue }
+        if (n.clean || !added.is_empty()) && key == "Resources" { continue }
         if key == "Resources" && has_shared_fonts(data, mut doc, t) && value is .Some(v) && (try pdf.resolve_obj(data, mut doc, v)).ok() is .Some(own) {
             out.push_str("/Resources<<")
             copy_entries(mut out, mut n, mut t, data, mut doc, own, 0, ["Font"])
@@ -392,6 +397,7 @@ priv fn copy_page(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, p
         else if key == "MediaBox" { out.push_str("/MediaBox[0 0 612 792]") }
     }
     if n.clean { clean_page(mut out, mut n, mut t, data, mut doc, p, id, removal, removals, shown, again)? }
+    if !added.is_empty() { put_added(mut out, mut n, mut t, data, mut doc, p, id, added)? }
     if turns != 0 { out.push_str("/Rotate ${turns * 90}") }
     if again && dict_find(data, mut doc, id, "Annots")? is .Some(list) {
         // An annotation belongs to one page, so the copy of a page gets copies of them.

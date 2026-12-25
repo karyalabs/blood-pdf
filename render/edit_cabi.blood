@@ -78,6 +78,18 @@ pub fn c_edit_detail(handle: u64, which: u32, text: [u8]) -> i64 {
 @export("pdfr_edit_leave_out")
 pub fn c_edit_leave_out(handle: u64, index: u64) -> i64 { with_edit(handle) { mut e => e.file.leave_out(index); 0 } }
 
+/// Adds an object that `pdfr_edit_put_on` can name in its resources and returns its number: `text` itself, or, unless `body` is empty, a stream with the
+/// entries `text`. With glyph numbers in `keep`, `body` is a font, and is cut down to them.
+@export("pdfr_edit_object")
+pub fn c_edit_object(handle: u64, text: [u8], body: [u8], keep: [u32]) -> i64 { with_edit(handle) { mut e => e.file.add_object(text, body, keep).to_i64() } }
+
+/// Puts content on page `index` of the document that is taken next. `flags`: 1 under what the page has, 2 not part of what the document says. `body` counts in points from
+/// the top left corner of the page as shown, with y going down. `resources` has the entries of its resources.
+@export("pdfr_edit_put_on")
+pub fn c_edit_put_on(handle: u64, index: u64, flags: u32, body: [u8], resources: [u8]) -> i64 {
+    with_edit(handle) { mut e => e.file.put_on(index, (flags & 1) != 0, (flags & 2) != 0, body, resources); 0 }
+}
+
 /// Takes pages of the document behind `doc`, opened from `data`. `picks` has two numbers for each: the page, and quarter turns
 /// clockwise. After `pdfr_redact` it returns -8 when it needs a font first. Returns the number of the first in the new file; the others follow.
 @export("pdfr_edit_take")

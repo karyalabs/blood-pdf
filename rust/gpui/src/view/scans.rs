@@ -3,7 +3,7 @@
 
 use std::{collections::{HashSet, VecDeque}, sync::atomic::{AtomicBool, Ordering}};
 
-use blood_pdf::{ScanError, ScanReader};
+use blood_pdf::{NewFile, ScanError, ScanReader};
 
 use crate::voices::own_language;
 
@@ -23,6 +23,8 @@ pub struct ScanWords {
     pub no_reader: SharedString,
     /// Some could not be read: `{count}`.
     pub failed: SharedString,
+    /// In the search bar, once all are read: a button that puts their text into the document.
+    pub keep: SharedString,
 }
 
 impl Default for ScanWords {
@@ -35,12 +37,18 @@ impl Default for ScanWords {
             none: "There are no scanned pages left to read".into(),
             no_reader: no_reader.into(),
             failed: "Scanned pages that could not be read: {count}".into(),
+            keep: "Add their text to the file".into(),
         }
     }
 }
 
 /// What came of a page.
-enum Outcome { NoScan, Read(Arc<str>), Not(ScanError) }
+enum Outcome {
+    NoScan,
+    /// The page's text now, and whether some of it was found.
+    Read(Arc<str>, bool),
+    Not(ScanError),
+}
 
 pub(super) struct Scanning {
     reader: Option<Arc<dyn ScanReader>>,
@@ -62,6 +70,8 @@ pub(super) struct Scanning {
     /// A page that reading aloud waits for.
     first: Option<usize>,
     note: Option<SharedString>,
+    /// Text was found that the file does not have.
+    found: bool,
     /// Counts the pages read, so that a search under way does not bring back the text from before.
     pub(super) read: usize,
     /// The search began anew for a page read, and is not to take the reader anywhere.
@@ -76,7 +86,7 @@ impl Default for Scanning {
         let reader = None;
         Self {
             reader, alone: true, missing: false, workers: Workers::new(threads().min(1)), at: None, known: HashMap::new(), failed: HashSet::new(), looking: false, left: VecDeque::new(), all: 0, first: None,
-            note: None, read: 0, calm: false,
+            note: None, found: false, read: 0, calm: false,
         }
     }
 }
@@ -87,7 +97,7 @@ impl Scanning {
         self.stop();
         self.known.clear();
         self.failed.clear();
-        (self.first, self.note, self.calm) = (None, None, false);
+        (self.first, self.note, self.calm, self.found) = (None, None, false, false);
         self.read += 1;
     }
 
@@ -157,6 +167,15 @@ impl PdfView {
         cx.notify();
     }
 
+    /// Whether text was found in scans that the document does not have yet, and it lets its reader change it.
+    pub fn can_keep_scanned_text(&self) -> bool { self.scanning.found && self.can_change_pages() }
+
+    /// Puts the text found in scans into the document, so that every program can search and copy it once the host saved. It does not show. Can be undone like a change of the pages.
+    pub fn keep_scanned_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_keep_scanned_text() { return; }
+        self.rearrange(|doc| NewFile::new().all(doc).scanned_text(doc), Default::default(), self.current_page(), window, cx);
+    }
+
     /// How many of the pages that [`PdfView::read_scans`] reads are done, and how many there are, while it does.
     pub fn scans_read(&self) -> Option<(usize, usize)> { (self.scanning.all > 0).then(|| (self.scanning.all - self.scanning.left.len(), self.scanning.all)) }
 
@@ -193,13 +212,15 @@ impl PdfView {
         let known = self.scanning.known.get(&page).copied();
         let stopped = stop.clone();
         let job = self.scanning.workers.run_untimed(move || {
-            if doc.has_scanned_text(page) { return Outcome::Read(doc.text(page).map_or("".into(), |t| t.text.into())); }
+            let text = || doc.text(page).map_or("".into(), |t| Arc::<str>::from(t.text));
+            if doc.has_scanned_text(page) { return Outcome::Read(text(), true); }
             if !known.unwrap_or_else(|| doc.is_scan(page) == Ok(true)) { return Outcome::NoScan; }
             // The document may say what language it is in.
             let of = |parts: blood_pdf::Structure| parts.parts.into_iter().map(|p| p.lang).find(|l| !l.is_empty());
             let languages: Vec<String> = doc.structure(page).ok().and_then(of).into_iter().chain([own_language().to_string()]).filter(|l| !l.is_empty()).collect();
+            let before = text().len();
             match doc.read_scan(page, &*reader, &languages, &stop) {
-                Ok(()) => Outcome::Read(doc.text(page).map_or("".into(), |t| t.text.into())),
+                Ok(()) => { let now = text(); let more = now.len() > before; Outcome::Read(now, more) }
                 Err(e) => Outcome::Not(e),
             }
         });
@@ -221,7 +242,8 @@ impl PdfView {
         let mut done = true;
         match outcome {
             Outcome::NoScan => {}
-            Outcome::Read(text) => {
+            Outcome::Read(text, found) => {
+                s.found |= found;
                 s.read += 1;
                 s.missing = false;
                 self.search_scan(page, text, cx);
@@ -272,7 +294,8 @@ impl PdfView {
         }
         let doc = self.document()?;
         let left = self.scanning.reader.is_some() && self.scanning.known.iter().any(|(&p, &scan)| scan && !self.scanning.failed.contains(&p) && !doc.has_scanned_text(p));
-        left.then(|| self.button("read-scans", words.read.clone(), cx, |view, _, cx| view.read_scans(cx)).into_any_element())
+        if left { return Some(self.button("read-scans", words.read.clone(), cx, |view, _, cx| view.read_scans(cx)).into_any_element()); }
+        self.can_keep_scanned_text().then(|| self.button("keep-scans", words.keep.clone(), cx, |view, window, cx| view.keep_scanned_text(window, cx)).into_any_element())
     }
 
     fn scan_progress(&self) -> Option<SharedString> {

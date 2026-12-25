@@ -15,6 +15,11 @@ mod system;
 #[path = "scan/tesseract.rs"]
 mod system;
 
+#[path = "scan/save.rs"]
+mod save;
+
+pub(crate) use save::put_in;
+
 /// A word in a picture of text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScannedWord {
@@ -103,6 +108,8 @@ pub(crate) trait Overlay: Send + Sync {
     /// Puts the words behind those that the page has.
     fn add(&self, page: usize, turns: i32, text: &mut PageText);
     fn add_parts(&self, page: usize, turns: i32, parts: &mut Structure);
+    /// What was found on a page, with places as the file shows it, without turning the view.
+    fn lines(&self, page: usize) -> Option<Vec<ScannedLine>>;
 }
 
 #[derive(Default)]
@@ -136,7 +143,29 @@ impl Overlay for Scans {
         parts.breaks.extend(set.breaks);
         parts.parts.extend(set.parts);
     }
+
+    fn lines(&self, page: usize) -> Option<Vec<ScannedLine>> {
+        let pages = self.pages();
+        let found = pages.get(&page)?;
+        let mut lines: Vec<ScannedLine> = found.lines.iter().filter(|l| !l.words.is_empty()).cloned().collect();
+        for word in lines.iter_mut().flat_map(|l| &mut l.words) { word.area = turn(word.area, found.size, -found.turns); }
+        Some(lines)
+    }
 }
+
+impl ScannedLine {
+    /// Its words with their places. On a level line all are as high as it is, so that a selection looks even.
+    fn leveled(&self) -> Vec<(&str, Rect)> {
+        let Some(around) = self.words.iter().map(|w| w.area).reduce(union) else { return Vec::new() };
+        let mut heights: Vec<f32> = self.words.iter().map(|w| w.area.y1 - w.area.y0).collect();
+        heights.sort_by(f32::total_cmp);
+        let level = around.y1 - around.y0 < heights[heights.len() / 2] * 1.7;
+        self.words.iter().map(|w| (w.text.as_str(), if level { Rect { y0: around.y0, y1: around.y1, ..w.area } } else { w.area })).collect()
+    }
+}
+
+/// Whether letters of `word` go from right to left.
+fn is_backward(word: &str) -> bool { word.chars().any(|c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}')) }
 
 /// The words of a page as text, for behind what the page has.
 #[derive(Default)]
@@ -165,13 +194,8 @@ impl Scanned {
             let around = line.words.iter().map(|w| w.area).reduce(union).unwrap_or(line.words[0].area);
             let start = from + out.text.len();
             begun = Some(begun.map_or((start, around), |b| (b.0, union(b.1, around))));
-            // Words of a level line are all as high as it is, so that a selection looks even.
-            let mut heights: Vec<f32> = line.words.iter().map(|w| w.area.y1 - w.area.y0).collect();
-            heights.sort_by(f32::total_cmp);
-            let level = around.y1 - around.y0 < heights[heights.len() / 2] * 1.7;
-            for (k, word) in line.words.iter().enumerate() {
-                let r = if level { Rect { y0: around.y0, y1: around.y1, ..word.area } } else { word.area };
-                let backward = word.text.chars().any(|c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}'));
+            for (k, (word, (_, r))) in line.words.iter().zip(line.leveled()).enumerate() {
+                let backward = is_backward(&word.text);
                 let whole: f32 = word.text.chars().map(breadth).sum::<f32>().max(0.1);
                 let mut done = 0.0;
                 for c in word.text.chars() {
@@ -293,7 +317,7 @@ impl Document {
 
     /// Puts text that was found in pictures behind the text that `page` has, in every clone of this document, for [`Document::text`],
     /// [`Document::search`] and [`Document::structure`]. Places are in points on the page as shown. Words over text of the page's own are left out. `None` forgets
-    /// what was found. It is not saved, and [`Document::export`] and [`crate::compare`] leave it out.
+    /// what was found. [`Document::save`] does not write it, [`crate::NewFile::scanned_text`] does; [`Document::export`] and [`crate::compare`] leave it out.
     pub fn set_scanned_text(&self, page: usize, lines: Option<Vec<ScannedLine>>) -> Result<(), Error> {
         let (w, h) = self.page_size(page)?;
         let own = self.page_text(page)?;
@@ -337,12 +361,12 @@ impl Document {
 mod tests {
     use super::*;
 
-    fn line(begins: bool, y: f32, words: &[(&str, f32, f32)]) -> ScannedLine {
+    pub(super) fn line(begins: bool, y: f32, words: &[(&str, f32, f32)]) -> ScannedLine {
         ScannedLine { begins, words: words.iter().map(|w| ScannedWord { text: w.0.into(), area: Rect { x0: w.1, y0: y, x1: w.2, y1: y + 10.0 } }).collect() }
     }
 
     /// 100 by 100 points, all of it a gray picture, and `more`.
-    fn scan(more: &str) -> Document { Document::open(crate::tests::one_page(&format!("q 100 0 0 100 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x7f EI Q {more}"))).unwrap() }
+    pub(super) fn scan(more: &str) -> Document { Document::open(crate::tests::one_page(&format!("q 100 0 0 100 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x7f EI Q {more}"))).unwrap() }
 
     #[test]
     fn words_from_a_picture_become_the_text_of_the_page() {

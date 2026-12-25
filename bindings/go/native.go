@@ -155,6 +155,12 @@ func nativeEditNew(handle *uint64) int64 {
 	})
 }
 
+func nativeEditObject(handle uint64, text []byte, body []byte, keep []uint32) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_edit_object(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(text)), C.size_t(len(text)), (*C.uint8_t)(unsafe.SliceData(body)), C.size_t(len(body)), (*C.uint32_t)(unsafe.SliceData(keep)), C.size_t(len(keep)))
+	})
+}
+
 func nativeEditOrder(handle uint64, order []uint32) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_edit_order(C.uint64_t(handle), (*C.uint32_t)(unsafe.SliceData(order)), C.size_t(len(order)))
@@ -164,6 +170,12 @@ func nativeEditOrder(handle uint64, order []uint32) int64 {
 func nativeEditOutline(handle uint64, record []byte) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_edit_outline(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(record)), C.size_t(len(record)))
+	})
+}
+
+func nativeEditPutOn(handle uint64, index uint64, flags uint32, body []byte, resources []byte) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_edit_put_on(C.uint64_t(handle), C.uint64_t(index), C.uint32_t(flags), (*C.uint8_t)(unsafe.SliceData(body)), C.size_t(len(body)), (*C.uint8_t)(unsafe.SliceData(resources)), C.size_t(len(resources)))
 	})
 }
 

@@ -1,0 +1,28 @@
+namespace pdfrender
+
+test "content goes on pages of every kind, over and under" {
+    // A page turned by a quarter whose content leaves a state open, one with a list of streams and a name that is taken, and one with nothing.
+    let file = nav_file("", ["/Rotate 90/MediaBox[10 20 110 220]/Contents 6 0 R", "/MediaBox[0 0 100 100]/Contents[7 0 R 7 0 R]/Resources<</XObject<</Added1 8 0 R>>>>", "/MediaBox[0 0 100 100]"], [
+        "<</Length 22>>stream\nq 5 0 0 5 9 9 cm q W n\nendstream", "<</Length 10>>stream\n/Added1 Do\nendstream",
+        "<</Type/XObject/Subtype/Form/BBox[0 0 100 100]/Length 25>>stream\n0 0 1 rg 0 0 100 100 re f\nendstream",
+    ])
+    let data = file.view_of()
+    let n = NewFile.new()
+    let state = n.add_object(b"<</CA 1/ca 1>>", [], [])
+    let red = "/S gs 1 0 0 rg 0 0 10 10 re f"
+    for i in 0..3u64 { n.put_on(i, i == 1, i == 2, std.bytes.of_str(red).view_of(), std.bytes.of_str("/ExtGState<</S $state 0 R>>").view_of()) }
+    let d = Document.open(data)?
+    let first = n.take(mut d, data, [Pick { page: 0 }, Pick { page: 1 }, Pick { page: 2 }])?
+    let out = n.finish([first, first + 1, first + 2])?
+    let again = Document.open(out.view_of())?
+    let colors = ""
+    for i in 0..3u64 {
+        let (w, h) = again.page_size(out.view_of(), i)?
+        assert w == (if i == 0 { 200.0 } else { 100.0 })
+        let b = again.render(out.view_of(), i, 1.0, Tile { x: 0, y: 0, w: w.to_u64(), h: h.to_u64() })?
+        let at = (5 * w.to_u64() + 5) * 4
+        colors.push("${b.pixels[at]} ${b.pixels[at + 1]} ${b.pixels[at + 2]}, ")
+    }
+    // The second page paints over what is under it.
+    assert colors == "255 0 0, 0 0 255, 255 0 0, "
+}

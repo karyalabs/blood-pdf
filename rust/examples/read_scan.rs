@@ -1,13 +1,15 @@
 //! Has the system read the text of scanned pages: `read_scan FILE.pdf [PAGE] [LANGUAGE...]`, pages counted from 0. Prints what each page is, how long it took and
-//! the text; with `--boxes` each word with its place in points instead, for `tools/check_scans.py`. Needs `--features scans`.
+//! the text; with `--boxes` each word with its place in points instead, for `tools/check_scans.py`. With `--save OUT.pdf` it also writes the file with the
+//! text in it. Needs `--features scans`.
 
 use std::{sync::atomic::AtomicBool, time::Instant};
 
-use blood_pdf::{Document, SystemReader};
+use blood_pdf::{Document, NewFile, SystemReader};
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let boxes = args.iter().position(|a| a == "--boxes").map(|i| args.remove(i)).is_some();
+    let save = args.iter().position(|a| a == "--save").filter(|i| i + 1 < args.len()).map(|i| { args.remove(i); args.remove(i) });
     let Some(file) = args.first() else { return eprintln!("read_scan FILE.pdf [PAGE] [LANGUAGE...]") };
     let doc = Document::open(std::fs::read(file).unwrap()).unwrap();
     let one = args.get(1).and_then(|p| p.parse::<usize>().ok());
@@ -29,4 +31,5 @@ fn main() {
             at += word.len();
         }
     }
+    if let Some(to) = save { std::fs::write(to, NewFile::new().all(&doc).scanned_text(&doc).save().unwrap()).unwrap(); }
 }

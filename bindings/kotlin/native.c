@@ -138,6 +138,12 @@ JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_editNew(JNIEnv *env, 
     return checked(pdfr_edit_new(at(env, handle)));
 }
 
+JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_editObject(JNIEnv *env, jclass type, jlong handle, jobject text, jlong text_len, jobject body, jlong body_len, jobject keep, jlong keep_len) {
+    (void)env, (void)type;
+    blood_thread_enter();
+    return checked(pdfr_edit_object((uint64_t)handle, at(env, text), (size_t)text_len, at(env, body), (size_t)body_len, at(env, keep), (size_t)keep_len));
+}
+
 JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_editOrder(JNIEnv *env, jclass type, jlong handle, jobject order, jlong order_len) {
     (void)env, (void)type;
     blood_thread_enter();
@@ -148,6 +154,12 @@ JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_editOutline(JNIEnv *e
     (void)env, (void)type;
     blood_thread_enter();
     return checked(pdfr_edit_outline((uint64_t)handle, at(env, record), (size_t)record_len));
+}
+
+JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_editPutOn(JNIEnv *env, jclass type, jlong handle, jlong index, jint flags, jobject body, jlong body_len, jobject resources, jlong resources_len) {
+    (void)env, (void)type;
+    blood_thread_enter();
+    return checked(pdfr_edit_put_on((uint64_t)handle, (uint64_t)index, (uint32_t)flags, at(env, body), (size_t)body_len, at(env, resources), (size_t)resources_len));
 }
 
 JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_editSmaller(JNIEnv *env, jclass type, jlong handle, jdouble dots, jint quality) {

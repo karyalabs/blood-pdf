@@ -29,8 +29,10 @@ internal object Native {
     @JvmStatic external fun editLeaveOut(handle: Long, index: Long): Long
     @JvmStatic external fun editLock(handle: Long, user: ByteBuffer?, userLen: Long, owner: ByteBuffer?, ownerLen: Long, rights: Int, random: ByteBuffer?, randomLen: Long): Long
     @JvmStatic external fun editNew(handle: ByteBuffer): Long
+    @JvmStatic external fun editObject(handle: Long, text: ByteBuffer?, textLen: Long, body: ByteBuffer?, bodyLen: Long, keep: ByteBuffer?, keepLen: Long): Long
     @JvmStatic external fun editOrder(handle: Long, order: ByteBuffer?, orderLen: Long): Long
     @JvmStatic external fun editOutline(handle: Long, record: ByteBuffer?, recordLen: Long): Long
+    @JvmStatic external fun editPutOn(handle: Long, index: Long, flags: Int, body: ByteBuffer?, bodyLen: Long, resources: ByteBuffer?, resourcesLen: Long): Long
     @JvmStatic external fun editSmaller(handle: Long, dots: Double, quality: Int): Long
     @JvmStatic external fun editTake(handle: Long, doc: Long, data: ByteBuffer?, dataLen: Long, picks: ByteBuffer?, picksLen: Long): Long
     @JvmStatic external fun editUnlock(handle: Long): Long
