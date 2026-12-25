@@ -75,8 +75,9 @@ between them; a one-bit mask keeps its exact edges.
 ICC profiles, CalRGB and CalGray into sRGB: relative to the white of the paper, with black kept black. A profile within two
 levels of sRGB counts as sRGB. Profiles without color tables for the channels they name are left out, and the number of
 channels then picks gray, RGB or CMYK. DefaultGray, DefaultRGB and DefaultCMYK are followed. CMYK without a profile blends the
-16 full mixes of ink, measured from Poppler's output. `pkg/image` returns CMYK JPEGs with the black already mixed in, so those are decoded twice
-to get the four inks apart.
+16 full mixes of ink, measured from Poppler's output. `render/jpeg_scan.blood` reads baseline
+JPEGs in one pass, at any of the four sizes and with all their channels; `pkg/image` gets the progressive and the odd ones.
+It returns CMYK with the black already mixed in, so it has to decode those twice to get the four inks apart.
 
 An image that cannot be decoded is left out, and `Stats.skipped_images` counts it.
 

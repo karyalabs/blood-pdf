@@ -388,6 +388,13 @@ priv fn color_pixels(st: Spaces, space: u64, i: ImageInfo, move s: Samples, mut 
         return
     }
     p.px = Vec.filled<u8>(s.w * s.h * 4, 0)
+    if !keyed && s.bits == 8 && n == 4 && st.all[space] is .Cmyk {
+        for y in 0..s.h {
+            let to = p.px.slice_mut(y * s.w * 4, (y + 1) * s.w * 4)
+            cmyk_line(s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)], s.step, low.view_of(), gain.view_of(), mut to)
+        }
+        return
+    }
     if keyed { p.matte = .Some([0, 0, 0]) }
     let mask = Vec.filled<u8>(if keyed { s.w * s.h } else { 0 }, 255)
     let v = Vec.filled<f64>(n, 0.0)

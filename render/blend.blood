@@ -131,6 +131,7 @@ priv fn blend_row(mut dst: [u8], src: [u8], cov: [u8]) {
         if share == 0 { i += 8; continue }
         let s = std.simd.u32x8.load(src, i * 4)
         if share != 0xffff_ffff_ffff_ffff { s = scale_px_8(s, lanes_of(cov, i)) }
+        else if std.simd.boolx8.all((s >> 24u32) == full) { std.simd.u32x8.store(s, mut dst, i * 4); i += 8; continue }
         std.simd.u32x8.store(s + scale_px_8(std.simd.u32x8.load(dst, i * 4), full - (s >> 24u32)), mut dst, i * 4)
         i += 8
     }

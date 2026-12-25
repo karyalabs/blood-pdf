@@ -260,8 +260,11 @@ priv fn scale_to(mut t: Scaler, src: [u8], w: u64, ch: u64, x: Axis, y: Axis, mu
     if ch == PACKED { bit_spans(x, mut t.spans) }
     t.held = [std.u64.MAX, std.u64.MAX]
     for s in y.shares {
-        t.sums.clear()
-        for _ in 0..n { t.sums.push(1 << 21) }
+        let few = s.count <= 2
+        if !few {
+            t.sums.clear()
+            for _ in 0..n { t.sums.push(1 << 21) }
+        }
         for i in 0..s.count.to_u64() {
             let row = s.first.to_u64() + i
             let k = y.weights[s.at.to_u64() + i]
@@ -273,11 +276,28 @@ priv fn scale_to(mut t: Scaler, src: [u8], w: u64, ch: u64, x: Axis, y: Axis, mu
                 else { scale_line(src[(row * w * ch)..((row + 1) * w * ch)], ch, x, mut t.lines[slot]) }
                 t.held[slot] = row
             }
-            add_line(mut t.sums.slice_mut(0, n), t.lines[slot].view_of(), k)
+            if !few { add_line(mut t.sums.slice_mut(0, n), t.lines[slot].view_of(), k) }
+        }
+        if few {
+            let at = s.at.to_u64()
+            let one = (s.first & 1).to_u64()
+            // A line that counts for nothing may never have been made.
+            let (ka, kb) = (y.weights[at], if s.count == 2 { y.weights[at + 1] } else { 0 })
+            if ka == 0 { mix_lines(mut out.slice_mut(done, done + n), t.lines[1 - one].view_of(), t.lines[1 - one].view_of(), 0, kb) }
+            else { mix_lines(mut out.slice_mut(done, done + n), t.lines[one].view_of(), if kb == 0 { t.lines[one].view_of() } else { t.lines[1 - one].view_of() }, ka, kb) }
+            done += n
+            continue
         }
         cut_sums(mut out.slice_mut(done, done + n), t.sums.view_of())
         done += n
     }
+}
+
+/// `add_line` for two lines and `cut_sums` in one go.
+@overflow(wrap)
+priv fn mix_lines(mut out: [u8], a: [u32], b: [u32], ka: u32, kb: u32) {
+    if a.len() != out.len || b.len() != out.len { return }
+    for j in 0..out.len { out[j] = ((a[j] * ka + b[j] * kb + (1 << 21)) >> 22).to_u8() }
 }
 
 priv fn cut_sums(mut out: [u8], sums: [u32]) {

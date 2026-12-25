@@ -1,0 +1,82 @@
+namespace pdfrender
+
+/// A picture with slopes and edges in every channel.
+priv fn busy(w: u32, h: u32, halved: bool) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = []
+    for y in 0..h { for x in 0..w { pixels.push_bytes([((x * 7 + y * 3) & 255).to_u8(), if (x / 9 + y / 5) % 2 == 0 { 230 } else { 20 }, ((x * y) & 255).to_u8(), 255]) } }
+    let i = image.Image { w, h, pixels: move pixels }
+    if halved { image.jpeg_encode_420(i, 80)? } else { image.jpeg_encode(i, 80)? }
+}
+
+test "one pass gives the pixels pkg/image gives" {
+    let sizes: [(u32, u32); 4] = [(64, 64), (61, 43), (17, 90), (130, 16)]
+    for (w, h) in sizes {
+        for halved in [false, true] {
+            let file = busy(w, h, halved)?
+            for need in [1u32, 2, 4, 8] {
+                let .Some(mine) = scan_samples(file.view_of(), need) else { assert false; return }
+                let theirs = jpeg_pixels(file.view_of(), need)?
+                assert mine.w == theirs.w.to_u64() && mine.h == theirs.h.to_u64()
+                assert mine.bytes.view_of().eq(theirs.pixels.view_of())
+            }
+        }
+    }
+}
+
+/// 32 by 16 pixels, of one color in four channels, given as levels around 128.
+priv fn four_channels(levels: [i32; 4], adobe: Option<u8>) -> Vec<u8> {
+    let out: Vec<u8> = [0xff, 0xd8, 0xff, 0xdb, 0, 67, 0]
+    for _ in 0..64 { out.push(8) }
+    if adobe is .Some(t) { out.push_bytes([0xff, 0xee, 0, 14, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, t]) }
+    out.push_bytes([0xff, 0xc0, 0, 20, 8, 0, 16, 0, 32, 4, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11, 0])
+    // Levels: 0 for no change, 10 for one of 6 bits. The rest: 0 for the end of the block.
+    out.push_bytes([0xff, 0xc4, 0, 21, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6])
+    out.push_bytes([0xff, 0xc4, 0, 20, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    out.push_bytes([0xff, 0xda, 0, 14, 4, 1, 0, 2, 0, 3, 0, 4, 0, 0, 63, 0])
+    let bits: u64 = 0
+    for v in levels { bits = (((bits << 2) | 2) << 7) | ((if v < 0 { v + 63 } else { v }).to_u64() << 1) }
+    // Four bits short of 5 bytes, and 56 more for the other blocks.
+    bits <<= 4
+    for k in 0..5u64 { out.push(((bits >> (32 - k * 8)) & 255).to_u8()) }
+    for _ in 0..6 { out.push(0) }
+    out.push(15)
+    out.push_bytes([0xff, 0xd9])
+    out
+}
+
+test "CMYK comes out as its four inks, whatever the transform" {
+    let plain = four_channels([40, -50, 33, -63], .None)
+    let coded = four_channels([40, -50, 33, -63], .Some(2))
+    for need in [1u32, 2, 4, 8] {
+        let .Some(a) = scan_samples(plain.view_of(), need) else { assert false; return }
+        assert a.w == 4 * need.to_u64() && a.h == 2 * need.to_u64() && a.n == 4
+        for i in 0..(a.w * a.h) { assert a.bytes.view_of()[(i * 4)..(i * 4 + 4)].eq([168u8, 78, 161, 65]) }
+        let .Some(b) = scan_samples(coded.view_of(), need) else { assert false; return }
+        // The color is 214, 162, 79; black is not coded.
+        assert b.bytes.view_of()[0..4].eq([41u8, 93, 176, 65])
+    }
+}
+
+test "damaged scans are turned down, and no wrong byte traps" {
+    let file = busy(40, 40, true)?
+    assert scan_samples(file.view_of()[0..(file.len() / 2)], 8).is_none()
+    for i in 2..file.len() {
+        for v in [0u8, 0xff, 0x11, 0x84] {
+            let bad = file.clone()
+            bad[i] = v
+            let _ = scan_samples(bad.view_of(), [1u32, 2, 4, 8][i & 3])
+        }
+    }
+}
+
+test "a line of inks has the colors its pixels have" {
+    let line: Vec<u8> = []
+    for i in 0..23u64 { line.push_bytes([(i * 11).to_u8(), (255 - i * 9).to_u8(), (i * 40 & 255).to_u8(), (i * i & 255).to_u8()]) }
+    let out = Vec.filled<u8>(23 * 4, 0)
+    cmyk_line(line.view_of(), 4, [0.0, 0.0, 0.0, 1.0], [1.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0, -1.0 / 255.0], mut out.slice_mut(0, 92))
+    for i in 0..23u64 {
+        let want = cmyk_rgb(line[i * 4].to_f64() / 255.0, line[i * 4 + 1].to_f64() / 255.0, line[i * 4 + 2].to_f64() / 255.0, 1.0 - line[i * 4 + 3].to_f64() / 255.0)
+        let got = std.bytes.load_u32_le(out.view_of(), i * 4)
+        for shift in [0u32, 8, 16] { assert (((want >> shift) & 255).to_i32() - ((got >> shift) & 255).to_i32()).abs() <= 1 }
+    }
+}
