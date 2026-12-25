@@ -305,7 +305,7 @@ priv fn new_hash(revision: u64, password: [u8], salt: [u8], user: [u8]) -> Vec<u
     let m = password.to_vec()
     m.push_bytes(salt)
     m.push_bytes(user)
-    let k = sha256(m.view_of())
+    let k = std.crypto.sha256(m.view_of()).to_vec()
     if revision < 6 { return k }
     let round: u64 = 0
     let last: u64 = 0
@@ -316,7 +316,7 @@ priv fn new_hash(revision: u64, password: [u8], salt: [u8], user: [u8]) -> Vec<u
         let sum: u64 = 0
         for j in 0..16u64 { sum += e[j].to_u64() }
         k = match sum % 3 {
-            0 => sha256(e.view_of()),
+            0 => std.crypto.sha256(e.view_of()).to_vec(),
             1 => sha512(e.view_of(), 8, 48),
             _ => sha512(e.view_of(), 0, 64),
         }

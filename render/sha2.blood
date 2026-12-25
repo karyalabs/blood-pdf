@@ -1,5 +1,5 @@
-/// SHA-256, SHA-384 and SHA-512 (FIPS 180-4), for the keys of encrypted files. A key takes under a megabyte of
-/// hashing, so these are written to be small. `std.crypto` has faster ones that take 60 KB.
+/// SHA-384 and SHA-512 (FIPS 180-4), for the keys of encrypted files. A key takes under a megabyte of hashing, so these are written to
+/// be small: the faster ones of `std.crypto` take 60 KB. Its SHA-256 is here anyway, for comparing streams.
 namespace pdfrender
 
 /// The round constants of SHA-512. Those of SHA-256 are the upper halves of the first 64.
@@ -51,34 +51,6 @@ priv fn sha2_padded(data: [u8], block: u64) -> Vec<u8> {
     for _ in 8..block / 8 { m.push(0) }
     for i in 0..8u64 { m.push((((data.len() * 8) >> (56 - i * 8)) & 0xff).to_u8()) }
     m
-}
-
-@overflow(wrap)
-priv fn sha256(data: [u8]) -> Vec<u8> {
-    let m = sha2_padded(data, 64)
-    let h: [u32; 8] = [0; 8]
-    for i in 0..8u64 { h[i] = (SHA2_START[i] >> 32).to_u32() }
-    let w: [u32; 64] = [0; 64]
-    let at: u64 = 0
-    while at < m.len() {
-        for i in 0..16u64 { w[i] = std.bytes.load_u32_be(m.view_of(), at + i * 4) }
-        for i in 16..64u64 {
-            let a = w[i - 15]
-            let b = w[i - 2]
-            w[i] = w[i - 16] + (turn32(a, 7) ^ turn32(a, 18) ^ (a >> 3)) + w[i - 7] + (turn32(b, 17) ^ turn32(b, 19) ^ (b >> 10))
-        }
-        let v = h
-        for i in 0..64u64 {
-            let t = v[7] + (turn32(v[4], 6) ^ turn32(v[4], 11) ^ turn32(v[4], 25)) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + (SHA2_ROUNDS[i] >> 32).to_u32() + w[i]
-            let u = (turn32(v[0], 2) ^ turn32(v[0], 13) ^ turn32(v[0], 22)) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]))
-            v = [t + u, v[0], v[1], v[2], v[3] + t, v[4], v[5], v[6]]
-        }
-        for i in 0..8u64 { h[i] = h[i] + v[i] }
-        at += 64
-    }
-    let out: Vec<u8> = []
-    for x in h { for i in 0..4u32 { out.push(((x >> (24 - i * 8)) & 0xff).to_u8()) } }
-    out
 }
 
 /// The first `size` bytes of SHA-512 from the start values at `from`: 8 and 48 give SHA-384.
