@@ -46,7 +46,7 @@ pub fn Document.place_signature(mut d: Document, data: [u8], w: SignaturePlace) 
     let seal = no_lock(root)
     if d.lock is .Some(l) { seal = Lock { key: l.key.clone(), strings: l.strings, streams: l.streams, dict: root, sealing: true } }
     let t = tail_new(d.doc, original)
-    let value = tail_number(mut t, bytes, mut d.doc)
+    let value = new_number(mut t, bytes, mut d.doc)
     let all: Vec<Rewrite> = []
     let fields = signature_fields(bytes, mut d.doc)?
     let own: Option<(u32, u16)> = .None
@@ -62,7 +62,7 @@ pub fn Document.place_signature(mut d: Document, data: [u8], w: SignaturePlace) 
         let widget = pdf.get_obj(bytes, mut d.doc, num)?
         let where_at = dict_find(bytes, mut d.doc, widget, "Rect")?
         if read_box(bytes, mut d.doc, where_at)? is .Some(b) && !w.lines.is_empty() {
-            let n = tail_number(mut t, bytes, mut d.doc)
+            let n = new_number(mut t, bytes, mut d.doc)
             put_shown(mut t, seal, n, b.x1 - b.x0, b.y1 - b.y0, 0, w.lines)
             all[i].drop.push("AP")
             all[i].add.push_str("/AP<</N $n 0 R>>")
@@ -71,7 +71,7 @@ pub fn Document.place_signature(mut d: Document, data: [u8], w: SignaturePlace) 
         let name = w.field.clone()
         let count: u64 = 1
         while name.is_empty() || w.field.is_empty() && taken_name(fields, name) { name = "Signature$count"; count += 1 }
-        let n = tail_number(mut t, bytes, mut d.doc)
+        let n = new_number(mut t, bytes, mut d.doc)
         let info = d.pages[w.page]
         let page = pdf.get_obj(bytes, mut d.doc, info.obj_num)?
         let page_num = info.obj_num
@@ -85,11 +85,11 @@ pub fn Document.place_signature(mut d: Document, data: [u8], w: SignaturePlace) 
             let o = ops_new()
             put_op(mut o, [b.min_x, b.min_y, b.max_x, b.max_y], "")
             rect = o.out.to_str() catch { std.Malformed { .. } => fail .InvalidTrailer }
-            let k = tail_number(mut t, bytes, mut d.doc)
+            let k = new_number(mut t, bytes, mut d.doc)
             put_shown(mut t, seal, k, a.x1 - a.x0, a.y1 - a.y0, v.turns, w.lines)
             shows = .Some(k)
         }
-        tail_begin(mut t, n, 0)
+        begin_object(mut t, n, 0)
         t.out.push_str("<</Type/Annot/Subtype/Widget/FT/Sig/F 132/Rect[$rect]/P $page_num $page_gen R/V $value 0 R/T")
         put_text(mut t.out, seal, n.to_u32(), 0, scalars_of(name).view_of())
         if shows is .Some(k) { t.out.push_str("/AP<</N $k 0 R>>") }
@@ -114,11 +114,11 @@ pub fn Document.place_signature(mut d: Document, data: [u8], w: SignaturePlace) 
     all.sort_by { a, b => a.num.cmp(b.num) }
     for one in all {
         let id = pdf.get_obj(bytes, mut d.doc, one.num)?
-        tail_begin(mut t, one.num.to_u64(), one.gen.to_u64())
+        begin_object(mut t, one.num.to_u64(), one.gen.to_u64())
         write_dict_with(mut t.out, bytes, mut d.doc, seal, id, one.num.to_u64(), one.gen.to_u64(), one.drop.view_of(), one.add.view_of())
         t.out.push_str("\nendobj\n")
     }
-    tail_begin(mut t, value, 0)
+    begin_object(mut t, value, 0)
     t.out.push_str("<</Type/Sig/Filter/Adobe.PPKLite/SubFilter/${w.format}")
     for (key, text) in [("Name", w.signer.clone()), ("Reason", w.reason.clone()), ("Location", w.location.clone()), ("M", w.time.clone())] {
         if text.is_empty() { continue }
@@ -215,7 +215,7 @@ priv fn put_shown(mut t: Tail, seal: Lock, n: u64, w: f64, h: f64, turns: u64, l
     let matrix = match turns { 1 => "0 1 -1 0 0 0", 2 => "-1 0 0 -1 0 0", 3 => "0 -1 1 0 0 0", _ => "1 0 0 1 0 0" }
     let b = ops_new()
     put_op(mut b, [w, h], "")
-    tail_begin(mut t, n, 0)
+    begin_object(mut t, n, 0)
     t.out.push_str("<</Type/XObject/Subtype/Form/BBox[0 0 ")
     t.out.push_bytes(b.out.view_of())
     t.out.push_str("]/Matrix[$matrix]/Resources<</Font<</Helv<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>>>>>/Length ${body.len()}>>\nstream\n")

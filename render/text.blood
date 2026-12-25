@@ -22,6 +22,8 @@ priv struct TextState {
     priv mode: u64 = 0,
 }
 
+priv const PLAIN_FONT: str = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>"
+
 priv fn append_path(mut out: svg.PathBuf, path: svg.PathBuf, tf: svg.Transform) {
     for s in path.cmds {
         match s {
@@ -79,9 +81,16 @@ priv fn text_op(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.C
     }
 }
 
-/// `TextState.font` for the resource the last name operand names.
+/// `TextState.font` for the resource the last name operand names. A font the page forgot to list may be listed for all
+/// pages; text in one that is nowhere is set in Helvetica, as other viewers do.
 priv fn font_named(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame) -> u64 {
-    let .Some(dict) = resource(data, mut doc, f.resources, "Font", r.name.view_of()) else { return 0 }
+    let found = resource(data, mut doc, f.resources, "Font", r.name.view_of())
+    if found.is_none() { found = resource(data, mut doc, r.shared, "Font", r.name.view_of()) }
+    if found.is_none() {
+        if r.plain_font.is_none() { r.plain_font = (try made_object(data, mut doc, PLAIN_FONT)).ok() }
+        found = r.plain_font
+    }
+    let .Some(dict) = found else { return 0 }
     match font_number(mut r.fonts, data, mut doc, dict) { .Some(i) => i + 1, .None => 0 }
 }
 
@@ -130,7 +139,11 @@ priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
         }
         if canvas.width > 0 && !r.hidden {
             if r.fonts.fonts[fi].kind is .Type3 {
-                if t.mode != 3 { show_type3(mut r, data, mut doc, mut canvas, gs, fi, c, place, f) }
+                if t.mode != 3 {
+                    let kept = std.mem.replace(mut r.path, svg.path_buf_new(0))
+                    show_type3(mut r, data, mut doc, mut canvas, gs, fi, c, place, f)
+                    r.path = move kept
+                }
             } else { show_glyph(mut r, data, mut doc, mut canvas, gs, fi, g, c, place, f) }
             if r.fonts.wanted.is_some() { return }
         }
@@ -157,10 +170,11 @@ priv fn show_glyph(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
         r.stats.glyphs += 1
     }
     if mode % 4 == 1 || mode % 4 == 2 {
-        r.path.clear()
+        // A path that text comes in the middle of goes on after it.
+        let kept = std.mem.replace(mut r.path, svg.path_buf_new(0))
         append_path(mut r.path, r.fonts.fonts[fi].shapes[i], place)
         stroke_path(mut r, data, mut doc, mut canvas, gs, f, mode % 4 == 2)
-        r.path.clear()
+        r.path = move kept
     }
     if mode >= 4 { append_path(mut r.text_clip, r.fonts.fonts[fi].shapes[i], tf) }
 }

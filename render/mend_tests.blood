@@ -76,3 +76,8 @@ test "an encrypted file with a broken table opens with its password" {
         assert needs_password(e)
     }
 }
+
+test "a page whose content cannot be unpacked is shown without it" {
+    let broken = RED.replace("/Length 24", "/Length 24/Filter/FlateDecode")
+    assert !red_page("%PDF-1.4\n$TREE$PAGE$broken")?
+}
