@@ -43,7 +43,8 @@ priv fn sha2_padded(data: [u8]) -> Vec<u8> {
     let m = data.to_vec()
     m.push(0x80)
     // The length takes 16 bytes, of which only the last eight can be other than 0 here.
-    while m.len() % 128 != 120 { m.push(0) }
+    while m.len() % 128 != 112 { m.push(0) }
+    for _ in 0..8 { m.push(0) }
     for i in 0..8u64 { m.push((((data.len() * 8) >> (56 - i * 8)) & 0xff).to_u8()) }
     m
 }
