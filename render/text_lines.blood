@@ -49,6 +49,8 @@ priv struct ShownOp {
     /// Which way it runs, in `Typist.dirs`, and how far across that the baseline lies.
     priv dir: u64,
     priv across: f64,
+    /// How far a rise of one takes the letters along and across.
+    priv rise: svg.Pt,
     /// Where the pen was along the line, before and after.
     priv start: f64,
     priv end: f64,
@@ -96,6 +98,8 @@ priv struct Typist {
     priv shown: Vec<ShownLetter>,
     priv dirs: Vec<svg.Pt>,
     priv spots: Vec<Spot>,
+    /// The places of what is drawn on the page besides text.
+    priv drawn: Vec<svg.BBox>,
 }
 
 priv const GAP_CELL: u64 = std.u64.MAX
@@ -150,7 +154,7 @@ priv struct Retyped {
 priv const LINE_END_GAP: f64 = 1.0
 priv const MOST_TWINS_BACK: u64 = 4
 
-priv fn typist_new() -> Typist { Typist { from: 0, to: 0, op: 0, ops: [], pieces: [], shown: [], dirs: [], spots: [] } }
+priv fn typist_new() -> Typist { Typist { from: 0, to: 0, op: 0, ops: [], pieces: [], shown: [], dirs: [], spots: [], drawn: [] } }
 
 /// Looks at operator `s[a..b]`, with its operands from `given` on, before it runs.
 priv fn note_op(mut r: Renderer, s: [u8], given: u64, a: u64, b: u64, f: Frame) {
@@ -233,6 +237,7 @@ priv fn note_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f: Fra
     }
     r.typist.ops.push(ShownOp {
         from: r.typist.from, to: r.typist.to, op: r.typist.op, content: f.content, font: fi, style: t, unit, em, dir, across: place.f * along.x - place.e * along.y,
+        rise: svg.Pt { x: (place.c * along.x + place.d * along.y) / t.size, y: (place.d * along.x - place.c * along.y) / t.size },
         start, end: pen, first, last: r.typist.pieces.len(), color: gs.fill.color, spot,
     })
 }
@@ -415,8 +420,17 @@ priv fn typed_page(mut d: Document, data: [u8], index: u64) -> Typist fails { pd
     if d.loaded is .Some(l) { run_page(mut d.r[0], bytes, mut d.doc, l.content.view_of(), l.resources, [], d.form, l.view.transform(1.0), mut nothing, 0) }
     d.r[0].collect = false
     d.r[0].typing = false
+    for i in d.r[0].sink.images { d.r[0].typist.drawn.push(svg.BBox { min_x: i.x0, min_y: i.y0, max_x: i.x1, max_y: i.y1, valid: true }) }
     d.r[0].sink = page_text_new(1.0, 1.0)
     std.mem.replace(mut d.r[0].typist, typist_new())
+}
+
+/// The operator with the largest letters of a line.
+priv fn main_op(t: Typist, cells: Vec<LineCell>) -> u64 {
+    let main: u64 = 0
+    let em: f64 = 0.0
+    for c in cells { if em_of(t, c) > em { main = t.shown[c.letter].op; em = t.ops[main].em } }
+    main
 }
 
 /// The lines of text on page `index`, for `change_line`. Like `render`, it may need another font first: check `font_wanted`.
@@ -425,9 +439,8 @@ pub fn Document.text_lines(mut d: Document, data: [u8], index: u64) -> Vec<EditL
     if d.r[0].fonts.wanted.is_some() { return [] }
     let out: Vec<EditLine> = []
     for cells in edit_lines_of(mut t, d.r[0].fonts) {
-        let main: u64 = 0
-        let em: f64 = 0.0
-        for c in cells { if c.letter != GAP_CELL && t.ops[t.shown[c.letter].op].em > em { main = t.shown[c.letter].op; em = t.ops[main].em } }
+        let main = main_op(t, cells)
+        let em = t.ops[main].em
         let (dir, across, font) = (t.dirs[t.ops[main].dir], t.ops[main].across, t.ops[main].font)
         let (up, down) = (across - d.r[0].fonts.fonts[font].ascent * em, across - d.r[0].fonts.fonts[font].descent * em)
         let (start, end) = (cells[0].start, cells[cells.len() - 1].end)
@@ -453,17 +466,27 @@ priv fn is_accent(c: u32) -> bool { c >= 0x300 && c < 0x370 }
 ///
 /// As with `render`, a font may be wanted first. `undo_annotation` takes the change back.
 pub fn Document.change_line(mut d: Document, data: [u8], index: u64, line: u64, was: str, text: str) -> str fails { pdf.Error } {
+    d.line_says(data, index, line, was, text, false)? ?? ""
+}
+
+/// Like `change_line`, but the words after it flow: what no longer fits goes on to the next line of the paragraph, and what fits again comes back. When the
+/// paragraph takes another line, the text below it moves down. `None` says that there is no room for that, and nothing has changed.
+pub fn Document.flow_line(mut d: Document, data: [u8], index: u64, line: u64, was: str, text: str) -> Option<str> fails { pdf.Error } {
+    d.line_says(data, index, line, was, text, true)?
+}
+
+priv fn Document.line_says(mut d: Document, data: [u8], index: u64, line: u64, was: str, text: str, flows: bool) -> Option<str> fails { pdf.Error } {
     make_sound(mut d, data)
     let t = typed_page(mut d, data, index)?
-    if d.r[0].fonts.wanted.is_some() { return "" }
+    if d.r[0].fonts.wanted.is_some() { return .Some("") }
     let lines = edit_lines_of(mut t, d.r[0].fonts)
     if line >= lines.len() || said_of(t, d.r[0].fonts, lines[line]) != was || !(bar_of(t, d.r[0].fonts, lines[line]) is .Nothing) { fail no_line() }
-    let cells = std.mem.take(mut lines[line])
+    let cells = lines[line].clone()
     let want: Vec<u32> = []
     for c: u32 in text.chars() { want.push(if is_blank(c) || c < 32 { ' ' } else { c }) }
     let runs = differs(t, d.r[0].fonts, cells, want.view_of())
-    if runs.is_empty() { return "" }
-    let change = LineChange { went: Set.new(), moved: Map.new(), new: [] }
+    if runs.is_empty() { return .Some("") }
+    let change = LineChange { went: Set.new(), moved: Map.new(), lifted: Map.new(), new: [] }
     let ops: Vec<u64> = []
     let lacks: Vec<u32> = []
     let by: f64 = 0.0
@@ -488,7 +511,7 @@ pub fn Document.change_line(mut d: Document, data: [u8], index: u64, line: u64, 
                 if d.r[0].fonts.wanted.is_none() && still.is_empty() { letters = move others; missing.clear(); model = c.letter; op = t.shown[model].op; after = false; break }
             }
         }
-        if d.r[0].fonts.wanted.is_some() { return "" }
+        if d.r[0].fonts.wanted.is_some() { return .Some("") }
         for c in missing { if !lacks.contains(c) { lacks.push(c) } }
         let start = if run.first < cells.len() { cells[run.first].start } else { t.shown[cells[cells.len() - 1].letter].onward }
         let end = if run.last < cells.len() { cells[run.last].start } else if run.last > run.first { cells[run.last - 1].end } else { start }
@@ -503,9 +526,17 @@ pub fn Document.change_line(mut d: Document, data: [u8], index: u64, line: u64, 
         }
         let models = copies_of(t, model)
         for m in models { ops.push(t.shown[m].op) }
-        change.new.push(NewRun { models: move models, after, letters: move letters, at: move at })
+        change.new.push(NewRun { models: move models, after, lifts: Vec.filled<f64>(letters.len(), 0.0), letters: move letters, at: move at })
     }
-    if !lacks.is_empty() { return written_out(lacks.view_of()) }
+    if !lacks.is_empty() { return .Some(written_out(lacks.view_of())) }
+    // Those that only go elsewhere still say the same.
+    let same: Set<u64> = Set.new()
+    if flows {
+        let size = d.page_size(data, index)?
+        let .Some(more) = flow_on(t, d.r[0].fonts, lines, line, runs, want.view_of(), mut change, size) else { return .None }
+        for o in more { if !ops.contains(o) { same.insert(o) } }
+        for o in more { ops.push(o) }
+    }
     pdf.arrange(mut ops) { a, b => t.ops[a].from.cmp(t.ops[b].from) }
     let cuts: Vec<Splice> = []
     let spots: Set<u64> = Set.new()
@@ -514,10 +545,10 @@ pub fn Document.change_line(mut d: Document, data: [u8], index: u64, line: u64, 
         let op = t.ops[ops[k]]
         cuts.push(Splice { from: op.from, to: op.to, old: [], new: op_anew(t, op, change) })
         // What it said there no longer holds.
-        if op.spot > 0 { spots.insert(op.spot - 1) }
+        if op.spot > 0 && !same.contains(ops[k]) { spots.insert(op.spot - 1) }
     }
     retype(mut d, data, index, t, move cuts, spots)?
-    ""
+    .Some("")
 }
 
 /// Letter `k` and those drawn over it.
@@ -553,13 +584,15 @@ priv fn no_line() -> pdf.Error { .Unsupported { what: "this change to a line" } 
 priv struct Differing { priv first: u64, priv last: u64, priv from: u64, priv to: u64 }
 
 /// New letters, and those whose looks they get. `after` says on which side of these they go.
-priv struct NewRun { priv models: Vec<u64>, priv after: bool, priv letters: Vec<NewLetter>, priv at: Vec<f64> }
+priv struct NewRun { priv models: Vec<u64>, priv after: bool, priv letters: Vec<NewLetter>, priv at: Vec<f64>, priv lifts: Vec<f64> }
 
 /// What becomes of the letters of a line.
 priv struct LineChange {
     priv went: Set<u64>,
     /// How far along they go.
     priv moved: Map<u64, f64>,
+    /// How far across, down the page for a line that runs level.
+    priv lifted: Map<u64, f64>,
     priv new: Vec<NewRun>,
 }
 
@@ -710,18 +743,20 @@ priv fn op_anew(t: Typist, op: ShownOp, change: LineChange) -> Vec<u8> {
     if op.op == '"' { put_fine(mut out, op.style.word_gap); out.push_str("Tw "); put_fine(mut out, op.style.char_gap); out.push_str("Tc ") }
     if op.op != 0 { out.push_str("T* ") }
     out.push_byte('[')
-    let w = OpWriter { out: move out, pen: op.start, open: false, unit: op.unit }
+    let w = OpWriter { out: move out, pen: op.start, open: false, unit: op.unit, lift: 0.0 }
     for k in op.first..op.last {
         let .Show(i) = t.pieces[k] else { continue }
         put_new(mut w, t, op, change, i, false)
         if !change.went.contains(i) {
             let l = t.shown[i]
+            w.lift_to(op, change.lifted.get_cloned(i) ?? 0.0)
             w.go(l.start + (change.moved.get_cloned(i) ?? 0.0))
             w.show(l.code)
             w.pen += l.onward - l.start
         }
         put_new(mut w, t, op, change, i, true)
     }
+    w.lift_to(op, 0.0)
     w.go(op.end)
     if w.open { w.out.push_byte('>') }
     w.out.push_str("]TJ ")
@@ -736,6 +771,7 @@ priv fn put_new(mut w: OpWriter, t: Typist, op: ShownOp, change: LineChange, i: 
         let aside = t.shown[i].start - t.shown[run.models[0]].start
         for k in 0..run.letters.len() {
             let .Some(c) = run.letters[k].code else { continue }
+            w.lift_to(op, run.lifts[k])
             w.go(run.at[k] + aside)
             w.show(c)
             w.pen += (run.letters[k].width + letter_gap(op, .Some(c)) / op.style.size) * op.unit
@@ -751,6 +787,19 @@ priv struct OpWriter {
     /// Inside a string.
     priv open: bool,
     priv unit: f64,
+    /// How far across the letters are set from where they were.
+    priv lift: f64,
+}
+
+/// Sets what follows `to` points across from the line that `op` shows its letters on.
+priv fn OpWriter.lift_to(mut w: OpWriter, op: ShownOp, to: f64) {
+    if std.f64.abs(to - w.lift) < 1e-5 { return }
+    if w.open { w.out.push_byte('>'); w.open = false }
+    w.out.push_str("]TJ ")
+    put_fine(mut w.out, op.style.rise + to / op.rise.y)
+    w.out.push_str(" Ts [")
+    w.pen += (to - w.lift) / op.rise.y * op.rise.x
+    w.lift = to
 }
 
 priv fn OpWriter.go(mut w: OpWriter, to: f64) {

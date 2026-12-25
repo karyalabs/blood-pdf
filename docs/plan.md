@@ -294,9 +294,25 @@ undo, redo and saving go the way of the annotations.
 A font in a PDF often has only the letters that the document used. When one is lacking, another font of the same line may step in if it has
 all of them. Otherwise nothing changes, and the call names the missing letters, which the view shows under the box. No other font is put in silently.
 
+`flow_line` (`pdfr_flow_line`, `Document::flow_line`) also breaks the rest of the paragraph anew, in `text_flow.blood`; the GPUI view does so unless its switch "Wrap to next line" is off.
+A PDF has no paragraphs, so they are inferred: lines of one size, spacing and left edge, of which each but the last ends where the next word would not have fit. The right edge is
+that of the longest line of such text in the column. Words set to both edges are spread again. A hyphen at a line's end goes when its word comes together, if more than one
+line of the page ends in one; with only one it stays, as it may belong to the word. New hyphens are not made.
+
+A word that goes to another line stays in the operator that shows it, which sets it lower with `Ts`. So bold, color, tags and the order of the content stay as they were, and other programs
+read the text in the right order. When the paragraph takes another line, the text below moves down up to a gap wide enough to take it. When something would then come to lie over
+a picture, a drawing or other text, leave its frame, or get too near the edge of the page, nothing changes and the call says that there is no room. Lists and centered lines change as with `change_line`.
+A line by itself is only broken when it would run into something and other lines of its column show where to break. When a paragraph gets shorter, what is below it stays.
+Text never goes on to another column or page.
+
+`tools/check_flow.py` puts three words more into a line in the middle of page 1. Of the 1,134 pdf.js files 188 have a line of six words there that can change. On 2026-12-25
+166 were changed, 17 had no room and 5 lacked letters. In 65 other lines moved too, which on 39 took one line more. MuPDF read the original's text in the same order with the
+new words in it on 144 of 149 pages and PDFium on 150 of 152. MuPDF's five are one line that runs past the page's edge, or that it reads several times; PDFium's two are the same letters in another order. On five pages letters came to lie
+over others: labels and entries of a table of contents, single lines with nothing to show where to break. About ten pages were looked at. Acrobat and Preview have not been tried.
+
 What it does not do:
 
-- A line that gets longer is not broken, and a centered one is not centered again. Lines and boxes drawn under words stay as they are.
+- Centered lines are not centered again. Lines and boxes drawn under words, links and annotations stay where they are, also when `flow_line` moves the words.
 - Text in a drawing that several places may use (a form object), text that does not show (behind a scan), text that the file does not
   say the letters of, and right-to-left text cannot change. New letters of scripts that join, such as Devanagari, are refused.
 - Another way of saying the text that a tag outside the page's content holds is not brought up to date.

@@ -236,6 +236,7 @@ priv fn op_is(s: [u8], a: u64, b: u64, lit: str) -> bool {
 
 priv fn fill_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, rule: svg.FillRule, f: Frame) {
     if r.hidden || r.erasing { return }
+    if r.typing { note_drawn(mut r, gs); return }
     r.stats.fills += 1
     if fill_with_tile(mut r, data, mut doc, mut canvas, canvas_w, gs, rule, f) { return }
     if gs.fill.pattern > 0 && !ready_tint(mut r, data, mut doc, gs, gs.fill, device_box(r.path, gs.ctm), 1.0, f) { return }
@@ -244,6 +245,7 @@ priv fn fill_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8
 
 priv fn stroke_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, f: Frame, fine: bool = false) {
     if r.hidden || r.erasing { return }
+    if r.typing { note_drawn(mut r, gs); return }
     let scale = gs.ctm.max_scale()
     // The outline of letters that are filled as well may be thin: a whole pixel would make small text bold.
     let least = if fine { 0.1 } else { 1.0 }

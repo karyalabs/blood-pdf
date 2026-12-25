@@ -105,6 +105,7 @@ mod ffi {
         pub fn pdfr_lines(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
         #[allow(clippy::too_many_arguments)]
         pub fn pdfr_change_line(handle: u64, p: *const u8, n: usize, index: u64, line: u64, was: *const u8, was_len: usize, text: *const u8, text_len: usize) -> i64;
+        pub fn pdfr_flow_line(handle: u64, p: *const u8, n: usize, index: u64, line: u64, was: *const u8, was_len: usize, text: *const u8, text_len: usize) -> i64;
         pub fn pdfr_pictures(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
         #[allow(clippy::too_many_arguments)]
         pub fn pdfr_change_picture(handle: u64, p: *const u8, n: usize, index: u64, number: u64, areas: *const f64, areas_len: usize, w: u64, h: u64, bytes: *const u8, bytes_len: usize) -> i64;
@@ -263,6 +264,8 @@ fn open_handle(bytes: &[u8], password: &[u8]) -> Result<(u64, usize), Error> {
 const FONT_WANTED: i64 = -8;
 /// What a refused call answers.
 const NOT_DONE: i64 = -4;
+/// A page has no room for the lines that its text would take.
+const NO_ROOM: i64 = -10;
 
 impl Inner {
     /// Gives `handle` the system font its last call stopped for.

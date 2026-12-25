@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::{ffi, navigate::Reader, Document, Edit, Error, NOT_DONE};
+use crate::{ffi, navigate::Reader, Document, Edit, Error, NOT_DONE, NO_ROOM};
 
 /// What keeps a line from changing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,13 +50,18 @@ pub struct TextLine {
     pub bar: Option<LineBar>,
 }
 
-/// What came of [`Document::change_line`].
+/// What came of [`Document::change_line`] or [`Document::flow_line`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LineChange {
     Done,
     /// Nothing changed, because the font of the line does not have these letters.
     Lacks(String),
+    /// Nothing changed, because the page has no room for another line where [`Document::flow_line`] needs one.
+    NoRoom,
 }
+
+/// `pdfr_change_line` or `pdfr_flow_line`.
+type Says = unsafe extern "C" fn(u64, *const u8, usize, u64, u64, *const u8, usize, *const u8, usize) -> i64;
 
 impl Document {
     /// The lines of text on `page`, for [`Document::change_line`].
@@ -82,16 +87,29 @@ impl Document {
     /// Fonts in a PDF often have only the letters that the document used. When one that `text` needs is missing, nothing changes, and
     /// [`LineChange::Lacks`] names all that are. [`Error::Unsupported`] says that the line cannot change, that it says something else by now, or
     /// that new letters are of a script like Arabic or Devanagari, whose letters join.
-    pub fn change_line(&self, line: &TextLine, text: &str) -> Result<LineChange, Error> {
+    pub fn change_line(&self, line: &TextLine, text: &str) -> Result<LineChange, Error> { self.line_says(line, text, ffi::pdfr_change_line) }
+
+    /// Like [`Document::change_line`], but the words after it flow: what no longer fits goes on to the next line of the paragraph, and what fits
+    /// again comes back. When the paragraph takes another line, the text below it moves down, up to a wide gap. [`LineChange::NoRoom`] says that
+    /// this would put it over something or off the page.
+    ///
+    /// A paragraph is lines of one size and spacing that are broken at a common edge. Lists, centered lines and lines by themselves
+    /// change as with `change_line`. Lines and boxes drawn around words stay where they are, and so do links and annotations.
+    pub fn flow_line(&self, line: &TextLine, text: &str) -> Result<LineChange, Error> { self.line_says(line, text, ffi::pdfr_flow_line) }
+
+    fn line_says(&self, line: &TextLine, text: &str, call: Says) -> Result<LineChange, Error> {
         let mut edits = self.0.edits.lock().unwrap_or_else(|e| e.into_inner());
         let (page, number) = (line.page as u64, line.number as u64);
         let (was, new): (Box<str>, Box<str>) = (line.text.as_str().into(), text.into());
         // SAFETY: the document's bytes and both texts are valid for the call and read-only.
-        let edit = Edit::made(move |h, p, n| unsafe { ffi::pdfr_change_line(h, p, n, page, number, was.as_ptr(), was.len(), new.as_ptr(), new.len()) });
+        let edit = Edit::made(move |h, p, n| unsafe { call(h, p, n, page, number, was.as_ptr(), was.len(), new.as_ptr(), new.len()) });
         let (p, n) = (self.0.bytes.as_ptr(), self.0.bytes.len());
         let mut lacks = Vec::new();
+        let mut no_room = false;
         let done = self.0.with_handle_at(&edits, 1, |h| {
             let len = self.0.put(h, &edit);
+            no_room = len == NO_ROOM;
+            if no_room { return NOT_DONE; }
             if len <= 0 { return len; }
             lacks = vec![0u8; len as usize];
             // SAFETY: `lacks` is exclusively borrowed and sized as asked.
@@ -100,6 +118,7 @@ impl Document {
             NOT_DONE
         });
         if !lacks.is_empty() { return Ok(LineChange::Lacks(String::from_utf8(lacks).map_err(|_| Error::Internal)?)); }
+        if no_room { return Ok(LineChange::NoRoom); }
         done?;
         Arc::make_mut(&mut edits).push(edit);
         Ok(LineChange::Done)
@@ -131,6 +150,21 @@ mod tests {
         assert!(saved.text(0).unwrap().text.starts_with("Total: 42"));
         assert_eq!((doc.undo_annotation(), doc.can_undo()), (Ok(Some(0)), Ok((false, true))));
         assert_eq!(doc.lines(0).unwrap(), found);
+    }
+
+    #[test]
+    fn words_go_on_to_the_next_line() {
+        let doc = Document::open(crate::tests::one_page("BT /F 5 Tf 10 50 Td (some words here) Tj 0 -6 Td (and more of) Tj 0 -6 Td (them) Tj ET")).unwrap();
+        let said = |doc: &Document| doc.lines(0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>();
+        let found = doc.lines(0).unwrap();
+        assert_eq!(doc.flow_line(&found[0], "some more words here"), Ok(LineChange::Done));
+        assert_eq!(said(&doc), ["some more", "words here and", "more of them"]);
+        let saved = Document::open(doc.save().unwrap()).unwrap();
+        assert_eq!(said(&saved), said(&doc));
+        // The page is 100 points high.
+        let long = doc.lines(0).unwrap();
+        assert_eq!(doc.flow_line(&long[0], &"some words ".repeat(20)), Ok(LineChange::NoRoom));
+        assert_eq!((doc.undo_annotation(), said(&doc)), (Ok(Some(0)), vec!["some words here".into(), "and more of".into(), "them".into()]));
     }
 
     #[test]

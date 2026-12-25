@@ -192,6 +192,12 @@ JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_fields(JNIEnv *env, j
     return checked(pdfr_fields((uint64_t)handle, at(env, data), (size_t)data_len, (uint64_t)index));
 }
 
+JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_flowLine(JNIEnv *env, jclass type, jlong handle, jobject data, jlong data_len, jlong index, jlong line, jobject was, jlong was_len, jobject text, jlong text_len) {
+    (void)env, (void)type;
+    blood_thread_enter();
+    return checked(pdfr_flow_line((uint64_t)handle, at(env, data), (size_t)data_len, (uint64_t)index, (uint64_t)line, at(env, was), (size_t)was_len, at(env, text), (size_t)text_len));
+}
+
 JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_fontFiles(JNIEnv *env, jclass type, jlong slot, jobject out, jlong out_len) {
     (void)env, (void)type;
     blood_thread_enter();

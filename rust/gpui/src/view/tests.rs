@@ -1501,6 +1501,32 @@ fn a_click_opens_a_line_and_enter_changes_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn words_that_no_longer_fit_go_on_to_the_next_line(cx: &mut TestAppContext) {
+    let page = "BT /F 10 Tf 12 TL 20 160 Td (some words to read) Tj T* (and a few more of) Tj T* (them) Tj ET";
+    let (view, _, cx) = show(pdf(&[(page, "")], ""), cx);
+    view.update(cx, |v, cx| v.set_tool(Tool::EditText, cx));
+    let change = |cx: &mut VisualTestContext, typed: &str| {
+        let at = on_page(&view, cx, 0, 30.0, 37.0);
+        click(cx, at);
+        cx.simulate_keystrokes("end");
+        cx.simulate_input(typed);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    };
+    let lines = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.document().unwrap().lines(0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>());
+    change(cx, " now");
+    assert_eq!(lines(cx), ["some words to read", "now and a few", "more of them"]);
+    // It says so when the page is full, and the box stays.
+    change(cx, &" some words".repeat(30));
+    assert!(view.read_with(cx, |v, _| v.editing_line() && v.text_note().is_some_and(|n| n.contains("no room"))));
+    cx.simulate_keystrokes("escape");
+    press("line-flows", cx);
+    assert!(!view.read_with(cx, |v, _| v.text_flows()));
+    change(cx, " now");
+    assert_eq!(lines(cx), ["some words to read now", "now and a few", "more of them"]);
+}
+
+#[gpui::test]
 fn what_is_typed_into_a_line_is_in_the_saved_file(cx: &mut TestAppContext) {
     let (view, _, cx) = show(sample(), cx);
     view.update(cx, |v, cx| v.set_tool(Tool::EditText, cx));

@@ -92,9 +92,9 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Attached files: list, save, add | A X F O P M | yes, in both | 1 |
 | Save without changing the original's bytes | X (A) M | yes | |
 | Page as a picture, text as a file | X (F O) P M | yes, by calls | |
-| Change words on the page | X P M | one line at a time, in its own font: GPUI view and calls; not in the Blood viewer | 4 |
+| Change words on the page | X P M | in their own font: GPUI view and calls; not in the Blood viewer | 4 |
 | Move, resize, replace and delete pictures on the page | X P M | yes, except pictures inside shared drawings: GPUI view and calls; not in the Blood viewer | 4 |
-| Text that flows on to the next line | X P M | no | 4 |
+| Text that flows on to the next line | X P M | within a paragraph, and the text below moves down: GPUI view and calls; not in the Blood viewer | 4 |
 | Headers, watermarks, page numbers | X | yes, also padded numbers for courts; adding only, taking out by undo: GPUI view and Rust; not in the Blood viewer | 4 |
 | Read scans as text (OCR): search, select, copy, read aloud, redact | X M | GPUI view and Rust, with the system's own reader (see `plan.md`); not in the Blood viewer | 4 |
 | Save scans with the text found in them | X M | yes: GPUI view and Rust; not in the Blood viewer | 4 |

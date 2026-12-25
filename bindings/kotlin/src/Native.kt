@@ -38,6 +38,7 @@ internal object Native {
     @JvmStatic external fun editUnlock(handle: Long): Long
     @JvmStatic external fun export(handle: Long, data: ByteBuffer?, dataLen: Long, fromValue: Long, to: Long, format: Int): Long
     @JvmStatic external fun fields(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
+    @JvmStatic external fun flowLine(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long, line: Long, was: ByteBuffer?, wasLen: Long, text: ByteBuffer?, textLen: Long): Long
     @JvmStatic external fun fontFiles(slot: Long, out: ByteBuffer?, outLen: Long): Long
     @JvmStatic external fun fontWanted(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun fonts(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long

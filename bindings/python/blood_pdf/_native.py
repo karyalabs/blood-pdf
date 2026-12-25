@@ -35,6 +35,7 @@ SIGNATURES = {
     "edit_unlock": [c_uint64],
     "export": [c_uint64, c_void_p, c_size_t, c_uint64, c_uint64, c_uint32],
     "fields": [c_uint64, c_void_p, c_size_t, c_uint64],
+    "flow_line": [c_uint64, c_void_p, c_size_t, c_uint64, c_uint64, c_void_p, c_size_t, c_void_p, c_size_t],
     "font_files": [c_uint64, c_void_p, c_size_t],
     "font_wanted": [c_uint64, c_void_p, c_size_t],
     "fonts": [c_uint64, c_void_p, c_size_t, c_uint64],
@@ -177,6 +178,9 @@ class Native:
 
     def fields(self, handle, data, index):
         return self.checked(self.lib.pdfr_fields(handle, data, len(data), index))
+
+    def flow_line(self, handle, data, index, line, was, text):
+        return self.checked(self.lib.pdfr_flow_line(handle, data, len(data), index, line, was, len(was), text, len(text)))
 
     def font_files(self, slot, out):
         return self.checked(self.lib.pdfr_font_files(slot, out, len(out)))
