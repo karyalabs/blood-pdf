@@ -110,7 +110,9 @@ soft masks; past that it is refused, or the mask is left out.
 A page that is itself a group, and blends, is drawn on nothing and put on white at the end.
 
 A pattern color is painted into a second canvas first, and shapes then take their pixels from there
-(`render/pattern.blood`). A tiling pattern that repeats often is drawn once and copied. Shadings are
+(`render/pattern.blood`). A tile that is needed more than a few times is drawn once
+for each eighth of a pixel it can start at, kept, and laid from there (`render/tiles.blood`). Where many tiles touch, one
+period is drawn and copied instead, since slanted tiles would show their seams. Shadings are
 in `render/shading.blood`, meshes in `render/mesh.blood`.
 
 Where we differ from Poppler on purpose: knockout groups (Poppler ignores them), a soft mask's value
