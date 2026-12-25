@@ -1,0 +1,408 @@
+/// Writes a whole new PDF: objects packed into compressed streams, a table that is a stream too, and encryption when asked for.
+/// What goes into it is up to `assemble.blood`.
+namespace pdfrender
+
+/// Objects of the page tree and the catalog; every other number is handed out as it is needed.
+priv const PAGE_TREE: u64 = 1
+priv const NEW_ROOT: u64 = 2
+/// Objects in one packed stream. More compress better, and take longer to open one of.
+priv const PER_PACK: u64 = 100
+
+/// How the new file is protected.
+@derive(Copy, Eq)
+priv enum Guarding {
+    /// Like the first document that pages are taken from.
+    Same,
+    Open,
+    Fresh,
+}
+
+/// A page of the new file.
+@derive(Copy)
+priv struct NewPage {
+    priv num: u64,
+    priv view: PageView,
+}
+
+/// What a page is called: a style, what stands before the number, and the number.
+@derive(Eq)
+priv struct PageName {
+    priv style: str,
+    priv prefix: str,
+    priv number: u64,
+    /// The document it came from numbers its pages.
+    priv own: bool,
+}
+
+/// An entry of the new outline: its dictionary without what links it to others.
+priv struct Bookmark {
+    priv depth: u64,
+    priv open: bool,
+    priv text: Vec<u8>,
+}
+
+/// A file attached to the new one: its name and its specification, a reference or a dictionary.
+priv struct Enclosure {
+    priv name: Vec<u8>,
+    priv text: Vec<u8>,
+}
+
+/// The form of the new file, put together from those of the documents.
+priv struct NewForm {
+    priv any: bool = false,
+    /// Entries that the first form has besides its fields and resources.
+    priv text: Vec<u8> = [],
+    priv fields: Vec<u8> = [],
+    priv resources: Vec<u8> = [],
+    priv fonts: Vec<u8> = [],
+    priv font_names: Set<Vec<u8>> = Set.new(),
+    priv names: Set<Vec<u8>> = Set.new(),
+}
+
+/// The layers of the new file.
+priv struct NewLayers {
+    priv any: bool = false,
+    /// Entries of the first document's, without its groups, and of its default settings, without what is switched off.
+    priv text: Vec<u8> = [],
+    priv defaults: Vec<u8> = [],
+    priv groups: Vec<u8> = [],
+    priv off: Vec<u8> = [],
+}
+
+/// A PDF being put together from pages of others. Take pages, say what else to change, and call `finish`.
+pub struct NewFile {
+    /// The file so far: only streams, since other objects are packed at the end.
+    priv out: std.bytes.Bytes,
+    priv table: Vec<(u64, u64)>,
+    /// Objects that are no streams, one after the other, each with its number, start and end.
+    priv plain: std.bytes.Bytes,
+    priv packed: Vec<(u64, u64, u64)>,
+    priv next: u64,
+    /// Streams written so far, by a hash of all they hold.
+    priv streams: Map<Vec<u8>, u64>,
+    priv pages: Vec<NewPage>,
+    priv page_names: Vec<PageName>,
+    /// Streams added before a document was taken from.
+    priv early: Vec<(u64, Vec<u8>, Vec<u8>)>,
+    /// Whether a document was taken from.
+    priv started: bool,
+    priv guarding: Guarding,
+    priv seal: Option<Lock>,
+    /// The encryption dictionary.
+    priv lock_text: Vec<u8>,
+    priv fresh_key: Vec<u8>,
+    /// The first half of the file's identifier.
+    priv id: Vec<u8>,
+    priv root_text: Vec<u8>,
+    priv names_text: Vec<u8>,
+    priv info_text: Vec<u8>,
+    priv details: Vec<(str, str)>,
+    priv metadata: Option<u64>,
+    priv outline: Vec<Bookmark>,
+    priv files: Vec<Enclosure>,
+    /// Attachments to leave out of the next document, by their place in `Document.attachments`.
+    priv left_out: Vec<u64>,
+    priv form: NewForm,
+    priv layers: NewLayers,
+    /// Compress everything again. `dots` is the resolution that images are brought down to, or 0.
+    priv smaller: bool,
+    priv dots: f64,
+    priv quality: u32,
+    /// How large the images of the document being taken show, in points.
+    priv sizes: Map<pdf.ObjId, (f64, f64)>,
+    priv packer: std.compress.deflate.CompressScratch,
+}
+
+pub fn NewFile.new() -> NewFile {
+    let n = NewFile {
+        out: std.bytes.Bytes.new(), table: [], plain: std.bytes.Bytes.new(), packed: [], next: NEW_ROOT + 1, streams: Map.new(), pages: [], page_names: [],
+        early: [], started: false, guarding: .Same, seal: .None, lock_text: [], fresh_key: [], id: [], root_text: [], names_text: [], info_text: [], details: [], metadata: .None,
+        outline: [], files: [], left_out: [], form: NewForm {}, layers: NewLayers {}, smaller: false, dots: 0.0, quality: 0, sizes: Map.new(),
+        packer: std.compress.deflate.CompressScratch.new(),
+    }
+    // The second line tells programs that the file is not text.
+    n.out.push_str("%PDF-1.7\n%")
+    n.out.push_bytes([0xe2, 0xe3, 0xcf, 0xd3, 10])
+    n
+}
+
+priv fn fresh_number(mut n: NewFile) -> u64 { n.next += 1; n.next - 1 }
+
+/// Adds object `num`, which is no stream.
+priv fn put_plain(mut n: NewFile, num: u64, text: [u8]) {
+    let from = n.plain.len()
+    n.plain.push_bytes(text)
+    n.packed.push((num, from, n.plain.len()))
+}
+
+/// Adds stream `num`. `entries` go into its dictionary, which gets the length by itself.
+priv fn put_stream(mut n: NewFile, num: u64, entries: [u8], body: [u8]) {
+    // How to encrypt it is only known once a document was taken from.
+    if !n.started { n.early.push((num, entries.to_vec(), body.to_vec())); return }
+    n.table.push((num, n.out.len()))
+    n.out.push_str("$num 0 obj\n<<")
+    n.out.push_bytes(entries)
+    if n.seal is .Some(l) { let sealed = crypt(l, l.streams, num, 0, body); put_body(mut n.out, sealed.view_of()) } else { put_body(mut n.out, body) }
+}
+
+priv fn put_body(mut out: std.bytes.Bytes, body: [u8]) {
+    out.push_str("/Length ${body.len()}>>\nstream\n")
+    out.push_bytes(body)
+    out.push_str("\nendstream\nendobj\n")
+}
+
+priv fn deflated(mut n: NewFile, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let _ = std.compress.deflate.deflate_zlib_level_with_scratch_into(body, if n.smaller { 9 } else { 6 }, mut n.packer, mut out)
+    out
+}
+
+/// Writes a string the short way.
+priv fn put_literal(mut out: std.bytes.Bytes, s: [u8]) {
+    out.push_byte('(')
+    for b in s {
+        if b == '\r' { out.push_str("\\r"); continue }
+        if b == '(' || b == ')' || b == '\\' { out.push_byte('\\') }
+        out.push_byte(b)
+    }
+    out.push_byte(')')
+}
+
+/// Writes text for people to read as a string of an object that is no stream.
+priv fn put_words(mut out: std.bytes.Bytes, s: str) {
+    let all: Vec<u32> = []
+    for c: u32 in s.chars() { all.push(c) }
+    put_literal(mut out, text_bytes(all.view_of()).view_of())
+}
+
+priv fn taken_bytes(move b: std.bytes.Bytes) -> Vec<u8> { std.bytes.Bytes.into_vec(move b) }
+
+/// The new file, with its pages in the order of `order`: numbers that `take` and `blank` gave out. `random` is as for
+/// `lock_with` and tells this file from others.
+pub fn NewFile.finish(mut n: NewFile, order: [u64]) -> Vec<u8> fails { pdf.Error } {
+    if !n.started { fail .Unsupported { what: "a new file without a document to start from" } }
+    if order.is_empty() { fail .InvalidPageTree { msg: "no pages" } }
+    let tree = std.bytes.Bytes.new()
+    tree.push_str("<</Type/Pages/Count ${order.len()}/Kids[")
+    let used: Set<u64> = Set.new()
+    for i in order {
+        // Taking a page again makes another one.
+        if i >= n.pages.len() || !used.insert(i) { fail .InvalidPageRange { msg: "each page can go in once" } }
+        tree.push_str("${n.pages[i].num} 0 R ")
+    }
+    tree.push_str("]>>")
+    put_plain(mut n, PAGE_TREE, tree.view_of())
+    let root = std.bytes.Bytes.new()
+    root.push_str("<</Type/Catalog/Pages $PAGE_TREE 0 R")
+    root.push_bytes(n.root_text.view_of())
+    put_page_names(mut root, n.page_names, order)
+    put_outline(mut n, mut root)
+    put_names(mut n, mut root)
+    put_form(n.form, mut root)
+    put_layers(n.layers, mut root)
+    put_details(mut n, mut root)
+    root.push_str(">>")
+    put_plain(mut n, NEW_ROOT, root.view_of())
+    let entries = std.bytes.Bytes.new()
+    entries.push_str("/Root $NEW_ROOT 0 R")
+    if !n.info_text.is_empty() {
+        let num = fresh_number(mut n)
+        let text = std.bytes.of_str("<<")
+        text.push_bytes(n.info_text.view_of())
+        text.push_bytes(b">>")
+        put_plain(mut n, num, text.view_of())
+        entries.push_str("/Info $num 0 R")
+    }
+    let places = put_packs(mut n)
+    if n.seal.is_some() {
+        let num = fresh_number(mut n)
+        n.table.push((num, n.out.len()))
+        n.out.push_str("$num 0 obj\n")
+        n.out.push_bytes(n.lock_text.view_of())
+        n.out.push_str("\nendobj\n")
+        entries.push_str("/Encrypt $num 0 R")
+    }
+    let sum = std.crypto.md5(n.out.view_of())
+    entries.push_str("/ID[<")
+    for b in (if n.id.is_empty() { sum.to_vec() } else { n.id.clone() }) { push_hex(mut entries, b) }
+    entries.push_str("><")
+    for b in sum { push_hex(mut entries, b) }
+    entries.push_str(">]")
+    put_table(mut n, places, entries.view_of())
+    if n.out.len() > pdf.MAX_FILE_SIZE { fail too_large() }
+    taken_bytes(std.mem.replace(mut n.out, std.bytes.Bytes.new()))
+}
+
+/// Packs the objects that are no streams. Returns the number of each with its pack's and its place in there.
+priv fn put_packs(mut n: NewFile) -> Vec<(u64, u64, u64)> {
+    let places: Vec<(u64, u64, u64)> = []
+    let all = std.mem.take(mut n.packed)
+    let plain = std.mem.replace(mut n.plain, std.bytes.Bytes.new())
+    let from: u64 = 0
+    while from < all.len() {
+        let to = std.num.min<u64>(from + PER_PACK, all.len())
+        let head = std.bytes.Bytes.new()
+        let body = std.bytes.Bytes.new()
+        let num = fresh_number(mut n)
+        for i in from..to {
+            let (one, start, end) = all[i]
+            head.push_str("$one ${body.len()} ")
+            body.push_bytes(plain.view_of()[start..end])
+            body.push_byte('\n')
+            places.push((one, num, i - from))
+        }
+        let first = head.len()
+        head.push_bytes(body.view_of())
+        let packed = deflated(mut n, head.view_of())
+        put_stream(mut n, num, std.bytes.of_str("/Type/ObjStm/N ${to - from}/First $first/Filter/FlateDecode").view_of(), packed.view_of())
+        from = to
+    }
+    places
+}
+
+/// Ends the file with its table. The table itself is never encrypted.
+priv fn put_table(mut n: NewFile, places: Vec<(u64, u64, u64)>, entries: [u8]) {
+    let own = fresh_number(mut n)
+    let start = n.out.len()
+    n.table.push((own, start))
+    let rows = Vec.filled<u8>(n.next * 7, 0)
+    // The first of the free numbers.
+    rows[5] = 255
+    rows[6] = 255
+    for (num, at) in n.table {
+        rows[num * 7] = 1
+        for k in 0..4u64 { rows[num * 7 + 1 + k] = ((at >> (24 - k * 8)) & 255).to_u8() }
+    }
+    for (num, pack, place) in places {
+        rows[num * 7] = 2
+        for k in 0..4u64 { rows[num * 7 + 1 + k] = ((pack >> (24 - k * 8)) & 255).to_u8() }
+        rows[num * 7 + 5] = (place >> 8).to_u8()
+        rows[num * 7 + 6] = (place & 255).to_u8()
+    }
+    // Lines that look alike compress better as the difference from the one above.
+    let lines = Vec.with_capacity<u8>(n.next * 8)
+    for i in 0..n.next {
+        lines.push(2)
+        for k in 0..7u64 { lines.push(if i == 0 { rows[k] } else { rows[i * 7 + k].wrapping_sub(rows[(i - 1) * 7 + k]) }) }
+    }
+    let body = deflated(mut n, lines.view_of())
+    n.out.push_str("$own 0 obj\n<</Type/XRef/Size ${n.next}/W[1 4 2]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 7>>")
+    n.out.push_bytes(entries)
+    put_body(mut n.out, body.view_of())
+    n.out.push_str("startxref\n$start\n%%EOF\n")
+}
+
+/// The page labels, unless no document has any.
+priv fn put_page_names(mut root: std.bytes.Bytes, names: Vec<PageName>, order: [u64]) {
+    let any = false
+    for i in order { if names[i].own { any = true } }
+    if !any { return }
+    root.push_str("/PageLabels<</Nums[")
+    for k in 0..order.len() {
+        let now = names[order[k]]
+        // Pages of documents without labels go by their place in the new file.
+        let number = if now.own { now.number } else { k + 1 }
+        if k > 0 {
+            let last = names[order[k - 1]]
+            let before = if last.own { last.number } else { k }
+            if last.style == now.style && last.prefix == now.prefix && (now.style.is_empty() || before + 1 == number) { continue }
+        }
+        root.push_str("$k<<")
+        if !now.style.is_empty() { root.push_str("/S"); put_name(mut root, std.bytes.of_str(now.style).view_of()); root.push_str("/St $number") }
+        if !now.prefix.is_empty() { root.push_str("/P"); put_words(mut root, now.prefix) }
+        root.push_str(">>")
+    }
+    root.push_str("]>>")
+}
+
+priv fn put_outline(mut n: NewFile, mut root: std.bytes.Bytes) {
+    if n.outline.is_empty() { return }
+    let all = std.mem.take(mut n.outline)
+    let top = fresh_number(mut n)
+    let first = n.next
+    n.next += all.len()
+    let none = std.u64.MAX
+    // For each item its parent, neighbours, children and how many of the items below it show.
+    let parent = Vec.filled<u64>(all.len(), none)
+    let before = Vec.filled<u64>(all.len(), none)
+    let after = Vec.filled<u64>(all.len(), none)
+    let head = Vec.filled<u64>(all.len(), none)
+    let tail = Vec.filled<u64>(all.len(), none)
+    let shown = Vec.filled<u64>(all.len(), 0)
+    let last_top: u64 = 0
+    // The items that the next one may be below.
+    let above: Vec<u64> = []
+    for i in 0..all.len() {
+        // An item can only be one deeper than the one before it.
+        above.truncate(std.num.min<u64>(all[i].depth, above.len()))
+        let last = last_top
+        if !above.is_empty() {
+            let p = above[above.len() - 1]
+            parent[i] = p
+            last = tail[p]
+            if last == none { head[p] = i }
+            tail[p] = i
+        } else { last_top = i; if i == 0 { last = none } }
+        if last != none { before[i] = last; after[last] = i }
+        above.push(i)
+    }
+    let visible: u64 = 0
+    for k in 0..all.len() {
+        let i = all.len() - 1 - k
+        let here = 1 + (if all[i].open { shown[i] } else { 0 })
+        if parent[i] != none { shown[parent[i]] += here } else { visible += here }
+    }
+    for i in 0..all.len() {
+        let t = std.bytes.Bytes.new()
+        t.push_str("<<")
+        t.push_bytes(all[i].text.view_of())
+        t.push_str("/Parent ${if parent[i] == none { top } else { first + parent[i] }} 0 R")
+        if before[i] != none { t.push_str("/Prev ${first + before[i]} 0 R") }
+        if after[i] != none { t.push_str("/Next ${first + after[i]} 0 R") }
+        if head[i] != none { t.push_str("/First ${first + head[i]} 0 R/Last ${first + tail[i]} 0 R/Count ${if all[i].open { "" } else { "-" }}${shown[i]}") }
+        t.push_str(">>")
+        put_plain(mut n, first + i, t.view_of())
+    }
+    put_plain(mut n, top, std.bytes.of_str("<</Type/Outlines/First $first 0 R/Last ${first + last_top} 0 R/Count $visible>>").view_of())
+    root.push_str("/Outlines $top 0 R")
+}
+
+/// The trees of names, with the attached files in one leaf.
+priv fn put_names(mut n: NewFile, mut root: std.bytes.Bytes) {
+    if n.names_text.is_empty() && n.files.is_empty() { return }
+    root.push_str("/Names<<")
+    root.push_bytes(n.names_text.view_of())
+    if !n.files.is_empty() {
+        n.files.sort_by { a, b => std.bytes.cmp(a.name.view_of(), b.name.view_of()) }
+        root.push_str("/EmbeddedFiles<</Names[")
+        for f in n.files { put_literal(mut root, f.name.view_of()); root.push_bytes(f.text.view_of()) }
+        root.push_str("]>>")
+    }
+    root.push_str(">>")
+}
+
+priv fn put_form(f: NewForm, mut root: std.bytes.Bytes) {
+    if !f.any { return }
+    root.push_str("/AcroForm<<")
+    root.push_bytes(f.text.view_of())
+    root.push_str("/Fields[")
+    root.push_bytes(f.fields.view_of())
+    root.push_str("]/DR<<")
+    root.push_bytes(f.resources.view_of())
+    root.push_str("/Font<<")
+    root.push_bytes(f.fonts.view_of())
+    root.push_str(">>>>>>")
+}
+
+priv fn put_layers(l: NewLayers, mut root: std.bytes.Bytes) {
+    if !l.any { return }
+    root.push_str("/OCProperties<<")
+    root.push_bytes(l.text.view_of())
+    root.push_str("/OCGs[")
+    root.push_bytes(l.groups.view_of())
+    root.push_str("]/D<<")
+    root.push_bytes(l.defaults.view_of())
+    root.push_str("/OFF[")
+    root.push_bytes(l.off.view_of())
+    root.push_str("]>>>>")
+}

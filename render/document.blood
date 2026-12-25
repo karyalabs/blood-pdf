@@ -152,6 +152,22 @@ priv fn Document.repair(mut d: Document, data: [u8]) {
     for a in old.answers { let _ = try d.set_field(data, a.id, a.value) }
 }
 
+/// Goes over to a clean copy when any object cannot be read.
+priv fn make_sound(mut d: Document, data: [u8]) {
+    if d.mended { return }
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let sound = for n in 1..std.num.min<u64>(d.doc.declared_size, bytes.len()) { if (try pdf.get_obj(bytes, mut d.doc, n.to_u32())).is_err() { break false } } else { true }
+    if !sound { d.repair(data) }
+}
+
+/// Runs page `index` for `measure_images`, one point to a pixel.
+priv fn measure_page(mut d: Document, data: [u8], index: u64, mut nothing: svg.Canvas) {
+    if (try d.load(data, index)).is_err() { return }
+    d.r.collect = true
+    d.run_loaded(data, svg.tf_identity(), 1.0, mut nothing)
+    d.r.collect = false
+}
+
 /// How many objects of a page `page_damaged` looks at.
 priv const MAX_CHECKED: u64 = 4096
 

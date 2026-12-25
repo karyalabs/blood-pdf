@@ -1,0 +1,157 @@
+/// Files that a document carries: those attached to the whole of it, and those pinned to a page.
+namespace pdfrender
+
+/// A file inside the document. What is empty, or 0, the document does not say.
+@derive(Eq, Show)
+pub struct Attachment {
+    /// As the document has it, so it may hold a path. Take care where you store it.
+    pub name: str,
+    pub description: str,
+    /// Its media type, such as `text/csv`.
+    pub mime: str,
+    pub size: u64,
+    /// Dates like those of `DocumentInfo`.
+    pub created: str,
+    pub modified: str,
+    /// The page it is pinned to, counted from 0.
+    pub page: Option<u64>,
+}
+
+/// Where the document names a file.
+priv struct Enclosed {
+    /// Its key in the tree of names, if it is there.
+    priv key: Vec<u8>,
+    priv raw: pdf.ObjId,
+    priv spec: pdf.ObjId,
+    priv page: Option<u64>,
+    /// The number of the annotation that pins it to the page.
+    priv annot: u32,
+}
+
+/// The pairs in the leaves of name tree `top`: keys, and values with references not followed.
+priv fn name_pairs(data: [u8], mut doc: pdf.Doc, top: pdf.ObjId) -> Vec<Named> {
+    let out: Vec<Named> = []
+    let nodes: Vec<pdf.ObjId> = [top]
+    let at: u64 = 0
+    while at < nodes.len() && nodes.len() < MAX_NODES {
+        let node = nodes[at]
+        at += 1
+        if ((try dict_find(data, mut doc, node, "Kids")).ok() ?? .None) is .Some(kids) {
+            for i in 0..array_len(doc, kids) { if ((try array_item(data, mut doc, kids, i)).ok() ?? .None) is .Some(kid) { nodes.push(kid) } }
+        }
+        let .Some(pairs) = (try dict_find(data, mut doc, node, "Names")).ok() ?? .None else { continue }
+        for i in 0..(array_len(doc, pairs) / 2) {
+            let .Some(name) = (try array_item(data, mut doc, pairs, i * 2)).ok() ?? .None else { continue }
+            let .Some(value) = raw_item(doc, pairs, i * 2 + 1) else { continue }
+            out.push(Named { name: string_bytes(data, doc, name), value })
+        }
+    }
+    out
+}
+
+priv fn find_enclosed(data: [u8], mut doc: pdf.Doc, pages: Vec<pdf.PageInfo>) -> Vec<Enclosed> fails { pdf.Error } {
+    let out: Vec<Enclosed> = []
+    let seen: Set<pdf.ObjId> = Set.new()
+    let root = catalog(data, mut doc)?
+    if dict_find(data, mut doc, root, "Names")? is .Some(names) && dict_find(data, mut doc, names, "EmbeddedFiles")? is .Some(top) {
+        for one in name_pairs(data, mut doc, top) {
+            let .Some(spec) = (try pdf.resolve_obj(data, mut doc, one.value)).ok() else { continue }
+            if dict_find(data, mut doc, spec, "EF")?.is_none() || !seen.insert(spec) { continue }
+            out.push(Enclosed { key: one.name.clone(), raw: one.value, spec, page: .None, annot: 0 })
+        }
+    }
+    for p in 0..pages.len() {
+        let .Some(page) = (try pdf.get_obj(data, mut doc, pages[p].obj_num)).ok() else { continue }
+        let .Some(list) = (try dict_find(data, mut doc, page, "Annots")).ok() ?? .None else { continue }
+        for i in 0..array_len(doc, list) {
+            let .Some(a) = (try array_item(data, mut doc, list, i)).ok() ?? .None else { continue }
+            if (try name_at(data, mut doc, a, "Subtype")).ok() != .Some("FileAttachment") { continue }
+            let .Some(raw) = raw_entry(data, doc, a, "FS") else { continue }
+            let .Some(spec) = (try pdf.resolve_obj(data, mut doc, raw)).ok() else { continue }
+            if ((try dict_find(data, mut doc, spec, "EF")).ok() ?? .None).is_none() || !seen.insert(spec) { continue }
+            out.push(Enclosed { key: [], raw, spec, page: .Some(p), annot: if raw_item(doc, list, i) is .Some(r) { reference_of(doc, r).0 } else { 0 } })
+        }
+    }
+    out
+}
+
+/// The stream that holds the file of specification `spec`.
+priv fn enclosed_stream(data: [u8], mut doc: pdf.Doc, spec: pdf.ObjId) -> Option<pdf.ObjId> fails { pdf.Error } {
+    let .Some(all) = dict_find(data, mut doc, spec, "EF")? else { return .None }
+    for key in ["UF", "F", "Unix", "Mac", "DOS"] { if dict_find(data, mut doc, all, key)? is .Some(s) { return .Some(s) } }
+    .None
+}
+
+priv fn attachment_of(data: [u8], mut doc: pdf.Doc, one: Enclosed) -> Attachment fails { pdf.Error } {
+    let out = Attachment { name: line_at(data, mut doc, one.spec, "UF")?, description: string_at(data, mut doc, one.spec, "Desc")?, mime: "", size: 0, created: "", modified: "", page: one.page }
+    if out.name.is_empty() { out.name = line_at(data, mut doc, one.spec, "F")? }
+    if out.name.is_empty() { out.name = scalars_str(text_scalars(one.key.view_of()).view_of()) }
+    let .Some(s) = enclosed_stream(data, mut doc, one.spec)? else { return out }
+    let .Stream { dict, .. } = pdf.arena_get(doc.arena, s) else { return out }
+    out.mime = name_at(data, mut doc, dict, "Subtype")?
+    let .Some(about) = dict_find(data, mut doc, dict, "Params")? else { return out }
+    out.size = count_at(data, mut doc, about, "Size")?
+    out.created = iso_date(line_at(data, mut doc, about, "CreationDate")?)
+    out.modified = iso_date(line_at(data, mut doc, about, "ModDate")?)
+    out
+}
+
+/// The files the document carries: first those of the whole document, then those pinned to pages.
+pub fn Document.attachments(mut d: Document, data: [u8]) -> Vec<Attachment> fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let out: Vec<Attachment> = []
+    for one in find_enclosed(bytes, mut d.doc, d.pages)? {
+        out.push((try attachment_of(bytes, mut d.doc, one)).ok() ?? Attachment { name: "", description: "", mime: "", size: 0, created: "", modified: "", page: one.page })
+    }
+    out
+}
+
+/// The bytes of file `index` of `attachments`.
+pub fn Document.attachment(mut d: Document, data: [u8], index: u64) -> Vec<u8> fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let all = find_enclosed(bytes, mut d.doc, d.pages)?
+    if index >= all.len() { fail .Unsupported { what: "an attachment that is not there" } }
+    if enclosed_stream(bytes, mut d.doc, all[index].spec)? is .Some(s) && stream_bytes(bytes, mut d.doc, s)? is .Some(body) { return body }
+    fail .Unsupported { what: "an attachment without a file" }
+}
+
+/// Attaches a file to the new document. `mime` and `description` may be empty. Of two files with one name the later gets a number.
+pub fn NewFile.attach(mut n: NewFile, name: str, mime: str, description: str, body: [u8]) {
+    let packed = deflated(mut n, body)
+    let small = packed.len() < body.len()
+    let e = std.bytes.Bytes.new()
+    e.push_str("/Type/EmbeddedFile")
+    if !mime.is_empty() { e.push_str("/Subtype"); put_name(mut e, std.bytes.of_str(mime).view_of()) }
+    if small { e.push_str("/Filter/FlateDecode") }
+    let num = fresh_number(mut n)
+    e.push_str("/Params<</Size ${body.len()}>>")
+    put_stream(mut n, num, e.view_of(), if small { packed.view_of() } else { body })
+    let t = std.bytes.Bytes.new()
+    t.push_str("<</Type/Filespec/F")
+    put_words(mut t, name)
+    t.push_str("/UF")
+    put_words(mut t, name)
+    if !description.is_empty() { t.push_str("/Desc"); put_words(mut t, description) }
+    t.push_str("/EF<</F $num 0 R/UF $num 0 R>>>>")
+    let spec = fresh_number(mut n)
+    put_plain(mut n, spec, t.view_of())
+    let key: Vec<u32> = []
+    for c: u32 in name.chars() { key.push(c) }
+    enclose(mut n, text_bytes(key.view_of()), std.bytes.of_str("$spec 0 R"))
+}
+
+/// Leaves attachment `index`, as `Document.attachments` counts them, out of the document that is taken next.
+pub fn NewFile.leave_out(mut n: NewFile, index: u64) { n.left_out.push(index) }
+
+priv fn enclose(mut n: NewFile, move name: Vec<u8>, move text: Vec<u8>) {
+    let key = name.clone()
+    let count: u64 = 1
+    while (for f in n.files { if f.name == key { break true } } else { false }) {
+        count += 1
+        // In UTF-16 each character of the number takes two bytes.
+        let wide = std.bytes.starts_with(name.view_of(), [0xfeu8, 0xff])
+        key = name.clone()
+        for b in std.bytes.of_str(" ($count)") { if wide { key.push(0) }; key.push(b) }
+    }
+    n.files.push(Enclosure { name: move key, text: move text })
+}

@@ -1,0 +1,204 @@
+/// Commands that write a new PDF: `blood-pdf edit OUT WORDS...` and the calls for attached files.
+namespace cli
+
+priv const EDIT_USAGE: str = """
+usage: blood-pdf edit OUT.pdf [OPTION ...] FILE [PAGES] [FILE [PAGES] ...]
+PAGES picks pages of the file before it, all when left out: 1-3,7,9- or z-1 to go backwards.
+A page or range may end in +90, +180 or +270 to turn it, and !4-6 takes all pages but those.
+  blank=WxH            an empty page here, in points
+  user=TEXT owner=TEXT encrypt the new file; password=TEXT opens the files after it
+  allow=LIST           what the user's password allows: print,copy,change,comment,fill,assemble or none
+  unlock               write it without a password
+  smaller[=DPI]        compress everything again, and bring images down to DPI
+  quality=1-100        how good those images stay (75)
+  title= author= subject= keywords= creator= producer= created= modified=
+  attach=FILE          attach a file; detach=N leaves attachment N of the next file out
+  outline=FILE         a line for each entry: a tab for each level, the title, a tab, the page
+"""
+
+/// One end of a range: a number, or `z` for the last page.
+priv fn page_end(s: str, count: u64) -> Option<u64> {
+    if s == "z" { return .Some(count) }
+    let v = (try std.num.parse_u64(s)).ok()?
+    if v >= 1 && v <= count { .Some(v) } else { .None }
+}
+
+/// The pages that `text` picks out of `count`.
+priv fn parse_picks(text: str, count: u64) -> Option<Vec<pdfrender.Pick>> {
+    let out: Vec<pdfrender.Pick> = []
+    let without = text.starts_with("!")
+    for part in (if without { text[1..text.len()].clone() } else { text.clone() }).split(",") {
+        let plus = part.find("+") ?? part.len()
+        let turns: u64 = if plus == part.len() { 0 } else { match part[plus..part.len()] { "+90" => 1, "+180" => 2, "+270" => 3, _ => return .None } }
+        let range = part[0..plus]
+        let dash = range.find("-") ?? range.len()
+        let a = page_end(range[0..dash], count)?
+        let b = if dash == range.len() { a } else if dash + 1 == range.len() { count } else { page_end(range[(dash + 1)..range.len()], count)? }
+        if a <= b { for i in a..=b { out.push(pdfrender.Pick { page: i - 1, turns }) } }
+        else { for k in 0..=(a - b) { out.push(pdfrender.Pick { page: a - k - 1, turns }) } }
+    }
+    if !without { return .Some(move out) }
+    let kept: Vec<pdfrender.Pick> = []
+    for i in 0..count { if (for p in out { if p.page == i { break false } } else { true }) { kept.push(pdfrender.Pick { page: i }) } }
+    .Some(move kept)
+}
+
+priv fn looks_like_pages(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || c == ',' || c == '-' || c == '+' || c == 'z' || (c == '!' && i == 0)) { return false }
+    }
+    !s.is_empty()
+}
+
+priv fn base_name(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' || path.byte(i) == '\\' { from = i + 1 } }
+    path[from..path.len()].clone()
+}
+
+priv fn rights_of(list: str) -> Option<u32> {
+    let out: u32 = 0
+    for one in list.split(",") {
+        out |= match one {
+            "print" => pdfrender.MAY_PRINT,
+            "copy" => pdfrender.MAY_COPY,
+            "change" => pdfrender.MAY_CHANGE,
+            "comment" => pdfrender.MAY_COMMENT,
+            "fill" => pdfrender.MAY_FILL_IN,
+            "assemble" => pdfrender.MAY_ASSEMBLE,
+            "none" => 0,
+            _ => return .None,
+        }
+    }
+    .Some(out)
+}
+
+priv fn parse_outline(text: str) -> Option<Vec<pdfrender.OutlineItem>> {
+    let out: Vec<pdfrender.OutlineItem> = []
+    for line in text.lines() {
+        if line.trim().is_empty() { continue }
+        let depth: u64 = 0
+        while depth < line.len() && line.byte(depth) == '\t' { depth += 1 }
+        let rest = line[depth..line.len()].clone()
+        let cut = rest.find("\t") ?? rest.len()
+        if cut == rest.len() { return .None }
+        let page = (try std.num.parse_u64(rest[(cut + 1)..rest.len()].trim())).ok()?
+        if page == 0 { return .None }
+        out.push(pdfrender.OutlineItem {
+            title: rest[0..cut].clone(), depth, open: false, bold: false, italic: false, color: 0,
+            target: .Page(pdfrender.Destination { page: page - 1, fit: .Keep, x: .None, y: .None }),
+        })
+    }
+    .Some(move out)
+}
+
+priv fn complain(s: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s); 1 }
+
+/// Runs `edit`, `a` being what follows that word.
+priv fn run_edit(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random } {
+    if a.len() < 2 { std.sys.Stdio.eprintln(EDIT_USAGE); return 2 }
+    let n = pdfrender.NewFile.new()
+    let user: Option<str> = .None
+    let owner = ""
+    let rights = pdfrender.MAY_ALL
+    let dots: f64 = 0.0
+    let quality: u32 = 75
+    let smaller = false
+    let outline: Option<Vec<pdfrender.OutlineItem>> = .None
+    // What holds for the whole file has to be known before the first page.
+    for one in a[1..a.len()] {
+        let cut = one.find("=") ?? one.len()
+        let value = if cut < one.len() { one[(cut + 1)..one.len()].clone() } else { "" }
+        let failed = try {
+            match one[0..cut] {
+                "user" => user = .Some(value),
+                "owner" => { owner = value; if user.is_none() { user = .Some("") } },
+                "allow" => { let .Some(r) = rights_of(value) else { return complain("no such right: $value") }; rights = r },
+                "unlock" => n.unlock(),
+                "smaller" => { smaller = true; if !value.is_empty() { dots = std.num.parse_f64(value) ?? 0.0 } },
+                "quality" => quality = (std.num.parse_u64(value) ?? 75).to_u32(),
+                "title" => n.set_detail("Title", value)?,
+                "author" => n.set_detail("Author", value)?,
+                "subject" => n.set_detail("Subject", value)?,
+                "keywords" => n.set_detail("Keywords", value)?,
+                "creator" => n.set_detail("Creator", value)?,
+                "producer" => n.set_detail("Producer", value)?,
+                "created" => n.set_detail("CreationDate", value)?,
+                "modified" => n.set_detail("ModDate", value)?,
+                _ => {},
+            }
+            ""
+        } catch { e => pdf.format_pdf_error(e) }
+        if !failed.is_empty() { return complain(failed) }
+    }
+    if smaller { n.make_smaller(dots, quality) }
+    if user is .Some(u) {
+        let random = std.sys.Random.bytes(pdfrender.RANDOM_BYTES) catch { _ => return complain("no random numbers") }
+        n.lock_with(std.bytes.of_str(u).view_of(), std.bytes.of_str(owner).view_of(), rights, random.view_of()) catch { e => return complain(pdf.format_pdf_error(e)) }
+    }
+    let order: Vec<u64> = []
+    let password = std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? ""
+    // Attached files and blank pages may come before the first document.
+    let later: Vec<str> = []
+    let i: u64 = 1
+    while i < a.len() {
+        let one = a[i].clone()
+        i += 1
+        let cut = one.find("=") ?? one.len()
+        let value = if cut < one.len() { one[(cut + 1)..one.len()].clone() } else { "" }
+        match one[0..cut] {
+            "user" | "owner" | "allow" | "unlock" | "smaller" | "quality" | "title" | "author" | "subject" | "keywords" | "creator" | "producer" | "created" | "modified" => continue,
+            "password" => { password = value; continue },
+            "attach" => { later.push(value); continue },
+            "detach" => { let v = std.num.parse_u64(value) ?? 0; if v == 0 { return complain("no such attachment: $value") }; n.leave_out(v - 1); continue },
+            "outline" => {
+                let text = std.sys.Fs.read_text(value) catch { _ => return complain("could not read $value") }
+                outline = parse_outline(text)
+                if outline.is_none() { return complain("an outline has a title, a tab and a page on each line") }
+                continue
+            },
+            "blank" => {
+                let x = value.find("x") ?? value.len()
+                let w = std.num.parse_f64(value[0..x]) ?? 0.0
+                let h = if x < value.len() { std.num.parse_f64(value[(x + 1)..value.len()]) ?? 0.0 } else { 0.0 }
+                order.push(n.blank(w, h) catch { e => return complain(pdf.format_pdf_error(e)) })
+                continue
+            },
+            _ => {},
+        }
+        let data = std.sys.Fs.read(one) catch { _ => return complain("could not read $one") }
+        let doc = pdfrender.Document.open_with(data.view_of(), std.bytes.of_str(password).view_of()) catch { e => return complain("$one: ${pdf.format_pdf_error(e)}") }
+        let spec = if i < a.len() && looks_like_pages(a[i]) { i += 1; a[i - 1].clone() } else { "1-" }
+        let .Some(picks) = parse_picks(spec, doc.page_count()) else { return complain("$one has ${doc.page_count()} pages, not $spec") }
+        let first = n.take(mut doc, data.view_of(), picks.view_of()) catch { e => return complain("$one: ${pdf.format_pdf_error(e)}") }
+        for k in 0..picks.len() { order.push(first + k) }
+    }
+    for path in later {
+        let body = std.sys.Fs.read(path) catch { _ => return complain("could not read $path") }
+        n.attach(base_name(path), "", "", body.view_of())
+    }
+    let bytes = try {
+        if outline is .Some(o) { n.set_outline(o, order.view_of())? }
+        n.finish(order.view_of())?
+    } catch { e => return complain(pdf.format_pdf_error(e)) }
+    std.sys.Fs.write(a[0], bytes) catch { _ => return complain("could not write ${a[0]}") }
+    0
+}
+
+/// Lists the files that the document carries, or writes file `which` to `out`.
+priv fn attached(mut doc: pdfrender.Document, data: [u8], which: u64, out: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        if which > 0 {
+            let body = doc.attachment(data, which - 1)?
+            std.sys.Fs.write(out, body) catch { _ => return complain("could not write $out") }
+            return 0
+        }
+        let all = doc.attachments(data)?
+        for i in 0..all.len() {
+            let f = all[i]
+            print_line("${i + 1} ${f.name} ${f.size} ${f.mime}${if f.page is .Some(p) { " page ${p + 1}" } else { "" }}${if f.description.is_empty() { "" } else { " ${f.description}" }}")
+        }
+        0
+    } catch { e => complain(pdf.format_pdf_error(e)) }
+}

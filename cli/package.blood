@@ -3,7 +3,7 @@ Package {
     name: "cli"
     version: "0.0.1"
     entry: "cli.main"
-    caps: [.Fs, .Env, .Stdio]
+    caps: [.Fs, .Env, .Stdio, .Random]
     deps: [
         Dep { name: "pdf", source: .Blood }
         Dep { name: "svg", source: .Blood }

@@ -22,6 +22,10 @@ priv struct Lock {
     priv streams: Cipher,
     /// The encryption dictionary.
     priv dict: pdf.ObjId,
+    /// The first half of the file's identifier, which older keys depend on.
+    priv id: Vec<u8> = [],
+    /// The encryption dictionary written out, since `dict` is only good while the file is unlocked.
+    priv text: Vec<u8> = [],
     /// Encrypts instead, for what is added to the file.
     priv sealing: bool = false,
 }
@@ -170,7 +174,9 @@ priv fn make_lock(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, trailer: pdf.Ob
     // Files that only lock their attachments open without a key.
     if key.is_none() && strings == .Plain && streams == .Plain { key = .Some([]) }
     let .Some(k) = key else { fail .Unsupported { what: PASSWORD_NEEDED } }
-    Lock { key: move k, strings, streams, dict }
+    let text = std.bytes.Bytes.new()
+    write_open(mut text, data, mut doc, no_lock(dict), dict, 0, 0)
+    Lock { key: move k, strings, streams, dict, id: std.mem.take(mut info.id), text: std.bytes.Bytes.into_vec(move text) }
 }
 
 /// The cipher of the crypt filter that `key` in the dictionary `user` names. `dict` is the encryption dictionary.

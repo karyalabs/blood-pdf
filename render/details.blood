@@ -1,0 +1,124 @@
+/// Changes to what a new file says about itself: its title and the like, and its outline.
+namespace pdfrender
+
+/// The details that `set_detail` takes, in the order of `DocumentInfo`.
+pub const DETAILS: [str; 8] = ["Title", "Author", "Subject", "Keywords", "Creator", "Producer", "CreationDate", "ModDate"]
+
+/// Sets a detail named in `DETAILS`, or takes it away when `value` is empty. Dates are like `2024-05-31T09:30:00+02:00`. Call this
+/// before `take`; the other details stay as the first document has them.
+pub fn NewFile.set_detail(mut n: NewFile, key: str, value: str) fails { pdf.Error } {
+    if n.started { fail .Unsupported { what: "details after pages were taken" } }
+    if (for k in DETAILS { if k == key { break false } } else { true }) { fail .Unsupported { what: "a detail called $key" } }
+    let text = value.clone()
+    if key.ends_with("Date") && !value.is_empty() {
+        text = pdf_date(value)
+        if text.is_empty() { fail .Unsupported { what: "a date like $value" } }
+    }
+    for i in 0..n.details.len() { if n.details[i].0 == key { n.details[i] = (key.clone(), move text); return } }
+    n.details.push((key.clone(), move text))
+}
+
+/// Turns `2024-05-31T09:30:00+02:00` into `D:20240531093000+02'00'`. Empty when it is no such date.
+priv fn pdf_date(s: str) -> str {
+    let out = "D:"
+    let i: u64 = 0
+    while i < s.len() && i < 19 {
+        let c = s.byte(i)
+        let part = i == 4 || i == 7 || i == 10 || i == 13 || i == 16
+        if part { if c != '-' && c != ':' && c != 'T' && c != ' ' { return "" } } else if is_digit(c) { out.push(s[i..(i + 1)]) } else { return "" }
+        i += 1
+    }
+    if i != 10 && i != 19 { return "" }
+    if i == s.len() { return out }
+    if s[i..s.len()] == "Z" { return "${out}Z" }
+    let sign = s.byte(i)
+    if s.len() != i + 6 || (sign != '+' && sign != '-') || s.byte(i + 3) != ':' { return "" }
+    for k in [i + 1, i + 2, i + 4, i + 5] { if !is_digit(s.byte(k)) { return "" } }
+    "$out${s[i..(i + 3)]}'${s[(i + 4)..(i + 6)]}'"
+}
+
+priv fn put_details(mut n: NewFile, mut root: std.bytes.Bytes) {
+    if n.details.is_empty() {
+        if n.metadata is .Some(m) { root.push_str("/Metadata $m 0 R") }
+        return
+    }
+    let more = std.bytes.Bytes.new()
+    for (key, value) in n.details {
+        if value.is_empty() { continue }
+        more.push_str("/$key")
+        put_words(mut more, value)
+    }
+    n.info_text.push_bytes(more.view_of())
+}
+
+/// Gives the new file another outline. Places of `Target.Page` are pages of the new file, counted in the order of `finish`, which
+/// has to be `order` here too. An empty one takes the outline away.
+pub fn NewFile.set_outline(mut n: NewFile, items: Vec<OutlineItem>, order: [u64]) fails { pdf.Error } {
+    if !n.started { fail .Unsupported { what: "an outline before pages were taken" } }
+    let all: Vec<Bookmark> = []
+    for it in items {
+        let o = ops_new()
+        o.out.push_str("/Title")
+        put_words(mut o.out, it.title)
+        let flags = (if it.italic { 1u64 } else { 0 }) + (if it.bold { 2u64 } else { 0 })
+        if flags != 0 { o.out.push_str("/F $flags") }
+        if it.color != 0 {
+            o.out.push_str("/C[")
+            put_op(mut o, [((it.color >> 16) & 255).to_f64() / 255.0, ((it.color >> 8) & 255).to_f64() / 255.0, (it.color & 255).to_f64() / 255.0], "]")
+        }
+        match it.target {
+            .Nothing => {},
+            .Page(to) => {
+                if to.page >= order.len() || order[to.page] >= n.pages.len() { fail .InvalidPageRange { msg: "an outline entry leads to page ${to.page + 1}" } }
+                let page = n.pages[order[to.page]]
+                o.out.push_str("/Dest[${page.num} 0 R")
+                put_place(mut o, page.view, to)
+                o.out.push_str("]")
+            },
+            .Uri(s) => { o.out.push_str("/A<</S/URI/URI"); put_literal(mut o.out, std.bytes.of_str(s).view_of()); o.out.push_str(">>") },
+            .File { path, page } => {
+                o.out.push_str("/A<</S/GoToR/F")
+                put_words(mut o.out, path)
+                o.out.push_str("/D[${page ?? 0}/Fit]>>")
+            },
+        }
+        all.push(Bookmark { depth: it.depth, open: it.open, text: o.out.view_of().to_vec() })
+    }
+    n.outline = move all
+}
+
+/// The point of the page itself that shows at `x`, `y`.
+priv fn point_behind(v: PageView, x: f64, y: f64) -> (f64, f64) {
+    let b = v.area
+    match v.turns {
+        1 => (b.x0 + y, b.y0 + x),
+        2 => (b.x1 - x, b.y0 + y),
+        3 => (b.x1 - y, b.y1 - x),
+        _ => (b.x0 + x, b.y1 - y),
+    }
+}
+
+/// Writes how to show a page, the reverse of `destination`.
+priv fn put_place(mut o: Ops, v: PageView, to: Destination) {
+    let (x, y) = point_behind(v, to.x ?? 0.0, to.y ?? 0.0)
+    // On a page turned sideways, left and top trade places.
+    let (has_x, has_y) = if v.turns % 2 == 0 { (to.x.is_some(), to.y.is_some()) } else { (to.y.is_some(), to.x.is_some()) }
+    match to.fit {
+        .Page => o.out.push_str("/Fit"),
+        .Width if has_y => { o.out.push_str("/FitH "); put_op(mut o, [y], "") },
+        .Height if has_x => { o.out.push_str("/FitV "); put_op(mut o, [x], "") },
+        .Width | .Height => o.out.push_str("/Fit"),
+        .Area(r) => {
+            let (x0, y0) = point_behind(v, r.x0, r.y0)
+            let (x1, y1) = point_behind(v, r.x1, r.y1)
+            o.out.push_str("/FitR ")
+            put_op(mut o, [std.num.min<f64>(x0, x1), std.num.min<f64>(y0, y1), std.num.max<f64>(x0, x1), std.num.max<f64>(y0, y1)], "")
+        },
+        .Keep | .Zoom(_) => {
+            o.out.push_str("/XYZ ")
+            if has_x { put_op(mut o, [x], "") } else { o.out.push_str("null ") }
+            if has_y { put_op(mut o, [y], "") } else { o.out.push_str("null ") }
+            if to.fit is .Zoom(z) { put_op(mut o, [z], "") } else { o.out.push_str("null") }
+        },
+    }
+}

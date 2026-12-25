@@ -117,3 +117,90 @@ pub fn info_record(move d: DocumentInfo) -> Vec<u8> {
     for s in [d.title, d.author, d.subject, d.keywords, d.creator, d.producer, d.created, d.modified] { put_str(mut out, s) }
     std.bytes.Bytes.into_vec(move out)
 }
+
+/// A count of attached files; for each its name, description, type, dates created and modified, its size `u64`, and the page it is
+/// pinned to, `u32` or 0xffffffff.
+pub fn attachments_record(files: Vec<Attachment>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(files.len().to_u32())
+    for f in files {
+        put_str(mut out, f.name)
+        put_str(mut out, f.description)
+        put_str(mut out, f.mime)
+        put_str(mut out, f.created)
+        put_str(mut out, f.modified)
+        out.push_u64_le(f.size)
+        out.push_u32_le(if f.page is .Some(p) { p.to_u32() } else { NO_PAGE })
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Reads records from front to back. Past the end, or at something malformed, `good` turns false.
+priv struct RecordReader {
+    priv at: u64,
+    priv good: bool,
+}
+
+priv fn take_part(mut r: RecordReader, s: [u8], len: u64) -> [u8] from { s } {
+    if len > s.len() - r.at { r.good = false; return s[0..0] }
+    r.at += len
+    s[(r.at - len)..r.at]
+}
+
+priv fn take_u8(mut r: RecordReader, s: [u8]) -> u8 { let b = take_part(mut r, s, 1); if b.is_empty() { 0 } else { b[0] } }
+
+priv fn take_u32(mut r: RecordReader, s: [u8]) -> u32 { let b = take_part(mut r, s, 4); if b.is_empty() { 0 } else { std.bytes.load_u32_le(b, 0) } }
+
+priv fn take_f32(mut r: RecordReader, s: [u8]) -> f64 { std.f32.from_bits(take_u32(mut r, s)).to_f64() }
+
+priv fn take_str(mut r: RecordReader, s: [u8]) -> str {
+    let len = take_u32(mut r, s).to_u64()
+    std.text.from_utf8_slice(take_part(mut r, s, len)) catch { std.Malformed { .. } => { r.good = false; "" } }
+}
+
+priv fn take_target(mut r: RecordReader, s: [u8]) -> Target {
+    match take_u8(mut r, s) {
+        0 => .Nothing,
+        1 => {
+            let page = take_u32(mut r, s).to_u64()
+            let x = take_f32(mut r, s)
+            let y = take_f32(mut r, s)
+            let kind = take_u8(mut r, s)
+            let a = take_f32(mut r, s)
+            let b = take_f32(mut r, s)
+            let left: Option<f64> = if x.is_finite() { .Some(x) } else { .None }
+            let top: Option<f64> = if y.is_finite() { .Some(y) } else { .None }
+            .Page(Destination { page, x: left, y: top, fit: match kind {
+                1 => .Zoom(a),
+                2 => .Page,
+                3 => .Width,
+                4 => .Height,
+                5 => .Area(Area { x0: left ?? 0.0, y0: top ?? 0.0, x1: a, y1: b }),
+                _ => .Keep,
+            } })
+        },
+        2 => .Uri(take_str(mut r, s)),
+        3 => {
+            let path = take_str(mut r, s)
+            let page = take_u32(mut r, s)
+            .File { path, page: if page == NO_PAGE { .None } else { .Some(page.to_u64()) } }
+        },
+        _ => { r.good = false; .Nothing },
+    }
+}
+
+/// The items of an `outline_record`; `None` when it is malformed.
+pub fn read_outline(s: [u8]) -> Option<Vec<OutlineItem>> {
+    let r = RecordReader { at: 0, good: true }
+    let out: Vec<OutlineItem> = []
+    for _ in 0..take_u32(mut r, s) {
+        let depth = take_u32(mut r, s).to_u64()
+        let bits = take_u8(mut r, s)
+        let color = take_u32(mut r, s)
+        let title = take_str(mut r, s)
+        let target = take_target(mut r, s)
+        if !r.good { return .None }
+        out.push(OutlineItem { title: move title, depth, open: bits & 1 != 0, bold: bits & 2 != 0, italic: bits & 4 != 0, color, target: move target })
+    }
+    if r.good && r.at == s.len() { .Some(move out) } else { .None }
+}
