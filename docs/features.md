@@ -28,7 +28,7 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Layer switch | (A) X F (O) (J) P M | yes | no | yes | 1 |
 | Full screen presentation | (A) X F O J | n/a | no | yes | 1 |
 | Open the way the file asks (layout, page, panel) | (A X F O J) | yes | no | yes | 1 |
-| Print | A X F (O) J | n/a | no | no | 1 |
+| Print | A X F (O) J | yes | no | yes, not on Windows | 1 |
 | Document properties | A X F (O J) | yes | part | part | 2 |
 | Find with match case, whole word, accents | (A X F J) | part | no | part | 2 |
 | List of all hits | (A) X F | yes | no | yes | 2 |
