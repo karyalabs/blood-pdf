@@ -1,0 +1,858 @@
+/// Changing the words on a page. The letters that the content shows are put together to lines, and a line gets other words by writing
+/// the operators that show it anew: letters go, others come in the font of those they replace, and the rest of the line moves up.
+///
+/// The parsed file stays as it is. A changed page has its content in `Marks.texts`, and `save` writes that as a stream of its own.
+namespace pdfrender
+
+/// What stands in the way of changing a line.
+@derive(Copy, Eq, Show)
+pub enum LineBar {
+    Nothing,
+    /// It is part of a drawing that other places may use too.
+    Shared,
+    /// It does not show, as the text behind a scan, so nobody would see the change.
+    Unseen,
+    /// It runs from right to left.
+    Leftward,
+    /// The file does not say which letters these are.
+    Unknown,
+}
+
+@derive(Eq, Show)
+pub struct EditLine {
+    pub text: str,
+    /// The corners in points on the page as shown: top left, top right, bottom left and bottom right of the letters.
+    pub corners: Vec<f64>,
+    /// The size of the letters in points.
+    pub size: f64,
+    /// 0xRRGGBB.
+    pub color: u32,
+    /// The stand-in, as `standin_files` numbers them, that looks most like its font.
+    pub slot: u64,
+    pub bar: LineBar,
+}
+
+/// An operator that shows text.
+priv struct ShownOp {
+    /// Where it is in the content, with its operands.
+    priv from: u64,
+    priv to: u64,
+    /// `'` and `"` do something else first.
+    priv op: u8,
+    /// One past the number of the content that it is in; 0 is the page.
+    priv content: u64,
+    priv font: u64,
+    priv style: TextState,
+    /// Points on the page for one em along the line, and for one across.
+    priv unit: f64,
+    priv em: f64,
+    /// Which way it runs, in `Typist.dirs`, and how far across that the baseline lies.
+    priv dir: u64,
+    priv across: f64,
+    /// Where the pen was along the line, before and after.
+    priv start: f64,
+    priv end: f64,
+    /// Its part of `Typist.pieces`.
+    priv first: u64,
+    priv last: u64,
+    priv color: u32,
+    /// One past the marked content around it that says otherwise what it shows, in `Typist.spots`.
+    priv spot: u64,
+}
+
+@derive(Copy)
+priv enum ShownPiece {
+    Move(f64),
+    /// A letter in `Typist.shown`.
+    Show(u64),
+}
+
+/// A letter on the page.
+@derive(Copy)
+priv struct ShownLetter {
+    priv op: u64,
+    priv code: Code,
+    priv glyph: u64,
+    /// Along its line: where it starts, where its shape ends, and where the pen goes on.
+    priv start: f64,
+    priv end: f64,
+    priv onward: f64,
+    /// One past another one drawn in the same place, to look bold.
+    priv twin: u64,
+}
+
+/// Marked content: which mark of the page it is, and where its operator is.
+@derive(Copy)
+priv struct Spot { priv mark: u64, priv from: u64, priv to: u64, priv content: u64 }
+
+priv struct Typist {
+    /// The operator that runs.
+    priv from: u64,
+    priv to: u64,
+    /// `'` or `"`, or 0 for the others.
+    priv op: u8,
+    priv ops: Vec<ShownOp>,
+    priv pieces: Vec<ShownPiece>,
+    priv shown: Vec<ShownLetter>,
+    priv dirs: Vec<svg.Pt>,
+    priv spots: Vec<Spot>,
+}
+
+priv const GAP_CELL: u64 = std.u64.MAX
+
+/// A letter in a line, or a gap that stands for a blank.
+@derive(Copy)
+priv struct LineCell {
+    /// Its number in `Typist.shown`, or `GAP_CELL`.
+    priv letter: u64,
+    priv start: f64,
+    priv end: f64,
+}
+
+/// Letters of the same size on one baseline, with no wide gap.
+priv struct LineRun {
+    priv cells: Vec<LineCell>,
+    priv dir: u64,
+    priv across: f64,
+    priv em: f64,
+    /// The stretch it goes with, by number.
+    priv with: u64,
+    /// Where the last of its letters ends.
+    priv reach: f64,
+}
+
+/// A new letter, or a blank that the font has no code for.
+@derive(Copy)
+priv struct NewLetter {
+    priv code: Option<Code>,
+    /// In ems: how far the pen goes by itself, and how far it should.
+    priv width: f64,
+    priv room: f64,
+}
+
+/// A stretch of a page's content that a change put something else in.
+priv struct Splice {
+    /// Where it is before and after.
+    priv from: u64,
+    priv to: u64,
+    priv old: Vec<u8>,
+    priv new: Vec<u8>,
+}
+
+/// The content of a page that differs from the file's.
+priv struct Retyped {
+    priv body: Vec<u8>,
+    /// How many changes made it.
+    priv steps: u64,
+}
+
+/// How far a gap must be, in ems, to end a line. Words set to fill a column are closer.
+priv const LINE_END_GAP: f64 = 1.0
+priv const MOST_TWINS_BACK: u64 = 4
+
+priv fn typist_new() -> Typist { Typist { from: 0, to: 0, op: 0, ops: [], pieces: [], shown: [], dirs: [], spots: [] } }
+
+/// Looks at operator `s[a..b]`, with its operands from `given` on, before it runs.
+priv fn note_op(mut r: Renderer, s: [u8], given: u64, a: u64, b: u64, f: Frame) {
+    r.typist.from = given
+    r.typist.to = b
+    r.typist.op = if b - a == 1 { s[a] } else { 0 }
+    if op_is(s, a, b, "BDC") || op_is(s, a, b, "BMC") { r.typist.spots.push(Spot { mark: r.sink.marks.len(), from: given, to: b, content: f.content }) }
+}
+
+/// How much larger the letters of `f` are than its size says. The glyphs of a Type 3 font can have any unit, and its box is often wrong, but letters are
+/// about half as wide as they are high.
+priv fn letter_scale(f: PdfFont) -> f64 {
+    if !(f.kind is .Type3) { return 1.0 }
+    let (sum, n): (f64, f64) = (0.0, 0.0)
+    for w in f.widths { if w.width > 0.0 { sum += w.width; n += 1.0 } }
+    let mean = if n > 0.0 { std.f64.abs(sum / n * f.matrix.a) } else { 0.5 }
+    if mean > 0.15 && mean < 1.5 { 1.0 } else { mean * 2.0 }
+}
+
+/// Which of the directions met so far text through `tf` runs in.
+priv fn dir_number(mut t: Typist, x: f64, y: f64) -> u64 {
+    let n = t.dirs.len()
+    for back in 1..=std.num.min<u64>(n, 64) { let d = t.dirs[n - back]; if d.x * x + d.y * y > 0.99995 { return n - back } }
+    t.dirs.push(svg.Pt { x, y })
+    n
+}
+
+/// Writes down the text that an operator shows, in place of showing it.
+priv fn note_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f: Frame) {
+    let t = gs.text
+    if t.font == 0 { return }
+    let fi = t.font - 1
+    let vertical = r.fonts.fonts[fi].kind is .Composite && r.fonts.fonts[fi].codes.vertical
+    let place = svg.tf_mul(gs.ctm, svg.tf_mul(r.pen, svg.Transform { a: t.size * t.stretch, b: 0.0, c: 0.0, d: t.size, e: 0.0, f: t.rise }))
+    let unit = length_of(svg.Pt { x: place.a, y: place.b })
+    let em = std.f64.abs(place.a * place.d - place.b * place.c) / unit * letter_scale(r.fonts.fonts[fi])
+    let noted = !vertical && !r.hidden && place.is_finite() && unit > 1e-6 && em > 1e-6
+    let first = r.typist.pieces.len()
+    let dir = if noted { dir_number(mut r.typist, place.a / unit, place.b / unit) } else { 0 }
+    let along = if noted { r.typist.dirs[dir] } else { svg.Pt { x: 1.0, y: 0.0 } }
+    let start = place.e * along.x + place.f * along.y
+    let pen = start
+    let op = r.typist.ops.len()
+    for i in 0..r.items.len() {
+        match r.items[i] {
+            .Shift(v) => {
+                move_pen(mut r, t, vertical, 0.0 - v / 1000.0 * t.size)
+                pen -= v / 1000.0 * unit
+                if noted { r.typist.pieces.push(.Move(v)) }
+            },
+            .Text { from, to } => {
+                let at = from
+                while at < to {
+                    let c = font_code(r.fonts.fonts[fi], r.strs.view_of()[0..to], at)
+                    at += std.num.max<u64>(c.size, 1)
+                    let .Some(g) = glyph_number(mut r.fonts, fi, c) else { return }
+                    let width = r.fonts.fonts[fi].glyphs[g].width
+                    let gap = t.char_gap + (if c.size == 1 && c.value == ' ' { t.word_gap } else { 0.0 })
+                    let far = (if vertical { hanging(r.fonts.fonts[fi], c, width).drop } else { width }) * t.size + gap
+                    move_pen(mut r, t, vertical, far)
+                    if !noted { continue }
+                    glyph_text(data, mut doc, mut r.fonts.fonts[fi], g, c, mut r.scalars)
+                    let onward = pen + far / t.size * unit
+                    r.typist.pieces.push(.Show(r.typist.shown.len()))
+                    r.typist.shown.push(ShownLetter { op, code: c, glyph: g, start: pen, end: pen + width * unit, onward, twin: 0 })
+                    pen = onward
+                }
+            },
+        }
+    }
+    if !noted { return }
+    let spot: u64 = 0
+    let open = r.sink.open.len()
+    let mark = r.sink.now
+    while true {
+        if r.sink.marks[mark].actual.is_some() { for i in 0..r.typist.spots.len() { if r.typist.spots[i].mark == mark { spot = i + 1 } }; break }
+        if open == 0 { break }
+        open -= 1
+        mark = r.sink.open[open]
+    }
+    r.typist.ops.push(ShownOp {
+        from: r.typist.from, to: r.typist.to, op: r.typist.op, content: f.content, font: fi, style: t, unit, em, dir, across: place.f * along.x - place.e * along.y,
+        start, end: pen, first, last: r.typist.pieces.len(), color: gs.fill.color, spot,
+    })
+}
+
+/// The characters that letter `k` stands for.
+priv fn letter_said(t: Typist, fonts: FontStore, k: u64) -> Vec<u32> {
+    let l = t.shown[k]
+    let fi = t.ops[l.op].font
+    let g = fonts.fonts[fi].glyphs[l.glyph]
+    fonts.fonts[fi].said.view_of()[g.said.to_u64()..(g.said + g.said_len).to_u64()].to_vec()
+}
+
+priv fn cell_said(t: Typist, fonts: FontStore, c: LineCell) -> Vec<u32> { if c.letter == GAP_CELL { [' '] } else { letter_said(t, fonts, c.letter) } }
+
+priv fn all_blank(s: [u32]) -> bool {
+    for c in s { if !is_blank(c) { return false } }
+    true
+}
+
+/// Puts letter `k` to one of the last in `s` that it repeats, if there is one.
+priv fn is_twin(mut t: Typist, s: LineRun, k: u64) -> bool {
+    let l = t.shown[k]
+    let n = s.cells.len()
+    for back in 1..=std.num.min<u64>(n, MOST_TWINS_BACK) {
+        let i = s.cells[n - back].letter
+        let o = t.shown[i]
+        if o.op == l.op || o.code.value != l.code.value || o.code.size != l.code.size { continue }
+        let (a, b) = (t.ops[o.op].unit, t.ops[l.op].unit)
+        if t.ops[o.op].font != t.ops[l.op].font || std.f64.abs(a - b) > a * 0.01 || std.f64.abs(o.start - l.start) > a * 0.12 { continue }
+        t.shown[k].twin = o.twin
+        t.shown[i].twin = k + 1
+        return true
+    }
+    false
+}
+
+/// The letters of the page in stretches, from the top down for those that run level.
+priv fn line_runs_of(mut t: Typist) -> Vec<LineRun> {
+    let order: Vec<(u64, f64, f64, u64)> = []
+    for k in 0..t.shown.len() { let l = t.shown[k]; if l.op < t.ops.len() { order.push((t.ops[l.op].dir, t.ops[l.op].across, l.start, k)) } }
+    pdf.arrange(mut order) { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { a.3.cmp(b.3) } }
+    let out: Vec<LineRun> = []
+    let from: u64 = 0
+    while from < order.len() {
+        // Letters on one baseline, give or take a tenth of their size.
+        let to = from + 1
+        while to < order.len() && order[to].0 == order[from].0 && order[to].1 - order[to - 1].1 <= t.ops[t.shown[order[to].3].op].em * 0.1 { to += 1 }
+        let row = order.view_of()[from..to].to_vec()
+        pdf.arrange(mut row) { a, b => if a.2 < b.2 { .Less } else if a.2 > b.2 { .Greater } else { a.3.cmp(b.3) } }
+        // Texts can lie over each other, so there may be more than one that a letter could go on with.
+        let first = out.len()
+        let open = first
+        for (_, across, start, k) in row {
+            let em = t.ops[t.shown[k].op].em
+            let best = out.len()
+            let near = std.f64.INFINITY
+            let twin = false
+            for n in open..out.len() {
+                let gap = start - out[n].reach
+                if gap > LINE_END_GAP * std.num.max<f64>(em, out[n].em) { if n == open { open += 1 }; continue }
+                if is_twin(mut t, out[n], k) { twin = true; break }
+                let last = out[n].cells[out[n].cells.len() - 1].letter
+                // The content mostly shows the letters of a word one after the other, an accent and its letter in the same place.
+                let next = k <= last + 2 && last <= k + 2
+                if gap < em * (if next { -1.5 } else { -0.35 }) { continue }
+                let far = if t.shown[last].op == t.shown[k].op { 0.0 } else { std.f64.abs(gap) }
+                if far < near { best = n; near = far }
+            }
+            if twin { continue }
+            if best == out.len() { out.push(LineRun { cells: [], dir: row[0].0, across, em: 0.0, with: best, reach: start }) }
+            let end = std.num.max<f64>(t.shown[k].end, start)
+            out[best].reach = std.num.max<f64>(out[best].reach, end)
+            if em > out[best].em { out[best].em = em; out[best].across = across }
+            out[best].cells.push(LineCell { letter: k, start, end })
+        }
+        from = to
+    }
+    out
+}
+
+/// Whether one of the two is an index or an exponent in the other.
+priv fn goes_with(a: LineRun, b: LineRun) -> bool {
+    if a.em < b.em { return goes_with(b, a) }
+    if b.em > a.em * 0.85 { return false }
+    let lifted = a.across - b.across
+    if lifted > a.em * 0.6 || lifted < a.em * -0.35 { return false }
+    let (a0, a1) = (a.cells[0].start, a.cells[a.cells.len() - 1].end)
+    let (b0, b1) = (b.cells[0].start, b.cells[b.cells.len() - 1].end)
+    if b0 - a1 > a.em * 0.3 || a0 - b1 > a.em * 0.3 { return false }
+    for c in b.cells {
+        let mid = (c.start + c.end) / 2.0
+        for o in a.cells { if mid > o.start && mid < o.end { return false } }
+    }
+    true
+}
+
+/// The lines of the page, each as its letters and gaps in order.
+priv fn edit_lines_of(mut t: Typist, fonts: FontStore) -> Vec<Vec<LineCell>> {
+    let all = line_runs_of(mut t)
+    let tallest: f64 = 0.0
+    for s in all { tallest = std.num.max<f64>(tallest, s.em) }
+    for i in 0..all.len() {
+        for j in (i + 1)..std.num.min<u64>(all.len(), i + 200) {
+            if all[j].dir != all[i].dir || all[j].across - all[i].across > tallest * 0.6 { break }
+            if !goes_with(all[i], all[j]) { continue }
+            let (a, b) = (std.num.min<u64>(all[i].with, all[j].with), std.num.max<u64>(all[i].with, all[j].with))
+            if a != b { for k in 0..all.len() { if all[k].with == b { all[k].with = a } } }
+        }
+    }
+    let at: Map<u64, u64> = Map.new()
+    let out: Vec<Vec<LineCell>> = []
+    for s in all {
+        let i = at.get_cloned(s.with) ?? out.len()
+        if i == out.len() { out.push([]); at.insert(s.with, i) }
+        for c in s.cells { out[i].push(c) }
+    }
+    let lines: Vec<Vec<LineCell>> = []
+    for cells in mut out {
+        pdf.arrange(mut cells) { a, b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { a.letter.cmp(b.letter) } }
+        let from: u64 = 0
+        let to = cells.len()
+        while from < to && all_blank(cell_said(t, fonts, cells[from]).view_of()) { from += 1 }
+        while to > from && all_blank(cell_said(t, fonts, cells[to - 1]).view_of()) { to -= 1 }
+        if from == to { continue }
+        let line: Vec<LineCell> = []
+        let reach = cells[from].start
+        let was_blank = true
+        for c in cells.view_of()[from..to] {
+            let blank = all_blank(cell_said(t, fonts, c).view_of())
+            // Letters that are set apart evenly are still a word.
+            let l = t.shown[c.letter]
+            let apart = if line.is_empty() { false } else { let o = t.shown[line[line.len() - 1].letter]; o.op == l.op && std.f64.abs(o.onward - l.start) < t.ops[l.op].em * 0.01 && c.start - reach < t.ops[l.op].em * 0.5 }
+            if !blank && !was_blank && !apart && c.start - reach > t.ops[l.op].em * WORD_GAP { line.push(LineCell { letter: GAP_CELL, start: reach, end: c.start }) }
+            line.push(c)
+            was_blank = blank
+            reach = std.num.max<f64>(reach, c.end)
+        }
+        lines.push(move line)
+    }
+    lines
+}
+
+priv fn said_of(t: Typist, fonts: FontStore, cells: Vec<LineCell>) -> str {
+    let out: Vec<u32> = []
+    for c in cells { for ch in cell_said(t, fonts, c) { out.push(if is_blank(ch) { ' ' } else { ch }) } }
+    written_out(out.view_of())
+}
+
+priv fn written_out(s: [u32]) -> str {
+    let out = std.text.Builder.new()
+    for c in s { let _ = out.push_scalar(c) }
+    out.finish()
+}
+
+priv fn bar_of(t: Typist, fonts: FontStore, cells: Vec<LineCell>) -> LineBar {
+    let seen = false
+    let letters: u64 = 0
+    let unknown: u64 = 0
+    for c in cells {
+        if c.letter == GAP_CELL { continue }
+        let op = t.ops[t.shown[c.letter].op]
+        if op.content != 0 { return .Shared }
+        if op.style.mode % 4 != 3 { seen = true }
+        letters += 1
+        for ch in letter_said(t, fonts, c.letter) { if is_rtl(ch) { return .Leftward }; if ch == 0xfffd { unknown += 1 } }
+    }
+    if !seen { return .Unseen }
+    if unknown * 2 > letters { .Unknown } else { .Nothing }
+}
+
+/// Runs page `index` for the letters on it. They are only good when no font is wanted after.
+priv fn typed_page(mut d: Document, data: [u8], index: u64) -> Typist fails { pdf.Error } {
+    load_page(mut d, data, index)?
+    d.r[0].typist = typist_new()
+    d.r[0].sink = page_text_new(1.0, 1.0)
+    d.r[0].collect = true
+    d.r[0].typing = true
+    let nothing: [u8; 0] = []
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    if d.loaded is .Some(l) { run_page(mut d.r[0], bytes, mut d.doc, l.content.view_of(), l.resources, [], d.form, l.view.transform(1.0), mut nothing, 0) }
+    d.r[0].collect = false
+    d.r[0].typing = false
+    d.r[0].sink = page_text_new(1.0, 1.0)
+    std.mem.replace(mut d.r[0].typist, typist_new())
+}
+
+/// The lines of text on page `index`, for `change_line`. Like `render`, it may need another font first: check `font_wanted`.
+pub fn Document.text_lines(mut d: Document, data: [u8], index: u64) -> Vec<EditLine> fails { pdf.Error } {
+    let t = typed_page(mut d, data, index)?
+    if d.r[0].fonts.wanted.is_some() { return [] }
+    let out: Vec<EditLine> = []
+    for cells in edit_lines_of(mut t, d.r[0].fonts) {
+        let main: u64 = 0
+        let em: f64 = 0.0
+        for c in cells { if c.letter != GAP_CELL && t.ops[t.shown[c.letter].op].em > em { main = t.shown[c.letter].op; em = t.ops[main].em } }
+        let (dir, across, font) = (t.dirs[t.ops[main].dir], t.ops[main].across, t.ops[main].font)
+        let (up, down) = (across - d.r[0].fonts.fonts[font].ascent * em, across - d.r[0].fonts.fonts[font].descent * em)
+        let (start, end) = (cells[0].start, cells[cells.len() - 1].end)
+        let corners: Vec<f64> = []
+        for (s, v) in [(start, up), (end, up), (start, down), (end, down)] { corners.push(dir.x * s - dir.y * v); corners.push(dir.y * s + dir.x * v) }
+        let c = t.ops[main].color
+        out.push(EditLine {
+            text: said_of(t, d.r[0].fonts, cells), corners: move corners, size: em, color: ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255), slot: d.r[0].fonts.fonts[font].slot,
+            bar: bar_of(t, d.r[0].fonts, cells),
+        })
+    }
+    out
+}
+
+/// Letters whose shape depends on their neighbors, or that change places with them.
+priv fn is_joined(c: u32) -> bool { is_rtl(c) || (c >= 0x900 && c < 0xe00) || (c >= 0x0f00 && c < 0x10a0) || (c >= 0x1780 && c < 0x18b0) || (c >= 0x1b00 && c < 0x1c50) }
+
+priv fn is_accent(c: u32) -> bool { c >= 0x300 && c < 0x370 }
+
+/// Has line `line` of `text_lines` say `text`. `was` is what it says now, so that a page that changed since is noticed. The new letters are set like those they replace, and what
+/// follows on the line moves; nothing else on the page does. Answers the letters that the font lacks, each once, and then nothing has
+/// changed. Fails for a line that cannot change, and for new letters that join with each other, which takes more than this does. Ask `permissions` first.
+///
+/// As with `render`, a font may be wanted first. `undo_annotation` takes the change back.
+pub fn Document.change_line(mut d: Document, data: [u8], index: u64, line: u64, was: str, text: str) -> str fails { pdf.Error } {
+    make_sound(mut d, data)
+    let t = typed_page(mut d, data, index)?
+    if d.r[0].fonts.wanted.is_some() { return "" }
+    let lines = edit_lines_of(mut t, d.r[0].fonts)
+    if line >= lines.len() || said_of(t, d.r[0].fonts, lines[line]) != was || !(bar_of(t, d.r[0].fonts, lines[line]) is .Nothing) { fail no_line() }
+    let cells = std.mem.take(mut lines[line])
+    let want: Vec<u32> = []
+    for c: u32 in text.chars() { want.push(if is_blank(c) || c < 32 { ' ' } else { c }) }
+    let runs = differs(t, d.r[0].fonts, cells, want.view_of())
+    if runs.is_empty() { return "" }
+    let change = LineChange { went: Set.new(), moved: Map.new(), new: [] }
+    let ops: Vec<u64> = []
+    let lacks: Vec<u32> = []
+    let by: f64 = 0.0
+    for n in 0..runs.len() {
+        let run = runs[n]
+        for c in want.view_of()[run.from..run.to] { if is_joined(c) { fail no_line() } }
+        for c in cells.view_of()[run.first..run.last] { for ch in cell_said(t, d.r[0].fonts, c) { if is_joined(ch) { fail no_line() } } }
+        let (model, after) = model_of(t, d.r[0].fonts, cells, run)
+        let op = t.shown[model].op
+        let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+        let part = want.view_of()[run.from..run.to]
+        let missing: Vec<u32> = []
+        let letters = set_in(mut d.r[0], bytes, mut d.doc, t, op, part, mut missing)
+        if !missing.is_empty() {
+            // Another font of the line may have them all.
+            let tried: Vec<u64> = [t.ops[op].font]
+            for c in cells {
+                if c.letter == GAP_CELL || em_of(t, c) < t.ops[op].em * 0.85 || tried.contains(t.ops[t.shown[c.letter].op].font) { continue }
+                tried.push(t.ops[t.shown[c.letter].op].font)
+                let still: Vec<u32> = []
+                let others = set_in(mut d.r[0], bytes, mut d.doc, t, t.shown[c.letter].op, part, mut still)
+                if d.r[0].fonts.wanted.is_none() && still.is_empty() { letters = move others; missing.clear(); model = c.letter; op = t.shown[model].op; after = false; break }
+            }
+        }
+        if d.r[0].fonts.wanted.is_some() { return "" }
+        for c in missing { if !lacks.contains(c) { lacks.push(c) } }
+        let start = if run.first < cells.len() { cells[run.first].start } else { t.shown[cells[cells.len() - 1].letter].onward }
+        let end = if run.last < cells.len() { cells[run.last].start } else if run.last > run.first { cells[run.last - 1].end } else { start }
+        let pen = start + by
+        let at: Vec<f64> = []
+        for l in letters { at.push(pen); pen += advance_of(t.ops[op], l) }
+        by = pen - end
+        for k in run.first..run.last { for l in copies_of(t, cells[k].letter) { change.went.insert(l); ops.push(t.shown[l].op) } }
+        if std.f64.abs(by) > 1e-6 {
+            let next = if n + 1 < runs.len() { runs[n + 1].first } else { cells.len() }
+            for k in run.last..next { for l in copies_of(t, cells[k].letter) { change.moved.insert(l, by); ops.push(t.shown[l].op) } }
+        }
+        let models = copies_of(t, model)
+        for m in models { ops.push(t.shown[m].op) }
+        change.new.push(NewRun { models: move models, after, letters: move letters, at: move at })
+    }
+    if !lacks.is_empty() { return written_out(lacks.view_of()) }
+    pdf.arrange(mut ops) { a, b => t.ops[a].from.cmp(t.ops[b].from) }
+    let cuts: Vec<Splice> = []
+    let spots: Set<u64> = Set.new()
+    for k in 0..ops.len() {
+        if k > 0 && ops[k] == ops[k - 1] { continue }
+        let op = t.ops[ops[k]]
+        cuts.push(Splice { from: op.from, to: op.to, old: [], new: op_anew(t, op, change) })
+        // What it said there no longer holds.
+        if op.spot > 0 { spots.insert(op.spot - 1) }
+    }
+    retype(mut d, data, index, t, move cuts, spots)?
+    ""
+}
+
+/// Letter `k` and those drawn over it.
+priv fn copies_of(t: Typist, k: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if k == GAP_CELL { return out }
+    out.push(k)
+    while t.shown[out[out.len() - 1]].twin > 0 { out.push(t.shown[out[out.len() - 1]].twin - 1) }
+    out
+}
+
+/// Whose looks the new letters of `run` get, and whether they come after it: the first letter replaced, else the one before or after. An exponent is not
+/// gone on with when the line has larger letters.
+priv fn model_of(t: Typist, fonts: FontStore, cells: Vec<LineCell>, run: Differing) -> (u64, bool) {
+    for k in run.first..run.last { if cells[k].letter != GAP_CELL && !all_blank(cell_said(t, fonts, cells[k]).view_of()) { return (cells[k].letter, false) } }
+    let most: f64 = 0.0
+    for c in cells { most = std.num.max<f64>(most, em_of(t, c)) }
+    if run.first > 0 && em_of(t, cells[run.first - 1]) < most * 0.85 && run.last < cells.len() && em_of(t, cells[run.last]) >= most * 0.85 { return (cells[run.last].letter, false) }
+    let k = run.first
+    while k > 0 { k -= 1; if em_of(t, cells[k]) >= most * 0.85 { return (cells[k].letter, true) } }
+    k = run.first
+    while k + 1 < cells.len() && em_of(t, cells[k]) < most * 0.85 { k += 1 }
+    (cells[k].letter, false)
+}
+
+/// 0 for a gap.
+priv fn em_of(t: Typist, c: LineCell) -> f64 { if c.letter == GAP_CELL { 0.0 } else { t.ops[t.shown[c.letter].op].em } }
+
+priv fn no_line() -> pdf.Error { .Unsupported { what: "this change to a line" } }
+
+/// Cells of a line that others take the place of, which are a part of the new text.
+@derive(Copy)
+priv struct Differing { priv first: u64, priv last: u64, priv from: u64, priv to: u64 }
+
+/// New letters, and those whose looks they get. `after` says on which side of these they go.
+priv struct NewRun { priv models: Vec<u64>, priv after: bool, priv letters: Vec<NewLetter>, priv at: Vec<f64> }
+
+/// What becomes of the letters of a line.
+priv struct LineChange {
+    priv went: Set<u64>,
+    /// How far along they go.
+    priv moved: Map<u64, f64>,
+    priv new: Vec<NewRun>,
+}
+
+/// The least comparisons that are too many to look for what two texts share in their middle.
+priv const MOST_COMPARED: u64 = 1_000_000
+
+/// Where the line differs from `want`, in order. What both have stays as it is.
+priv fn differs(t: Typist, fonts: FontStore, cells: Vec<LineCell>, want: [u32]) -> Vec<Differing> {
+    let said: Vec<Vec<u32>> = []
+    for c in cells { let s = cell_said(t, fonts, c); for ch in mut s { if is_blank(ch) { ch = ' ' } }; said.push(move s) }
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < cells.len() && stands_at(want, from, said[i]) { from += said[i].len(); i += 1 }
+    while i > 0 && from < want.len() && is_accent(want[from]) { i -= 1; from -= said[i].len() }
+    let j = cells.len()
+    let to = want.len()
+    while j > i && to >= from + said[j - 1].len() && stands_at(want, to - said[j - 1].len(), said[j - 1]) { j -= 1; to -= said[j].len() }
+    let out: Vec<Differing> = []
+    if i == j && from == to { return out }
+    let (rows, wide) = (j - i, to - from + 1)
+    if rows * wide > MOST_COMPARED { out.push(Differing { first: i, last: j, from, to }); return out }
+    // How many cells from one on fit into the text from a place on.
+    let fits = Vec.filled<u32>((rows + 1) * wide, 0)
+    for r in 0..rows {
+        let row = rows - 1 - r
+        for back in 0..wide {
+            let p = wide - 1 - back
+            let best = fits[(row + 1) * wide + p]
+            if p + 1 < wide { best = std.num.max<u32>(best, fits[row * wide + p + 1]) }
+            let n = said[i + row].len()
+            if p + n < wide && stands_at(want, from + p, said[i + row]) { best = std.num.max<u32>(best, fits[(row + 1) * wide + p + n] + 1) }
+            fits[row * wide + p] = best
+        }
+    }
+    let (row, p) = (0u64, 0u64)
+    let now = Differing { first: i, last: i, from, to: from }
+    while row < rows || p + 1 < wide {
+        let n = if row < rows { said[i + row].len() } else { 0 }
+        // An accent goes with its letter.
+        let kept = row < rows && p + n < wide && stands_at(want, from + p, said[i + row]) && fits[row * wide + p] == fits[(row + 1) * wide + p + n] + 1
+            && !(from + p + n < to && is_accent(want[from + p + n]))
+        if kept {
+            if now.last > now.first || now.to > now.from { out.push(now) }
+            row += 1
+            p += n
+            now = Differing { first: i + row, last: i + row, from: from + p, to: from + p }
+        } else if row < rows && (p + 1 >= wide || fits[(row + 1) * wide + p] >= fits[row * wide + p + 1]) { row += 1; now.last = i + row }
+        else { p += 1; now.to = from + p }
+    }
+    if now.last > now.first || now.to > now.from { out.push(now) }
+    out
+}
+
+priv fn stands_at(want: [u32], at: u64, s: Vec<u32>) -> bool { at + s.len() <= want.len() && same_said(want[at..(at + s.len())], s.view_of()) }
+
+priv fn same_said(a: [u32], b: [u32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// How far a new letter in the style of `op` moves the pen, in points.
+priv fn advance_of(op: ShownOp, n: NewLetter) -> f64 { (n.room + letter_gap(op, n.code) / op.style.size) * op.unit }
+
+priv fn letter_gap(op: ShownOp, c: Option<Code>) -> f64 { op.style.char_gap + (if c is .Some(code) && code.size == 1 && code.value == ' ' { op.style.word_gap } else { 0.0 }) }
+
+/// Finds `want` in the font of `op`, and adds to `lacks` what it does not have.
+priv fn set_in(mut r: Renderer, data: [u8], mut doc: pdf.Doc, t: Typist, op: u64, want: [u32], mut lacks: Vec<u32>) -> Vec<NewLetter> {
+    let fi = t.ops[op].font
+    let known: Map<u32, NewLetter> = Map.new()
+    let open: Set<u32> = Set.new()
+    for c in want { open.insert(c) }
+    // The page itself shows best which code a letter has.
+    for k in 0..t.shown.len() {
+        if t.shown[k].op >= t.ops.len() || t.ops[t.shown[k].op].font != fi { continue }
+        let said = letter_said(t, r.fonts, k)
+        if said.len() != 1 || !open.contains(said[0]) || known.contains(said[0]) { continue }
+        if usable(mut r.fonts, data, mut doc, fi, t.shown[k].code, said[0]) is .Some(n) { known.insert(said[0], n) }
+        if r.fonts.wanted.is_some() { return [] }
+    }
+    if known.len() < open.len() {
+        let most: u64 = if r.fonts.fonts[fi].kind is .Composite { 0x1_0100 } else { 256 }
+        let said: Vec<u32> = []
+        for v in 0..most {
+            // The codes of one byte, then those of two.
+            let s: [u8; 2] = if v < 256 { [v.to_u8(), 0] } else { [((v - 256) >> 8).to_u8(), ((v - 256) & 255).to_u8()] }
+            let size: u64 = if v < 256 { 1 } else { 2 }
+            // With something behind it, as one byte at the end of a string counts for a code of two.
+            let c = font_code(r.fonts.fonts[fi], s, 0)
+            if c.size != size { continue }
+            said.clear()
+            if !code_text(r.fonts.fonts[fi], c, mut said) || said.len() != 1 { continue }
+            let ch: u32 = if is_blank(said[0]) { ' ' } else { said[0] }
+            if !open.contains(ch) || known.contains(ch) { continue }
+            if usable(mut r.fonts, data, mut doc, fi, c, ch) is .Some(n) { known.insert(ch, n) }
+            if r.fonts.wanted.is_some() { return [] }
+        }
+    }
+    let out: Vec<NewLetter> = []
+    for c in want {
+        if known.get_cloned(c) is .Some(n) { out.push(n); continue }
+        if c == ' ' { out.push(NewLetter { code: .None, width: 0.0, room: 0.25 * t.ops[op].em / t.ops[op].unit }); continue }
+        if !lacks.contains(c) { lacks.push(c) }
+    }
+    out
+}
+
+/// Code `c` of font `fi`, if it shows something for character `ch`. Fonts in a PDF often have only the letters that it used.
+priv fn usable(mut st: FontStore, data: [u8], mut doc: pdf.Doc, fi: u64, c: Code, ch: u32) -> Option<NewLetter> {
+    let g = glyph_number(mut st, fi, c)?
+    let width = st.fonts[fi].glyphs[g].width
+    let blank = is_blank(ch)
+    if st.fonts[fi].kind is .Type3 {
+        let name = code_name(st.fonts[fi], c.value)?
+        let procs = st.fonts[fi].procs?
+        return if width > 0.0 && ((try dict_find(data, mut doc, procs, name)).ok() ?? .None).is_some() { .Some(NewLetter { code: .Some(c), width, room: width }) } else { .None }
+    }
+    if blank { return if width > 0.05 { .Some(NewLetter { code: .Some(c), width, room: width }) } else { .None } }
+    let natural: f64 = 0.0
+    if st.fonts[fi].program is .Some(p) {
+        let gid = own_glyph(st.fonts[fi], p, c)?
+        if gid == 0 && !(p.format is .Type1) { return .None }
+        natural = p.advance(gid) * p.matrix.a
+    } else {
+        let slot = code_slot(mut st, fi, c)
+        if st.standins[slot] is .Unasked { st.wanted = .Some(slot); return .None }
+        if st.standins[slot] is .Have(p) { natural = p.advance(standin_glyph(st.fonts[fi], p, c, mut st.scalars)?) * p.matrix.a } else { return .None }
+    }
+    if glyph_shape(mut st, fi, g, c).is_none() { return .None }
+    // A width that the file gives for all the letters it did not use says nothing.
+    let cid = if st.fonts[fi].kind is .Composite { code_cid(st.fonts[fi].codes, c) ?? c.value } else { c.value }
+    let given = width > 0.0 && is_listed(st.fonts[fi], cid)
+    let room = if given || !(natural > 0.0) { width } else { natural }
+    if room > 0.0 || is_accent(ch) { .Some(NewLetter { code: .Some(c), width, room }) } else { .None }
+}
+
+/// Whether the file gives the width of `key` by itself.
+priv fn is_listed(f: PdfFont, key: u32) -> bool {
+    if f.widths.is_empty() { return true }
+    for w in f.widths { if key >= w.lo && key <= w.hi { return true } }
+    false
+}
+
+/// Writes `op` anew with its part of `change`. The pen ends where it did, so nothing that comes after is touched.
+priv fn op_anew(t: Typist, op: ShownOp, change: LineChange) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(' ')
+    if op.op == '"' { put_fine(mut out, op.style.word_gap); out.push_str("Tw "); put_fine(mut out, op.style.char_gap); out.push_str("Tc ") }
+    if op.op != 0 { out.push_str("T* ") }
+    out.push_byte('[')
+    let w = OpWriter { out: move out, pen: op.start, open: false, unit: op.unit }
+    for k in op.first..op.last {
+        let .Show(i) = t.pieces[k] else { continue }
+        put_new(mut w, t, op, change, i, false)
+        if !change.went.contains(i) {
+            let l = t.shown[i]
+            w.go(l.start + (change.moved.get_cloned(i) ?? 0.0))
+            w.show(l.code)
+            w.pen += l.onward - l.start
+        }
+        put_new(mut w, t, op, change, i, true)
+    }
+    w.go(op.end)
+    if w.open { w.out.push_byte('>') }
+    w.out.push_str("]TJ ")
+    std.bytes.Bytes.into_vec(move w.out)
+}
+
+/// Writes the new letters that go before or after letter `i`.
+priv fn put_new(mut w: OpWriter, t: Typist, op: ShownOp, change: LineChange, i: u64, after: bool) {
+    for run in change.new {
+        if run.after != after || !run.models.contains(i) { continue }
+        // One drawn twice has its second copy a little aside.
+        let aside = t.shown[i].start - t.shown[run.models[0]].start
+        for k in 0..run.letters.len() {
+            let .Some(c) = run.letters[k].code else { continue }
+            w.go(run.at[k] + aside)
+            w.show(c)
+            w.pen += (run.letters[k].width + letter_gap(op, .Some(c)) / op.style.size) * op.unit
+        }
+    }
+}
+
+/// The array of a `TJ` being written.
+priv struct OpWriter {
+    priv out: std.bytes.Bytes,
+    /// Where the pen is along the line, in points.
+    priv pen: f64,
+    /// Inside a string.
+    priv open: bool,
+    priv unit: f64,
+}
+
+priv fn OpWriter.go(mut w: OpWriter, to: f64) {
+    let v = (w.pen - to) / w.unit * 1000.0
+    // Less than a hundredth of a thousandth of an em is what adding up numbers leaves.
+    if std.f64.abs(v) < 0.01 { return }
+    if w.open { w.out.push_byte('>'); w.open = false }
+    put_fine(mut w.out, std.f64.round(v * 1000.0) / 1000.0)
+    w.pen = to
+}
+
+priv fn OpWriter.show(mut w: OpWriter, c: Code) {
+    if !w.open { w.out.push_byte('<'); w.open = true }
+    let size = c.size
+    while size > 0 { size -= 1; push_hex(mut w.out, ((c.value >> (size * 8).to_u32()) & 255).to_u8()) }
+}
+
+/// Makes `cuts`, which are in order, in the content of page `index`, and has the marked content in `spots` no longer say what it shows.
+priv fn retype(mut d: Document, data: [u8], index: u64, t: Typist, move cuts: Vec<Splice>, spots: Set<u64>) fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let page = d.pages.at(bytes, mut d.doc, index)?.obj_num
+    let body: Vec<u8> = if d.loaded is .Some(l) { l.content.clone() } else { [] }
+    for k in 0..t.spots.len() {
+        let s = t.spots[k]
+        if !spots.contains(k) || s.content != 0 { continue }
+        cuts.push(Splice { from: s.from, to: s.to, old: [], new: plain_mark(bytes, mut d.doc, d.loaded, body.view_of()[s.from..s.to]) })
+    }
+    pdf.arrange(mut cuts) { a, b => a.from.cmp(b.from) }
+    // From where they are before to where they are after.
+    let grown: u64 = 0
+    let shrunk: u64 = 0
+    for c in mut cuts {
+        c.old = body.view_of()[c.from..c.to].to_vec()
+        let after = c.from + grown - shrunk
+        grown += c.new.len()
+        shrunk += c.old.len()
+        c.to = after
+    }
+    let steps: u64 = if d.marks.texts.get_cloned(page) is .Some(p) { p.steps } else { 0 }
+    d.marks.texts.insert(page, Retyped { body: spliced(body.view_of(), cuts, false), steps: steps + 1 })
+    d.marks.undone.clear()
+    d.marks.done.push(MarkStep { page, before: [], after: [], cuts: move cuts })
+    d.loaded = .None
+}
+
+/// The operator that starts marked content, without the text that the content was said to be.
+priv fn plain_mark(data: [u8], mut doc: pdf.Doc, loaded: Option<LoadedPage>, s: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let p: u64 = 0
+    while p < s.len() && s[p] != '/' { p += 1 }
+    let tag: Vec<u8> = []
+    if p < s.len() { p = read_name(s, p, mut tag) } else { tag.push_bytes(b"Span") }
+    out.push_byte(' ')
+    put_name(mut out, tag.view_of())
+    let m = Mark {}
+    while p < s.len() && is_ws(s[p]) { p += 1 }
+    let resources: Option<pdf.ObjId> = if loaded is .Some(l) { l.resources } else { .None }
+    let f = Frame { resources, floor: 0, depth: 0, content: 0, base: svg.tf_identity() }
+    if p < s.len() && s[p] == '/' {
+        let word: Vec<u8> = []
+        let _ = read_name(s, p, mut word)
+        if resource(data, mut doc, resources, "Properties", word.view_of()) is .Some(id) { let _ = try mark_entries(data, mut doc, id, mut m, f) }
+    } else { inline_entries(s, p, mut m, f) }
+    if m.mcid == NO_MCID { out.push_str(" BMC ") } else { out.push_str("<</MCID ${m.mcid}>>BDC ") }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// `body` with `cuts` made, or with them taken back.
+priv fn spliced(body: [u8], cuts: Vec<Splice>, back: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(body.len())
+    let at: u64 = 0
+    for c in cuts {
+        let from = if back { c.to } else { c.from }
+        out.push_bytes(body[at..from])
+        if back { out.push_bytes(c.old.view_of()); at = from + c.new.len() } else { out.push_bytes(c.new.view_of()); at = from + c.old.len() }
+    }
+    out.push_bytes(body[at..body.len()])
+    out
+}
+
+/// Takes back `cuts` on the page that is object `page`, or makes them again.
+priv fn retype_again(mut d: Document, page: u32, cuts: Vec<Splice>, redo: bool, data: [u8], index: Option<u64>) {
+    let .Some(i) = index else { return }
+    if (try load_page(mut d, data, i)).is_err() { return }
+    let body: Vec<u8> = if d.loaded is .Some(l) { spliced(l.content.view_of(), cuts, !redo) } else { return }
+    let steps: u64 = if d.marks.texts.get_cloned(page) is .Some(p) { p.steps } else { 0 }
+    steps = if redo { steps + 1 } else { steps - 1 }
+    if steps == 0 { let _ = d.marks.texts.remove(page) } else { d.marks.texts.insert(page, Retyped { body: move body, steps }) }
+    d.loaded = .None
+}
+
+/// Lines as the C interface has them; see `pdfr_lines`.
+pub fn lines_record(lines: Vec<EditLine>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(lines.len().to_u32())
+    for l in lines {
+        put_str(mut out, l.text)
+        for v in l.corners { put_f32(mut out, v) }
+        put_f32(mut out, l.size)
+        out.push_u32_le(l.color)
+        out.push_byte(l.slot.to_u8())
+        out.push_byte(match l.bar { .Nothing => 0u8, .Shared => 1, .Unseen => 2, .Leftward => 3, .Unknown => 4 })
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

@@ -108,6 +108,7 @@ impl PdfView {
     ) -> Task<Result<Vec<u8>, Error>> {
         self.leave_field(window, cx);
         self.end_writing(true, window, cx);
+        self.commit_line(cx);
         let Some(doc) = self.document().cloned() else { return Task::ready(Err(Error::Unreadable)) };
         let edits = self.form.edits.clone();
         let file = self.workers.run_untimed(move || {

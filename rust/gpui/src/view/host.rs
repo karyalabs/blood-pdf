@@ -71,6 +71,7 @@ pub struct PdfWords {
     pub marks: MarkWords,
     pub about: AboutWords,
     pub redact: RedactWords,
+    pub lines: LineWords,
     pub aloud: AloudWords,
     pub handwriting: HandwritingWords,
 }
@@ -128,6 +129,7 @@ impl Default for PdfWords {
             marks: MarkWords::default(),
             about: AboutWords::default(),
             redact: RedactWords::default(),
+            lines: LineWords::default(),
             aloud: AloudWords::default(),
             handwriting: HandwritingWords::default(),
         }
@@ -231,7 +233,7 @@ impl PdfView {
 
     /// Drops a document that has kept a thread for longer than `limit`. Returns whether it did.
     pub(super) fn give_up(&mut self, limit: Duration, cx: &mut Context<Self>) -> bool {
-        if self.is_edited() || self.in_field() || self.writing() || self.workers.longest().is_none_or(|t| t <= limit) { return false; }
+        if self.is_edited() || self.in_field() || self.writing() || self.editing_line() || self.workers.longest().is_none_or(|t| t <= limit) { return false; }
         self.workers = Workers::new(threads());
         self.opening = Task::ready(());
         self.clear();

@@ -1,0 +1,35 @@
+/// Changing the words of a page over the C interface.
+namespace pdfrender.cabi
+
+/// Finds the lines of text on page `index` and returns the length of their record for `pdfr_copy`: a count, then for each line its text; its
+/// corners, eight `f32`; the size of its letters, an `f32`; their color 0xRRGGBB, a `u32`; and two bytes: the stand-in that looks most like
+/// its font, and what keeps it from changing (0 nothing, 1 it is in a drawing that other places may use, 2 it does not show, 3 it runs from right to left,
+/// 4 the file does not say which letters it has). -8 asks for a font.
+@export("pdfr_lines")
+pub fn c_lines(handle: u64, data: [u8], index: u64) -> i64 {
+    with_doc(handle, data) { mut d =>
+        if index >= d.page_count() { NO_SUCH_PAGE } else {
+            try {
+                let lines = d.text_lines(data, index)?
+                if d.font_wanted().is_some() { FONT_WANTED } else { d.hold(pdfrender.lines_record(lines)).to_i64() }
+            } catch { e => code_of(e) }
+        }
+    }
+}
+
+/// Has line `line` of `pdfr_lines`, which must say `was` still, say `text`; both are UTF-8. Returns 0 when that is done. A positive number is the length of what
+/// `pdfr_copy` then has, the letters that the line's font lacks, and nothing has changed. -4 says that the line cannot change like this, or no longer says
+/// `was`, and -8 asks for a font. `pdfr_undo_annotation` takes it back.
+@export("pdfr_change_line")
+pub fn c_change_line(handle: u64, data: [u8], index: u64, line: u64, was: [u8], text: [u8]) -> i64 {
+    let was_text = std.text.from_utf8_slice(was) catch { std.Malformed { .. } => return UNSUPPORTED }
+    let new_text = std.text.from_utf8_slice(text) catch { std.Malformed { .. } => return UNSUPPORTED }
+    with_doc(handle, data) { mut d =>
+        if index >= d.page_count() { NO_SUCH_PAGE } else {
+            try {
+                let lacks = d.change_line(data, index, line, was_text, new_text)?
+                if d.font_wanted().is_some() { FONT_WANTED } else { d.hold(std.bytes.of_str(lacks).view_of().to_vec()).to_i64() }
+            } catch { e => code_of(e) }
+        }
+    }
+}

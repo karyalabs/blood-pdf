@@ -30,6 +30,7 @@ extern int64_t pdfr_attachment(uint64_t handle, const uint8_t *data_ptr, size_t 
 extern int64_t pdfr_attachments(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
 extern int64_t pdfr_can_undo(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
 extern int64_t pdfr_change_annotation(uint64_t handle, const uint8_t *data_ptr, size_t data_len, const uint8_t *record_ptr, size_t record_len);
+extern int64_t pdfr_change_line(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index, uint64_t line, const uint8_t *was_ptr, size_t was_len, const uint8_t *text_ptr, size_t text_len);
 extern int64_t pdfr_close(uint64_t handle);
 extern int64_t pdfr_copy(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint8_t *out_ptr, size_t out_len);
 extern int64_t pdfr_delete_annotation(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t id);
@@ -54,6 +55,7 @@ extern int64_t pdfr_font_wanted(uint64_t handle, const uint8_t *data_ptr, size_t
 extern int64_t pdfr_fonts(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);
 extern int64_t pdfr_info(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
 extern int64_t pdfr_layers(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
+extern int64_t pdfr_lines(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);
 extern int64_t pdfr_links(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);
 extern int64_t pdfr_open(const uint8_t *data_ptr, size_t data_len, const uint8_t *password_ptr, size_t password_len, uint64_t *handle);
 extern int64_t pdfr_opening(uint64_t handle, const uint8_t *data_ptr, size_t data_len);

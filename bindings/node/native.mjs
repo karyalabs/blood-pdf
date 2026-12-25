@@ -9,6 +9,7 @@ export const attachment = (e, handle, data, index) => Number(e.pdfr_attachment(B
 export const attachments = (e, handle, data) => Number(e.pdfr_attachments(BigInt(handle), data.ptr, data.len));
 export const canUndo = (e, handle, data) => Number(e.pdfr_can_undo(BigInt(handle), data.ptr, data.len));
 export const changeAnnotation = (e, handle, data, record) => Number(e.pdfr_change_annotation(BigInt(handle), data.ptr, data.len, record.ptr, record.len));
+export const changeLine = (e, handle, data, index, line, was, text) => Number(e.pdfr_change_line(BigInt(handle), data.ptr, data.len, BigInt(index), BigInt(line), was.ptr, was.len, text.ptr, text.len));
 export const close = (e, handle) => Number(e.pdfr_close(BigInt(handle)));
 export const copy = (e, handle, data, out) => Number(e.pdfr_copy(BigInt(handle), data.ptr, data.len, out.ptr, out.len));
 export const deleteAnnotation = (e, handle, data, id) => Number(e.pdfr_delete_annotation(BigInt(handle), data.ptr, data.len, BigInt(id)));
@@ -33,6 +34,7 @@ export const fontWanted = (e, handle, data) => Number(e.pdfr_font_wanted(BigInt(
 export const fonts = (e, handle, data, index) => Number(e.pdfr_fonts(BigInt(handle), data.ptr, data.len, BigInt(index)));
 export const info = (e, handle, data) => Number(e.pdfr_info(BigInt(handle), data.ptr, data.len));
 export const layers = (e, handle, data) => Number(e.pdfr_layers(BigInt(handle), data.ptr, data.len));
+export const lines = (e, handle, data, index) => Number(e.pdfr_lines(BigInt(handle), data.ptr, data.len, BigInt(index)));
 export const links = (e, handle, data, index) => Number(e.pdfr_links(BigInt(handle), data.ptr, data.len, BigInt(index)));
 export const open = (e, data, password, handle) => Number(e.pdfr_open(data.ptr, data.len, password.ptr, password.len, handle.ptr));
 export const opening = (e, handle, data) => Number(e.pdfr_opening(BigInt(handle), data.ptr, data.len));
