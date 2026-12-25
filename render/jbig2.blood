@@ -24,6 +24,8 @@ priv struct Jbig2 {
     priv black: bool,
     /// How high the page is taken to be then.
     priv high: u64,
+    /// Pixels that regions may still have, all together.
+    priv left: u64,
 }
 
 @derive(Copy)
@@ -140,6 +142,8 @@ priv fn jb_segment(mut st: Jbig2, s: [u8], h: JbHeader, d: [u8]) fails { pdf.Err
         for k in refs { if st.parts[k].dictionary { part.kept = st.parts[k].kept.clone() } }
         part.dictionary = true
         part.symbols = jb_dictionary(d, mut st.shapes, symbols.view_of(), own.view_of(), mut part.kept)?
+        if part.kept.work > st.left { fail too_large() }
+        st.left -= part.kept.work
         st.parts.push(move part)
         return
     }
@@ -149,6 +153,9 @@ priv fn jb_segment(mut st: Jbig2, s: [u8], h: JbHeader, d: [u8]) fails { pdf.Err
     let x = signed32(std.bytes.load_u32_be(d, 8))
     let y = signed32(std.bytes.load_u32_be(d, 12))
     let rest = d[17..d.len()]
+    let size = w.to_u64() * std.num.min<u64>(high.to_u64(), 0x7fff_ffff)
+    if size > st.left { fail too_large() }
+    st.left -= size
     let area = if kind <= 7 { jb_text_segment(rest, w, high, st.shapes.view_of(), symbols.view_of(), own.view_of())? }
         else if kind >= 20 && kind <= 23 {
             if refs.is_empty() { fail bad_bits() }
@@ -173,7 +180,7 @@ priv fn jb_generic_segment(s: [u8], w: i64, h: i64) -> Bits fails { pdf.Error } 
     if flags & 16 != 0 { fail .Unsupported { what: "JBIG2 extended template" } }
     let at: u64 = 1
     let free = read_free(s, mut at, free_count(template))?
-    let r = JbReader { mq: mq_start(s, at, s.len()) }
+    let r = JbReader { mq: mq_start(s, at, s.len()), limit: MAX_BITS }
     jb_generic(s, mut r, w, h, template, flags & 8 != 0, free, Bits {})?
 }
 
@@ -183,7 +190,7 @@ priv fn jb_refine_segment(st: Jbig2, s: [u8], refs: [u64], w: i64, h: i64, x: i6
     let at: u64 = 1
     let free: [i64; 8] = [0; 8]
     if template == 0 { free = read_free(s, mut at, 2)? }
-    let r = JbReader { mq: mq_start(s, at, s.len()) }
+    let r = JbReader { mq: mq_start(s, at, s.len()), limit: MAX_BITS }
     for k in refs {
         if st.parts[k].area is .Some(b) { return jb_refine(s, mut r, w, h, template, b, 0, 0, s[0] & 2 != 0, free)? }
     }
@@ -194,7 +201,7 @@ priv fn jb_refine_segment(st: Jbig2, s: [u8], refs: [u64], w: i64, h: i64, x: i6
 /// Decodes a JBIG2 stream to `w` by `h` pixels, a line of packed bits after another, with 0 for black. `shared` is the stream of
 /// segments that several images use. When the data is damaged the image shows what came before.
 priv fn jbig2_decode(raw: [u8], shared: [u8], w: u64, h: u64) -> Vec<u8> fails { pdf.Error } {
-    let st = Jbig2 { parts: [], shapes: [], page: Bits {}, open: false, black: false, high: h }
+    let st = Jbig2 { parts: [], shapes: [], page: Bits {}, open: false, black: false, high: h, left: MAX_WORK + std.num.min<u64>(w * h, MAX_BITS / 4) * 4 }
     let ok = (try { jb_read(mut st, shared)?; jb_read(mut st, raw)? }).is_ok()
     if st.page.w == 0 || st.page.h == 0 { fail bad_bits() }
     if !ok && all_same(st.page.px.view_of()) { fail bad_bits() }

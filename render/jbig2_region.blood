@@ -13,6 +13,17 @@ priv struct JbReader {
     priv ids: Vec<u32> = [],
     priv pixels: Vec<u32> = [],
     priv changes: Vec<u32> = [],
+    /// Pixels decoded so far, and how many there may be.
+    priv work: u64 = 0,
+    priv limit: u64 = MAX_WORK,
+}
+
+/// Pixels the symbols or the grid of one segment may take to decode. Past the end of its data the coder goes on, so a few bytes could ask for any number.
+priv const MAX_WORK: u64 = 128 * 1024 * 1024
+
+priv fn work_more(mut r: JbReader, b: Bits) fails { pdf.Error } {
+    r.work += b.w * b.h
+    if r.work > r.limit { fail too_large() }
 }
 
 /// The neighbors a pixel is guessed from: how many to its left on its line, and for the two lines above how many
@@ -52,6 +63,7 @@ priv fn white_ahead(above: [u8], top: [u8], x: u64, far1: u64, far2: u64, wide: 
 /// Decodes a bitmap pixel by pixel. Pixels set in `skip`, unless it is empty, are left white.
 priv fn jb_generic(s: [u8], mut r: JbReader, w: i64, h: i64, template: u64, repeats: bool, free: [i64; 8], skip: Bits) -> Bits fails { pdf.Error } {
     let out = bits_new(w, h)?
+    work_more(mut r, out)?
     if r.pixels.is_empty() { r.pixels = Vec.filled<u32>(65536, mq_word(0)) }
     let (n0, n1, far1, n2, far2) = JB_SHAPES[template]
     let m0 = (1u64 << n0.to_u64()) - 1
@@ -158,6 +170,7 @@ priv fn jb_fax(s: [u8], mut bit: u64, w: i64, h: i64) -> Bits fails { pdf.Error 
 /// Decodes a bitmap as changes to `from`, whose corner is at `dx`, `dy` of the new one.
 priv fn jb_refine(s: [u8], mut r: JbReader, w: i64, h: i64, template: u64, from: Bits, dx: i64, dy: i64, repeats: bool, free: [i64; 8]) -> Bits fails { pdf.Error } {
     let out = bits_new(w, h)?
+    work_more(mut r, out)?
     if r.changes.is_empty() { r.changes = Vec.filled<u32>(8192, mq_word(0)) }
     let q = r.mq
     let same = false
