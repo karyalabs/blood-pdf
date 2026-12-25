@@ -149,7 +149,11 @@ priv fn Document.repair(mut d: Document, data: [u8]) {
     d.places = .None
     let old = std.mem.replace(mut d.form, form_blank())
     // Objects keep their numbers, so what was filled in can be filled in again.
-    for a in old.answers { let _ = try d.set_field(data, a.id, a.value) }
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    need_work(mut d.form, bytes, mut d.doc, d.pages)
+    for a in old.answers { if move (try answer_new(bytes, mut d.doc, d.form, a.id, a.value, true)).ok() is .Some(again) { place_answer(mut d.form, move again) } }
+    d.form.now = old.now
+    d.form.work = work_blank()
 }
 
 /// How many objects of a page `page_damaged` looks at.

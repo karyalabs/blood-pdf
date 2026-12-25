@@ -1,0 +1,84 @@
+namespace pdfrender
+
+priv fn js(source: str) -> str { "<</S/JavaScript/JS($source)>>" }
+
+/// A field at `y` with scripts for its triggers.
+priv fn worked(y: u64, name: str, entries: str, triggers: str) -> str { box_at(y, "/FT/Tx/T($name)$entries/AA<<$triggers>>") }
+
+priv const WORK_ROOT: str = "/AcroForm<</DA(/F 10 Tf 1 0 0 rg)/CO[7 0 R 8 0 R]>>"
+
+priv fn text_in(mut d: Document, data: [u8], name: str) -> str fails { pdf.Error } {
+    for f in d.fields(data, 0)? { if f.name == name { return f.value.clone() } }
+    "no such field"
+}
+
+priv fn invoice() -> Vec<u8> {
+    let number = js("AFNumber_Keystroke\\(2, 0, 0, 0, '$', true\\);")
+    let money = js("AFNumber_Format\\(2, 0, 0, 0, '$', true\\);")
+    form_file(WORK_ROOT, [
+        worked(160, "a", "/DV(1)", "/K$number/F$money"),
+        worked(120, "b", "", "/K$number/V${js("AFRange_Validate\\(true, 0, true, 5000\\);")}"),
+        // The total is read-only, and the one after it builds on it.
+        worked(80, "total", "/Ff 1", "/C${js("AFSimple_Calculate\\('SUM', new Array\\('a', 'b'\\)\\);")}/F$money"),
+        worked(40, "twice", "/Ff 1", "/C${js("AFSimple_Calculate\\('SUM', ['total', 'total']\\);")}"),
+        box_at(0, "/FT/Btn/Ff 65536/T(clear)/A<</S/ResetForm/Next<</S/Hide/T[(b)]/Next<</S/SubmitForm/F(https://example.com/x)/Flags 4>>>>>>"),
+        box_at(0, "/FT/Btn/Ff 65536/T(show)/A<</S/Hide/T 6 0 R/H false>>"),
+    ])
+}
+
+test "totals follow what is filled in, in the order the form gives" {
+    let file = invoice()
+    let data = file.view_of()
+    let d = Document.open(data)?
+    d.set_field(data, 5, .Text("$1,234.50"))?
+    d.set_field(data, 6, .Text("0.5"))?
+    assert text_in(mut d, data, "a")? == "1234.50" && text_in(mut d, data, "total")? == "1235" && text_in(mut d, data, "twice")? == "2470"
+    let changed = d.take_changed()
+    assert changed.contains("a") && changed.contains("total") && changed.contains("twice") && d.take_changed().is_empty()
+    let saved = d.save(data)?
+    while d.font_wanted() is .Some(slot) { d.add_font(slot, []); saved = d.save(data)? }
+    let again = Document.open(saved.view_of())?
+    assert text_in(mut again, saved.view_of(), "twice")? == "2470"
+}
+
+test "what a field refuses leaves everything as it was, and says why" {
+    let file = invoice()
+    let data = file.view_of()
+    let d = Document.open(data)?
+    d.set_field(data, 6, .Text("7"))?
+    for bad in ["x", "5001"] {
+        let e = (try d.set_field(data, 6, .Text(bad.clone()))).err()
+        assert e is .Some(.Unsupported { what }) && (what.contains("format of the field [ b ]") || what.contains("less than or equal to 5000"))
+    }
+    assert text_in(mut d, data, "b")? == "7" && text_in(mut d, data, "total")? == "7" && d.take_requests().is_empty()
+}
+
+test "buttons clear, hide and show fields, and only ask to send" {
+    let file = invoice()
+    let data = file.view_of()
+    let d = Document.open(data)?
+    d.set_field(data, 5, .Text("20"))?
+    d.set_field(data, 6, .Text("30"))?
+    d.press(data, 9)?
+    assert text_in(mut d, data, "a")? == "1" && text_in(mut d, data, "total")? == "1" && text_in(mut d, data, "b")? == "no such field"
+    let asked = d.take_requests()
+    assert asked.len() == 1 && asked[0] is .Submit { url, format, names, .. } && url == "https://example.com/x" && format == "HTML" && names.len() == 4
+    let saved = d.save(data)?
+    while d.font_wanted() is .Some(slot) { d.add_font(slot, []); saved = d.save(data)? }
+    let again = Document.open(saved.view_of())?
+    assert text_in(mut again, saved.view_of(), "b")? == "no such field"
+    d.press(data, 10)?
+    assert text_in(mut d, data, "b")? == ""
+}
+
+test "a field shows its value by its format, before and after it is filled in" {
+    // The font has only A and B; this mask puts a B in front.
+    let file = form_file(FORM_ROOT, [worked(100, "a", "/V(A)", "/F${js("AFSpecial_KeystrokeEx\\('BA'\\);")}")])
+    let data = file.view_of()
+    let d = Document.open(data)?
+    let c = page_of_form(mut d, data)?
+    assert at(c, 14, 78) == 0xff0000
+    assert at(c, 32, 78) == 0xff0000 && text_in(mut d, data, "a")? == "A"
+    d.set_field(data, 5, .Text("BA"))?
+    assert at(page_of_form(mut d, data)?, 32, 78) == 0xff0000 && text_in(mut d, data, "a")? == "BA"
+}
