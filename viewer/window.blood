@@ -606,6 +606,11 @@ priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut
     let _ = sh.set_title(shown)
     let a = App.new(move shown, move sizes, (try doc.outline(data)).ok() ?? [], (try doc.page_labels(data)).ok() ?? [])
     a.form.path = path.clone()
+    doc.set_clock(local_now())
+    doc.start_with(data, script.run_all)
+    // What a document does to itself when it is opened is no change by the reader.
+    let _ = doc.take_changed()
+    hear(mut a, mut doc, data)
     let w = ui.Scene.open<Msg>(256, WINDOW_W, WINDOW_H)
     let ev = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let fonts = hostfonts.HostFonts.new()

@@ -43,6 +43,8 @@ priv struct Picture {
     priv part: Option<PictureSlice> = .None,
     /// How often parts of this picture were decoded.
     priv parts: u32 = 0,
+    /// Tells it from every other picture the page had, those since dropped too.
+    priv mark: u64 = 0,
 }
 
 /// An image stream's object, or where an inline image sits: its content stream's number and offset.
@@ -56,6 +58,7 @@ priv struct Pictures {
     priv all: Vec<Picture>,
     priv by_key: Map<PictureKey, u64>,
     priv bytes: u64,
+    priv marks: u64 = 0,
 }
 
 priv fn pictures_new() -> Pictures { Pictures { all: [], by_key: Map.new(), bytes: 0 } }
@@ -71,6 +74,8 @@ priv fn Picture.size(p: Picture) -> u64 { p.px.len() + (if p.alpha is .Some(a) {
 /// Keeps `p`, or that there is nothing to draw for `key`. A sharper picture takes the place of the one before.
 priv fn keep_picture(mut st: Pictures, key: PictureKey, move p: Option<Picture>) -> Option<u64> {
     let .Some(new) = move p else { st.by_key.insert(key, std.u64.MAX); return .None }
+    st.marks += 1
+    new.mark = st.marks
     if st.bytes + new.size() > MAX_KEPT { forget_pictures(mut st) }
     st.bytes += new.size()
     if st.by_key.get_cloned(key) is .Some(n) && n < st.all.len() {
