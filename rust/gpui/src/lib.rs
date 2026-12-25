@@ -1,0 +1,45 @@
+//! A GPUI view that shows a PDF: scrolling, zooming, selecting and copying text, search, links, passwords and
+//! filling in forms.
+//!
+//! Call [`init`] once for the keys, then put a [`PdfView`] in a window:
+//!
+//! ```no_run
+//! # fn f(bytes: Vec<u8>, window: &mut gpui::Window, cx: &mut gpui::App) {
+//! use gpui::AppContext as _;
+//! blood_pdf_gpui::init(cx);
+//! let view = cx.new(|cx| blood_pdf_gpui::PdfView::new(bytes, window, cx));
+//! # }
+//! ```
+//!
+//! The view fills the element it is in. It has a search bar and asks for a password itself; a toolbar is up to the
+//! host, which calls the view's methods or dispatches its [`actions`], and hears of changes through [`PdfEvent`].
+
+/// A key held down with Command on macOS and Control elsewhere.
+macro_rules! command {
+    ($key:literal) => { if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) } };
+}
+
+/// A key with what the system holds down to move by words.
+macro_rules! word {
+    ($key:literal) => { if cfg!(target_os = "macos") { concat!("alt-", $key) } else { concat!("ctrl-", $key) } };
+}
+
+mod finder;
+mod form;
+mod input;
+mod layout;
+mod paint;
+mod view;
+mod words;
+mod workers;
+
+pub use blood_pdf;
+pub use layout::Fit;
+pub use view::{actions, PdfEvent, PdfTheme, PdfView};
+
+/// Binds the keys. They only work while a view, or something in it, has the focus. Bind the same keys to other
+/// [`actions`] afterwards to change them, in the contexts `PdfView` (the whole view) and `PdfPages` (its pages).
+pub fn init(cx: &mut gpui::App) {
+    cx.bind_keys(input::key_bindings());
+    cx.bind_keys(view::key_bindings());
+}

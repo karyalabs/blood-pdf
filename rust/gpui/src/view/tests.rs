@@ -1,0 +1,313 @@
+use std::{cell::RefCell, rc::Rc};
+
+use super::*;
+use gpui::{point, size, Modifiers, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
+
+/// A PDF with a page for each of `pages`: its content and its annotations. Pages are 200 by 200 points and have Helvetica
+/// as `/F`; object 3 + i is page i.
+fn pdf(pages: &[(&str, &str)], trailer: &str) -> Vec<u8> { pdf_of(pages, "", &[], trailer) }
+
+/// Like `pdf`, with more in its catalog and `more` objects, numbered from 3 + 2 * pages.
+fn pdf_of(pages: &[(&str, &str)], catalog: &str, more: &[&str], trailer: &str) -> Vec<u8> {
+    let n = pages.len();
+    let kids: String = (0..n).map(|i| format!("{} 0 R ", 3 + i)).collect();
+    let mut objects = vec![
+        format!("<</Type/Catalog/Pages 2 0 R/PageLabels<</Nums[0<</S/r>>1<</S/D>>]>>/Outlines<</First<</Title(End)/Dest[{} 0 R/XYZ null null 0]>>>>{catalog}>>", 2 + n),
+        format!("<</Type/Pages/Kids[{kids}]/Count {n}/MediaBox[0 0 200 200]/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>"),
+    ];
+    for (i, (_, annots)) in pages.iter().enumerate() {
+        objects.push(format!("<</Type/Page/Parent 2 0 R/Contents {} 0 R/Annots[{annots}]>>", 3 + n + i));
+    }
+    for (content, _) in pages { objects.push(format!("<</Length {}>>\nstream\n{content}\nendstream", content.len())); }
+    objects.extend(more.iter().map(|o| o.to_string()));
+    let mut out = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
+    }
+    let xref = out.len();
+    out += &format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for o in offsets { out += &format!("{o:010} 00000 n \n"); }
+    out += &format!("trailer\n<</Size {}/Root 1 0 R{trailer}>>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1);
+    out.into_bytes()
+}
+
+/// Three pages. The first says two lines and links to the third and to an address.
+fn sample() -> Vec<u8> {
+    pdf(
+        &[
+            (
+                "BT /F 20 Tf 10 150 Td (Hello big) Tj 0 -30 Td (World) Tj ET",
+                "<</Subtype/Link/Rect[10 80 60 100]/Dest[5 0 R/XYZ null 200 0]>><</Subtype/Link/Rect[100 80 160 100]/A<</S/URI/URI(https://a.b)>>>>",
+            ),
+            ("BT /F 20 Tf 10 150 Td (Second) Tj ET", ""),
+            ("BT /F 20 Tf 10 150 Td (hello again) Tj ET", ""),
+        ],
+        "",
+    )
+}
+
+type Events = Rc<RefCell<Vec<PdfEvent>>>;
+
+/// Shows `bytes` in a window of 400 by 300 points and hands over what it says.
+fn show(bytes: Vec<u8>, cx: &mut TestAppContext) -> (Entity<PdfView>, Events, &mut VisualTestContext) {
+    cx.update(crate::init);
+    let (view, cx) = cx.add_window_view(|window, cx| PdfView::new(bytes, window, cx));
+    let events = Events::default();
+    cx.update(|window, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event: &PdfEvent, _| events.borrow_mut().push(event.clone())).detach();
+        window.focus(&view.focus_handle(cx), cx);
+    });
+    cx.simulate_resize(size(px(400.0), px(300.0)));
+    cx.run_until_parked();
+    (view, events, cx)
+}
+
+/// Where a point of a page is in the window.
+fn on_page(view: &Entity<PdfView>, cx: &mut VisualTestContext, page: usize, x: f32, y: f32) -> Point<Pixels> {
+    view.read_with(cx, |v, _| {
+        let s = v.layout.area_spot(page, Rect { x0: x, y0: y, x1: x, y1: y });
+        let k = v.layout.backing;
+        point(px((s.x / k) as f32), px((s.y / k) as f32))
+    })
+}
+
+fn copied(cx: &mut VisualTestContext) -> String { cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default() }
+
+fn click(cx: &mut VisualTestContext, at: Point<Pixels>) {
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn it_opens_and_draws_what_shows(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    view.read_with(cx, |v, _| {
+        assert_eq!((v.page_count(), v.current_page(), v.fit()), (3, 0, Fit::Width));
+        assert_eq!((v.page_name(0), v.page_name(2)), ("i".to_string(), "2".to_string()));
+        assert_eq!(v.outline()[0].title, "End");
+        assert!(v.layout.tiles(0.0).iter().all(|k| v.tiles.contains_key(k)));
+        assert!(v.drawing.is_empty() && v.failed.is_empty());
+        // The glyphs are drawn, in GPUI's order of colors.
+        let k = v.layout.tiles(0.0)[0];
+        assert!(v.tiles[&k].image.as_bytes(0).unwrap().chunks(4).any(|p| p[0] < 50));
+    });
+}
+
+#[gpui::test]
+fn keys_and_the_wheel_move_it(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(sample(), cx);
+    cx.simulate_keystrokes("end");
+    assert_eq!(view.read_with(cx, |v, _| v.current_page()), 2);
+    assert!(events.borrow().contains(&PdfEvent::PageChanged(2)));
+    cx.simulate_keystrokes("home");
+    let wheel = |cx: &mut VisualTestContext, modifiers| {
+        cx.simulate_event(ScrollEvent { position: point(px(200.0), px(150.0)), delta: ScrollDelta::Lines(point(0.0, -3.0)), modifiers, ..Default::default() });
+        cx.run_until_parked();
+    };
+    wheel(cx, Modifiers::none());
+    let (y, k) = view.read_with(cx, |v, _| (v.layout.y, v.layout.backing));
+    assert_eq!(y, 60.0 * k);
+    let before = view.read_with(cx, |v, _| v.zoom());
+    let held = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    wheel(cx, held);
+    let after = view.read_with(cx, |v, _| (v.zoom(), v.fit()));
+    assert!(after.0 < before && after.1 == Fit::Free, "{after:?}");
+    cx.simulate_keystrokes(command!("0"));
+    assert_eq!(view.read_with(cx, |v, _| v.zoom()), 1.0);
+    assert!(events.borrow().contains(&PdfEvent::ZoomChanged));
+}
+
+#[gpui::test]
+fn text_is_selected_and_copied(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    let (from, to) = (on_page(&view, cx, 0, 9.0, 45.0), on_page(&view, cx, 0, 150.0, 75.0));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_keystrokes(command!("c"));
+    cx.run_until_parked();
+    assert_eq!(copied(cx), "Hello big\nWorld");
+    // Two clicks take a word.
+    let big = on_page(&view, cx, 0, 70.0, 45.0);
+    cx.simulate_event(gpui::MouseDownEvent { position: big, click_count: 2, ..Default::default() });
+    cx.simulate_mouse_up(big, MouseButton::Left, Modifiers::none());
+    cx.simulate_keystrokes(command!("c"));
+    cx.run_until_parked();
+    assert_eq!(copied(cx), "big");
+    cx.simulate_keystrokes(command!("a"));
+    cx.simulate_keystrokes(command!("c"));
+    cx.run_until_parked();
+    assert_eq!(copied(cx), "Hello big\nWorld\nSecond\nhello again");
+    cx.simulate_keystrokes("escape");
+    assert!(!view.read_with(cx, |v, _| v.has_selection()));
+}
+
+#[gpui::test]
+fn search_finds_steps_and_closes(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    cx.simulate_keystrokes(command!("f"));
+    cx.simulate_input("hello ");
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| (v.finder.summary(), v.current_page(), v.highlights(v.current_page()).len()));
+    // A space typed here is part of the query, not a key that scrolls.
+    assert_eq!(state(cx), ("1 of 2".into(), 0, 1));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(state(cx), ("2 of 2".into(), 2, 1));
+    cx.simulate_keystrokes("shift-enter");
+    cx.run_until_parked();
+    assert_eq!(state(cx).1, 0);
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert_eq!(state(cx).0, "No matches");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(state(cx).2, 0);
+    cx.simulate_keystrokes("end");
+    assert_eq!(view.read_with(cx, |v, _| v.current_page()), 2);
+}
+
+#[gpui::test]
+fn links_lead_to_pages_and_addresses(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    let at = on_page(&view, cx, 0, 30.0, 110.0);
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    assert_eq!(view.read_with(cx, |v, _| v.hint()), Some("Page 2".into()));
+    click(cx, at);
+    assert_eq!(view.read_with(cx, |v, _| (v.current_page(), v.can_go_back())), (2, true));
+    cx.simulate_keystrokes("alt-left");
+    assert_eq!(view.read_with(cx, |v, _| (v.current_page(), v.can_go_back())), (0, false));
+    let at = on_page(&view, cx, 0, 130.0, 110.0);
+    click(cx, at);
+    assert_eq!(cx.opened_url(), Some("https://a.b".into()));
+}
+
+#[gpui::test]
+fn a_locked_file_asks_for_its_password(cx: &mut TestAppContext) {
+    // Written by qpdf; the password is `u`. The page is empty, so only the dictionary has to be real.
+    let lock = "/ID[<31415926535897932384626433832795><31415926535897932384626433832795>]/Encrypt<</Filter/Standard/V 1/R 2/P -12\
+        /O<853fee3f6550fc3bc212797eaed99cc9be53347583a738e25fdfb1242bf93366>\
+        /U<d233a934f8a794e352f70550015850f781b97a386736c78724ffbb51bebc0b59>>>";
+    let (view, events, cx) = show(pdf(&[("", "")], lock), cx);
+    // The box has the keyboard without a click.
+    cx.simulate_input("not it");
+    assert_eq!(view.read_with(cx, |v, cx| v.password.read(cx).text().to_string()), "not it");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.wrong_password && v.document().is_none()));
+    // The wrong one is selected, so typing replaces it.
+    cx.simulate_input("u");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.page_count()), 1);
+    assert!(view.read_with(cx, |v, cx| v.password.read(cx).text().is_empty()));
+    assert_eq!(events.borrow().iter().filter(|e| **e == PdfEvent::Opened).count(), 1);
+    // The pages have the keyboard now.
+    cx.simulate_keystrokes(command!("0"));
+    assert_eq!(view.read_with(cx, |v, _| v.zoom()), 1.0);
+}
+
+#[gpui::test]
+fn a_broken_file_says_so_and_another_can_follow(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(b"not a pdf".to_vec(), cx);
+    assert!(view.read_with(cx, |v, _| matches!(v.state, State::Failed(Error::Unreadable))));
+    view.update(cx, |v, cx| v.open(sample(), cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| (v.page_count(), v.tiles.is_empty())), (3, false));
+}
+
+#[gpui::test]
+fn old_tiles_are_let_go(cx: &mut TestAppContext) {
+    let pages = vec![("BT /F 20 Tf 10 150 Td (x) Tj ET", ""); 200];
+    let (view, _, cx) = show(pdf(&pages, ""), cx);
+    for page in 0..200 {
+        view.update(cx, |v, cx| v.go_to_page(page, cx));
+        cx.run_until_parked();
+    }
+    view.read_with(cx, |v, _| {
+        assert!(v.tiles.len() <= MAX_TILES + 12 && v.pages.len() <= MAX_PAGES, "{} {}", v.tiles.len(), v.pages.len());
+        assert!(v.layout.tiles(0.0).iter().all(|k| v.tiles.contains_key(k)));
+    });
+}
+
+/// Two pages: a text field, a check box and a list, and on the second page another text field.
+fn a_form() -> Vec<u8> {
+    pdf_of(
+        &[("", "7 0 R 8 0 R 9 0 R"), ("", "10 0 R")],
+        "/AcroForm<</Fields[7 0 R 8 0 R 9 0 R 10 0 R]>>",
+        &[
+            "<</Subtype/Widget/FT/Tx/T(name)/Rect[10 150 110 170]/DA(/Helv 12 Tf 0 g)>>",
+            "<</Subtype/Widget/FT/Btn/T(box)/Rect[10 120 30 140]/AS/Off/AP<</N<</Yes<<>>/Off<<>>>>>>>>",
+            "<</Subtype/Widget/FT/Ch/T(pick)/Rect[10 80 110 110]/DA(/Helv 12 Tf 0 g)/Opt[(One)(Two)(Three)]>>",
+            "<</Subtype/Widget/FT/Tx/T(last)/Rect[10 150 110 170]/DA(/Helv 12 Tf 0 g)>>",
+        ],
+        "",
+    )
+}
+
+#[gpui::test]
+fn a_form_is_filled_in_with_the_keyboard_and_saved(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(a_form(), cx);
+    let name = on_page(&view, cx, 0, 50.0, 40.0);
+    click(cx, name);
+    // The space bar types here.
+    cx.simulate_input("Zoe and Co");
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.form.open.as_ref().map(|o| o.page)), Some(1));
+    // Saving takes along what is still being typed.
+    cx.simulate_input("end");
+    let saved = cx.update(|window, cx| view.update(cx, |v, cx| v.save(window, cx)));
+    let saved = cx.foreground_executor().block_test(saved).unwrap();
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.is_edited()) && events.borrow().contains(&PdfEvent::Edited));
+    let doc = Document::open(saved).unwrap();
+    let (first, second) = (doc.fields(0).unwrap(), doc.fields(1).unwrap());
+    assert_eq!((first[0].value.as_str(), first[1].on, first[2].value.as_str()), ("Zoe and Co", true, "Two"));
+    assert_eq!(second[0].value, "end");
+}
+
+#[gpui::test]
+fn a_form_is_filled_in_with_the_pointer(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(a_form(), cx);
+    let state = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| { let f = &v.pages[&0].fields; (f[0].value.clone(), f[1].on, f[2].picked.clone()) })
+    };
+    let check = on_page(&view, cx, 0, 20.0, 70.0);
+    click(cx, check);
+    assert!(state(cx).1);
+    click(cx, check);
+    assert!(!state(cx).1);
+    let list = on_page(&view, cx, 0, 50.0, 100.0);
+    click(cx, list);
+    // The rows open under the field, 22 points each.
+    let row = on_page(&view, cx, 0, 50.0, 120.0) + point(px(0.0), px(22.0 * 2.0 + 11.0));
+    click(cx, row);
+    assert_eq!(state(cx).2, vec![2]);
+    assert!(view.read_with(cx, |v, _| v.form.open.is_none()));
+    // Escape leaves a field as it was.
+    let name = on_page(&view, cx, 0, 50.0, 40.0);
+    click(cx, name);
+    cx.simulate_input("no");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx).0, "");
+    // A click elsewhere keeps what was typed.
+    click(cx, name);
+    cx.simulate_input("yes");
+    let blank = on_page(&view, cx, 0, 180.0, 60.0);
+    click(cx, blank);
+    assert_eq!(state(cx).0, "yes");
+}
