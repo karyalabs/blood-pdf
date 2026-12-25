@@ -1,0 +1,80 @@
+/// The scales a drawing is made to, as its file states them.
+namespace pdfrender
+
+/// What lengths and areas mean in a part of a page.
+@derive(Eq, Show)
+pub struct Scale {
+    pub area: Area,
+    /// How the file puts it, such as "1 in = 10 ft".
+    pub name: str,
+    /// Units of length in a point, and units of area in a square point.
+    pub length: f64,
+    pub length_unit: str,
+    pub surface: f64,
+    pub surface_unit: str,
+}
+
+/// The scales of page `index`, which must be below `page_count`. Where two overlap, the later one counts. Maps, and drawings whose
+/// two directions have different scales, are left out.
+pub fn Document.scales(mut d: Document, data: [u8], index: u64) -> Vec<Scale> fails { pdf.Error } {
+    let info = sound_page(mut d, data, index)?
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let out: Vec<Scale> = []
+    let view = page_view(bytes, mut d.doc, info)?
+    let page = pdf.get_obj(bytes, mut d.doc, info.obj_num)?
+    let .Some(list) = dict_find(bytes, mut d.doc, page, "VP")? else { return out }
+    for i in 0..array_len(d.doc, list) {
+        let .Some(part) = (try array_item(bytes, mut d.doc, list, i)).ok() ?? .None else { continue }
+        // A broken one does not cost the rest.
+        if move ((try scale_of(bytes, mut d.doc, view, part)).ok() ?? .None) is .Some(s) { out.push(move s) }
+    }
+    out
+}
+
+priv fn scale_of(data: [u8], mut doc: pdf.Doc, view: PageView, part: pdf.ObjId) -> Option<Scale> fails { pdf.Error } {
+    let box = numbers_at(data, mut doc, part, "BBox")?
+    let .Some(m) = dict_find(data, mut doc, part, "Measure")? else { return .None }
+    let kind = name_at(data, mut doc, m, "Subtype")?
+    if box.len() != 4 || (kind != "" && kind != "RL") { return .None }
+    let .Some(across) = unit_at(data, mut doc, m, "X")? else { return .None }
+    if unit_at(data, mut doc, m, "Y")? is .Some(up) {
+        if abs_of(up.0 - across.0) > across.0 * 1e-6 { return .None }
+    }
+    // Lengths and areas are counted in units of their own, made from the first.
+    let (length, length_unit) = unit_at(data, mut doc, m, "D")? ?? (1.0, across.1.clone())
+    let (surface, surface_unit) = unit_at(data, mut doc, m, "A")? ?? (1.0, "sq ${across.1}")
+    .Some(Scale {
+        area: area_on_page(view, box[0], box[1], box[2], box[3]),
+        name: line_at(data, mut doc, m, "R")?,
+        length: across.0 * length,
+        length_unit,
+        surface: across.0 * across.0 * surface,
+        surface_unit,
+    })
+}
+
+priv fn abs_of(v: f64) -> f64 { if v < 0.0 { -v } else { v } }
+
+/// The largest unit of a list of them, and how many there are in what it is made from.
+priv fn unit_at(data: [u8], mut doc: pdf.Doc, m: pdf.ObjId, key: str) -> Option<(f64, str)> fails { pdf.Error } {
+    let .Some(list) = dict_find(data, mut doc, m, key)? else { return .None }
+    let .Some(first) = array_item(data, mut doc, list, 0)? else { return .None }
+    let n = number_at(data, mut doc, first, "C")? ?? 1.0
+    if !(n > 0.0 && n < 1e12) { return .None }
+    .Some((n, line_at(data, mut doc, first, "U")?))
+}
+
+/// A count of scales; for each its area as four f32, its name, the length of a point as an f32 and its unit, and the same for areas.
+pub fn scales_record(scales: Vec<Scale>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(scales.len().to_u32())
+    for s in scales {
+        for v in [s.area.x0, s.area.y0, s.area.x1, s.area.y1] { put_f32(mut out, v) }
+        put_str(mut out, s.name)
+        put_f32(mut out, s.length)
+        put_str(mut out, s.length_unit)
+        put_f32(mut out, s.surface)
+        put_str(mut out, s.surface_unit)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
