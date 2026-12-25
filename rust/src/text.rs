@@ -71,7 +71,7 @@ impl PageText {
     }
 }
 
-/// Where `needle` occurs in `text`, whatever the case. Any run of white space matches any other, so a phrase is found
+/// Where `needle` occurs in `text`, whatever the case and the accents. Any run of white space matches any other, so a phrase is found
 /// across a line end. Ligatures match their letters, curly quotes straight ones, and soft hyphens are passed over.
 pub fn find(text: &str, needle: &str) -> Vec<Range<usize>> { find_with(text, needle, FindOptions::default()) }
 
@@ -82,13 +82,15 @@ pub struct FindOptions {
     pub match_case: bool,
     /// Nothing that goes on with a letter or a digit on either side.
     pub whole_words: bool,
+    /// Letters with an accent match only the same.
+    pub accents: bool,
 }
 
 /// Like [`find`], as strict as `options` says.
 pub fn find_with(text: &str, needle: &str, options: FindOptions) -> Vec<Range<usize>> {
-    let want: Vec<char> = fold(needle.trim(), options.match_case).iter().map(|c| c.0).collect();
+    let want: Vec<char> = fold(needle.trim(), options).iter().map(|c| c.0).collect();
     if want.is_empty() { return Vec::new(); }
-    let hay = fold(text, options.match_case);
+    let hay = fold(text, options);
     // Only an end of the needle that is a letter itself can be in the middle of a word.
     let goes_on = |a: Option<char>, b: Option<char>| a.is_some_and(char::is_alphanumeric) && b.is_some_and(char::is_alphanumeric);
     let mut out = Vec::new();
@@ -108,11 +110,37 @@ pub fn find_with(text: &str, needle: &str, options: FindOptions) -> Vec<Range<us
     out
 }
 
-/// Folded characters, in small letters unless `keep_case`, each with the range of `s` it came from.
-fn fold(s: &str, keep_case: bool) -> Vec<(char, usize, usize)> {
+/// Letters with accents, each after the letter it is without them.
+const ACCENTS: &str = "AÀÁÂÃÄÅĀĂĄǍ aàáâãäåāăąǎ CÇĆĈĊČ cçćĉċč DĎ dď EÈÉÊËĒĔĖĘĚẼ eèéêëēĕėęěẽ GĜĞĠĢ gĝğġģ HĤ hĥ IÌÍÎÏĨĪĬĮİǏ iìíîïĩīĭįǐ JĴ jĵ KĶ kķ \
+    LĹĻĽ lĺļľ NÑŃŅŇ nñńņň OÒÓÔÕÖŌŎŐǑ oòóôõöōŏőǒ RŔŖŘ rŕŗř SŚŜŞŠȘ sśŝşšș TŢŤȚ tţťț UÙÚÛÜŨŪŬŮŰŲǓ uùúûüũūŭůűųǔ WŴ wŵ YÝŶŸ yýÿŷ ZŹŻŽ zźżž";
+
+fn without_accent(c: char) -> char {
+    // Most text has none, and the list starts at the letter after Latin-1's signs. Vietnamese has two on a letter, in rows of its own.
+    match c {
+        '\u{1ea0}'..='\u{1ef9}' => {
+            let rows = [(0x1ea0, 'a'), (0x1eb8, 'e'), (0x1ec8, 'i'), (0x1ecc, 'o'), (0x1ee4, 'u'), (0x1ef2, 'y')];
+            let base = rows.iter().rev().find(|r| r.0 <= c as u32).map_or(c, |r| r.1);
+            if c as u32 % 2 == 0 { base.to_ascii_uppercase() } else { base }
+        }
+        '\u{c0}'..='\u{21b}' => ACCENTS.split(' ').find(|group| group.contains(c)).and_then(|group| group.chars().next()).unwrap_or(c),
+        _ => c,
+    }
+}
+
+/// Folded characters, as `options` asks, each with the range of `s` it came from.
+fn fold(s: &str, options: FindOptions) -> Vec<(char, usize, usize)> {
     let mut out: Vec<(char, usize, usize)> = Vec::with_capacity(s.len());
     for (at, c) in s.char_indices() {
         let end = at + c.len_utf8();
+        let mut c = c;
+        if !options.accents && c >= '\u{c0}' {
+            // An accent may also follow its letter as a character of its own.
+            if let ('\u{300}'..='\u{36f}', Some(last)) = (c, out.last_mut()) {
+                last.2 = end;
+                continue;
+            }
+            c = without_accent(c);
+        }
         let letters = match c {
             '\u{fb00}' => "ff",
             '\u{fb01}' => "fi",
@@ -129,7 +157,7 @@ fn fold(s: &str, keep_case: bool) -> Vec<(char, usize, usize)> {
                 }
                 continue;
             }
-            _ if keep_case => {
+            _ if options.match_case => {
                 out.push((c, at, end));
                 continue;
             }
@@ -167,12 +195,26 @@ mod tests {
     }
 
     #[test]
+    fn accents_count_only_when_asked() {
+        let text = "Café cafe Cafe\u{301} \u{1ec4} Straße naïve";
+        let some = |needle, accents| find_with(text, needle, FindOptions { accents, ..FindOptions::default() }).into_iter().map(|r| &text[r]).collect::<Vec<_>>();
+        assert_eq!(some("cafe", false), ["Café", "cafe", "Cafe\u{301}"]);
+        assert_eq!(some("CAFÉ", false).len(), 3);
+        assert_eq!(some("cafe", true), ["cafe", "Cafe"]);
+        assert_eq!(some("café", true), ["Café"]);
+        assert_eq!(some("e s", false), ["\u{1ec4} S"]);
+        assert_eq!(some("naive", false), ["naïve"]);
+        // This one is a letter of its own.
+        assert_eq!(some("strase", false).len(), 0);
+    }
+
+    #[test]
     fn search_can_be_strict() {
-        let strict = |match_case, whole_words| find_with("Cat concat cat's cats CAT", "cat", FindOptions { match_case, whole_words });
+        let strict = |match_case, whole_words| find_with("Cat concat cat's cats CAT", "cat", FindOptions { match_case, whole_words, accents: false });
         assert_eq!(strict(false, false).len(), 5);
         assert_eq!(strict(true, false), vec![7..10, 11..14, 17..20]);
         assert_eq!(strict(false, true), vec![0..3, 11..14, 22..25]);
-        assert_eq!(find_with("a+b x+", "+", FindOptions { match_case: true, whole_words: true }).len(), 2);
+        assert_eq!(find_with("a+b x+", "+", FindOptions { match_case: true, whole_words: true, accents: true }).len(), 2);
     }
 
     #[test]

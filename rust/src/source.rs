@@ -9,11 +9,15 @@ pub struct Source(Arc<Held>);
 enum Held {
     Vec(Vec<u8>),
     Shared(Arc<[u8]>),
+    Static(&'static [u8]),
     #[cfg(unix)]
     Mapped(map::Map),
 }
 
 impl Source {
+    /// Bytes that are there as long as the program runs, such as a file built into it. Other slices are copied.
+    pub fn from_static(bytes: &'static [u8]) -> Self { Self(Arc::new(Held::Static(bytes))) }
+
     /// A file, which is mapped into memory where the system can, so that only the parts that pages need are read, however large it is.
     /// Replace the file with a new one to change it, as most programs do when they save. Writing into it or cutting it short while a
     /// document is open changes what is drawn, and may end the program.
@@ -33,6 +37,7 @@ impl Deref for Source {
         match &*self.0 {
             Held::Vec(v) => v,
             Held::Shared(s) => s,
+            Held::Static(s) => s,
             #[cfg(unix)]
             Held::Mapped(m) => m.bytes(),
         }

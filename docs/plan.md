@@ -332,7 +332,8 @@ readers the parts of the pages in the window lie under them as unseen text, in r
 or links on a page, so what a part is follows its text as a value, and a link is not told apart. `ui` passes this on on a Mac but not
 on Linux, where it is left out; nobody has listened to it yet.
 
-Left out for now: signing, links to other files, and a reading view like the one of the GPUI view.
+Left out for now: signing and links to other files. The text without its pages (`prose.blood`, Ctrl or Cmd with `T`) shows one page's
+text at a time, with figures drawn from the page; its links, bold and italic words, and the marks of a search are still to come.
 
 ## GPUI view
 
