@@ -147,6 +147,12 @@ priv fn text_add(mut t: PageText, scalars: [u32], g: GlyphSpace, style: u8) {
         let ahead = (dx * dir.x + dy * dir.y) / size
         let aside = std.f64.abs(dx * dir.y - dy * dir.x) / size
         if (ahead < -0.02 || aside > 0.02) && drawn_before(t, scalars[0], whole, em * 0.1) { return }
+        // An accent and its letter are drawn over each other.
+        if ahead < -0.1 && scalars.len() == 1 && !g.vertical && join_accent(mut t, scalars[0], whole) {
+            let onto = (end.x - t.end.x) * dir.x + (end.y - t.end.y) * dir.y
+            if onto > 0.0 { t.end = end }
+            return
+        }
         let turned = dir.x * t.dir.x + dir.y * t.dir.y < 0.9
         let gap = svg.BBox { valid: true, min_x: t.end.x, min_y: t.end.y, max_x: t.end.x, max_y: t.end.y }
         // Arabic and Hebrew drawn in reading order go back by the width of each glyph.

@@ -815,6 +815,36 @@ fn properties_name_what_there_is(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn measures_from_click_to_click(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    view.update(cx, |v, cx| v.set_tool(Tool::Measure, cx));
+    // A right angle of 30 by 40 points.
+    let at = |x: f32, y: f32, cx: &mut VisualTestContext| {
+        let (spot, k) = view.read_with(cx, |v, _| (v.layout.page_spot(0), v.layout.scale()));
+        view.update(cx, |v, cx| v.point(spot.x + f64::from(x) * k, spot.y + f64::from(y) * k, true, cx));
+        (spot.x + f64::from(x) * k, spot.y + f64::from(y) * k)
+    };
+    for (x, y) in [(10.0, 10.0), (40.0, 10.0), (40.0, 50.0)] {
+        let (px, py) = at(x, y, cx);
+        cx.update(|window, cx| view.update(cx, |v, cx| { v.press(px, py, 1, false, window, cx); v.release(window, cx) }));
+    }
+    cx.run_until_parked();
+    let m = view.read_with(cx, |v, _| v.measurement().unwrap());
+    assert!((m.length - 70.0 * 25.4 / 72.0).abs() < 0.01 && m.area.is_none() && m.scale.is_none());
+    let feet = blood_pdf::Scale {
+        area: Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, name: "1 pt = 2 ft".into(), length: 2.0, length_unit: "ft".into(), surface: 4.0, surface_unit: "sq ft".into(),
+    };
+    view.update(cx, |v, cx| v.set_scale(Some(feet), cx));
+    let (px, py) = at(10.0, 10.0, cx);
+    cx.update(|window, cx| view.update(cx, |v, cx| { v.press(px, py, 1, false, window, cx); v.release(window, cx) }));
+    assert_eq!(view.read_with(cx, |v, _| v.hint()), Some("Area: 2400.0 sq ft   Perimeter: 240.0 ft   (1 pt = 2 ft)".into()));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
+    assert_eq!(view.read_with(cx, |v, _| (v.measurement(), v.tool())), (None, Tool::Measure));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
+    assert_eq!(view.read_with(cx, |v, _| v.tool()), Tool::Text);
+}
+
+#[gpui::test]
 fn pages_move_by_themselves(cx: &mut TestAppContext) {
     let (view, _, cx) = show(sample(), cx);
     cx.simulate_keystrokes("shift-f5");

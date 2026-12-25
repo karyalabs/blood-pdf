@@ -18,6 +18,8 @@ pub enum Tool {
     Zoom,
     /// Copies the box that is drawn as a picture.
     Picture,
+    /// Measures from click to click. A double click ends it, a click on the first point closes it and gives an area.
+    Measure,
 }
 
 /// Where a reader is in a document and how it shows, for the host to keep and give back to [`PdfView::go_to_place`].
@@ -48,6 +50,7 @@ impl PdfView {
         // One tool at a time.
         self.marking.tool = MarkTool::Select;
         self.drag = Drag::None;
+        self.measuring.forget();
         self.over = Over::Nothing;
         cx.notify();
     }
@@ -60,10 +63,14 @@ impl PdfView {
     }
 
     /// Begins what the tool does. Returns false when it is selecting text.
-    pub(super) fn use_tool(&mut self, x: f64, y: f64, back: bool, cx: &mut Context<Self>) -> bool {
+    pub(super) fn use_tool(&mut self, x: f64, y: f64, clicks: usize, back: bool, cx: &mut Context<Self>) -> bool {
         self.drag = match self.tool {
             Tool::Text => return false,
             Tool::Hand => Drag::Pan { x, y },
+            Tool::Measure => {
+                self.measure_at(x, y, clicks, cx);
+                return true;
+            }
             Tool::Zoom | Tool::Picture => Drag::Box { from: (x, y), to: (x, y), back },
         };
         self.selection = None;
@@ -146,7 +153,7 @@ impl PdfView {
             (_, Over::Link { .. } | Over::Field { .. }, Tool::Text | Tool::Hand) => CursorStyle::PointingHand,
             (_, Over::Bar, _) => CursorStyle::Arrow,
             (_, _, Tool::Hand) => CursorStyle::OpenHand,
-            (_, _, Tool::Zoom | Tool::Picture) => CursorStyle::Crosshair,
+            (_, _, Tool::Zoom | Tool::Picture | Tool::Measure) => CursorStyle::Crosshair,
             (_, Over::Text, Tool::Text) => CursorStyle::IBeam,
             _ => CursorStyle::Arrow,
         }
