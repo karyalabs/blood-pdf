@@ -59,7 +59,7 @@ fn compose(view: &mut PdfView, bounds: Bounds<Pixels>, window: &mut Window, cx: 
         tiles: view.shown_tiles().into_iter().map(|(spot, image)| (place(spot), image)).collect(),
         marks,
         reasons: visible
-            .filter_map(|i| Some((place(view.layout.page_spot(i)), format!("This page cannot be drawn: {}.", view.failure(i)?).into())))
+            .filter_map(|i| Some((place(view.layout.page_spot(i)), view.failure(i)?)))
             .collect(),
         thumb: view.layout.thumb().filter(|_| !view.presenting()).map(|(top, height)| {
             let held = view.over == Over::Bar || view.dragging();

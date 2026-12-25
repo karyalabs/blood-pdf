@@ -82,13 +82,15 @@ priv struct TagReader {
 
 priv fn tags_none() -> Tags { Tags { all: [], parts: [], lang: "" } }
 
-priv fn load_tags(data: [u8], mut doc: pdf.Doc, pages: Vec<pdf.PageInfo>) -> Tags fails { pdf.Error } {
+priv fn load_tags(data: [u8], mut doc: pdf.Doc, mut all: pdf.Pages) -> Tags fails { pdf.Error } {
     let root = catalog(data, mut doc)?
     let lang = (try line_at(data, mut doc, root, "Lang")).ok() ?? ""
     let out = tags_none()
     out.lang = lang.clone()
     let .Some(tree) = dict_find(data, mut doc, root, "StructTreeRoot")? else { return out }
     let numbers: Map<u32, u64> = Map.new()
+    all.walk(data, mut doc)?
+    let pages = all.list()
     for i in 0..pages.len() { numbers.insert(pages[i].obj_num, i) }
     let roles = (try dict_find(data, mut doc, tree, "RoleMap")).ok() ?? .None
     let r = TagReader { out: move out, pages: move numbers, roles, seen: Set.new(), page: 0 }

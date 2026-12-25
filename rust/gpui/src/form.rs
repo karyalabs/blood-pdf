@@ -73,13 +73,20 @@ impl PdfView {
 
     /// The file with what was filled in, the field the reader is in included. It is written on another thread.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Result<Vec<u8>, Error>> {
+        self.write_file(Document::save, window, cx)
+    }
+
+    /// Runs `write` on another thread, once everything typed is in the document.
+    pub(crate) fn write_file(
+        &mut self, write: impl FnOnce(&Document) -> Result<Vec<u8>, Error> + Send + 'static, window: &mut Window, cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<u8>, Error>> {
         self.leave_field(window, cx);
         let Some(doc) = self.document().cloned() else { return Task::ready(Err(Error::Unreadable)) };
         let edits = self.form.edits.clone();
-        let file = self.workers.run(move || {
+        let file = self.workers.run_untimed(move || {
             // An edit that did not take has been told of already.
             let _ = edits.put(&doc);
-            doc.save()
+            write(&doc)
         });
         cx.foreground_executor().spawn(async move { file.await.unwrap_or(Err(Error::Internal)) })
     }
@@ -133,7 +140,7 @@ impl PdfView {
         self.form.edits.push(id, value);
         self.form.edited = true;
         let (edits, document) = (self.form.edits.clone(), self.opened);
-        let done = self.workers.run(move || edits.put(&doc));
+        let done = self.workers.run_untimed(move || edits.put(&doc));
         cx.spawn(async move |view, cx| {
             let done = done.await.unwrap_or(Err(Error::Internal));
             let _ = view.update(cx, |view, cx| {
@@ -153,7 +160,7 @@ impl PdfView {
         self.leave_field(window, cx);
         let Some(doc) = self.document().cloned() else { return };
         let (edits, document) = (self.form.edits.clone(), self.opened);
-        let next = self.workers.run(move || {
+        let next = self.workers.run_untimed(move || {
             let _ = edits.put(&doc);
             let pages: Vec<usize> = if forward { (from..doc.page_count()).collect() } else { (0..=from).rev().collect() };
             pages.into_iter().find_map(|page| {

@@ -107,6 +107,11 @@ impl Input {
         }
     }
 
+    pub fn set_placeholder(&mut self, placeholder: SharedString, cx: &mut Context<Self>) {
+        self.placeholder = placeholder;
+        cx.notify();
+    }
+
     pub fn text(&self) -> &str { &self.text }
 
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {

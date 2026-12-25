@@ -124,10 +124,10 @@ impl PdfView {
     pub(crate) fn leads_to(&self, page: usize, link: usize) -> Option<SharedString> {
         Some(match self.link_target(page, link)? {
             Target::Nothing => return None,
-            Target::Page(to) => format!("Page {}", self.page_name(to.page)),
+            Target::Page(to) => self.words().page(&self.page_name(to.page)),
             Target::Uri(address) if may_open(&address) => address,
-            Target::Uri(address) => format!("Not opened from here: {address}"),
-            Target::File { path, .. } => format!("In another file: {path}"),
+            Target::Uri(address) => self.words().not_opened.replace("{address}", &address),
+            Target::File { path, .. } => self.words().other_file.replace("{path}", &path),
         }.into())
     }
 

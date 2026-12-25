@@ -217,7 +217,7 @@ impl PdfView {
         let sheet = div()
             .id(("page", page))
             .role(Role::Group)
-            .aria_label(format!("Page {}", self.page_name(page)))
+            .aria_label(self.words().page(&self.page_name(page)))
             .aria_position_in_set(page + 1)
             .aria_size_of_set(self.page_count())
             .on_a11y_action(AccessibleAction::ScrollIntoView, asked(cx, move |v, _, cx| v.go_to_page(page, cx)))
@@ -268,7 +268,7 @@ impl PdfView {
                     Part::Table => node = node.aria_row_count(s.at.0).aria_column_count(s.at.1),
                     Part::Row => node = node.aria_row_index(s.at.0),
                     Part::Cell | Part::HeaderCell => node = node.aria_row_index(s.at.0).aria_column_index(s.at.1),
-                    Part::Figure if s.text.is_empty() => node = node.aria_label("Figure"),
+                    Part::Figure if s.text.is_empty() => node = node.aria_label(self.words().figure.clone()),
                     _ => {}
                 }
                 if !s.text.is_empty() { node = node.aria_label(s.text.clone()); }
@@ -298,7 +298,7 @@ impl PdfView {
             .id(("field", i))
             .role(role)
             .aria_label(if field.label.is_empty() { field.name.clone() } else { field.label.clone() })
-            .when(field.required, |d| d.aria_description("Required"))
+            .when(field.required, |d| d.aria_description(self.words().required.clone()))
             .on_a11y_action(AccessibleAction::Click, asked(cx, move |v, window, cx| {
                 let Some(field) = v.pages.get(&page).and_then(|p| p.fields.get(i)).cloned() else { return };
                 v.layout.reveal(page, field.area);
