@@ -70,6 +70,7 @@ for page in 0..doc.page_count() {
 ```
 
 The engine is compiled along with your program and linked into it, so `blood` has to be installed. On Windows it is a DLL instead.
+Or take the crates with [the engine ready-built](docs/platforms.md#rust-crates-without-the-compiler), which needs no Blood at all.
 
 ### GPUI
 

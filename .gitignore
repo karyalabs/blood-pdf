@@ -11,3 +11,4 @@ node_modules/
 /bindings/node/pdfrender.wasm
 /bindings/swift/.build/
 sign/wycheproof_generated_tests.blood
+/lib/

@@ -1,5 +1,6 @@
 //! Links the Blood `pdfrender` package, and builds it first unless `BLOOD_PDF_LIB_DIR` names a folder that has it ready. That folder holds
-//! the library itself or, like `bindings/lib`, one folder for each target by Blood's name for it.
+//! the library itself or, like `bindings/lib`, one folder for each target by Blood's name for it. A folder `lib` of that kind beside `rust`,
+//! as in the archives of a release (`tools/library.sh`), is used without being named.
 //! Building needs `blood` on PATH (or BLOOD set to its path) and Clang 16+. `docs/platforms.md` has what each target needs.
 mod mix;
 
@@ -159,6 +160,11 @@ fn main() {
     }
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
+    let ready = root.join("lib").join(blood_target(&target));
+    if ready.is_dir() {
+        println!("cargo:rerun-if-changed={}", ready.display());
+        return link(&ready, &target);
+    }
     // The library with signatures is two packages; the name they share stands for both.
     let signatures = env::var_os("CARGO_FEATURE_SIGNATURES").is_some();
     let packages = packages(&root, if signatures { "pdfrender.cabi.signatures" } else { "pdfrender" });
