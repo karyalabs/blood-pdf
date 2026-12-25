@@ -1,5 +1,6 @@
 # Files of the sources we never tuned on whose results we have read. From then on they count as files we tuned on.
 cecd7b6bdcf6fc5c2b92943b2dcd9e19679c839d camelot/docs/_static/pdf/column_separators.pdf
+17dea229b583a8d6448891e4a8c0561c390f1f06 camelot/docs/_static/pdf/us-030.pdf
 f23d6b7068823aa06604a969da72ed4c06b0c580 camelot/docs/benchmark/lattice/background_lines_1/background_lines_1.pdf
 41a166e0efdbdaa0744c1d2af926a0c156f2afc4 camelot/docs/benchmark/stream/population_growth/population_growth.pdf
 c5ce0801990a90c58106d5c9cb411bea0df7e693 camelot/tests/files/health_protected.pdf
@@ -15,16 +16,19 @@ b45a360ba8b9270418d51874656676f74cd16f63 ocrmypdf/tests/resources/negzero.pdf
 c1b36250a65d14bbf721b9b02a94ae2833c0cf06 ocrmypdf/tests/resources/poster.pdf
 574cfeaad2c6df60e38095eb88c53d5bb77313c6 ocrmypdf/tests/resources/tagged.pdf
 506e653ca37a22fa8df1cbafb6c79815b9f956c5 ocrmypdf/tests/resources/truetype_font_nomapping.pdf
+f64e1c7f6b9e686bad1c748756dd3de693d46381 ocrmypdf/tests/resources/type3_font_nomapping.pdf
 fc05e8727bda3fbc022691fb4de1863c4992b80c opendataloader/pdfs/01030000000017.pdf
 04ed00097941ab62f1c88cdc002d0ca462ff02b2 opendataloader/pdfs/01030000000046.pdf
 1323b10855f6c0acf9a07f78f412202e455503e6 opendataloader/pdfs/01030000000056.pdf
 043f3609e98ea9d7eaa837acf817d6eb637737f9 opendataloader/pdfs/01030000000059.pdf
+8387155a12394778c2dc5a6d047c561bab9db24c opendataloader/pdfs/01030000000083.pdf
 4c4e0fa98bb3bf4326b1793f0719117a02b83da9 opendataloader/pdfs/01030000000107.pdf
 88ace7403ff51e49043f664f48c84972a3690f37 opendataloader/pdfs/01030000000147.pdf
 b672197f85e60afb38c7f17ddbe3535be4797b5a opendataloader/pdfs/01030000000160.pdf
 039c436712545d649110fa7cac0770d4a0f058a1 opendataloader/pdfs/01030000000161.pdf
 cd0d18bdfd738a52b00d2c8bd8ba29796b3b4c35 pdf-differences/Atomic-Fill+Stroke/FillStrokeOrdering.pdf
 bd871627789079b42b40bd0e36174addf2a43c9f pdf-differences/ColorBurn-ColorDodge/ColorBurn.pdf
+0c605e7007f461936d6f2ad8bb7d4cff88159127 pdf-differences/ColorBurn-ColorDodge/ColorDodge.pdf
 b6602c945580dbf54818097a5e5687882e645071 pdf-differences/Dashing-EndBeforeBend/Dashing-EndBeforeBend.pdf
 b89349ebfb707af87d5eb59e4f4dd94f65ca17c2 pdf-differences/Inline-Image-Abbreviations/InlineAbbreviations.pdf
 9edf8f06fdb2fa3f19f98cff27e3ad1538e01ede pdf-differences/Negative-DashPhase/Negative-DashPhase.pdf
@@ -33,6 +37,7 @@ b89349ebfb707af87d5eb59e4f4dd94f65ca17c2 pdf-differences/Inline-Image-Abbreviati
 eb7d1b3faa440b17ec80bf32e7def83aa6f60c80 pdf-differences/UnknownFilter/UnknownFilter-xrefstm.pdf
 63b0ee53e5ac1088fd481d21de46e9ff3e0c5507 pdfcpu/pkg/samples/annotations/CaretAnnotation.pdf
 8956b6b12af549aea4f08333405b25d4b166ab10 pdfcpu/pkg/samples/basic/TextBorderNoMarginAlignLeftTest.pdf
+10dea666a8522bad01e38486aef9b716d597a8dd pdfcpu/pkg/samples/form/demo/dutch.pdf
 f0ef6982b486be49e6a92f701e1ed085a1e6ea45 pdfcpu/pkg/samples/form/demo/ukrainian.pdf
 8ff5547b9a0f0e490bb68f1c7d1a5e314d401ea7 pdfcpu/pkg/samples/form/multifill/csv/person_34.pdf
 c67eb356299534816ae8910f42aae502e969f820 pdfcpu/pkg/samples/form/reset/ukrainian-reset.pdf
@@ -43,12 +48,14 @@ c67eb356299534816ae8910f42aae502e969f820 pdfcpu/pkg/samples/form/reset/ukrainian
 d5747fc8b1bf2aec3cdadbca367f1060f9408f3f pdfpig/src/UglyToad.PdfPig.Tests/Integration/Documents/GHOSTSCRIPT-698721-0.zip-6.pdf
 69b23864ef25cdc2645b818a643a71498ca74188 pdfpig/src/UglyToad.PdfPig.Tests/Integration/Documents/MOZILLA-2775-1.pdf
 d4e8369d585fcd31f78627465d72d5dac41f55bc pdfpig/src/UglyToad.PdfPig.Tests/Integration/Documents/TrueTypeTablesGlyphDataTableReadGlyphsError.pdf
+9f1b86ab16c1fd0531c75928638bcaf490648425 pdfpig/src/UglyToad.PdfPig.Tests/Integration/Documents/byz.pdf
 cf68baa9125cd1c66a793d0442824ff4b9cbd09a pdfpig/src/UglyToad.PdfPig.Tests/Integration/SpecificTestDocuments/0000301.pdf
 fd7aedc408dbaabc8a540550d2478b62b7de3292 pdfpig/src/UglyToad.PdfPig.Tests/Integration/SpecificTestDocuments/93101_1.pdf
 6040631011c909a735944b8709dc8cd2119b50be pdfpig/src/UglyToad.PdfPig.Tests/Integration/SpecificTestDocuments/custom-properties.pdf
 f6a3cb486dba03a3c6f727df29721980ef351056 pdfpig/src/UglyToad.PdfPig.Tests/Integration/SpecificTestDocuments/indirect-stmf-AES128.pdf
 10eaa38a91cc84ca922ce5e5ee8dae5d6ae49a89 pdfplumber/tests/pdfs/from-oss-fuzz/load/4736668896133120.pdf
 615cbabec27e54151be6a6d44ad238daff2093fd pdfplumber/tests/pdfs/from-oss-fuzz/load/5317294594523136.pdf
+637e7456466b51b82b3da1d5a5cf2f2a4afec966 pdfplumber/tests/pdfs/hello_structure.pdf
 c5315691ef04f795bfbf34ab986df0af32f1402e pdfplumber/tests/pdfs/issue-140-example.pdf
 719aa48832ab9f97dcf1aef4736d620e9ef8bc67 pdfplumber/tests/pdfs/issue-33-lorem-ipsum.pdf
 7a4e0846b67fa1aa7406cf6e2a417aef62cfecb4 pdfplumber/tests/pdfs/issue-466-example.pdf
@@ -56,6 +63,7 @@ c5315691ef04f795bfbf34ab986df0af32f1402e pdfplumber/tests/pdfs/issue-140-example
 e13d685c633ad94a204ed21304160545e44704b9 pdfplumber/tests/pdfs/pr-88-example.pdf
 345ab10cc4784823204f490239c0b268a238e9e6 pdfplumber/tests/pdfs/test-punkt.pdf
 5ee9ab46b65eba8838d2f7f368518ff96625dd89 pymupdf/tests/resources/4.pdf
+158f557ff15c918fe8d7271c3f65269f5098e0eb pymupdf/tests/resources/img-regular.pdf
 4b54315851e0add5572f5fb921d12e09209d5fea pymupdf/tests/resources/test_2548.pdf
 d5240d2e5bac3c80ca5b47e3bd30f9e2e7634f8c pymupdf/tests/resources/test_3376.pdf
 d15940e3eaae9ac783361c59086b7ad286430960 pymupdf/tests/resources/test_4363.pdf
@@ -71,6 +79,7 @@ ff995b66df38ebf7b031b22a79178cd037142c26 tabula/src/test/resources/technology/ta
 d586e6919108e1140512ef7cda5a200c77a481d2 tabula/src/test/resources/technology/tabula/icdar2013-dataset/competition-dataset-us/us-021.pdf
 6765bbdaf4d77b7184795655d18284de7bb7390c tabula/src/test/resources/technology/tabula/icdar2013-dataset/competition-dataset-us/us-031a.pdf
 b7d668d1a83defac57a1e2d1486050d81507fe45 tabula/src/test/resources/technology/tabula/icdar2013-dataset/competition-dataset-us/us-032.pdf
+42921a972c204a63b5a5e8e1656728e93f2be4d5 tabula/src/test/resources/technology/tabula/twotables.pdf
 ef9ddbaf6699bc3ea8fc1e3bbfe072c6654fe25f tika/tika-eval/tika-eval-app/src/test/resources/test-dirs/raw_input/file1.pdf
 b24ef757f403f1918e8c717240b2fade54542c85 tika/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-pdf-module/src/test/resources/test-documents/testPDF-TIKA-4444.pdf
 08c80d79bc154431a06586a17c8152f76c91bbdb tika/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-pdf-module/src/test/resources/test-documents/testPDF_JBIG2.pdf
@@ -79,3 +88,4 @@ b24ef757f403f1918e8c717240b2fade54542c85 tika/tika-parsers/tika-parsers-standard
 83cc228a166695dfbccc66328e739bf4c96eb7ca tika/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-pdf-module/src/test/resources/test-documents/testPDF_no_extract_no_accessibility_owner_empty.pdf
 6a3d96fdd414a8e6535f9a7a926c87cdbbe8bc57 tika/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-pdf-module/src/test/resources/test-documents/testPDF_twoAuthors.pdf
 282a1abfb6310f01e0679cf27d8a29a93bf8431e tika/tika-serialization/src/test/resources/test-documents/testOverlappingText.pdf
+20e512dd4407ba157cffec290317b241e3cc7df0 tika/tika-server/tika-server-standard/src/test/resources/test-documents/testUnicodePassword.pdf
