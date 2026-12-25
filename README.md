@@ -16,6 +16,7 @@ pages, reads their text, fills in forms, and runs on desktops, phones and the we
 - **Reads them:** text with a box for every character, tagged structure, links, outline, page labels, and export as text.
 - **Works with forms:** shows fields, fills them in, and saves a copy without touching the original's bytes.
 - **Marks them up:** adds, changes and undoes highlights, notes, ink, shapes and stamps, with a list of comments and answers.
+- **Changes words** in a line of the page, in the line's own font, from Rust, C and the GPUI view.
 - **Edits files** from the command line: reorders, turns, merges and takes out pages.
 - **Copes with bad files:** encrypted files open with their password, and damaged ones are mended where that is possible.
 - **Checks and adds signatures** from Rust and the command line.
@@ -115,14 +116,15 @@ Checking signatures and signing is the other way round: the feature `signatures`
 480 KB for one that also signs. `blood-pdf-gpui` then has `PdfSignatures`, a line for above the pages. From C, build `pdfrender.cabi` in place of
 `pdfrender` for a library that has both.
 
-The feature `shaping`, about 700 KB, lets people type names for drawn signatures in scripts such as Devanagari and Arabic. It is on in
-`blood-pdf-gpui` and off in `blood-pdf`; pages with such text need nothing of it.
+The feature `shaping`, about 700 KB, lets people type names for drawn signatures in scripts such as Devanagari and Arabic. It is off
+unless you ask for it, except in `blood-pdf-gpui` on Linux, where GPUI has that code already and it adds 2 KB. Pages with such text need nothing of it.
 
 Without the crate, set the same parts to `false` in `render/parts.blood`. Functions of the crate that an app does not call, such as filling in forms,
 are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.
 
 On x86-64 Linux and Apple Silicon a release build of the crate builds the engine twice, takes code that hardly ever runs from the smaller one,
-and lets the linker leave out what the app does not call. An app that only opens and draws gets 2.3 MB on Linux and 2.1 on a Mac, one that keeps every function 3.1 and 2.8 MB.
+and lets the linker leave out what the app does not call. On Linux, an app that only opens and draws gets 2.2 MB, and one that keeps every function 3.5 MB. On a Mac both were
+about a tenth smaller when last measured there.
 Set `BLOOD_PDF_MIX=0` to build once, without either.
 
 Checking signatures and signing is the other way round: the feature `signatures` puts it in. From C, build `pdfrender.cabi` in place of

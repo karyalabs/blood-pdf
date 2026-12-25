@@ -223,7 +223,8 @@ Every saved annotation has a drawing, so programs that make none show it too. Le
 shapes, since no font is embedded. `rust/examples/annotate.rs` puts one of each kind on a page; PDFium, MuPDF and Poppler show that
 page as we do. Its copies of the pdf.js and PDFBox test files open in qpdf and PDFium with all their annotations.
 
-Handles number what is added in order, so the Rust crate brings each thread's handle up to date by making the same changes again.
+Handles number what is added in order, so the Rust crate brings each thread's handle up to date by making the same changes again. It keeps each
+as a closure that the method for it makes. That way an app that never calls the method does not carry its code, which took 0.5 MB off one that only draws.
 
 In the viewer, `viewer/marking.blood` has the tools, the picked annotation, the box for its text and the list of comments, and
 `viewer/layout/marks.blood` the geometry, tested without a window. A drag only draws an outline; the document changes once, when the button
@@ -278,6 +279,33 @@ to the original as "NAME (edited).pdf". `ui` has no window to choose files with,
 
 A file that is both damaged and encrypted is read from a mended copy in the clear. `Document.save` can't add to the original then, so it writes the
 whole file anew through `NewFile`, with the encryption the original had; without what that takes, both fail and nothing is written.
+
+### Changing words on the page
+
+`Document.text_lines` puts the letters of a page together to lines, and `change_line` has one say something else: `pdfr_lines` and
+`pdfr_change_line` in C, `Document::lines` and `Document::change_line` in Rust. In the GPUI view it is a tool, `Tool::EditText`: a click on a line opens
+a box with its text, in `rust/gpui/src/view/lines.rs`.
+
+The page runs once with a recorder in place of the pen (`text_lines.blood`), which notes each operator that shows text and where its letters
+land. The new text is compared with the old, and only what differs is replaced: the operators around it are written anew, letters come in the font,
+size and color of those they replace, and the rest of the line moves along. A page that changed keeps its content in `Marks.texts` beside the parsed file, so
+undo, redo and saving go the way of the annotations.
+
+A font in a PDF often has only the letters that the document used. When one is lacking, another font of the same line may step in if it has
+all of them. Otherwise nothing changes, and the call names the missing letters, which the view shows under the box. No other font is put in silently.
+
+What it does not do:
+
+- A line that gets longer is not broken, and a centered one is not centered again. Lines and boxes drawn under words stay as they are.
+- Text in a drawing that several places may use (a form object), text that does not show (behind a scan), text that the file does not
+  say the letters of, and right-to-left text cannot change. New letters of scripts that join, such as Devanagari, are refused.
+- Another way of saying the text that a tag outside the page's content holds is not brought up to date.
+
+`tools/check_lines.py` changes up to three lines on the first page of each file and draws it in MuPDF and PDFium before and after. On the 1,134 pdf.js files it made
+851 changes on 2026-12-25. Nothing outside the changed lines differed, except on one made-up page of labels lying over each other
+(`perf_text_labels.pdf`, about 55 pixels), and in two files, one of them damaged on purpose, a line could not be found again after the first change. Seven changes were refused for lack of letters,
+though these came from the page. MuPDF read the new text rightly on 433 pages. On 25 it reads the original differently from us too, and on 9 the line ran past the page's edge.
+Acrobat and Preview have not been tried.
 
 ### Taking content out for good
 

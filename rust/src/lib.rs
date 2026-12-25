@@ -7,6 +7,7 @@ mod facts;
 mod fonts;
 mod form;
 mod handwritten;
+mod lines;
 mod look;
 mod measure;
 mod navigate;
@@ -25,6 +26,7 @@ pub use edit::{Attachment, Detail, NewFile, Pick};
 pub use facts::FontInfo;
 pub use form::{Field, FieldId, FieldKind, FieldValue, Request, Submit, SubmitFormat};
 pub use handwritten::{Handwritten, HANDWRITTEN};
+pub use lines::{LineBar, LineChange, LineLook, TextLine};
 pub use look::{Layer, Opening, PageLayout, SidePanel};
 pub use measure::Scale;
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
@@ -92,6 +94,9 @@ mod ffi {
         pub fn pdfr_change_annotation(handle: u64, p: *const u8, n: usize, record: *const u8, record_len: usize) -> i64;
         pub fn pdfr_delete_annotation(handle: u64, p: *const u8, n: usize, id: u64) -> i64;
         pub fn pdfr_undo_annotation(handle: u64, p: *const u8, n: usize, redo: u32) -> i64;
+        pub fn pdfr_lines(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
+        #[allow(clippy::too_many_arguments)]
+        pub fn pdfr_change_line(handle: u64, p: *const u8, n: usize, index: u64, line: u64, was: *const u8, was_len: usize, text: *const u8, text_len: usize) -> i64;
         pub fn pdfr_can_undo(handle: u64, p: *const u8, n: usize) -> i64;
         #[cfg(feature = "signatures")]
         pub fn pdfr_signatures(handle: u64, p: *const u8, n: usize, trusted: *const u8, trusted_len: usize, now: i64) -> i64;
@@ -182,19 +187,19 @@ pub struct Tile {
 /// A change that every open handle has to make for itself, in the same order.
 #[derive(Clone)]
 enum Edit {
-    Field(FieldId, FieldValue),
     Look(look::Look),
-    /// Annotations, as `Annotation::record` writes them.
-    Add(usize, Vec<u8>),
-    /// A page, a record, the width and height, and the pixels.
-    Picture(usize, Vec<u8>, u32, u32, Vec<u8>),
-    Change(Vec<u8>),
-    Delete(AnnotationId),
-    Undo { redo: bool },
-    /// Runs the scripts for opening, with the time.
-    Start(f64),
-    Press(FieldId),
-    Reset,
+    Made(Call),
+    /// One after which the form's scripts may ask for something.
+    Scripted(Call),
+}
+
+/// Makes a change in a handle to the document with these bytes. Every kind comes from the method of its own that makes it, and nothing else
+/// names what it calls, so an app that never uses the method does not carry the code either.
+type Call = Arc<dyn Fn(u64, *const u8, usize) -> i64 + Send + Sync>;
+
+impl Edit {
+    fn made(call: impl Fn(u64, *const u8, usize) -> i64 + Send + Sync + 'static) -> Self { Self::Made(Arc::new(call)) }
+    fn scripted(call: impl Fn(u64, *const u8, usize) -> i64 + Send + Sync + 'static) -> Self { Self::Scripted(Arc::new(call)) }
 }
 
 /// An open PDF document. Cheap to clone; safe to share across threads, which render
@@ -241,6 +246,8 @@ fn open_handle(bytes: &[u8], password: &[u8]) -> Result<(u64, usize), Error> {
 
 /// What a call answers when the page needs a font from the system.
 const FONT_WANTED: i64 = -8;
+/// What a refused call answers.
+const NOT_DONE: i64 = -4;
 
 impl Inner {
     /// Gives `handle` the system font its last call stopped for.
@@ -267,32 +274,12 @@ impl Inner {
 
     fn put(&self, handle: u64, edit: &Edit) -> i64 {
         let (p, n) = (self.bytes.as_ptr(), self.bytes.len());
-        // SAFETY: the document's bytes and those of the edit are valid for each call and read-only.
+        // SAFETY: the document's bytes are valid for each call and read-only.
         unsafe {
             match edit {
-                Edit::Field(id, value) => {
-                    let id = u64::from(id.0);
-                    match value {
-                        FieldValue::Text(s) => ffi::pdfr_set_text(handle, p, n, id, s.as_ptr(), s.len()),
-                        FieldValue::On(on) => ffi::pdfr_set_on(handle, p, n, id, u32::from(*on)),
-                        FieldValue::Picked(rows) => {
-                            let rows: Vec<u32> = rows.iter().map(|&r| u32::try_from(r).unwrap_or(u32::MAX)).collect();
-                            ffi::pdfr_set_picked(handle, p, n, id, rows.as_ptr(), rows.len())
-                        }
-                    }
-                }
                 Edit::Look(look::Look::Layer(i, shown)) => ffi::pdfr_show_layer(handle, p, n, *i as u64, u32::from(*shown)),
                 Edit::Look(look::Look::Turn(quarters)) => ffi::pdfr_turn_view(handle, p, n, *quarters),
-                Edit::Add(page, record) => ffi::pdfr_add_annotation(handle, p, n, *page as u64, record.as_ptr(), record.len()),
-                Edit::Picture(page, record, w, h, pixels) => {
-                    ffi::pdfr_add_picture(handle, p, n, *page as u64, record.as_ptr(), record.len(), u64::from(*w), u64::from(*h), pixels.as_ptr(), pixels.len())
-                }
-                Edit::Change(record) => ffi::pdfr_change_annotation(handle, p, n, record.as_ptr(), record.len()),
-                Edit::Delete(id) => ffi::pdfr_delete_annotation(handle, p, n, id.0),
-                Edit::Undo { redo } => ffi::pdfr_undo_annotation(handle, p, n, u32::from(*redo)),
-                Edit::Start(now) => ffi::pdfr_start(handle, p, n, *now),
-                Edit::Press(id) => ffi::pdfr_press(handle, p, n, u64::from(id.0)),
-                Edit::Reset => ffi::pdfr_reset(handle, p, n),
+                Edit::Made(call) | Edit::Scripted(call) => call(handle, p, n),
             }
         }
     }
@@ -302,7 +289,7 @@ impl Inner {
     /// Makes a change, and has the other handles make it before they are used again. Does nothing when it is refused.
     fn edit(&self, edit: Edit) -> Result<i64, Error> {
         let mut edits = self.edits.lock().unwrap_or_else(|e| e.into_inner());
-        let scripted = matches!(edit, Edit::Field(..) | Edit::Start(_) | Edit::Press(_) | Edit::Reset);
+        let scripted = matches!(edit, Edit::Scripted(_));
         let answer = self.with_handle_at(&edits, 1, |h| {
             if !scripted { return self.put(h, &edit); }
             // Changes made again for this handle asked for the same things before.
@@ -343,7 +330,7 @@ impl Inner {
             Some(h) => h,
             None => (open_handle(&self.bytes, &self.password)?.0, 0),
         };
-        for edit in &edits[seen..] { self.put(handle, edit); }
+        for edit in &edits[seen..] { while self.put(handle, edit) == FONT_WANTED && self.supply_font(handle) == 0 {} }
         let mut code = call(handle);
         while code == FONT_WANTED {
             code = self.supply_font(handle);
@@ -591,19 +578,38 @@ impl Document {
     /// to the field's limit. The form's checks run first, and the fields that depend on this one follow, so read the fields again. When the
     /// form refuses the value, its reason is a message in [`Document::take_requests`].
     pub fn set_field(&self, id: FieldId, value: FieldValue) -> Result<(), Error> {
-        self.0.edit(Edit::Field(id, value)).map(|_| ())
+        let id = u64::from(id.0);
+        // SAFETY: the document's bytes and the value are valid for the call and read-only.
+        let edit = match value {
+            FieldValue::Text(s) => Edit::scripted(move |h, p, n| unsafe { ffi::pdfr_set_text(h, p, n, id, s.as_ptr(), s.len()) }),
+            FieldValue::On(on) => Edit::scripted(move |h, p, n| unsafe { ffi::pdfr_set_on(h, p, n, id, u32::from(on)) }),
+            FieldValue::Picked(rows) => {
+                let rows: Vec<u32> = rows.iter().map(|&r| u32::try_from(r).unwrap_or(u32::MAX)).collect();
+                Edit::scripted(move |h, p, n| unsafe { ffi::pdfr_set_picked(h, p, n, id, rows.as_ptr(), rows.len()) })
+            }
+        };
+        self.0.edit(edit).map(|_| ())
     }
 
     /// Gives the form's scripts the time and runs those for the moment a document is opened. Call it once, before the first field is filled
     /// in. `now` is in milliseconds since 1970 on the reader's clock and in their time zone.
-    pub fn start(&self, now: f64) -> Result<(), Error> { self.0.edit(Edit::Start(now)).map(|_| ()) }
+    pub fn start(&self, now: f64) -> Result<(), Error> {
+        // SAFETY: as in `set_field`.
+        self.0.edit(Edit::scripted(move |h, p, n| unsafe { ffi::pdfr_start(h, p, n, now) })).map(|_| ())
+    }
 
     /// Does what a click on a push button asks for, such as clearing the form. What it cannot do by itself waits in
     /// [`Document::take_requests`].
-    pub fn press(&self, id: FieldId) -> Result<(), Error> { self.0.edit(Edit::Press(id)).map(|_| ()) }
+    pub fn press(&self, id: FieldId) -> Result<(), Error> {
+        // SAFETY: as in `set_field`.
+        self.0.edit(Edit::scripted(move |h, p, n| unsafe { ffi::pdfr_press(h, p, n, u64::from(id.0)) })).map(|_| ())
+    }
 
     /// Puts every field back to what the form started with.
-    pub fn reset(&self) -> Result<(), Error> { self.0.edit(Edit::Reset).map(|_| ()) }
+    pub fn reset(&self) -> Result<(), Error> {
+        // SAFETY: as in `set_field`.
+        self.0.edit(Edit::scripted(|h, p, n| unsafe { ffi::pdfr_reset(h, p, n) })).map(|_| ())
+    }
 
     /// What the form asked for since the last call, in every clone of this document. The library does none of it; ask the reader before
     /// opening or sending anything, since the file decides what is asked.
@@ -626,7 +632,10 @@ impl Document {
     /// Puts `annotation` on `page`, above what is there, in every clone of this document. [`Document::save`] writes it, with a drawing for
     /// programs that make none. [`Error::Unsupported`] says that it lacks the points or the area its kind needs.
     pub fn add_annotation(&self, page: usize, annotation: &Annotation) -> Result<AnnotationId, Error> {
-        self.0.edit(Edit::Add(page, annotation.record())).map(|id| AnnotationId(id as u64))
+        let record = annotation.record();
+        // SAFETY: as in `set_field`.
+        let edit = Edit::made(move |h, p, n| unsafe { ffi::pdfr_add_annotation(h, p, n, page as u64, record.as_ptr(), record.len()) });
+        self.0.edit(edit).map(|id| AnnotationId(id as u64))
     }
 
     /// Puts a picture on `page` as a stamp, like [`Document::add_annotation`]. It fills the area of `annotation` and stands upright; what
@@ -634,40 +643,51 @@ impl Document {
     /// much it covers (0 to 255, the colors not multiplied by it) for each pixel, row by row from the top. Up to 16 million pixels.
     pub fn add_picture(&self, page: usize, annotation: &Annotation, width: u32, height: u32, rgba: Vec<u8>) -> Result<AnnotationId, Error> {
         if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 { return Err(Error::Unsupported); }
-        self.0.edit(Edit::Picture(page, annotation.record(), width, height, rgba)).map(|id| AnnotationId(id as u64))
+        let record = annotation.record();
+        // SAFETY: as in `set_field`.
+        let edit = Edit::made(move |h, p, n| unsafe {
+            ffi::pdfr_add_picture(h, p, n, page as u64, record.as_ptr(), record.len(), u64::from(width), u64::from(height), rgba.as_ptr(), rgba.len())
+        });
+        self.0.edit(edit).map(|id| AnnotationId(id as u64))
     }
 
     /// Makes the annotation with the number of `annotation` look and say what that does. Take one from [`Document::annotations`] and
     /// change it. Its kind and what it answers stay.
     pub fn change_annotation(&self, annotation: &Annotation) -> Result<(), Error> {
-        self.0.edit(Edit::Change(annotation.record())).map(|_| ())
+        let record = annotation.record();
+        // SAFETY: as in `set_field`.
+        self.0.edit(Edit::made(move |h, p, n| unsafe { ffi::pdfr_change_annotation(h, p, n, record.as_ptr(), record.len()) })).map(|_| ())
     }
 
     /// Deletes an annotation, with the answers to it.
-    pub fn delete_annotation(&self, id: AnnotationId) -> Result<(), Error> { self.0.edit(Edit::Delete(id)).map(|_| ()) }
+    pub fn delete_annotation(&self, id: AnnotationId) -> Result<(), Error> {
+        // SAFETY: as in `set_field`.
+        self.0.edit(Edit::made(move |h, p, n| unsafe { ffi::pdfr_delete_annotation(h, p, n, id.0) })).map(|_| ())
+    }
 
-    /// Takes back the last change to an annotation. Answers the page it was on, or `None` when there is nothing to take back.
+    /// Takes back the last change to an annotation or a line of text. Answers the page it was on, or `None` when there is nothing to take back.
     pub fn undo_annotation(&self) -> Result<Option<usize>, Error> { self.undo(false) }
 
-    /// Puts back the last change to an annotation that was taken back.
+    /// Puts back the last change to an annotation or a line of text that was taken back.
     pub fn redo_annotation(&self) -> Result<Option<usize>, Error> { self.undo(true) }
 
     fn undo(&self, redo: bool) -> Result<Option<usize>, Error> {
-        match self.0.edit(Edit::Undo { redo }) {
+        // SAFETY: as in `set_field`.
+        match self.0.edit(Edit::made(move |h, p, n| unsafe { ffi::pdfr_undo_annotation(h, p, n, u32::from(redo)) })) {
             Ok(page) => Ok(Some(page as usize)),
             Err(Error::Unsupported) => Ok(None),
             Err(e) => Err(e),
         }
     }
 
-    /// Whether there is a change to an annotation to take back, and one to put back.
+    /// Whether there is a change to an annotation or a line of text to take back, and one to put back.
     pub fn can_undo(&self) -> Result<(bool, bool), Error> {
         let (p, n) = (self.0.bytes.as_ptr(), self.0.bytes.len());
         // SAFETY: as in `links`.
         self.0.with_handle(|h| unsafe { ffi::pdfr_can_undo(h, p, n) }).map(|bits| (bits & 1 != 0, bits & 2 != 0))
     }
 
-    /// The file with what was filled in and the annotations that changed: the original, then the objects that changed. It stays encrypted if the original is.
+    /// The file with what was filled in, and the annotations and lines of text that changed: the original, then the objects that changed. It stays encrypted if the original is.
     pub fn save(&self) -> Result<Vec<u8>, Error> {
         // SAFETY: as in `links`.
         self.record(|h, p, n| unsafe { ffi::pdfr_save(h, p, n) })
@@ -742,7 +762,7 @@ pub(crate) mod tests {
     }
 
     /// A one-page PDF that draws `content` and may use Helvetica as `/F`, which it does not carry.
-    fn one_page(content: &str) -> Vec<u8> {
+    pub(crate) fn one_page(content: &str) -> Vec<u8> {
         let objects = [
             "<</Type/Catalog/Pages 2 0 R>>".to_string(),
             "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string(),

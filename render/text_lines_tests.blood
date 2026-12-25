@@ -1,0 +1,116 @@
+namespace pdfrender
+
+/// A 612 by 792 page with the content `body` in `/F`, a font with the letters from a to p, half an em wide each, and a blank of a quarter.
+priv fn lines_file(body: str, more: str) -> Vec<u8> {
+    let (names, procs, widths) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    for c in 97..123u64 {
+        let letter = std.text.from_utf8_lossy([c.to_u8()])
+        names.push_str("/$letter")
+        widths.push_str("500 ")
+        if c < 113 { procs.push_str("/$letter 6 0 R") }
+    }
+    let list = (try std.text.from_utf8_slice(names.view_of())).ok() ?? ""
+    let drawn = (try std.text.from_utf8_slice(procs.view_of())).ok() ?? ""
+    let wide = (try std.text.from_utf8_slice(widths.view_of())).ok() ?? ""
+    pdf_of([
+        "<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>$more>>>>", stream("", body),
+        "<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[.001 0 0 .001 0 0]/FirstChar 96/LastChar 122/Widths[250 $wide]/Encoding<</Differences[96/space$list]>>/CharProcs<<$drawn>>>>",
+        stream("", "500 0 0 0 400 700 d1 0 0 400 700 re f"),
+    ])
+}
+
+priv fn edits_of(mut d: Document, file: [u8]) -> Vec<str> fails { pdf.Error } {
+    let out: Vec<str> = []
+    for l in d.text_lines(file, 0)? { out.push(l.text.clone()) }
+    out
+}
+
+/// The start of each letter on the page, but for blanks.
+priv fn starts(mut d: Document, file: [u8]) -> Vec<f64> fails { pdf.Error } {
+    let t = d.page_text(file, 0)?
+    let out: Vec<f64> = []
+    for i in 0..t.chars.len() { if !is_blank(t.scalars[i]) { out.push(std.f64.round(t.chars[i].x0.to_f64() * 100.0) / 100.0) } }
+    out
+}
+
+test "a line gets other words, and what follows on it moves" {
+    // ` is the code of the blank.
+    let file = lines_file("BT /F 10 Tf 50 700 Td [(ab`c)-1000(d)]TJ 0 -20 Td (ef) Tj (gh) Tj ET BT /F 10 Tf 200 680 Td (kl) Tj ET", "")
+    let d = Document.open(file.view_of())?
+    assert edits_of(mut d, file.view_of())? == ["ab c d", "efgh", "kl"]
+    let l = d.text_lines(file.view_of(), 0)?
+    assert l[0].corners[0] == 50.0 && l[0].size == 10.0 && l[0].bar is .Nothing && l[0].color == 0
+    assert starts(mut d, file.view_of())? == [50.0, 55.0, 62.5, 77.5, 50.0, 55.0, 60.0, 65.0, 200.0, 205.0]
+    // One letter more in the first of two operators moves the second, and nothing else.
+    assert d.change_line(file.view_of(), 0, 1, "efgh", "eeffgh")? == ""
+    assert starts(mut d, file.view_of())? == [50.0, 55.0, 62.5, 77.5, 50.0, 55.0, 60.0, 65.0, 70.0, 75.0, 200.0, 205.0]
+    assert edits_of(mut d, file.view_of())? == ["ab c d", "eeffgh", "kl"]
+    assert d.change_line(file.view_of(), 0, 0, "ab c d", "a c d")? == ""
+    assert starts(mut d, file.view_of())?.view_of()[0..3].to_vec() == [50.0, 57.5, 72.5]
+    // Undone one by one, then done again.
+    assert d.can_undo() == (true, false) && d.undo_annotation(file.view_of(), false) == .Some(0)
+    assert edits_of(mut d, file.view_of())? == ["ab c d", "eeffgh", "kl"]
+    let _ = d.undo_annotation(file.view_of(), false)
+    assert !d.is_changed() && d.save(file.view_of())? == file && edits_of(mut d, file.view_of())? == ["ab c d", "efgh", "kl"]
+    let _ = d.undo_annotation(file.view_of(), true)
+    let _ = d.undo_annotation(file.view_of(), true)
+    let saved = d.save(file.view_of())?
+    assert std.bytes.starts_with(saved.view_of(), file.view_of())
+    let again = Document.open(saved.view_of())?
+    assert edits_of(mut again, saved.view_of())? == ["a c d", "eeffgh", "kl"]
+}
+
+test "letters that the font lacks are named, and nothing changes" {
+    let file = lines_file("BT /F 10 Tf 50 700 Td (ab) Tj ET", "")
+    let d = Document.open(file.view_of())?
+    assert d.change_line(file.view_of(), 0, 0, "ab", "azbyz\u{e9}")? == "zy\u{e9}"
+    assert !d.is_changed()
+    // Another line than expected, or none.
+    assert (try d.change_line(file.view_of(), 0, 0, "ba", "a")).is_err() && (try d.change_line(file.view_of(), 0, 3, "ab", "a")).is_err()
+    assert (try d.change_line(file.view_of(), 0, 0, "ab", "\u{627}")).is_err()
+    assert d.change_line(file.view_of(), 0, 0, "ab", "ab")? == "" && !d.is_changed()
+    // All of it may go.
+    assert d.change_line(file.view_of(), 0, 0, "ab", "")? == "" && edits_of(mut d, file.view_of())? == []
+}
+
+test "text drawn twice, exponents, turned text and set gaps change as one line" {
+    let bold = "BT /F 10 Tf 50 700 Td (abc) Tj 0.3 0 Td (abc) Tj ET"
+    let file = lines_file(bold, "")
+    let d = Document.open(file.view_of())?
+    assert edits_of(mut d, file.view_of())? == ["abc"] && d.change_line(file.view_of(), 0, 0, "abc", "adc")? == ""
+    assert edits_of(mut d, file.view_of())? == ["adc"]
+    let body = if d.loaded is .Some(l) { std.text.from_utf8_lossy(l.content.view_of()) } else { "" }
+    assert body == "BT /F 10 Tf 50 700 Td [<616463>]TJ  0.3 0 Td [<616463>]TJ  ET\n"
+    // An exponent moves with its line, and so does what comes after.
+    let raised = lines_file("BT /F 10 Tf 50 700 Td (ab) Tj /F 6 Tf 4 Ts (c) Tj /F 10 Tf 0 Ts (de) Tj ET", "")
+    let e = Document.open(raised.view_of())?
+    assert edits_of(mut e, raised.view_of())? == ["abcde"] && e.change_line(raised.view_of(), 0, 0, "abcde", "aabcdde")? == ""
+    assert edits_of(mut e, raised.view_of())? == ["aabcdde"] && e.text_lines(raised.view_of(), 0)?[0].corners[2] == 83.0
+    // A quarter turn, letters set apart, and the operators that start a line.
+    let turned = lines_file("BT /F 10 Tf 12 TL 0 1 -1 0 100 100 Tm 1 Tc (ab) Tj (cd) ' 3 2 (e`f) \" ET", "")
+    let t = Document.open(turned.view_of())?
+    assert edits_of(mut t, turned.view_of())? == ["ab", "cd", "e f"] && t.change_line(turned.view_of(), 0, 2, "e f", "eg f")? == ""
+    assert t.change_line(turned.view_of(), 0, 1, "cd", "c")? == ""
+    assert edits_of(mut t, turned.view_of())? == ["ab", "c", "eg f"]
+    let l = t.text_lines(turned.view_of(), 0)?[2]
+    // Up the page: from 692 to 692 less three letters, a blank and three gaps of 2.
+    assert is_close(l.corners[1], 692.0) && is_close(l.corners[3], 692.0 - 15.0 - 2.5 - 6.0)
+}
+
+test "what the content was said to be goes when its words change" {
+    let file = lines_file("BT /F 10 Tf 50 700 Td /Span<</MCID 3/ActualText(xy)>>BDC (ab) Tj EMC 0 -20 Td /Span/Q BDC (cd) Tj EMC ET", "/Properties<</Q<</ActualText(z)>>>>")
+    let d = Document.open(file.view_of())?
+    assert d.change_line(file.view_of(), 0, 0, "ab", "abb")? == "" && d.change_line(file.view_of(), 0, 1, "cd", "c")? == ""
+    let _ = d.page_text(file.view_of(), 0)?
+    let body = if d.loaded is .Some(l) { std.text.from_utf8_lossy(l.content.view_of()) } else { "" }
+    assert body.contains("/Span<</MCID 3>>BDC") && body.contains("/Span BMC") && !body.contains("ActualText")
+    assert says(d.page_text(file.view_of(), 0)?, "abb\nc")
+}
+
+test "some lines cannot change" {
+    let form = "/XObject<</X<</Type/XObject/Subtype/Form/BBox[0 0 9 9]>>>>"
+    let file = lines_file("BT /F 10 Tf 3 Tr 50 700 Td (ab) Tj ET", form)
+    let d = Document.open(file.view_of())?
+    assert d.text_lines(file.view_of(), 0)?[0].bar is .Unseen && (try d.change_line(file.view_of(), 0, 0, "ab", "a")).is_err()
+}

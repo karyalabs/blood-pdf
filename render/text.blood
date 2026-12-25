@@ -100,6 +100,7 @@ priv fn font_named(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame) -> u
 /// Shows the operands of a text-showing operator.
 priv fn show_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, f: Frame) {
     if r.erasing { erase_items(mut r, data, mut doc, gs, f); return }
+    if r.typing { note_items(mut r, data, mut doc, gs, f); return }
     if gs.text.font == 0 || r.measuring { return }
     let vertical = r.fonts.fonts[gs.text.font - 1].kind is .Composite && r.fonts.fonts[gs.text.font - 1].codes.vertical
     // A Type 3 glyph runs content of its own, which reuses these buffers.

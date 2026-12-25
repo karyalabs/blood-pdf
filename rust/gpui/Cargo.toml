@@ -7,9 +7,10 @@ description = "A GPUI view that shows PDFs, drawn by blood-pdf."
 license = "MIT"
 
 [features]
-default = ["jpeg2000", "jbig2", "brotli", "east-asian", "scripts", "shaping"]
+default = ["jpeg2000", "jbig2", "brotli", "east-asian", "scripts"]
 jpeg2000 = ["blood-pdf/jpeg2000"]
 scripts = ["blood-pdf/scripts"]
+# Typed names for drawn signatures in scripts such as Devanagari and Arabic. Always there on Linux, where GPUI has the code for it anyway.
 shaping = ["blood-pdf/shaping"]
 jbig2 = ["blood-pdf/jbig2"]
 brotli = ["blood-pdf/brotli"]
@@ -23,6 +24,9 @@ futures-channel = "0.3"
 gpui = { version = "0.3.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 unicode-segmentation = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+blood-pdf = { path = "..", default-features = false, features = ["shaping"] }
 
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }
