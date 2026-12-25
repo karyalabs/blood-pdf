@@ -772,7 +772,8 @@ priv fn lay_span(mut row: [u8], x0: u64, x1: u64, src: u32) {
 @overflow(wrap)
 priv fn put_8(mut to: [u8], totals: [i32], even_odd: bool) {
     if to.len < 8 || totals.len < 8 { return }
-    for i in 0..8u64 { to[i] = coverage(totals[i], even_odd).to_u8() }
+    let v = coverage_8(std.simd.i32x8.load_slice(totals, 0), even_odd).to_array()
+    for i in 0..8u64 { to[i] = v[i].to_u8() }
 }
 
 /// Writes the coverage of row `y`, one byte for each of `out`'s pixels, and answers the columns it reaches from and to. Nothing is
