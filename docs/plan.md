@@ -206,7 +206,7 @@ From C it is `pdfr_start`, `pdfr_press`, `pdfr_reset`, `pdfr_requests` and `pdfr
 `Document::{start, press, reset, take_requests, submission}`. The GPUI view hands requests to its app as `PdfEvent::Asked`. The `scripts`
 feature of the crate leaves the interpreter out.
 
-Left out for now: rich text styles, cloudy borders, icons on push buttons, signing, and saving a file that was both damaged and encrypted.
+Left out for now: rich text styles, cloudy borders, icons on push buttons, and signing.
 
 ## Changing annotations
 
@@ -256,7 +256,8 @@ What was filled in or annotated has to be saved first; `NewFile` in Rust does th
 The Blood viewer changes pages from its list of them (`viewer/pages.blood`): the new file takes the place of the one shown, and "Save" writes it next
 to the original as "NAME (edited).pdf". `ui` has no window to choose files with, so it runs the system's: `osascript`, PowerShell, `zenity` or `kdialog`.
 
-Left out for now: files both damaged and encrypted keep no password.
+A file that is both damaged and encrypted is read from a mended copy in the clear. `Document.save` can't add to the original then, so it writes the
+whole file anew through `NewFile`, with the encryption the original had; without what that takes, both fail and nothing is written.
 
 ### Taking content out for good
 

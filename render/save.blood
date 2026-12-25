@@ -70,18 +70,35 @@ priv fn put_text(mut out: std.bytes.Bytes, lock: Lock, num: u32, gen: u16, s: [u
 /// The original with what was filled in and the annotations that changed. When `font_wanted` names a font after, that is still to come: supply it and call again.
 /// The result stays encrypted if the original is. A file that was both damaged and encrypted cannot be saved.
 pub fn Document.save(mut d: Document, data: [u8]) -> Vec<u8> fails { pdf.Error } {
-    if d.mended && d.locked { fail .Unsupported { what: "saving a damaged file that is encrypted" } }
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let original = if d.mended { bytes } else { data }
     d.r.fonts.wanted = .None
-    if !d.is_changed() { return original.to_vec() }
+    // The mended copy is in the clear, so what comes of it is encrypted again as a whole, the way the original was.
+    let again = d.mended && d.locked && d.fixed.is_some()
+    let lock: Option<Lock> = if d.lock is .Some(l) { .Some(same_lock(l, l.dict)) } else { .None }
+    if !d.is_changed() { return if again { sealed_again(original, move lock)? } else { original.to_vec() } }
     need_form(mut d.form, bytes, mut d.doc)
-    let end = saved_end(mut d.r, bytes, mut d.doc, d.form, d.marks, mut d.pages, d.lock, original)?
+    let end = saved_end(mut d.r, bytes, mut d.doc, d.form, d.marks, mut d.pages, if again { .None } else { move lock }, original)?
     if d.r.fonts.wanted.is_some() { return [] }
     let out = Vec.with_capacity<u8>(original.len() + end.len())
     out.push_bytes(original)
     out.push_bytes(end.view_of())
+    if again { return sealed_again(out.view_of(), if d.lock is .Some(l) { .Some(same_lock(l, l.dict)) } else { .None })? }
     out
+}
+
+/// A new file like `open`, which is not encrypted, with the encryption `lock`. Fails without one: nobody should find their password gone.
+priv fn sealed_again(open: [u8], move lock: Option<Lock>) -> Vec<u8> fails { pdf.Error } {
+    let d = open_doc(open, .None, true, pdf.parse_doc(open)?)?
+    d.lock = move lock
+    d.locked = true
+    let picks: Vec<Pick> = []
+    for i in 0..d.page_count() { picks.push(Pick { page: i }) }
+    let n = NewFile.new()
+    let first = n.take(mut d, open, picks.view_of())?
+    let order: Vec<u64> = []
+    for i in 0..picks.len() { order.push(first + i) }
+    n.finish(order.view_of())?
 }
 
 priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, marks: Marks, mut pages: pdf.Pages, lock: Option<Lock>, original: [u8]) -> Vec<u8> fails { pdf.Error } {
