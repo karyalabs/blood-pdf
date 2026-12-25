@@ -153,6 +153,7 @@ impl PdfView {
         self.layout.fit = Fit::Page;
         self.layout.set_flow(Flow { paged: true, ..self.layout.flow() });
         window.focus(&self.focus, cx);
+        self.start_slide(cx);
         cx.emit(PdfEvent::Presenting(true));
         self.moved(cx);
     }
@@ -163,6 +164,7 @@ impl PdfView {
         self.layout.bare = false;
         (self.layout.fit, self.layout.zoom) = (before.fit, before.zoom);
         self.layout.set_flow(before.flow);
+        self.start_slide(cx);
         cx.emit(PdfEvent::Presenting(false));
         self.moved(cx);
     }
@@ -171,6 +173,7 @@ impl PdfView {
     pub(super) fn flip(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
         if !self.presenting() { return false; }
         self.layout.step_row(forward);
+        self.start_slide(cx);
         self.moved(cx);
         true
     }

@@ -285,10 +285,15 @@ The viewer checks once the first pages are drawn, and shows the result under its
 (`viewer/signed.blood`). The document's line is that of its worst signature. The C interface for it is a package of its own, `signlib/`. Its name begins with that of the
 other part, so `blood build pdfrender.cabi --emit staticlib` puts both in one library, and `blood build pdfrender` has none of it. The Rust
 crate does the first with its feature `signatures`; a caller of C says whom it trusts and what time it is.
+In the GPUI view it is an element of its own, `PdfSignatures`, which the host puts above the pages.
 
 `tools/check_signatures.py` makes throwaway certificates and compares both directions with pyHanko and pdfsig: 28 files that pyHanko
 signed, changed and tampered with, and 20 that blood-pdf signed, among them encrypted, turned, compressed and already signed ones. Poppler 24.02 cannot check
 Ed25519, and pyHanko calls a note added later a forbidden change where we say "unsure".
+
+6,000 randomly altered copies of signed files and key files crashed nothing, and no signature whose signed part had changed came out as
+valid. Those still valid had changes only after the signed part, or in parts of the signature that nobody signs; pyHanko accepts these too
+where it can read the file.
 
 Left out: other curves such as P-521 and Brainpool, limits on names in certificates, changes to encrypted files after signing (reported
 as not known), and several signers in one signature.
@@ -317,7 +322,13 @@ Lists open a list of rows. A value goes into the document when the reader leaves
 fields of that name are drawn again. Tab follows the order the fields have in the file. The copy goes next to the original under
 a name that is free, because `ui` has no save dialog on Linux.
 
-Left out for now: signing, links to other files, and reaching links without a pointer.
+Tab goes to the next link or field on any page and Enter follows a link (`access.blood`). Copied text runs on within a paragraph. For screen
+readers the parts of the pages in the window lie under them as unseen text, in reading order. `ui` has no roles for headings, table cells
+or links on a page, so what a part is follows its text as a value, and a link is not told apart. `ui` passes this on on a Mac but not
+on Linux, where it is left out; nobody has listened to it yet.
+
+Left out for now: signing and links to other files. The text without its pages (`prose.blood`, Ctrl or Cmd with `T`) shows one page's
+text at a time, with figures drawn from the page; its links, bold and italic words, and the marks of a search are still to come.
 
 ## GPUI view
 

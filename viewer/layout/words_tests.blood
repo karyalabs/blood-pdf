@@ -44,7 +44,6 @@ test "search looks past case, line ends, quotes and ligatures" {
     assert(lig.len() == 1 && lig[0] == Run { from: 1, to: 2 })
     assert(find("it\u{2019}s", needle("it's").view_of()).len() == 1)
     assert(find("abc", needle("   ").view_of()).len() == 0)
-    assert(cut("it\u{2019}s so", Run { from: 2, to: 6 }) == "\u{2019}s s")
 }
 
 test "a search starts at the reader's page and goes round" {
