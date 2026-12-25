@@ -71,10 +71,17 @@ priv fn push_arc_fan(mut dst: Vec<svg.Pt>, cx: f64, cy: f64, hw: f64, a0: f64, s
     let segs_f = std.f64.ceil(abs_sw / step_lim)
     let segs = if !(segs_f >= 1.0) { 1u64 } else if segs_f > 256.0 { 256u64 } else { segs_f.to_u64() }
     let da = sweep / segs.to_f64()
-    for k in 1..segs {
+    if segs < 2 { return }
+    // Each point is the one before turned by `da`.
+    let (turn_x, turn_y) = (std.f64.cos(da), std.f64.sin(da))
+    let x = hw * std.f64.cos(a0)
+    let y = hw * std.f64.sin(a0)
+    for _ in 1..segs {
         if dst.len() >= MAX_STROKE_POINTS { break }
-        let ang = a0 + k.to_f64() * da
-        dst.push(svg.Pt { x: cx + hw * std.f64.cos(ang), y: cy + hw * std.f64.sin(ang) })
+        let next = x * turn_x - y * turn_y
+        y = x * turn_y + y * turn_x
+        x = next
+        dst.push(svg.Pt { x: cx + x, y: cy + y })
     }
 }
 

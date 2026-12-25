@@ -250,7 +250,10 @@ What was filled in or annotated has to be saved first; `NewFile` in Rust does th
 
 `tools/check_edits.py` puts files through eight edits, compares pages with the original as PDFium and MuPDF draw them, and has Poppler read the result.
 
-The Blood viewer has no controls for this yet. Left out for now: files both damaged and encrypted keep no password, and fonts are not cut down to the letters used.
+The Blood viewer changes pages from its list of them (`viewer/pages.blood`): the new file takes the place of the one shown, and "Save" writes it next
+to the original as "NAME (edited).pdf". `ui` has no window to choose files with, so it runs the system's: `osascript`, PowerShell, `zenity` or `kdialog`.
+
+Left out for now: files both damaged and encrypted keep no password, and fonts are not cut down to the letters used.
 
 ## Encryption
 

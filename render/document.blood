@@ -342,7 +342,12 @@ pub fn Document.render_into(mut d: Document, data: [u8], index: u64, scale: f64,
 /// How many rows of `canvas_w` pixels a canvas has. None when the page is only measured.
 priv fn rows_of(canvas: [u8], canvas_w: u64) -> u64 { if canvas_w == 0 { 0 } else { canvas.len() / 4 / canvas_w } }
 
-priv fn paint_over(mut c: [u8], color: u32) { for i in 0..(c.len() / 4) { std.bytes.store_u32_le_slice(mut c, i * 4, color) } }
+priv fn paint_over(mut c: [u8], color: u32) {
+    // White and nothing are one byte over and over.
+    let byte = (color & 255).to_u8()
+    if color == byte.to_u32() * 0x0101_0101 { std.slice.fill<u8>(mut c, byte); return }
+    for i in 0..(c.len() / 4) { std.bytes.store_u32_le_slice(mut c, i * 4, color) }
+}
 
 priv fn put_on_white(mut c: [u8]) {
     for i in 0..(c.len() / 4) { std.bytes.store_u32_le_slice(mut c, i * 4, over_px(std.bytes.load_u32_le(c, i * 4), 0xffff_ffffu32)) }
