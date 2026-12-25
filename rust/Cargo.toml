@@ -13,5 +13,8 @@ jpeg2000 = []
 jbig2 = []
 brotli = []
 east-asian = []
+# Checking signatures, and signing. Not there by default.
+signatures = ["dep:rustls-native-certs"]
 
 [dependencies]
+rustls-native-certs = { version = "0.8", optional = true }

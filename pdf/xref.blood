@@ -21,6 +21,8 @@ priv struct XrefRun {
 priv fn even_rows(data: [u8], p: u64, count: u64) -> bool {
     let end = p + count * 20
     if end >= data.len() || !is_row(data, p) || !is_row(data, p + count / 2 * 20) || !is_row(data, end - 20) { return false }
+    // Some programs leave a blank line before the trailer.
+    while end + 1 < data.len() && (data[end] == '\r' || data[end] == '\n') { end += 1 }
     data[end] == 't' || (data[end] >= '0' && data[end] <= '9' && !is_row(data, end))
 }
 

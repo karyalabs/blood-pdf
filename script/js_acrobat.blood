@@ -1,0 +1,372 @@
+/// What scripts find around them in a PDF program: the document, its fields, `app`, `util`, `event` and `console`. All of it is about the copy
+/// in `World`; what would reach further is only asked for, or does nothing.
+namespace script
+
+priv fn has_host_method(k: u8, s: str) -> bool {
+    match k {
+        'D' => match s { "getField" | "getNthFieldName" | "resetForm" | "submitForm" | "mailForm" | "print" | "calculateNow" | "gotoNamedDest" | "getAnnots" | "getURL" => true, _ => false },
+        'F' => match s { "getArray" | "getItemAt" | "setItems" | "setFocus" | "checkThisBox" | "isBoxChecked" | "defaultIsChecked" | "buttonGetCaption" | "clearItems" => true, _ => false },
+        'A' => match s { "alert" | "beep" | "launchURL" | "response" | "execMenuItem" | "setTimeOut" | "setInterval" | "clearTimeOut" | "clearInterval" | "popUpMenu" | "popUpMenuEx" => true, _ => false },
+        'U' => match s { "printd" | "printf" | "printx" | "scand" => true, _ => false },
+        'C' => s == "println" || s == "log" || s == "show" || s == "clear" || s == "hide",
+        _ => false,
+    }
+}
+
+/// A field's value as scripts see it: a number when it reads as one.
+priv fn typed_value(mut vm: Vm, s: str) -> Val fails { Stop } {
+    let end = number_end(s)
+    let from: u64 = if s.starts_with("-") { 1 } else { 0 }
+    let led = s.len() > from + 1 && s.byte(from) == '0' && is_digit(s.byte(from + 1))
+    if end > 0 && end == s.len() && s.len() < 16 && !led && !s.starts_with("+") && !s.contains("e") && !s.contains("E") { .Num(digits_number(s)) } else { text_val(mut vm, s)? }
+}
+
+/// The object for the fields called `name`; null when there are none.
+priv fn field_object(mut vm: Vm, w: World, name: str) -> Val fails { Stop } {
+    tick(mut vm, w.items.len() / 8)?
+    let real = name.clone()
+    if w.under(name).is_empty() {
+        // `name.0` is one place of a field with several.
+        let dot = std.text.rfind(name, ".") ?? 0
+        if dot == 0 || index_of(name[(dot + 1)..name.len()].clone()).is_none() || w.find(name[0..dot].clone()).is_none() { return .Null }
+        real = name[0..dot].clone()
+    }
+    if vm.fields.get_cloned(real) is .Some(o) { return .Obj(o) }
+    let o = blank(.Field, vm.protos[P_OBJECT])
+    o.code = atom(mut vm, real)
+    let id = add_obj(mut vm, move o)?
+    vm.fields.insert(real, id)
+    .Obj(id)
+}
+
+priv fn doc_value(mut vm: Vm, mut w: World, s: str) -> Option<Val> fails { Stop } {
+    match s {
+        "numFields" => .Some(.Num(w.items.len().to_f64())),
+        "numPages" => .Some(.Num(w.page_count.to_f64())),
+        "pageNum" => .Some(.Num(w.page.to_f64())),
+        "title" => { let t = w.title.clone(); .Some(new_str(mut vm, t)?) },
+        "documentFileName" | "path" | "URL" => { let t = w.file_name.clone(); .Some(new_str(mut vm, t)?) },
+        "info" => {
+            let o = new_plain(mut vm)?
+            let t = w.title.clone()
+            let v = new_str(mut vm, t)?
+            for key in ["Title", "title"] { let name = atom(mut vm, key); set_prop(mut vm, o, name, v)? }
+            .Some(.Obj(o))
+        },
+        "dirty" | "external" | "calculate" => .Some(.Bool(s == "calculate")),
+        "layout" => .Some(new_str(mut vm, "SinglePage")?),
+        "zoom" => .Some(.Num(100.0)),
+        _ => if has_host_method('D', s) { .Some(native(mut vm, "D:$s")?) } else { .None },
+    }
+}
+
+/// Sets `s` of the document. False when it is only a variable.
+priv fn set_doc(mut vm: Vm, mut w: World, s: str, v: Val) -> bool fails { Stop } {
+    match s {
+        "pageNum" => { let n = number_of(mut vm, mut w, v)?; if n >= 0.0 && n < w.page_count.to_f64() { w.page = n.to_u64(); let page = w.page; w.ask(.Page(page)) }; true },
+        "dirty" | "calculate" | "zoom" | "layout" | "numPages" | "numFields" => true,
+        _ => false,
+    }
+}
+
+priv fn set_event(mut vm: Vm, mut w: World, s: str, v: Val) -> bool fails { Stop } {
+    match s {
+        "value" => w.event.value = if v is .Undef | .Null { "" } else { text_of(mut vm, mut w, v)? },
+        "change" => w.event.change = text_of(mut vm, mut w, v)?,
+        "rc" => w.event.ok = truthy(vm, v),
+        "selStart" => w.event.from = std.num.max<f64>(number_of(mut vm, mut w, v)?, 0.0).to_u64(),
+        "selEnd" => w.event.to = std.num.max<f64>(number_of(mut vm, mut w, v)?, 0.0).to_u64(),
+        "name" | "type" | "target" | "source" | "willCommit" => {},
+        _ => return false,
+    }
+    true
+}
+
+priv fn item_object(mut vm: Vm, w: World, i: Option<u64>) -> Val fails { Stop } {
+    if i is .Some(n) && n < w.items.len() { let name = w.items[n].name.clone(); field_object(mut vm, w, name)? } else { .Obj(vm.doc) }
+}
+
+/// The property `s` that a host object brings.
+priv fn host_value(mut vm: Vm, mut w: World, o: u32, s: str) -> Option<Val> fails { Stop } {
+    let class = vm.objs[o.to_u64()].class
+    if class is .Doc {
+        if doc_value(mut vm, mut w, s)? is .Some(v) { return .Some(v) }
+        let name = atom(mut vm, s)
+        return if find_var(mut vm, 0, name) is .Some(at) { .Some(vm.scopes[at.0].vars[at.1].1) } else { vm.globals.get_cloned(name) }
+    }
+    if class is .App {
+        return .Some(match s {
+            "viewerType" => new_str(mut vm, "Reader")?, "viewerVariation" => new_str(mut vm, "Reader")?, "viewerVersion" | "formsVersion" => .Num(21.0), "platform" => new_str(mut vm, "MAC")?, "language" => new_str(mut vm, "ENU")?,
+            "calculate" | "runtimeHighlight" => .Bool(true), "doc" => .Obj(vm.doc), "activeDocs" => { let d = vm.doc; new_array(mut vm, [.Obj(d)])? }, _ => return .None,
+        })
+    }
+    if class is .Event {
+        return .Some(match s {
+            "value" => { let t = w.event.value.clone(); if w.event.name == "Calculate" { typed_value(mut vm, t)? } else { new_str(mut vm, t)? } },
+            "change" => { let t = w.event.change.clone(); new_str(mut vm, t)? },
+            "rc" => .Bool(w.event.ok), "willCommit" => .Bool(w.event.commit), "shift" => .Bool(w.event.shift), "modifier" => .Bool(w.event.ctrl), "keyDown" | "fieldFull" => .Bool(false),
+            "selStart" => .Num(w.event.from.to_f64()), "selEnd" => .Num(w.event.to.to_f64()), "commitKey" => .Num(if w.event.commit { 2.0 } else { 0.0 }),
+            "name" => { let t = w.event.name.clone(); new_str(mut vm, t)? },
+            "type" => new_str(mut vm, if w.event.target.is_some() { "Field" } else { "Doc" })?,
+            "targetName" => { let t = target_name(w); new_str(mut vm, t)? },
+            "target" => { let i = w.event.target; item_object(mut vm, w, i)? },
+            "source" => { let i = w.event.source; item_object(mut vm, w, i)? },
+            _ => return .None,
+        })
+    }
+    let name = vm.names[vm.objs[o.to_u64()].code.to_u64()].clone()
+    let .Some(i) = w.under(name).get_cloned(0) else { return .None }
+    let whole = w.items[i].name == name
+    let it = w.items[i]
+    let list = it.kind is .List | .Combo
+    .Some(match s {
+        "name" => new_str(mut vm, name)?,
+        "value" => if whole { let t = it.value.clone(); typed_value(mut vm, t)? } else { .Undef },
+        "valueAsString" => new_str(mut vm, if whole { it.value.clone() } else { "" })?,
+        "defaultValue" => { let t = it.initial.clone(); new_str(mut vm, t)? },
+        "type" => new_str(mut vm, match it.kind { .Text => "text", .Check => "checkbox", .Radio => "radiobutton", .Button => "button", .List => "listbox", .Combo => "combobox", .Signature => "signature" })?,
+        "hidden" => .Bool(it.display == 1),
+        "display" => .Num(match it.display { 1 => 1.0, 2 => 2.0, 3 => 3.0, _ => 0.0 }),
+        "readonly" => .Bool(it.read_only),
+        "required" => .Bool(it.required),
+        "multiline" => .Bool(it.multiline),
+        "charLimit" => .Num(it.limit.to_f64()),
+        "page" => .Num(it.page.to_f64()),
+        "userName" => { let t = it.label.clone(); new_str(mut vm, t)? },
+        "numItems" => if list { .Num(it.options.len().to_f64()) } else { return .None },
+        "exportValues" => { let out: Vec<Val> = []; for v in it.states.clone() { out.push(new_str(mut vm, v.clone())?) }; new_array(mut vm, move out)? },
+        "currentValueIndices" => {
+            let at: f64 = -1.0
+            for r in 0..it.options.len() { if it.options[r].0 == it.value { at = r.to_f64(); break } }
+            .Num(at)
+        },
+        "doc" => .Obj(vm.doc),
+        _ => return .None,
+    })
+}
+
+/// Sets `s` of a field, or of all fields below its name. False when scripts only keep a note there.
+priv fn set_field_value(mut vm: Vm, mut w: World, o: u32, s: str, v: Val) -> bool fails { Stop } {
+    let name = vm.names[vm.objs[o.to_u64()].code.to_u64()].clone()
+    let all = w.under(name)
+    tick(mut vm, 4 + all.len())?
+    match s {
+        "value" => {
+            let many: Vec<Val> = if v is .Obj(l) && vm.objs[l.to_u64()].class is .Array { vm.objs[l.to_u64()].items.clone() } else { [v] }
+            let t = if many.is_empty() || many[0] is .Undef | .Null { "" } else { text_of(mut vm, mut w, many[0])? }
+            for i in all { if !(w.items[i].kind is .Button | .Signature) { w.put(i, t) } }
+        },
+        "defaultValue" => { let t = text_of(mut vm, mut w, v)?; for i in all { w.items[i].initial = t.clone() } },
+        "hidden" | "display" => {
+            let d: u64 = if s == "hidden" { if truthy(vm, v) { 1 } else { 0 } } else { std.num.clamp<f64>(number_of(mut vm, mut w, v)?, 0.0, 3.0).to_u64() }
+            for i in all { if w.items[i].display != d { w.items[i].display = d; w.items[i].redrawn = true } }
+        },
+        "readonly" => { let b = truthy(vm, v); for i in all { if w.items[i].read_only != b { w.items[i].read_only = b; w.items[i].locked = true } } },
+        "required" => { let b = truthy(vm, v); for i in all { w.items[i].required = b } },
+        "currentValueIndices" => {
+            let n = number_of(mut vm, mut w, v)?
+            for i in all { if n >= 0.0 && n < w.items[i].options.len().to_f64() { let t = w.items[i].options[n.to_u64()].0.clone(); w.put(i, t) } }
+        },
+        "name" | "type" | "page" | "numItems" => {},
+        _ => return false,
+    }
+    true
+}
+
+/// The arguments of a function that takes either a list or one object with names.
+priv fn named_arg(mut vm: Vm, args: Vec<Val>, i: u64, name: str) -> Val {
+    if args.len() == 1 && args[0] is .Obj(o) && vm.objs[o.to_u64()].class is .Plain { return prop(vm, vm.objs[o.to_u64()], name) }
+    arg(args, i)
+}
+
+priv fn name_list(mut vm: Vm, mut w: World, v: Val) -> Vec<str> fails { Stop } {
+    let out: Vec<str> = []
+    if v is .Undef | .Null { return out }
+    if v is .Obj(o) && vm.objs[o.to_u64()].class is .Array { for x in vm.objs[o.to_u64()].items.clone() { out.push(text_of(mut vm, mut w, x)?) } } else { out.push(text_of(mut vm, mut w, v)?) }
+    out
+}
+
+priv fn host_method(mut vm: Vm, mut w: World, k: u8, s: str, this: Val, args: Vec<Val>) -> Val fails { Stop } {
+    if k == 'C' { if s == "println" || s == "log" { let t = str_arg(mut vm, mut w, args, 0)?; w.say(t) }; return .Undef }
+    if k == 'U' { return util(mut vm, mut w, s, args)? }
+    if k == 'F' { return field_method(mut vm, mut w, s, this, args)? }
+    match s {
+        "getField" => { let v = named_arg(mut vm, args, 0, "cName"); let name = text_of(mut vm, mut w, v)?; return field_object(mut vm, w, name)? },
+        "getNthFieldName" => { let i = num_arg(mut vm, mut w, args, 0, 0.0)?; return new_str(mut vm, if i >= 0.0 && i < w.items.len().to_f64() { w.items[i.to_u64()].name.clone() } else { "" })? },
+        "resetForm" => {
+            let v = named_arg(mut vm, args, 0, "aFields")
+            let names = name_list(mut vm, mut w, v)?
+            // What follows in the script sees the fields as they are then.
+            for i in 0..w.items.len() {
+                let hit = names.is_empty()
+                for n in names { if w.items[i].name == n || w.items[i].name.starts_with("$n.") { hit = true } }
+                if hit && !(w.items[i].kind is .Button | .Signature) { let t = w.items[i].initial.clone(); w.put(i, if t.is_empty() && w.items[i].kind is .Check | .Radio { "Off" } else { t }) }
+            }
+        },
+        "submitForm" | "mailForm" => {
+            let v = named_arg(mut vm, args, 0, "cURL")
+            let url = if s == "mailForm" { "mailto:" } else { text_of(mut vm, mut w, v)? }
+            let list = named_arg(mut vm, args, 3, "aFields")
+            let names = if s == "mailForm" { [] } else { name_list(mut vm, mut w, list)? }
+            if names.is_empty() { for it in w.items { if !(it.kind is .Button | .Signature) { names.push(it.name.clone()) } } }
+            let how = named_arg(mut vm, args, 99, "cSubmitAs")
+            let format = if how is .Str(_) { to_text(vm, how) } else if arg(args, 1) is .Bool(false) { "HTML" } else { "FDF" }
+            if format != "HTML" && format != "XFDF" && format != "PDF" { format = "FDF" }
+            w.ask(.Submit { url, format, names: move names, empty: false })
+        },
+        "print" => w.ask(.Print),
+        "getAnnots" => return new_array(mut vm, [])?,
+        "alert" => { let v = named_arg(mut vm, args, 0, "cMsg"); let t = text_of(mut vm, mut w, v)?; w.ask(.Alert(t)); return .Num(1.0) },
+        "beep" => w.ask(.Beep),
+        "launchURL" | "getURL" => { let v = named_arg(mut vm, args, 0, "cURL"); let t = text_of(mut vm, mut w, v)?; w.ask(.Open(t)) },
+        "response" | "popUpMenu" | "popUpMenuEx" => return .Null,
+        "execMenuItem" => { let t = str_arg(mut vm, mut w, args, 0)?; match t { "Print" => w.ask(.Print), "FirstPage" => w.ask(.Page(0)), "LastPage" => { let n = w.page_count.saturating_sub(1); w.ask(.Page(n)) }, _ => {} } },
+        // Nothing here runs later, so what asks for a moment's delay runs at once, and what would repeat does not run.
+        "setTimeOut" => { let t = arg(args, 0); if t is .Str(_) { let _ = call_global(mut vm, mut w, "eval", [t])? } },
+        _ => {},
+    }
+    .Undef
+}
+
+priv fn field_method(mut vm: Vm, mut w: World, s: str, this: Val, args: Vec<Val>) -> Val fails { Stop } {
+    let .Obj(o) = this else { return .Undef }
+    let name = vm.names[vm.objs[o.to_u64()].code.to_u64()].clone()
+    let all = w.under(name)
+    if s == "getArray" { let out: Vec<Val> = []; for i in all { let n = w.items[i].name.clone(); out.push(field_object(mut vm, w, n)?) }; return new_array(mut vm, move out)? }
+    let .Some(i) = all.get_cloned(0) else { return .Undef }
+    match s {
+        "setFocus" => w.ask(.Focus(name)),
+        "getItemAt" => {
+            let n = num_arg(mut vm, mut w, args, 0, 0.0)?
+            let count = w.items[i].options.len()
+            if count == 0 { return .Undef }
+            let r = if n < 0.0 || n >= count.to_f64() { count - 1 } else { n.to_u64() }
+            let stored = !(arg(args, 1) is .Bool(false))
+            let t = if stored { w.items[i].options[r].0.clone() } else { w.items[i].options[r].1.clone() }
+            return new_str(mut vm, t)?
+        },
+        "isBoxChecked" | "defaultIsChecked" => {
+            let n = num_arg(mut vm, mut w, args, 0, 0.0)?.to_u64()
+            let v = if s == "isBoxChecked" { w.items[i].value.clone() } else { w.items[i].initial.clone() }
+            return .Bool(n < w.items[i].states.len() && w.items[i].states[n] == v)
+        },
+        "checkThisBox" => {
+            let n = num_arg(mut vm, mut w, args, 0, 0.0)?.to_u64()
+            if n < w.items[i].states.len() { let t = if arg(args, 1) is .Bool(false) { "Off" } else { w.items[i].states[n].clone() }; w.put(i, t) }
+        },
+        "buttonGetCaption" => return new_str(mut vm, "")?,
+        _ => {},
+    }
+    .Undef
+}
+
+priv fn call_helper(mut vm: Vm, mut w: World, name: str, args: Vec<Val>) -> Val fails { Stop } {
+    let given: Vec<Arg> = []
+    for a in args {
+        given.push(match a {
+            .Undef | .Null => .Nothing, .Bool(b) => .Flag(b), .Num(n) => .Num(n), .Str(s) => .Text(vm.strs[s.to_u64()].clone()),
+            .Obj(_) => .List(name_list(mut vm, mut w, a)?),
+        })
+    }
+    tick(mut vm, w.items.len() * std.num.max<u64>(given.len(), 1) / 8 + 1)?
+    let .Some(out) = helper(mut w, name, given.view_of()) else { return raise<Val>(mut vm, "ReferenceError", "$name is not defined")? }
+    match out {
+        .Nothing => if name == "AFMakeNumber" || name == "AFExtractNums" || name == "AFParseDateEx" { .Null } else { .Undef },
+        .Flag(b) => .Bool(b),
+        .Num(n) => if name == "AFParseDateEx" { construct_native(mut vm, mut w, "Date", [.Num(n)])? } else { .Num(n) },
+        .Text(s) => new_str(mut vm, s)?,
+        .List(l) => { let all: Vec<Val> = []; for s in l { all.push(text_val(mut vm, s)?) }; new_array(mut vm, move all)? },
+    }
+}
+
+priv fn util(mut vm: Vm, mut w: World, s: str, args: Vec<Val>) -> Val fails { Stop } {
+    match s {
+        "printd" => {
+            let v = arg(args, 1)
+            let t = number_of(mut vm, mut w, v)?
+            if !(v is .Obj(_)) || std.f64.is_nan(t) { return raise<Val>(mut vm, "TypeError", "printd needs a date")? }
+            let pattern = if arg(args, 0) is .Num(n) { if n == 0.0 { "D:yyyymmddHHMMss" } else if n == 1.0 { "yyyy.mm.dd HH:MM:ss" } else { "m/d/yy h:MM:ss tt" } } else { str_arg(mut vm, mut w, args, 0)? }
+            if pattern.starts_with("D:") { pattern = "\\$pattern" }
+            new_str(mut vm, date_text(pattern, t))?
+        },
+        "scand" => {
+            let pattern = str_arg(mut vm, mut w, args, 0)?
+            let text = str_arg(mut vm, mut w, args, 1)?
+            if date_in(pattern, text, w.now) is .Some(t) { construct_native(mut vm, mut w, "Date", [.Num(t)])? } else { .Null }
+        },
+        "printx" => {
+            let pattern = scalars_of(str_arg(mut vm, mut w, args, 0)?)
+            let text = scalars_of(str_arg(mut vm, mut w, args, 1)?)
+            new_str(mut vm, print_mask(pattern.view_of(), text.view_of()))?
+        },
+        _ => print_format(mut vm, mut w, args)?,
+    }
+}
+
+/// Lays `text` into a pattern: `9` takes the next digit, `A` letter, `X` letter or digit, `?` anything, `*` the rest; `>` and `<` change case, `=` ends that.
+priv fn print_mask(pattern: [u32], text: [u32]) -> str {
+    let out = ""
+    let (at, how, i) = (0u64, 0u64, 0u64)
+    while i < pattern.len() {
+        let c = pattern[i]
+        i += 1
+        if c == '\\' { if i < pattern.len() { std.text.push_scalar(mut out, pattern[i]); i += 1 }; continue }
+        if c == '>' { how = 1; continue }
+        if c == '<' { how = 2; continue }
+        if c == '=' { how = 0; continue }
+        if !(c == '9' || c == 'A' || c == 'X' || c == '?' || c == '*') { std.text.push_scalar(mut out, c); continue }
+        while at < text.len() {
+            let d = text[at]
+            at += 1
+            let takes = c == '?' || c == '*' || mask_takes(if c == 'X' { 'O' } else { c.to_u8() }, d)
+            if !takes { continue }
+            std.text.push_scalar(mut out, if how == 1 { high(d) } else if how == 2 { low(d) } else { d })
+            if c != '*' { break }
+        }
+    }
+    out
+}
+
+/// `printf` with the `%,` styles for thousands and decimals.
+priv fn print_format(mut vm: Vm, mut w: World, args: Vec<Val>) -> Val fails { Stop } {
+    let f = str_arg(mut vm, mut w, args, 0)?
+    let out = ""
+    let (i, next) = (0u64, 1u64)
+    let run = i
+    while i < f.len() {
+        if f.byte(i) != '%' { i += 1; continue }
+        out.push(f[run..i])
+        i += 1
+        if i < f.len() && f.byte(i) == '%' { out.push("%"); i += 1; run = i; continue }
+        let style: u64 = 1
+        if i + 1 < f.len() && f.byte(i) == ',' && is_digit(f.byte(i + 1)) { style = (f.byte(i + 1) - '0').to_u64(); i += 2 }
+        let (plus, space, zero, left) = (false, false, false, false)
+        while i < f.len() { match f.byte(i) { '+' => plus = true, ' ' => space = true, '0' => zero = true, '-' => left = true, '#' => {}, _ => break }; i += 1 }
+        let (width, places) = (0u64, 6u64)
+        while i < f.len() && is_digit(f.byte(i)) { width = std.num.min<u64>(width * 10 + (f.byte(i) - '0').to_u64(), 1000); i += 1 }
+        let given = i < f.len() && f.byte(i) == '.'
+        if given { i += 1; places = 0; while i < f.len() && is_digit(f.byte(i)) { places = std.num.min<u64>(places * 10 + (f.byte(i) - '0').to_u64(), 100); i += 1 } }
+        let kind: u8 = if i < f.len() { f.byte(i) } else { 's' }
+        i += 1
+        let v = arg(args, next)
+        next += 1
+        let body = ""
+        if kind == 'd' || kind == 'f' {
+            let n = number_of(mut vm, mut w, v)?
+            if std.f64.is_nan(n) { n = 0.0 }
+            if kind == 'd' { n = n.trunc() }
+            body = grouped_text(n, if kind == 'd' { 0 } else { places }, style)
+            let sign = if n < 0.0 { "-" } else if plus { "+" } else if space { " " } else { "" }
+            if zero && !left { body = "${std.text.repeat("0", width.saturating_sub(body.len() + sign.len()))}$body" }
+            body = "$sign$body"
+        } else if kind == 'x' { let n = number_of(mut vm, mut w, v)?; body = to_text(vm, number_method(mut vm, mut w, "toString", .Num(n), [.Num(16.0)])?) }
+        else { body = text_of(mut vm, mut w, v)?; if given { body = scalars_text(scalars_of(body).view_of()[0..std.num.min<u64>(char_count(body), places)]) } }
+        let pad = std.text.repeat(" ", width.saturating_sub(char_count(body)))
+        out.push(if left { "$body$pad" } else { "$pad$body" })
+        tick(mut vm, 1 + body.len() / 16 + width / 16)?
+        if out.len() > MAX_TEXT { fail Stop.Limit }
+        run = std.num.min<u64>(i, f.len())
+    }
+    if run < f.len() { out.push(f[run..f.len()]) }
+    new_str(mut vm, move out)?
+}

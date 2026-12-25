@@ -295,9 +295,8 @@ priv fn fill_in(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: 
     let names: Vec<str> = []
     for w in std.mem.take(mut a.form.answers) {
         try {
-            if !w.press { doc.set_field(data, w.id, w.value)? }
-            // A box may have more to do on a click than change.
-            if w.press || w.value is .On(_) { doc.press(data, w.id)? }
+            if !w.press { doc.set_field_with(data, w.id, w.value, script.run_all)? }
+            if w.press { doc.press_with(data, w.id, script.run_all)? }
         } catch {
             pdf.Error.Unsupported { what } => { a.form.note = if what.ends_with("this field") { "This field can't be changed: $what" } else { what }; names.push(w.name.clone()); continue },
             e => { a.form.note = "This field can't be changed: ${pdf.format_pdf_error(e)}"; continue },

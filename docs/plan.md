@@ -90,8 +90,13 @@ ICC profiles, CalRGB and CalGray into sRGB: relative to the white of the paper, 
 levels of sRGB counts as sRGB. Profiles without color tables for the channels they name are left out, and the number of
 channels then picks gray, RGB or CMYK. DefaultGray, DefaultRGB and DefaultCMYK are followed. CMYK without a profile blends the
 16 full mixes of ink, measured from Poppler's output. `render/jpeg_scan.blood` reads baseline
-JPEGs in one pass, at any of the four sizes and with all their channels; `pkg/image` gets the progressive and the odd ones.
-It returns CMYK with the black already mixed in, so it has to decode those twice to get the four inks apart.
+JPEGs in one pass, at any of the four sizes and with all their channels, and turns each row of blocks into colors while it is
+still in the cache. `jpeg_parts.blood` does the same for progressive files and those with a scan for each channel, whose coefficients it
+has to keep. `jpeg_block.blood` has the transform and the colors, 8 and 16 values at a time. `pkg/image` gets the odd and the damaged
+ones. It returns CMYK with the black already mixed in, so it has to decode those twice to get the four inks apart.
+
+When most of a large JPEG or JPEG 2000 image is outside the tile, only the lines that show are decoded (`PictureSlice`). Whoever
+comes back for a third slice gets the whole. With one strip of the page for each thread, that spreads the work on one image over them.
 
 An image that cannot be decoded is left out, and `Stats.skipped_images` counts it.
 
@@ -183,6 +188,18 @@ requests (`take_requests`): the host asks the reader first. `take_changed` names
 `render/submit.blood` makes the data of a form as HTML, FDF, XFDF or the whole PDF, for a host to send. The Blood viewer has no network: after
 a yes from the reader it opens the address with short HTML data in the browser, and keeps anything else in a file next to the original.
 
+Other scripts need the interpreter in `script/js*.blood`: a lexer, a parser and an evaluator over plain vectors, with its own patterns
+(`js_regex.blood`) and the parts of Acrobat's objects that forms use (`js_acrobat.blood`). A host asks for it by handing `script.run_all`
+instead of `script.run_plain` to `set_field_with`, `press_with` and `start_with`; a program that never names it does not link it, and it adds
+about 0.3 MB to one that does. Scripts of the document run first, once. Fields run their scripts for typing, checking, entering and leaving;
+boxes run theirs for the mouse going down before they change. What is worked out for a field passes its check too, since many forms show and
+hide their totals there.
+
+Scripts are untrusted. They see a copy of the fields and can only ask the host for anything else. Each may take 3 million steps, 48 MB and 240
+levels, which fits in a stack of 512 KB, and after three that had to be stopped none run any more. `js_tests.blood` compares some 300
+expressions with what Node gives. Left out: classes, spread, destructuring, generators, promises, getters, and characters outside the
+basic plane count as one, not two. Of Acrobat's side: colors and pictures set by scripts, timers, templates, sounds and databases.
+
 A typed number may have the marks and the currency its field shows, which Acrobat refuses. An empty field counts as 0 in a sum or an average.
 
 Left out for now: rich text styles, cloudy borders, icons on push buttons, signing, and saving a file that was both damaged and encrypted.
@@ -260,6 +277,11 @@ also the old Triple DES and RC2 forms that a Mac's keychain writes. `render/sign
 gap; `sign/make.blood` fills the gap with a PAdES baseline (B-B) signature, after it has checked that signature itself. Signing is refused with a certificate that ran out or
 does not fit the key, and for a document that was certified as final. It puts no timestamp in, because that takes the network.
 
+The viewer checks once the first pages are drawn, and shows the result under its toolbar with every check behind "Details"
+(`viewer/signed.blood`). The document's line is that of its worst signature. The C interface for it is a package of its own, `signlib/`. Its name begins with that of the
+other part, so `blood build pdfrender.cabi --emit staticlib` puts both in one library, and `blood build pdfrender` has none of it. The Rust
+crate does the first with its feature `signatures`; a caller of C says whom it trusts and what time it is.
+
 `tools/check_signatures.py` makes throwaway certificates and compares both directions with pyHanko and pdfsig: 28 files that pyHanko
 signed, changed and tampered with, and 20 that blood-pdf signed, among them encrypted, turned, compressed and already signed ones. Poppler 24.02 cannot check
 Ed25519, and pyHanko calls a note added later a forbidden change where we say "unsure".
@@ -318,6 +340,10 @@ behind and drops the document, unless something was filled in. Memory has no suc
 `stops.rs` reaches links with the keyboard: Tab goes to the next link or field on any page, Enter follows a link, Escape leaves it, and past
 the last one the keyboard goes on to what follows the view. In a field, Tab stays with the fields.
 
+`reading.rs` shows the text without its pages, in one column that fits the view (`PdfView::set_reading`, Ctrl or Cmd with `8`): headings, lists,
+tables, code, links, and figures drawn from the page. Zooming changes the size of the text, search marks its hits, and the reader stays on the
+page they were on. Not there yet: selecting text, scrolling to a hit within its page, a scroll bar, and paragraphs that go on past the end of a page.
+
 `access.rs` lays a node over each part of the pages around the view for screen readers: headings with their level, paragraphs, lists, tables
 with rows and columns, figures with their description, links and fields. They come from `Document::structure`, off the main thread, and only
 once something has asked the window for them. Page numbers and other decoration are left out. The tree is tested; it has not been tried with
@@ -360,6 +386,13 @@ read the document goes over to a clean copy, once.
 `render/layers.blood` reads which layers (optional content) the document switches on, and skips marked content, forms, images and
 annotations of the ones that are off, in the text layer too. Membership dictionaries and visibility expressions work.
 `Document.layers` lists the layers and `Document.show_layer` switches one, by the same names in Rust.
+
+## Benchmark
+
+`bench/` compares speed, memory and size with the other engines. `bench/run.py` does all of it with one command. `bench/engines/driver.c`
+times every native engine with the same code, in a new process for each sample, and keeps opening, the first draw, redraws and whole
+documents apart. No engine is the reference for pictures: a page counts as right when two unrelated engines agree with it. Files are
+drawn from pinned test suites by the hash of their path. Numbers from it, and from nowhere else, may be used in public, and only from a real machine.
 
 ## Ways to look at a document
 

@@ -148,6 +148,9 @@ priv struct JpxTile {
     priv spots: Vec<JpxSpot> = [],
     /// The numbers and floors of all tag trees.
     priv nodes: Vec<(u32, u32)> = [],
+    /// The lines wanted, on the grid of the components as they come out.
+    priv from: u64 = 0,
+    priv to: u64 = 0xffff_ffff,
 }
 
 /// Blocks of one tile.
@@ -415,7 +418,7 @@ priv fn jpx_packets(mut t: JpxTile, s: [u8], p: JpxParams) fails { pdf.Error } {
 }
 
 /// Decodes the blocks of a band into its samples.
-priv fn jpx_fill(mut t: JpxTile, l: JpxLevel, s: [u8], g: JpxCoding, mut m: BlockRoom) {
+priv fn jpx_fill(mut t: JpxTile, l: JpxLevel, s: [u8], g: JpxCoding, mut m: BlockRoom, from: u64, to: u64) {
     let runs: Vec<(u64, u32)> = []
     for n in l.cell..(l.cell + l.across * l.down * l.bands) {
         let cell = t.cells[n]
@@ -423,9 +426,10 @@ priv fn jpx_fill(mut t: JpxTile, l: JpxLevel, s: [u8], g: JpxCoding, mut m: Bloc
         let planes = t.bands[cell.band].planes + g.raised
         let step = t.bands[cell.band].step
         let wide = t.bands[cell.band].at.x1 - t.bands[cell.band].at.x0
+        let top = t.bands[cell.band].at.y0
         for i in cell.block..(cell.block + cell.across * cell.down) {
             let k = t.blocks[i]
-            if k.first == 0 || k.zeros >= planes { continue }
+            if k.first == 0 || k.zeros >= planes || top + k.y >= to || top + k.y + k.h <= from { continue }
             m.bytes.clear()
             runs.clear()
             let next = k.first
@@ -442,8 +446,8 @@ priv fn jpx_fill(mut t: JpxTile, l: JpxLevel, s: [u8], g: JpxCoding, mut m: Bloc
             decode_block(mut m, BlockShape { w: k.w, h: k.h, kind, causal: g.style & STYLE_CAUSAL != 0 }, (planes - k.zeros).to_u32(), g.style, runs.view_of())
             for y in 0..k.h {
                 let start = (k.y + y) * wide + k.x
-                let from = m.values[(y * k.w)..((y + 1) * k.w)]
-                put_samples(from, g, step, mut t.bands[cell.band].px.slice_mut(start, start + k.w))
+                let line = m.values[(y * k.w)..((y + 1) * k.w)]
+                put_samples(line, g, step, mut t.bands[cell.band].px.slice_mut(start, start + k.w))
             }
         }
     }
@@ -481,17 +485,23 @@ priv fn put_samples(from: [i32], g: JpxCoding, step: f32, mut to: [f32]) {
     }
 }
 
+/// The lines wanted of what was halved `n` times, with all that count towards them.
+priv fn jpx_lines(t: JpxTile, cut: u64, n: u64) -> (u64, u64) { (((t.from << cut) >> n).saturating_sub(8), ((t.to << cut) >> n) + 9) }
+
 /// The samples of component `c`, `cut` times halved.
 priv fn jpx_component(mut t: JpxTile, s: [u8], g: JpxCoding, c: u64, cut: u64, mut m: BlockRoom) -> Vec<f32> {
     let first = t.starts[c]
     let l = t.levels[first]
-    jpx_fill(mut t, l, s, g, mut m)
+    let (a, b) = jpx_lines(t, cut, g.levels)
+    jpx_fill(mut t, l, s, g, mut m, a, b)
     let low = std.mem.take(mut t.bands[l.band].px)
     for r in 1..(g.levels + 1 - cut) {
         let up = t.levels[first + r]
-        jpx_fill(mut t, up, s, g, mut m)
+        let (a, b) = jpx_lines(t, cut, g.levels + 1 - r)
+        jpx_fill(mut t, up, s, g, mut m, a, b)
+        let (above, below) = jpx_lines(t, cut, g.levels - r)
         let next = wave_up(low.view_of(), t.bands[up.band].px.view_of(), t.bands[up.band + 1].px.view_of(), t.bands[up.band + 2].px.view_of(),
-            up.at.x0, up.at.y0, up.at.x1 - up.at.x0, up.at.y1 - up.at.y0, g.whole)
+            up.at.x0, up.at.y0, up.at.x1 - up.at.x0, up.at.y1 - up.at.y0, g.whole, above.saturating_sub(up.at.y0), below.saturating_sub(up.at.y0))
         low = move next
         for i in 0..3u64 { t.bands[up.band + i].px = [] }
     }

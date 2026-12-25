@@ -1,0 +1,71 @@
+namespace pdfrender.cabi.signatures
+
+/// Signing was refused. `pdfr_copy` gives the reason, in UTF-8, after `pdfr_refusal`.
+priv const REFUSED: i64 = -10
+
+/// Checks the document's signatures. `trusted` holds whom the caller trusts, as PEM or as DER certificates one after the other, and `now`
+/// is the time in seconds since 1970: nothing here asks the system. Keeps the result for `pdfr_copy`, laid out as `reports_record` says. Returns its length in bytes or a negative code.
+@export("pdfr_signatures")
+pub fn c_signatures(handle: u64, data: [u8], trusted: [u8], now: i64) -> i64 {
+    let trust = pdfsign.Trust.new(now)
+    let _ = trust.add_file(trusted)
+    pdfrender.cabi.with_doc(handle, data) { mut d => try { d.hold(reports_record(pdfsign.check(mut d, data, trust)?)).to_i64() } catch { e => pdfrender.cabi.code_of(e) } }
+}
+
+/// A count of signatures. For each: a byte for the result (0 valid, 1 not certain, 2 invalid), a byte that is 1 for a timestamp of the
+/// whole document and one that is 1 when it certifies; the strings summary, field, signer, details of the signer, issuer, reason and
+/// place; the time the signer says and the proven one, in seconds since 1970 as `u64`, the highest number for none; how many bytes it
+/// covers as `u64`; and a count of checks, each a byte (0 passed, 1 failed, 2 could not be made) and a string.
+priv fn reports_record(all: Vec<pdfsign.Report>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(all.len().to_u32())
+    for r in all {
+        out.push_byte(match r.verdict { .Valid => 0, .Unsure => 1, .Invalid => 2 })
+        out.push_byte(if r.is_stamp { 1 } else { 0 })
+        out.push_byte(if r.certifies { 1 } else { 0 })
+        for s in [r.summary.clone(), r.field.clone(), r.signer.clone(), r.signer_details.clone(), r.issuer.clone(), r.reason.clone(), r.location.clone()] { put_text(mut out, s) }
+        for t in [r.said_time, r.proven_time] { out.push_u64_le(if t is .Some(v) && v >= 0 { v.to_u64() } else { std.u64.MAX }) }
+        out.push_u64_le(r.covers)
+        out.push_u32_le(r.checks.len().to_u32())
+        for c in r.checks {
+            out.push_byte(match c.outcome { .Passed => 0, .Failed => 1, .Unknown => 2 })
+            put_text(mut out, c.text)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn put_text(mut out: std.bytes.Bytes, s: str) {
+    out.push_u32_le(s.len().to_u32())
+    out.push_str(s)
+}
+
+/// Signs the file as it was opened, by adding to it, and keeps the signed file for `pdfr_copy`. `key` is a `.p12` or PEM file, `password`
+/// its password and `certs` more certificates as PEM; both may be empty. `words` has the name of the field (empty for a new one), the
+/// reason and the place, with a zero byte between them. `area` is left, top, right and bottom in points on page `index`, or empty for a
+/// signature that does not show. `permits` is as `Wish.permits` says. Returns the length, or a negative code; -10 when it is refused.
+@export("pdfr_sign")
+pub fn c_sign(handle: u64, data: [u8], key: [u8], password: [u8], certs: [u8], words: [u8], index: u64, area: [f64], permits: u64, now: i64) -> i64 {
+    let texts: Vec<str> = []
+    for w in (std.text.from_utf8_slice(words) catch { _ => "" }).split("\0") { texts.push(w.clone()) }
+    while texts.len() < 3 { texts.push("") }
+    pdfrender.cabi.with_doc(handle, data) { mut d =>
+        try {
+            let who = pdfsign.Signer.open(key, certs, std.text.from_utf8_slice(password) ?? "")?
+            let place: Option<pdfrender.Area> = if area.len() >= 4 { .Some(pdfrender.Area { x0: area[0], y0: area[1], x1: area[2], y1: area[3] }) } else { .None }
+            let wish = pdfsign.Wish { field: texts[0].clone(), page: index, area: place, reason: texts[1].clone(), location: texts[2].clone(), permits }
+            d.hold(pdfsign.sign(mut d, data, who, wish, now)?).to_i64()
+        } catch { e => {
+            let _ = d.hold(std.bytes.of_str(match e {
+                .Malformed => "the certificate file is damaged, or not one",
+                .Password => "the certificate file needs its password",
+                .Unsupported { what } => what.clone(),
+            }))
+            REFUSED
+        } }
+    }
+}
+
+/// How long the reason of the last refusal is, for `pdfr_copy`.
+@export("pdfr_refusal")
+pub fn c_refusal(handle: u64, data: [u8]) -> i64 { pdfrender.cabi.with_doc(handle, data) { mut d => d.held_len().to_i64() } }

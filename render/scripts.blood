@@ -1,0 +1,76 @@
+/// Scripts that belong to the document as a whole: those every other script may call, and what runs when it is opened.
+namespace pdfrender
+
+priv const MAX_SCRIPTS: u64 = 500
+
+/// The scripts of the document's name tree, in its order.
+priv fn library_scripts(data: [u8], mut doc: pdf.Doc) -> Vec<str> fails { pdf.Error } {
+    let out: Vec<str> = []
+    let root = catalog(data, mut doc)?
+    let .Some(names) = dict_find(data, mut doc, root, "Names")? else { return out }
+    let .Some(top) = dict_find(data, mut doc, names, "JavaScript")? else { return out }
+    let nodes: Vec<pdf.ObjId> = [top]
+    let at: u64 = 0
+    // As for named places, a tree that contains itself ends at the limit.
+    while at < nodes.len() && nodes.len() < MAX_SCRIPTS && out.len() < MAX_SCRIPTS {
+        let node = nodes[at]
+        at += 1
+        if ((try dict_find(data, mut doc, node, "Kids")).ok() ?? .None) is .Some(kids) {
+            for i in 0..std.num.min<u64>(array_len(doc, kids), MAX_SCRIPTS) { if ((try array_item(data, mut doc, kids, i)).ok() ?? .None) is .Some(kid) { nodes.push(kid) } }
+        }
+        let .Some(pairs) = (try dict_find(data, mut doc, node, "Names")).ok() ?? .None else { continue }
+        for i in 0..std.num.min<u64>(array_len(doc, pairs) / 2, MAX_SCRIPTS) {
+            let .Some(action) = (try array_item(data, mut doc, pairs, i * 2 + 1)).ok() ?? .None else { continue }
+            let js = (try action_script(data, mut doc, action)).ok() ?? ""
+            if !js.is_empty() { out.push(move js) }
+        }
+    }
+    out
+}
+
+/// Runs what the document has for the moment it is opened. A host that runs scripts of any kind calls this once, with `script.run_all`,
+/// after `set_clock`; without it the scripts of the document run when the first field needs them.
+pub fn Document.start_with(mut d: Document, data: [u8], run: fn(mut script.World, str) -> bool) {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let root = catalog(bytes, mut d.doc) catch { _ => return }
+    let first = (try dict_find(bytes, mut d.doc, root, "OpenAction")).ok() ?? .None
+    let opens = first is .Some(a) && ((try name_at(bytes, mut d.doc, a, "S")).ok() ?? "") == "JavaScript"
+    // A document without scripts costs nothing here, not even the search for its fields.
+    if !opens && ((try library_scripts(bytes, mut d.doc)).ok() ?? []).is_empty() { return }
+    need_work(mut d.form, bytes, mut d.doc, mut d.pages)
+    let title = if (try d.info(data)).ok() is .Some(i) { i.title.clone() } else { "" }
+    if d.places.is_none() { d.places = .Some(places_new(bytes, mut d.doc, mut d.pages)) }
+    let w = std.mem.replace(mut d.form.work, work_blank())
+    w.world.title = title
+    w.world.event = script.Event { name: "Open" }
+    let _ = run(mut w.world, "")
+    after_script(bytes, mut d.doc, mut d.form, mut w, .None, run)
+    if opens && first is .Some(a) && d.places is .Some(p) { let _ = try run_actions(bytes, mut d.doc, mut d.form, mut w, p, mut d.pages, a, "Open", .None, run) }
+    d.form.work = move w
+    d.loaded = .None
+}
+
+/// Keeps what a script did, and works out the fields that build on it.
+priv fn after_script(data: [u8], mut doc: pdf.Doc, mut form: Form, mut w: Work, item: Option<u64>, run: fn(mut script.World, str) -> bool) {
+    let had = w.changed.len()
+    carry_out(data, mut doc, mut form, mut w, run)
+    serve(data, mut doc, mut form, mut w, run)
+    if w.changed.len() > had { calculate_all(data, mut doc, mut form, mut w, item, run) }
+}
+
+/// Runs a field's script for entering or leaving it.
+priv fn visit(data: [u8], mut doc: pdf.Doc, mut form: Form, mut w: Work, a: pdf.ObjId, i: u64, trigger: str, run: fn(mut script.World, str) -> bool) {
+    let js = (try field_script(data, mut doc, a, trigger)).ok() ?? ""
+    if js.is_empty() { return }
+    w.world.event = script.Event { name: if trigger == "Fo" { "Focus" } else { "Blur" }, target: .Some(i), source: .Some(i), value: w.world.items[i].value.clone() }
+    if run(mut w.world, js) { after_script(data, mut doc, mut form, mut w, .Some(i), run) }
+}
+
+/// What a script for key strokes makes of `text` typed at once, such as capitals. Fails when it refuses.
+priv fn typed(data: [u8], mut doc: pdf.Doc, mut w: Work, a: pdf.ObjId, i: u64, text: str, run: fn(mut script.World, str) -> bool) -> str fails { pdf.Error } {
+    let js = (try field_script(data, mut doc, a, "K")).ok() ?? ""
+    if text.is_empty() || !js.contains("change") { return text.clone() }
+    w.world.event = script.Event { name: "Keystroke", target: .Some(i), source: .Some(i), change: text.clone(), commit: false }
+    check_event(data, mut doc, mut w, a, "K", run)?
+    w.world.event.change.clone()
+}

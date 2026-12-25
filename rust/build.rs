@@ -41,8 +41,8 @@ fn ndk_clang(name: &str) -> Option<std::ffi::OsString> {
     Some(host.join("bin/clang").into())
 }
 
-/// Builds the engine from `source`, the workspace or a copy of it, for `target`. The scripts are in `root`.
-fn build(out: &Path, root: &Path, source: &Path, target: &str) {
+/// Builds `engine` from `source`, the workspace or a copy of it, for `target`. The scripts are in `root`.
+fn build(out: &Path, root: &Path, source: &Path, target: &str, engine: &str) {
     let name = blood_target(target);
     let mut blood = Command::new(env::var("BLOOD").unwrap_or_else(|_| "blood".into()));
     // Blood makes only shared libraries for these. A script puts the objects in an archive instead, but it can't run on Windows, where an
@@ -65,7 +65,7 @@ fn build(out: &Path, root: &Path, source: &Path, target: &str) {
     };
     let status = blood
         .current_dir(source)
-        .args(["build", "pdfrender", "--target", name, "--emit", if shared_only { "cdylib" } else { "staticlib" }, "-o"])
+        .args(["build", engine, "--target", name, "--emit", if shared_only { "cdylib" } else { "staticlib" }, "-o"])
         .arg(out.join(file))
         // Leaves out where in the source each check stands: only a trap's message uses it, and it takes a quarter of a megabyte.
         .args((env::var("PROFILE").unwrap() == "release").then_some("--strip-blame"))
@@ -74,8 +74,8 @@ fn build(out: &Path, root: &Path, source: &Path, target: &str) {
     assert!(status.success(), "blood build pdfrender failed");
 }
 
-/// The folders of the packages that go into the engine: `pdfrender` and what it depends on in this repository.
-fn packages(root: &Path) -> Vec<String> {
+/// The folders of the package `first` and what it depends on in this repository.
+fn packages(root: &Path, first: &str) -> Vec<String> {
     let quoted = |text: &str| text.split('"').skip(1).step_by(2).map(str::to_owned).collect::<Vec<_>>();
     let workspace = fs::read_to_string(root.join("workspace.blood")).unwrap();
     let all: Vec<(String, String, String)> = quoted(&workspace).into_iter().map(|folder| {
@@ -83,7 +83,7 @@ fn packages(root: &Path) -> Vec<String> {
         let name = about.lines().find_map(|l| l.trim().strip_prefix("name: \"")).unwrap().trim_end_matches('"').to_owned();
         (name, folder, about)
     }).collect();
-    let mut wanted = vec!["pdfrender".to_owned()];
+    let mut wanted = vec![first.to_owned()];
     let mut folders = Vec::new();
     while let Some(name) = wanted.pop() {
         let (_, folder, about) = all.iter().find(|p| p.0 == name).unwrap_or_else(|| panic!("no package {name} in the workspace"));
@@ -143,7 +143,9 @@ fn main() {
     }
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
-    let packages = packages(&root);
+    // The library with signatures is two packages; the name they share stands for both.
+    let signatures = env::var_os("CARGO_FEATURE_SIGNATURES").is_some();
+    let packages = packages(&root, if signatures { "pdfrender.cabi.signatures" } else { "pdfrender" });
     let left_out: Vec<&str> = PARTS.iter().filter(|(feature, _)| env::var_os(format!("CARGO_FEATURE_{feature}")).is_none()).map(|(_, part)| *part).collect();
     let source = if left_out.is_empty() { root.clone() } else { out.join("source") };
     if !left_out.is_empty() {
@@ -151,7 +153,7 @@ fn main() {
         let locked = Command::new(env::var("BLOOD").unwrap_or_else(|_| "blood".into())).current_dir(&source).args(["pkg", "lock"]).status().expect("could not run `blood`");
         assert!(locked.success(), "blood pkg lock failed");
     }
-    build(&out, &root, &source, &target);
+    build(&out, &root, &source, &target, if signatures { "pdfrender.cabi" } else { "pdfrender" });
     link(&out, &target);
     for dir in &packages { println!("cargo:rerun-if-changed={}", root.join(dir).display()); }
 }

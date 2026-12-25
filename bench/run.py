@@ -1,0 +1,755 @@
+#!/usr/bin/env python3
+"""Measures this engine beside the other PDF engines. One command does everything:
+
+    python3 bench/run.py
+
+It downloads the other engines in the versions pinned below, builds a small driver around each, downloads the test files,
+checks which engine draws which page right, times them, and writes results.json and report.md. bench/README.md explains the
+method. Needs git, clang, Rust, Blood 0.0.22 and, for pdf.js, Node. Everything lands in bench/work, which git ignores.
+
+    python3 bench/run.py --per-source 5 --rounds 3      # a short run
+    python3 bench/run.py --seed anything                # other files, drawn from the same sources
+    python3 bench/run.py --files ~/Documents            # your own files
+    python3 bench/run.py report                         # write the report again from results.json
+    python3 bench/run.py setup | fetch | check | time   # one step
+"""
+import argparse, collections, concurrent.futures, hashlib, itertools, json, math, os, pathlib, platform, random, shutil, statistics
+import subprocess, sys, tempfile, time, urllib.request
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPO = HERE.parent
+MAC = sys.platform == "darwin"
+SYSTEM = ("mac" if MAC else "linux") + "-" + ("arm64" if platform.machine() in ("arm64", "aarch64") else "x64")
+
+# What is compared, pinned. The newest releases on 2026-12-25.
+PDFIUM = "8230"
+MUPDF = "1.28.7"
+PDFIUM_SHA = {
+    "linux-x64": "c6574db9540041abed514ec5ab51a764a281b9c36bee764b81397ac39ead63a8",
+    "linux-arm64": "2aa7b6864f8640a3d529ccbb9658c57c43a95eb311e0e6eafcf663dd44ae5842",
+    "mac-arm64": "ff40366e606f1e8fc60a1bc263794f386ec6ce0c891f714d87f2e7c38e324110",
+}
+CONDA = ["poppler=26.12.0", "poppler-data", "cairo", "glib", "numpy", "pillow", "python=3.13"]
+MAMBA = {
+    "linux-x64": ("linux-64", "ac4e93e4e20c41525042e7c789efc6a3a615a954dfed52afebe83ddafe4199ad"),
+    "linux-arm64": ("linux-aarch64", "e36cb66243374ea21d98a635e5ed697f270e0b0d4007972512bab2a10bad2174"),
+    "mac-arm64": ("osx-arm64", "9288bb5412a65b1f71ee0651292750fe53c91bd49561707a5d4d164d6afdeb6f"),
+}
+
+# Engines of one family share code, so they can't vouch for each other's pictures.
+FAMILY = {
+    "blood": "blood", "pdfium": "pdfium", "mupdf": "mupdf", "poppler": "poppler", "poppler-cairo": "poppler",
+    "hayro": "hayro", "pdfboss": "pdfboss", "pdfjs": "pdfjs", "apple-pdfkit": "apple", "apple-cg": "apple",
+}
+NAMES = {
+    "blood": "**blood-pdf**", "pdfium": "PDFium", "mupdf": "MuPDF", "poppler": "Poppler (Splash)", "poppler-cairo": "Poppler (Cairo)",
+    "hayro": "hayro", "pdfboss": "pdfboss", "pdfjs": "pdf.js", "apple-pdfkit": "Apple PDFKit", "apple-cg": "Apple CoreGraphics",
+}
+ENGINES = [e for e in FAMILY if MAC or not e.startswith("apple")]
+
+# Test suites of projects that read PDFs, at fixed commits. We never tuned on "new" ones. We did tune on "seen" ones, so
+# they are reported apart. Files that are in both count as seen.
+SOURCES = {
+    "pdfjs": ("seen", "https://github.com/mozilla/pdf.js", "8b034f23759af5fa3b9e6d86d46a109be2c72d13"),
+    "pdfbox": ("seen", "https://github.com/apache/pdfbox", "a65601e338e67cd9fad5c436e5804cffece38b96"),
+    "opendataloader": ("new", "https://github.com/opendataloader-project/opendataloader-bench", "7af1d8f4d0c09f51ea1a5c6ba5f66e993286d109"),
+    "pdfplumber": ("new", "https://github.com/jsvine/pdfplumber", "af4c1b149d736e876197c345a6b0378d17b3d189"),
+    "camelot": ("new", "https://github.com/camelot-dev/camelot", "dc5e3e62b252f65586d8fe243169897ccad3edbc"),
+    "tabula": ("new", "https://github.com/tabulapdf/tabula-java", "2cdf3b4fd3f7e921dca8cc6814cdd9316be40f0f"),
+    "ocrmypdf": ("new", "https://github.com/ocrmypdf/OCRmyPDF", "eb6beca35bc26b33c7c4f0aaea08f57e41031c64"),
+    "pdfpig": ("new", "https://github.com/UglyToad/PdfPig", "292ccd9c9897ea8fc98c06e2d068505ed7a4b35a"),
+    "tika": ("new", "https://github.com/apache/tika", "67c71c1e8724d951ff2190a8f5e9940fcb825a0b"),
+    "pdfcpu": ("new", "https://github.com/pdfcpu/pdfcpu", "a21a372de6864eccd9e554df63c7950dfd1a4b47"),
+    "pdf-differences": ("new", "https://github.com/pdf-association/pdf-differences", "907fe96e52b73e491489eee545c47b119bf9989b"),
+    "pymupdf": ("new", "https://github.com/pymupdf/PyMuPDF", "cd8be6339b0ae51cb83c128098bcb15de0ac4f5e"),
+}
+
+BLOCK = 8       # pixels; pictures are compared by the mean color of blocks this size
+LEVELS = 32     # of 255; a block is off when a channel's mean differs by more
+CORRECT = 0.05  # the most blocks, of those with ink, that may be off between two pictures that agree
+
+
+def sh(cmd, **kw):
+    subprocess.run([str(c) for c in cmd], check=True, **kw)
+
+
+def output(cmd, **kw):
+    return subprocess.run([str(c) for c in cmd], check=True, stdout=subprocess.PIPE, text=True, **kw).stdout
+
+
+def download(url, sha, folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    archive = folder / url.rsplit("/", 1)[1]
+    with urllib.request.urlopen(url) as r:
+        data = r.read()
+    if hashlib.sha256(data).hexdigest() != sha:
+        sys.exit(f"{url} is not the file this benchmark was written for")
+    archive.write_bytes(data)
+    sh(["tar", "xf", archive, "-C", folder])
+
+
+# ---------------------------------------------------------------- setup
+
+
+def setup(args):
+    work = args.work
+    work.mkdir(parents=True, exist_ok=True)
+    if SYSTEM not in PDFIUM_SHA:
+        sys.exit(f"no pinned builds for {SYSTEM}")
+    if not (work / "pdfium/lib").exists():
+        print("PDFium", PDFIUM)
+        download(f"https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/{PDFIUM}/pdfium-{SYSTEM}.tgz", PDFIUM_SHA[SYSTEM], work / "pdfium")
+    env = work / "env"
+    if not (env / "include/poppler").exists():
+        print("Poppler, from conda-forge")
+        name, sha = MAMBA[SYSTEM]
+        download(f"https://conda.anaconda.org/conda-forge/{name}/micromamba-2.10.0-1.tar.bz2", sha, work / "mamba")
+        sh([work / "mamba/bin/micromamba", "create", "-y", "-q", "-p", env, "-c", "conda-forge", "--override-channels", *CONDA], env={**os.environ, "MAMBA_ROOT_PREFIX": str(work / "mamba/root")})
+    src = work / "mupdf"
+    jobs = os.cpu_count()
+    make = ["make", "-C", src, f"-j{jobs}", "build=release", "HAVE_X11=no", "HAVE_GLUT=no", "HAVE_CURL=no"]
+    if not src.exists():
+        print("MuPDF", MUPDF, "from source")
+        sh(["git", "clone", "-q", "--depth", "1", "--branch", MUPDF, "--recurse-submodules", "--shallow-submodules", "-c", "advice.detachedHead=false", "https://github.com/ArtifexSoftware/mupdf", src])
+    if not (src / "build/release/libmupdf.a").exists():
+        sh([*make, "libs"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # MuPDF with only what the others do, to weigh: no EPUB, XPS or JavaScript, and no fonts for other scripts.
+    small = work / "mupdf/build/small"
+    if not (small / "libmupdf.a").exists():
+        off = ["XPS", "SVG", "CBZ", "IMG", "HTML", "FB2", "MOBI", "EPUB", "OFFICE", "TXT", "MD", "HTML_ENGINE", "JS", "OCR_OUTPUT", "DOCX_OUTPUT", "ODT_OUTPUT", "BARCODE", "HYPHEN"]
+        flags = " ".join(["-DTOFU", "-DTOFU_CJK", *[f"-DFZ_ENABLE_{o}=0" for o in off]])
+        sh([*make, "OUT=build/small", f"XCFLAGS={flags}", "libs"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if "pdfjs" in args.engines and not (HERE / "pdfjs/node_modules/pdfjs-dist").exists():
+        print("pdf.js")
+        sh(["npm", "ci", "--no-audit", "--no-fund"], cwd=HERE / "pdfjs")
+        sh(["npx", "playwright", "install", "chromium"], cwd=HERE / "pdfjs")
+    build(args)
+
+
+def build(args):
+    work, out = args.work, args.work / "bin"
+    out.mkdir(exist_ok=True)
+    env, inc = work / "env", work / "env/include"
+    commit = output(["git", "-C", REPO, "rev-parse", "--short=10", "HEAD"]).strip()
+    if output(["git", "-C", REPO, "status", "--porcelain", "--", "render", "font", "rust"]).strip():
+        commit += "-changed"
+    # Blood builds for x86-64-v3, so the Rust engines get the same.
+    flags = "-C target-cpu=x86-64-v3" if SYSTEM == "linux-x64" else ""
+    rust_env = {**os.environ, "BENCH_COMMIT": commit, "RUSTFLAGS": flags, "MACOSX_DEPLOYMENT_TARGET": "15.0"}
+    rust = [e for e in ("blood", "hayro", "pdfboss") if e in args.engines]
+    if "blood" in rust:
+        sh(["blood", "pkg", "fetch"], cwd=REPO, stdout=subprocess.DEVNULL)
+    print("building", ", ".join(rust))
+    with concurrent.futures.ThreadPoolExecutor(len(rust)) as pool:
+        list(pool.map(lambda e: sh(["cargo", "build", "-q", "--release", "--locked", "--manifest-path", HERE / f"rust/{e}/Cargo.toml", "--target-dir", work / f"rust-{e}"], env=rust_env), rust))
+    cc = ["clang", "-O3", "-I", HERE / "engines"]
+    drv, eng = HERE / "engines/driver.c", HERE / "engines"
+    tail = [] if MAC else ["-lm", "-lpthread", "-ldl"]
+    gc = ["-Wl,-dead_strip"] if MAC else ["-Wl,--gc-sections"]
+    rpath = lambda d: ["-L", d, f"-Wl,-rpath,{d}"]
+    sh([*cc, drv, eng / "none.c", "-o", out / "none", *gc, *tail])
+    if "pdfium" in args.engines:
+        lib = work / "pdfium/lib"
+        if MAC:
+            sh(["install_name_tool", "-id", "@rpath/libpdfium.dylib", lib / "libpdfium.dylib"])
+            sh(["codesign", "-f", "-s", "-", lib / "libpdfium.dylib"], stderr=subprocess.DEVNULL)
+        sh([*cc, "-I", work / "pdfium/include", f'-DPDFIUM_VERSION="{PDFIUM}"', drv, eng / "pdfium.c", "-o", out / "pdfium", *rpath(lib), "-lpdfium", *tail])
+    if "mupdf" in args.engines:
+        for kind, name in (("release", "mupdf"), ("small", "mupdf-small")):
+            lib = work / "mupdf/build" / kind
+            sh([*cc, "-I", work / "mupdf/include", drv, eng / "mupdf.c", lib / "libmupdf.a", lib / "libmupdf-third.a", "-o", out / name, *gc, *tail, "-lc++" if MAC else "-lstdc++"])
+    sh([*cc, "-c", drv, "-o", out / "driver.o"])
+    if "poppler" in args.engines:
+        sh(["clang++", "-std=c++23", "-O3", "-I", eng, "-I", inc / "poppler", "-I", inc, eng / "poppler.cc", out / "driver.o", "-o", out / "poppler", *rpath(env / "lib"), "-lpoppler", *tail])
+    if "poppler-cairo" in args.engines:
+        glib = ["-I", inc / "cairo", "-I", inc / "glib-2.0", "-I", env / "lib/glib-2.0/include", "-I", inc / "poppler/glib"]
+        sh([*cc, *glib, drv, eng / "poppler_cairo.c", "-o", out / "poppler-cairo", *rpath(env / "lib"), "-lpoppler-glib", "-lgobject-2.0", "-lgio-2.0", "-lglib-2.0", "-lcairo", *tail])
+    for e in rust:
+        frameworks = ["-framework", "CoreFoundation", "-framework", "Security"] if MAC else []
+        sh([*cc, drv, work / f"rust-{e}/release/libbench_{e}.a", "-o", out / e, *gc, *frameworks, *tail])
+    if MAC:
+        apple = ["-fobjc-arc", "-framework", "Foundation", "-framework", "CoreGraphics"]
+        if "apple-cg" in args.engines:
+            sh([*cc, drv, eng / "apple.m", "-o", out / "apple-cg", *apple])
+        if "apple-pdfkit" in args.engines:
+            # PDFKit asks AppKit for some annotations.
+            sh([*cc, "-DPDFKIT", drv, eng / "apple.m", "-o", out / "apple-pdfkit", *apple, "-framework", "PDFKit", "-framework", "AppKit"])
+
+
+# ---------------------------------------------------------------- files
+
+
+def fetch(args):
+    """Takes `per_source` files of each source: those whose path has the lowest hash, so nobody picks."""
+    if args.files:
+        files = sorted(p for p in args.files.expanduser().rglob("*") if p.suffix.lower() == ".pdf")
+        return [{"name": str(p.relative_to(args.files.expanduser())), "path": str(p), "source": "yours", "set": "new"} for p in files]
+    chosen, seen = [], set()
+    trees = {}
+    for name, (kind, url, commit) in SOURCES.items():
+        repo = args.work / "files" / name
+        git = ["git", "-C", repo]
+        if not repo.exists():
+            sh(["git", "init", "-q", repo])
+            sh([*git, "remote", "add", "origin", url])
+        if subprocess.run([*map(str, git), "cat-file", "-e", commit + "^{commit}"], stderr=subprocess.DEVNULL).returncode:
+            sh([*git, "fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", commit])
+            sh([*git, "config", "remote.origin.promisor", "true"])
+        tree = []
+        for line in output([*git, "ls-tree", "-r", "-z", commit]).split("\0"):
+            if line.lower().endswith(".pdf"):
+                meta, path = line.split("\t", 1)
+                if meta.startswith("100"):
+                    tree.append((meta.split()[2], path))
+        trees[name] = tree
+        if kind == "seen":
+            seen |= {blob for blob, _ in tree}
+    taken = set()
+    for name, (kind, _, commit) in SOURCES.items():
+        order = sorted(trees[name], key=lambda t: hashlib.sha256(f"{args.seed}/{name}/{t[1]}".encode()).hexdigest())
+        mine = []
+        for blob, path in order:
+            if blob in taken or (kind == "new" and blob in seen):
+                continue
+            taken.add(blob)
+            mine.append((blob, path))
+            if args.per_source and len(mine) == args.per_source:
+                break
+        repo = args.work / "files" / name
+        missing = [p for _, p in mine if not (repo / p).exists()]
+        if missing:
+            sh(["git", "-C", repo, "checkout", "-q", commit, "--", *missing])
+        chosen += [{"name": f"{name}/{p}", "path": str(repo / p), "source": name, "set": kind, "blob": b} for b, p in mine]
+        print(f"{name}: {len(mine)} of {len(trees[name])} files")
+    return chosen
+
+
+# ---------------------------------------------------------------- running
+
+
+class PdfJs:
+    """One Node process that opens a new tab for every request."""
+
+    def __init__(self, args):
+        self.args, self.proc = args, None
+
+    def ask(self, **request):
+        if self.proc is None or self.proc.poll() is not None:
+            warm = self.args.work / "files/pdfjs/test/pdfs/tracemonkey.pdf"
+            if not warm.exists():
+                sh(["git", "-C", self.args.work / "files/pdfjs", "checkout", "-q", SOURCES["pdfjs"][2], "--", "test/pdfs/tracemonkey.pdf"])
+            self.proc = subprocess.Popen(["node", str(HERE / "pdfjs/bench.mjs"), str(warm)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            self.browser = json.loads(self.proc.stdout.readline())["browser"]
+        self.proc.stdin.write(json.dumps({"timeout": self.args.timeout, **request}) + "\n")
+        self.proc.stdin.flush()
+        line = self.proc.stdout.readline()
+        return json.loads(line) if line else {"ok": False, "why": "crash"}
+
+    def close(self):
+        if self.proc:
+            self.proc.stdin.close()
+            self.proc.wait()
+
+
+def drive(args, engine, *words):
+    cmd = [str(args.work / "bin" / engine), *map(str, words)]
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=args.timeout)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "why": "timeout"}
+    try:
+        return json.loads(r.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        return {"ok": False, "why": f"crash ({r.returncode})"}
+
+
+def picture(path):
+    """The mean color of each block of a picture."""
+    import numpy as np
+    from PIL import Image
+    Image.MAX_IMAGE_PIXELS = None
+    with Image.open(path) as im:
+        a = np.asarray(im.convert("RGB"))
+    h, w = a.shape[:2]
+    a = np.pad(a, ((0, -h % BLOCK), (0, -w % BLOCK), (0, 0)), mode="edge")
+    rows = np.add.reduceat(a.astype(np.uint32), np.arange(0, a.shape[0], BLOCK), axis=0)
+    return (w, h), np.add.reduceat(rows, np.arange(0, a.shape[1], BLOCK), axis=1) / (BLOCK * BLOCK)
+
+
+def distance(a, b):
+    """The share of blocks with ink in either picture whose color differs; 1 when the sizes do."""
+    import numpy as np
+    (wa, ha), pa = a
+    (wb, hb), pb = b
+    if abs(wa - wb) > 2 or abs(ha - hb) > 2:
+        return 1.0
+    h, w = min(pa.shape[0], pb.shape[0]), min(pa.shape[1], pb.shape[1])
+    pa, pb = pa[:h, :w], pb[:h, :w]
+    ink = ((pa < 250) | (pb < 250)).any(axis=2)
+    off = (np.abs(pa - pb) > LEVELS).any(axis=2)
+    # A few blocks of a nearly empty page are not a share of anything.
+    return float(off.sum() / max(ink.sum(), 100))
+
+
+def check_file(args, js, file):
+    """Draws up to four pages with every engine and measures how far each pair of pictures is apart."""
+    with tempfile.TemporaryDirectory(dir=args.work) as tmp:
+        tmp = pathlib.Path(tmp)
+        counts, answers = {}, {}
+        for e in args.engines:
+            (tmp / e).mkdir()
+        # The page count is what most engines say; one that disagrees just misses pages.
+        for e in args.engines:
+            if e == "pdfjs":
+                continue
+            r = drive(args, e, "check", file["path"], args.scale, "1", tmp / e)
+            answers[e], counts[e] = r, r.get("pages", 0) if r.get("ok") else 0
+        pages = collections.Counter(c for c in counts.values() if c).most_common(1)
+        n = min(pages[0][0], args.max_pages) if pages else 1
+        more = sorted({1 + (n - 1) * i // 3 for i in range(4)} - {1})
+        if more:
+            for e in args.engines:
+                if e != "pdfjs" and counts[e]:
+                    r = drive(args, e, "check", file["path"], args.scale, ",".join(map(str, more)), tmp / e)
+                    if r.get("ok"):
+                        answers[e]["drawn"].update(r["drawn"])
+        if "pdfjs" in args.engines:
+            with args.lock:
+                answers["pdfjs"] = js.ask(mode="check", file=file["path"], scale=args.scale, pages=[1, *more], dir=str(tmp / "pdfjs"))
+            counts["pdfjs"] = answers["pdfjs"].get("pages", 0) if answers["pdfjs"].get("ok") else 0
+        result = {"pages": pages[0][0] if pages else 0, "checked": [1, *more], "counts": counts, "why": {e: r["why"] for e, r in answers.items() if not r.get("ok")},
+                  "hash": {e: r.get("drawn", {}).get("1") for e, r in answers.items() if r.get("ok")}, "distances": {}}
+        for page in [1, *more]:
+            got = {}
+            for e in args.engines:
+                path = tmp / e / f"{page}.{'png' if e == 'pdfjs' else 'ppm'}"
+                if path.exists():
+                    try:
+                        got[e] = picture(path)
+                    except Exception:
+                        pass
+            result["distances"][str(page)] = {f"{a} {b}": round(distance(got[a], got[b]), 5) for a, b in itertools.combinations(got, 2)}
+        return result
+
+
+def check(args, files):
+    import threading
+    args.lock = threading.Lock()
+    js = PdfJs(args)
+    done = 0
+    with concurrent.futures.ThreadPoolExecutor(max(1, os.cpu_count() - 1)) as pool:
+        jobs = {f["name"]: pool.submit(check_file, args, js, f) for f in files}
+        out = {}
+        for name, job in jobs.items():
+            out[name] = job.result()
+            done += 1
+            print(f"\rchecked {done} of {len(files)} files", end="", flush=True)
+    print()
+    js.close()
+    return out
+
+
+def time_all(args, files, results):
+    js = PdfJs(args)
+    cores = args.workers
+    native = [e for e in args.engines if e != "pdfjs"]
+    timed = {f["name"]: {e: {"page": [], "doc": [], "docs": []} for e in args.engines} for f in files}
+    total = args.rounds * len(files)
+    begin = time.time()
+    # What else the machine was doing, once the check's own work has worn off.
+    results["load"] = os.getloadavg()[0]
+    dead = set()
+    # Rounds go over all the files, so a slow spell of the machine falls on everyone and shows in the spread.
+    for r in range(args.rounds):
+        for i, f in enumerate(files):
+            order = args.engines[:]
+            random.Random(f"{args.seed}/{r}/{f['name']}").shuffle(order)
+            for e in order:
+                t = timed[f["name"]][e]
+                if (f["name"], e) in dead:
+                    continue
+                if e == "pdfjs":
+                    page = js.ask(mode="page", file=f["path"], scale=args.scale, redraws=args.redraws)
+                    doc = js.ask(mode="doc", file=f["path"], scale=args.scale, limit=args.max_pages) if page["ok"] else page
+                else:
+                    page = drive(args, e, "page", f["path"], args.scale, args.redraws)
+                    doc = drive(args, e, "doc", f["path"], args.scale, 1, args.max_pages) if page["ok"] else page
+                t["page"].append(page)
+                t["doc"].append(doc)
+                if e in native and page["ok"] and doc["ok"] and doc["pages"] > 1:
+                    t["docs"].append(drive(args, e, "doc", f["path"], args.scale, cores, args.max_pages))
+                # What fails or takes too long once is not tried again.
+                if not page["ok"] or not doc["ok"]:
+                    dead.add((f["name"], e))
+            n = r * len(files) + i + 1
+            left = (time.time() - begin) / n * (total - n)
+            print(f"\rtimed {n} of {total}, {left / 60:.0f} minutes left ", end="", flush=True)
+    print()
+    results["browser"] = getattr(js, "browser", None)
+    js.close()
+    return timed
+
+
+# ---------------------------------------------------------------- size
+
+
+def libraries(path):
+    """The shared libraries a program needs, without the system's own."""
+    found, todo = {}, [pathlib.Path(path)]
+    if not MAC:
+        for line in output(["ldd", path]).splitlines():
+            target = line.split("=>")[-1].split("(")[0].strip()
+            if target.startswith("/") and not target.startswith(("/lib", "/usr/lib", "/lib64")):
+                found[pathlib.Path(target).resolve()] = True
+        return sorted(found)
+    while todo:
+        p = todo.pop()
+        for line in output(["otool", "-L", p]).splitlines()[1:]:
+            name = line.split(" (")[0].strip()
+            if name.startswith(("/usr/lib", "/System")):
+                continue
+            for folder in (p.parent, HERE / "work/pdfium/lib", HERE / "work/env/lib"):
+                q = folder / pathlib.Path(name).name
+                if q.exists() and q.resolve() not in found and q.resolve() != p.resolve():
+                    found[q.resolve()] = True
+                    todo.append(q.resolve())
+                    break
+    return sorted(found)
+
+
+def stripped(path, whole=True):
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = pathlib.Path(tmp, "x")
+        shutil.copy(path, copy)
+        copy.chmod(0o755)
+        subprocess.run(["strip", *([] if whole else ["-x"]), str(copy)], stderr=subprocess.DEVNULL, check=False)
+        return copy.stat().st_size
+
+
+def sizes(args):
+    base = stripped(args.work / "bin/none")
+    out = {}
+    for e in [*args.engines, *(["mupdf-small"] if "mupdf" in args.engines else [])]:
+        if e == "pdfjs":
+            root = HERE / "pdfjs/node_modules/pdfjs-dist"
+            script = sum((root / "build" / n).stat().st_size for n in ("pdf.min.mjs", "pdf.worker.min.mjs"))
+            data = sum(p.stat().st_size for d in ("wasm", "cmaps", "standard_fonts", "iccs") for p in (root / d).iterdir())
+            out[e] = {"program": script, "libraries": data, "names": ["wasm, cmaps, standard_fonts, iccs"]}
+            continue
+        libs = libraries(args.work / "bin" / e)
+        out[e] = {"program": stripped(args.work / "bin" / e) - base, "libraries": sum(stripped(p, False) for p in libs), "names": [p.name for p in libs],
+                  "own": sum(stripped(p, False) for p in libs if "poppler" in p.name or "pdfium" in p.name)}
+    return out
+
+
+# ---------------------------------------------------------------- report
+
+
+def judge(check, engines, limit=CORRECT):
+    """Which engines draw a checked page right: those whose picture agrees with that of two other families."""
+    right = {}
+    for page, distances in check["distances"].items():
+        friends = collections.defaultdict(set)
+        for pair, d in distances.items():
+            a, b = pair.split()
+            if d <= limit and FAMILY[a] != FAMILY[b]:
+                friends[a].add(FAMILY[b])
+                friends[b].add(FAMILY[a])
+        right[page] = {e for e in engines if len(friends[e]) >= 2}
+    return right
+
+
+def machine():
+    info = {"system": platform.platform(), "cores": os.cpu_count()}
+    try:
+        if MAC:
+            info["cpu"] = output(["sysctl", "-n", "machdep.cpu.brand_string"]).strip()
+            info["system"] = "macOS " + platform.mac_ver()[0]
+            info["power"] = output(["pmset", "-g", "batt"]).splitlines()[0]
+        else:
+            info["cpu"] = next(l.split(":")[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name"))
+            info["virtual machine"] = "hypervisor" in open("/proc/cpuinfo").read()
+    except Exception:
+        pass
+    return info
+
+
+def mid(values):
+    return statistics.median(values)
+
+
+def geomean(values):
+    return math.exp(sum(map(math.log, values)) / len(values))
+
+
+def interval(ratios):
+    """95% of the geometric means when the files are drawn again, with replacement."""
+    rng = random.Random(1)
+    logs = [math.log(r) for r in ratios]
+    means = sorted(sum(rng.choices(logs, k=len(logs))) / len(logs) for _ in range(2000))
+    return math.exp(means[50]), math.exp(means[1949])
+
+
+MEASURES = {
+    "open": "Open the file",
+    "first": "First draw of page 1",
+    "start": "Open and first draw together",
+    "redraw": "Draw page 1 again",
+    "doc": "Whole document, one worker",
+    "docs": "Whole document, all workers",
+}
+
+
+def values(results, name, engine):
+    """The median over the rounds of each measure, for a file an engine finished."""
+    t = results["timed"][name][engine]
+    out = {}
+    pages = [p for p in t["page"] if p.get("ok")]
+    if pages and len(pages) == len(t["page"]):
+        out["open"] = mid([p["open"] for p in pages])
+        out["first"] = mid([p["first"] for p in pages])
+        out["start"] = mid([p["init"] + p["open"] + p["first"] for p in pages])
+        if all(p["redraws"] for p in pages):
+            out["redraw"] = mid([mid(p["redraws"]) for p in pages])
+        if "peak_kb" in pages[0]:
+            out["memory"] = mid([p["peak_kb"] for p in pages])
+    for key in ("doc", "docs"):
+        runs = [d for d in t[key] if d.get("ok") and not d["failed"] and not d["died"]]
+        if runs and len(runs) == len(t[key]):
+            out[key] = mid([d["ms"] for d in runs])
+    return out
+
+
+def spread(results, engine):
+    """How far apart the rounds are: the median file's (slowest - fastest) / middle first draw."""
+    out = []
+    for t in results["timed"].values():
+        v = [p["first"] for p in t[engine]["page"] if p.get("ok")]
+        if len(v) > 1:
+            out.append((max(v) - min(v)) / mid(v))
+    return mid(out) if out else 0
+
+
+def ms(v):
+    return f"{v:.2f}" if v < 10 else f"{v:.1f}" if v < 100 else f"{v:,.0f}"
+
+
+def mb(v):
+    return f"{v / 1e6:.2f} MB"
+
+
+def report(args, results):
+    engines = results["engines"]
+    others = [e for e in engines if e != "blood"]
+    checks = results["checks"]
+    vals = {f["name"]: {e: values(results, f["name"], e) for e in engines} for f in results["files"]}
+    good = {n: judge(c, engines) for n, c in checks.items()}
+    # Page 1 has to be right for the page measures, every checked page for the document ones.
+    page1 = {n: g.get("1", set()) for n, g in good.items()}
+    whole = {n: set.intersection(*g.values()) if g else set() for n, g in good.items()}
+    needs = lambda m: whole if m in ("doc", "docs") else page1
+    lines = []
+    say = lines.append
+    s, m = results["settings"], results["machine"]
+    say("# Benchmark results\n")
+    say(f"Written by `bench/run.py`. {results['date']}, {m.get('cpu', '?')}, {m['cores']} cores, {m['system']}"
+        + (", a virtual machine" if m.get("virtual machine") else "") + f". {len(results['files'])} files, {s['scale']} pixels per point, {s['rounds']} rounds. "
+        f"The machine's load just before was {results['load']:.1f}. Engine versions: " + ", ".join(results["versions"].values()) + ".\n")
+    say("How it is measured, and what is wrong with it, is in [README.md](README.md). Every ratio below is the other engine's time divided by ours: "
+        "above 1 we are faster, below 1 we are slower.\n")
+
+    for kind, title in (("new", "Files we never tuned on"), ("seen", "Files we did tune on")):
+        names = [f["name"] for f in results["files"] if f["set"] == kind]
+        if not names:
+            continue
+        say(f"## {title} ({len(names)})\n")
+        say("Geometric mean of the ratios over the files that both engines draw right, with a 95% interval, and in how many files we are faster.\n")
+        shown = [k for k in MEASURES if any(k in vals[n]["blood"] for n in names)]
+        say("| Against | " + " | ".join(MEASURES[k] for k in shown) + " |")
+        say("| --- |" + " --- |" * len(shown))
+        for e in others:
+            row = []
+            for k in shown:
+                right = needs(k)
+                r = [vals[n][e][k] / vals[n]["blood"][k] for n in names if {e, "blood"} <= right[n] and k in vals[n][e] and k in vals[n]["blood"] and vals[n]["blood"][k] > 0 and vals[n][e][k] > 0]
+                if len(r) < 5:
+                    row.append("–")
+                    continue
+                lo, hi = interval(r)
+                row.append(f"{geomean(r):.2f} ({lo:.2f}–{hi:.2f}), {sum(x > 1 for x in r)} of {len(r)}")
+            say(f"| {NAMES[e]} | " + " | ".join(row) + " |")
+        say("")
+        common = {k: [n for n in names if all(e in needs(k)[n] and k in vals[n][e] for e in engines if k != "docs" or e != "pdfjs")] for k in shown}
+        say("Times in ms on the files that every engine draws right: middle file / slowest tenth starts at / sum.\n")
+        say("| Engine | " + " | ".join(f"{MEASURES[k]} ({len(common[k])} files)" for k in shown) + " |")
+        say("| --- |" + " --- |" * len(shown))
+        for e in engines:
+            row = []
+            for k in shown:
+                v = sorted(vals[n][e][k] for n in common[k] if k in vals[n][e])
+                row.append(f"{ms(mid(v))} / {ms(v[min(len(v) - 1, int(len(v) * 0.9))])} / {ms(sum(v))}" if v else "–")
+            say(f"| {NAMES[e]} | " + " | ".join(row) + " |")
+        say("")
+
+    say("## Which engine draws what\n")
+    say(f"A page is right when its picture agrees with that of at least two engines of other families. Up to four pages of each file are checked, "
+        f"{sum(len(g) for g in good.values())} in all. On {sum(not r for g in good.values() for r in g.values())} of them no three families agree, so nobody is right there.\n")
+    say("| Engine | Files opened | Pages right, new files | Pages right, seen files | Odd one out |")
+    say("| --- | --- | --- | --- | --- |")
+    kinds = {f["name"]: f["set"] for f in results["files"]}
+    for e in engines:
+        opened = sum(c["counts"].get(e, 0) > 0 for c in checks.values())
+        cell = []
+        for kind in ("new", "seen"):
+            pages = [r for n, g in good.items() if kinds[n] == kind for r in g.values() if r]
+            cell.append(f"{sum(e in r for r in pages)} of {len(pages)}" if pages else "–")
+        odd = sum(1 for g in good.values() for r in g.values() if len(r) >= len(engines) - 1 and e not in r)
+        say(f"| {NAMES[e]} | {opened} of {len(checks)} | {cell[0]} | {cell[1]} | {odd} |")
+    say("\n\"Odd one out\" counts the pages that every other engine draws right.\n")
+    say(f"Does the limit matter? With pictures allowed to differ in {CORRECT / 2:.1%}, {CORRECT:.0%} or {CORRECT * 2:.0%} of their inked blocks, the ratios for open and first draw together, all files, are:\n")
+    say("| Against | " + " | ".join(f"{CORRECT * f:.1%}" for f in (0.5, 1, 2)) + " | Not checked at all |")
+    say("| --- | --- | --- | --- | --- |")
+    judged = [{n: judge(c, engines, CORRECT * f).get("1", set()) for n, c in checks.items()} for f in (0.5, 1, 2)] + [{n: set(engines) for n in checks}]
+    for e in others:
+        row = []
+        for right in judged:
+            r = [vals[n][e]["start"] / vals[n]["blood"]["start"] for n in vals if {e, "blood"} <= right[n] and "start" in vals[n][e] and "start" in vals[n]["blood"]]
+            row.append(f"{geomean(r):.2f} ({len(r)})" if r else "–")
+        say(f"| {NAMES[e]} | " + " | ".join(row) + " |")
+
+    say("\n## Memory and size\n")
+    say("Memory is the most a process holds after opening a file and drawing page 1, the file included, in the middle file and in the largest. Size is what the engine "
+        "adds to a stripped program, plus the shared libraries it brings.\n")
+    say("| Engine | Memory, middle | Memory, most | Program | Libraries | Sum |")
+    say("| --- | --- | --- | --- | --- | --- |")
+    common = [n for n in vals if all("memory" in vals[n][e] for e in engines if e != "pdfjs")]
+    for e in engines:
+        mem = sorted(vals[n][e]["memory"] for n in common if "memory" in vals[n][e])
+        size = results["sizes"].get(e)
+        cells = [f"{mid(mem) / 1024:.0f} MB", f"{mem[-1] / 1024:.0f} MB"] if mem else ["not measured", "not measured"]
+        if e.startswith("apple"):
+            cells += ["part of macOS"] * 3
+        else:
+            own = f" ({mb(size['own'])} its own)" if size.get("own", 0) < size["libraries"] and size.get("own") else ""
+            cells += [mb(size["program"]), mb(size["libraries"]) + own if size["libraries"] else "none", mb(size["program"] + size["libraries"])]
+        say(f"| {NAMES[e]} | " + " | ".join(cells) + " |")
+    if "mupdf-small" in results["sizes"]:
+        say(f"\nMuPDF built for PDF alone, without its fonts for other scripts and without JavaScript: {mb(results['sizes']['mupdf-small']['program'])}.")
+    say("\n## Spread\n")
+    say("The middle file's distance between its slowest and fastest round, as a share of the middle one, first draw: "
+        + ", ".join(f"{NAMES[e]} {spread(results, e):.0%}" for e in engines) + ".\n")
+    moved = [(n, e) for n, t in results["timed"].items() for e in engines if e != "pdfjs"
+             for p in t[e]["page"][:1] if p.get("ok") and checks[n]["hash"].get(e) and p["hash"] != checks[n]["hash"][e]]
+    say(f"The picture that was timed was the picture that was checked in all but {len(moved)} of {sum(1 for t in results['timed'].values() for e in engines if e != 'pdfjs' and t[e]['page'][0].get('ok'))} cases"
+        + (": " + ", ".join(sorted({NAMES[e] for _, e in moved})) if moved else "") + ".\n")
+
+    differ = {e: sum(any(not p.get("redraws_same", True) for p in t[e]["page"]) for t in results["timed"].values()) for e in engines}
+    differ = [f"{NAMES[e]} in {n} files" for e, n in differ.items() if n]
+    say("Drawn again, a page should look the same. It was not the same to the last bit for: " + (", ".join(differ) or "nobody") + ".\n")
+
+    say("## Where we lose\n")
+    for k in ("start", "redraw", "doc"):
+        lost = []
+        for n in vals:
+            ours = vals[n]["blood"].get(k)
+            rivals = [(vals[n][e][k], e) for e in others if k in vals[n][e] and e in needs(k)[n]]
+            if ours and rivals and "blood" in needs(k)[n]:
+                best, e = min(rivals)
+                if best < ours:
+                    lost.append((ours / best, n, ours, best, e))
+        lost.sort(reverse=True)
+        fair = sum(1 for n in vals if k in vals[n]["blood"] and "blood" in needs(k)[n])
+        say(f"{MEASURES[k]}: someone beats us in {len(lost)} of the {fair} files we draw right. The worst:\n")
+        say("| File | Ours | Best | By |")
+        say("| --- | --- | --- | --- |")
+        for ratio, n, ours, best, e in lost[:15]:
+            say(f"| `{n}` | {ms(ours)} ms | {ms(best)} ms, {NAMES[e]} | {ratio:.1f}x |")
+        say("")
+    say("Pages that at least three families draw alike and we don't:\n")
+    wrong = [f"`{n}` page {p}" for n, g in good.items() for p, r in g.items() if r and "blood" not in r]
+    say((", ".join(wrong) or "none") + ".\n")
+
+    say("## Every file\n")
+    say("Open and first draw together, in ms. ✗ means a wrong picture, and a word means that there is no time.\n")
+    say("| File | " + " | ".join(NAMES[e].strip("*") for e in engines) + " |")
+    say("| --- |" + " --- |" * len(engines))
+    for f in results["files"]:
+        n = f["name"]
+        row = []
+        for e in engines:
+            v = vals[n][e].get("start")
+            if v is None:
+                bad = [p for p in results["timed"][n][e]["page"] if not p.get("ok")]
+                row.append(bad[0]["why"] if bad else "–")
+            else:
+                row.append(ms(v) + ("" if e in page1[n] else " ✗"))
+        say(f"| `{n}` | " + " | ".join(row) + " |")
+    args.out.with_suffix(".md").write_text("\n".join(lines) + "\n")
+    print("wrote", args.out.with_suffix(".md"))
+
+
+# ---------------------------------------------------------------- main
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("step", nargs="?", default="all", choices=["all", "setup", "fetch", "check", "time", "report"])
+    p.add_argument("--work", type=pathlib.Path, default=HERE / "work")
+    p.add_argument("--out", type=pathlib.Path, help="results.json; the report goes beside it")
+    p.add_argument("--engines", default=",".join(ENGINES))
+    p.add_argument("--files", type=pathlib.Path, help="a folder with PDFs of your own, instead of the pinned sources")
+    p.add_argument("--per-source", type=int, default=25, help="0 takes every file")
+    p.add_argument("--seed", default="blood-pdf")
+    p.add_argument("--rounds", type=int, default=5)
+    p.add_argument("--redraws", type=int, default=5)
+    p.add_argument("--scale", type=float, default=2.0)
+    p.add_argument("--max-pages", type=int, default=50, help="of a document")
+    p.add_argument("--workers", type=int, default=min(8, os.cpu_count()))
+    p.add_argument("--timeout", type=float, default=60)
+    args = p.parse_args()
+    args.work = args.work.resolve()
+    args.out = args.out or args.work / "results.json"
+    args.engines = args.engines.split(",")
+    if "blood" not in args.engines or set(args.engines) - set(ENGINES):
+        p.error("--engines takes blood and any of " + ", ".join(ENGINES))
+    if args.step in ("all", "setup"):
+        setup(args)
+    if args.step == "setup":
+        return
+    # Comparing pictures takes numpy and Pillow, which the environment that setup made has.
+    python = args.work / "env/bin/python"
+    if python.exists() and pathlib.Path(sys.prefix).resolve() != (args.work / "env").resolve():
+        rest = [a for a in sys.argv[1:] if a != "all"]
+        step = [] if args.step == "all" else [args.step]
+        rest = [a for a in rest if a != args.step]
+        if args.step == "all":
+            step = ["time"]
+        os.execv(python, [str(python), str(HERE / "run.py"), *step, *rest])
+    if args.step == "report":
+        return report(args, json.loads(args.out.read_text()))
+    files = fetch(args)
+    if args.step == "fetch":
+        return
+    if not files:
+        sys.exit("no PDF files")
+    results = {
+        "date": time.strftime("%Y-%m-%d"), "machine": machine(), "engines": args.engines, "files": files,
+        "settings": {k: getattr(args, k) for k in ("per_source", "seed", "rounds", "redraws", "scale", "max_pages", "workers", "timeout")},
+        "versions": {e: output([args.work / "bin" / e, "version"]).strip() for e in args.engines if e != "pdfjs"},
+    }
+    results["checks"] = check(args, files)
+    args.out.write_text(json.dumps(results))
+    if args.step == "check":
+        return
+    # Let the machine calm down after the check, which uses every core.
+    time.sleep(90)
+    results["timed"] = time_all(args, files, results)
+    if "pdfjs" in args.engines:
+        results["versions"]["pdfjs"] = "pdf.js " + json.loads((HERE / "pdfjs/node_modules/pdfjs-dist/package.json").read_text())["version"] + f" in Chromium {results['browser']}"
+    results["sizes"] = sizes(args)
+    args.out.write_text(json.dumps(results))
+    report(args, results)
+
+
+if __name__ == "__main__":
+    main()
