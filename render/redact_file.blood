@@ -250,6 +250,10 @@ priv fn put_resources(mut out: std.bytes.Bytes, mut n: NewFile, mut t: Taking, d
             }
         }
         if made.get_cloned(kind) is .Some(more) { out.push_bytes(more.view_of()) }
+        if kind == "Font" && num == 0 {
+            let own: Option<pdf.ObjId> = if all is .Some(res) { (try dict_find(data, mut doc, res, kind)).ok() ?? .None } else { .None }
+            put_shared_fonts(mut out, mut n, mut t, data, mut doc, own, .Some(names.clone()))
+        }
         out.push_str(">>")
     }
     out.push_str(">>")

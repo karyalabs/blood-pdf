@@ -81,3 +81,41 @@ test "a page whose content cannot be unpacked is shown without it" {
     let broken = RED.replace("/Length 24", "/Length 24/Filter/FlateDecode")
     assert !red_page("%PDF-1.4\n$TREE$PAGE$broken")?
 }
+
+test "a damaged file that is encrypted is saved with its password" {
+    for file in sealed_pages() {
+        let bad = file.clone()
+        bad[find_text(file.view_of(), 0, "xref\n0 6")] = 'y'
+        let password = hex("75")
+        let d = Document.open_with(bad.view_of(), password.view_of())?
+        let rights = d.permissions()
+        let n = NewFile.new()
+        let kept = d.save(bad.view_of())?
+        let first = n.take(mut d, bad.view_of(), [Pick { page: 0 }, Pick { page: 0 }])?
+        for out in [kept, n.finish([first, first + 1])?] {
+            let data = out.view_of()
+            assert !has_text(data, "1 0 0 rg")
+            assert if (try Document.open_with(data, hex("78").view_of())).err() is .Some(e) { needs_password(e) } else { false }
+            let again = Document.open_with(data, password.view_of())?
+            assert !again.mended && again.permissions() == rights
+            let c = again.render(data, 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?
+            assert dot(c, 10, 10) == 0xff0000
+        }
+        // What is meant to be open still can be.
+        let m = NewFile.new()
+        m.unlock()
+        let _ = m.take(mut d, bad.view_of(), [Pick { page: 0 }])?
+        assert (try Document.open(m.finish([0])?.view_of())).is_ok()
+    }
+}
+
+test "spaces that decrypting left are no part of a stream" {
+    let body = ""
+    for _ in 0..500 { body.push("1 0 0 rg ") }
+    for spaces in [0u64, 32] {
+        let gap = ""
+        for _ in 0..spaces { gap.push(" ") }
+        let file = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Contents 4 0 R>>endobj\n4 0 obj<</Length ${body.len()}>>stream\n$body$gap\nendstream endobj\n"
+        assert has_text(mend(std.bytes.of_str(file).view_of())?.view_of(), "/Length ${body.len()}")
+    }
+}

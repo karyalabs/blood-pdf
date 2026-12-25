@@ -44,7 +44,7 @@ pub struct Document {
     priv tags: Option<Tags>,
     priv form: Form,
     priv marks: Marks,
-    /// What encrypts the original, unless it had to be mended too.
+    /// What encrypts the original.
     priv lock: Option<Lock>,
     /// The original is encrypted.
     priv locked: bool,
@@ -111,19 +111,19 @@ pub fn Document.open_with(data: [u8], password: [u8]) -> Document fails { pdf.Er
         } catch { e => e }
         if needs_password(refusal) { fail refusal }
     }
-    let (copy, rights) = mended_copy(data, password) catch { e => fail if needs_password(e) { e } else { refusal } }
+    let (copy, lock) = mended_copy(data, password) catch { e => fail if needs_password(e) { e } else { refusal } }
     let d = open_fixed(data, .Some(move copy), true)?
-    if rights is .Some(r) { d.locked = true; d.rights = r }
+    if move lock is .Some(l) { d.locked = true; d.rights = l.rights; d.lock = .Some(move l) }
     d
 }
 
-/// A clean copy of a damaged file without its encryption, and the rights that gave if it had any.
-priv fn mended_copy(data: [u8], password: [u8]) -> (Vec<u8>, Option<u32>) fails { pdf.Error } {
+/// A clean copy of a damaged file without its encryption, and what that was if it had any.
+priv fn mended_copy(data: [u8], password: [u8]) -> (Vec<u8>, Option<Lock>) fails { pdf.Error } {
     let copy = mend(data)?
     let locked = if (try pdf.parse_doc(copy.view_of())).err() is .Some(e) { is_encrypted(e) } else { false }
     if !locked { return (move copy, .None) }
     let (open, lock) = unlock(copy.view_of(), password)?
-    (mend(open.view_of())?, .Some(lock.rights))
+    (mend(open.view_of())?, .Some(move lock))
 }
 
 /// Opens an encrypted file where it is. `known` is what opened it before, and stands for the password.

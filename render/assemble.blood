@@ -30,6 +30,8 @@ priv struct Taking {
     priv depth: u64,
     /// The stream whose dictionary is being copied.
     priv stream: Option<pdf.ObjId>,
+    /// What the page being copied has besides resources of its own, see `shared_resources`.
+    priv shared: Option<pdf.ObjId>,
 }
 
 /// Bytes of a fraction that are kept.
@@ -251,7 +253,7 @@ pub fn NewFile.take(mut n: NewFile, mut d: Document, data: [u8], picks: [Pick]) 
     if main { start_file(mut n, d.lock, d.locked, root)? }
     n.started = true
     for (num, entries, body) in std.mem.take(mut n.early) { put_stream(mut n, num, entries.view_of(), body.view_of()) }
-    let t = Taking { main, map: Map.new(), queue: [], places: places_new(bytes, mut d.doc, mut d.pages), renamed: Map.new(), depth: 0, stream: .None }
+    let t = Taking { main, map: Map.new(), queue: [], places: places_new(bytes, mut d.doc, mut d.pages), renamed: Map.new(), depth: 0, stream: .None, shared: .None }
     let first = n.pages.len()
     let names = names_of_pages(bytes, mut d.doc, d.pages.len(), root)
     let nums: Vec<u64> = []
@@ -341,6 +343,27 @@ priv fn names_of_pages(data: [u8], mut doc: pdf.Doc, count: u64, root: pdf.ObjId
     out
 }
 
+priv fn has_shared_fonts(data: [u8], mut doc: pdf.Doc, t: Taking) -> bool {
+    let .Some(from) = t.shared else { return false }
+    ((try dict_find(data, mut doc, from, "Font")).ok() ?? .None).is_some()
+}
+
+/// Writes the fonts above the page in the page tree that its own ones, `own`, do not hide, since letters are looked up there too:
+/// those among `names`, or all.
+priv fn put_shared_fonts(mut out: std.bytes.Bytes, mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, own: Option<pdf.ObjId>, names: Option<Set<Vec<u8>>>) {
+    let .Some(from) = t.shared else { return }
+    let .Some(fonts) = (try dict_find(data, mut doc, from, "Font")).ok() ?? .None else { return }
+    let .Dict { start, len } = pdf.arena_get(doc.arena, fonts) else { return }
+    for i in 0..len.to_u64() {
+        let e = doc.arena.entries()[start.to_u64() + i]
+        let key = key_bytes(data, doc, e.key)
+        if names is .Some(some) && !some.contains(key) { continue }
+        if own is .Some(o) && pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), o, key.view_of()).is_some() { continue }
+        write_name(mut out, data, doc, e.key)
+        copy_value(mut out, mut n, mut t, data, mut doc, e.val, 0)
+    }
+}
+
 priv fn copy_page(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo, turns: u64, num: u64, removal: Option<u64>, removals: Vec<Removal>, shown: PageView) fails { pdf.Error } {
     let id = pdf.get_obj(data, mut doc, p.obj_num)?
     let again = t.map.get_cloned(p.obj_num) != .Some(num)
@@ -348,11 +371,22 @@ priv fn copy_page(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, p
     if n.smaller { drop.push("Thumb"); drop.push("PieceInfo") }
     if n.clean { drop_all_but(mut drop, data, doc, id, KEPT_IN_PAGE) }
     if again { for key in ["Annots", "StructParents", "B"] { drop.push(key.clone()) } }
+    t.shared = (try shared_resources(data, mut doc, p)).ok() ?? .None
     let out = std.bytes.Bytes.new()
     out.push_str("<</Type/Page/Parent $PAGE_TREE 0 R")
     copy_entries(mut out, mut n, mut t, data, mut doc, id, 0, drop.view_of())
     for (key, value) in [("MediaBox", p.inh_mediabox), ("CropBox", p.inh_cropbox), ("Resources", p.inh_resources)] {
         if n.clean && key == "Resources" { continue }
+        if key == "Resources" && has_shared_fonts(data, mut doc, t) && value is .Some(v) && (try pdf.resolve_obj(data, mut doc, v)).ok() is .Some(own) {
+            out.push_str("/Resources<<")
+            copy_entries(mut out, mut n, mut t, data, mut doc, own, 0, ["Font"])
+            out.push_str("/Font<<")
+            let fonts = (try dict_find(data, mut doc, own, "Font")).ok() ?? .None
+            if fonts is .Some(f) { copy_entries(mut out, mut n, mut t, data, mut doc, f, 0, []) }
+            put_shared_fonts(mut out, mut n, mut t, data, mut doc, fonts, .None)
+            out.push_str(">>>>")
+            continue
+        }
         if value is .Some(v) { out.push_str("/$key"); copy_value(mut out, mut n, mut t, data, mut doc, v, 0) }
         else if key == "Resources" { out.push_str("/Resources<<>>") }
         else if key == "MediaBox" { out.push_str("/MediaBox[0 0 612 792]") }

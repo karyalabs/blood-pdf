@@ -1017,6 +1017,26 @@ fn pages_are_changed_and_changed_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_damaged_file_keeps_its_password_when_pages_change(cx: &mut TestAppContext) {
+    let doc = blood_pdf::Document::open(steps()).unwrap();
+    let mut file = blood_pdf::NewFile::new().all(&doc).lock("u", "o", blood_pdf::Permissions::ALL).save().unwrap();
+    file.truncate(file.windows(9).rposition(|w| w == b"startxref").unwrap());
+    let (view, _, cx) = show(file, cx);
+    cx.simulate_input("u");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let count = view.read_with(cx, |v, _| v.page_count());
+    assert!(count > 1);
+    cx.update(|window, cx| view.update(cx, |v, cx| v.delete_pages(&[0], window, cx)));
+    cx.run_until_parked();
+    let now = view.read_with(cx, |v, _| v.document().unwrap().clone());
+    assert_eq!(now.page_count(), count - 1);
+    let saved = now.save().unwrap();
+    assert_eq!(blood_pdf::Document::open(saved.clone()).err(), Some(blood_pdf::Error::Locked));
+    assert_eq!(blood_pdf::Document::open_with_password(saved, "u").unwrap().page_count(), count - 1);
+}
+
+#[gpui::test]
 fn what_was_filled_in_or_turned_stays_when_pages_change(cx: &mut TestAppContext) {
     let field = "<</Subtype/Widget/FT/Tx/T(a)/Rect[10 100 110 120]/DA(/F 10 Tf 0 g)>>";
     let file = pdf_of(&[("", "7 0 R"), ("", "")], "/AcroForm<</Fields[7 0 R]>>", &[field], "");
