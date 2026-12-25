@@ -16,6 +16,9 @@ east-asian = []
 scripts = []
 # Checking signatures, and signing. Not there by default.
 signatures = ["dep:rustls-native-certs"]
+# Names for drawn signatures typed in scripts such as Arabic and Devanagari. Not there by default.
+shaping = ["dep:harfrust"]
 
 [dependencies]
+harfrust = { version = "0.12", optional = true }
 rustls-native-certs = { version = "0.8", optional = true }

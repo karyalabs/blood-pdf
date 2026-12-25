@@ -643,6 +643,7 @@ dependencies = [
 name = "blood-pdf"
 version = "0.0.1"
 dependencies = [
+ "harfrust 0.12.0",
  "rustls-native-certs",
 ]
 

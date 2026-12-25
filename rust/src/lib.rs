@@ -11,6 +11,8 @@ mod look;
 mod measure;
 mod navigate;
 mod print;
+#[cfg(feature = "shaping")]
+mod shaping;
 #[cfg(feature = "signatures")]
 mod sign;
 mod source;

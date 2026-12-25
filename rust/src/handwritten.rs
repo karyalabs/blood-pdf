@@ -43,13 +43,16 @@ impl Handwritten {
     }
 
     /// The styles that [`Handwritten::typed`] has for `name` on this system: the names of the font files, those that look written by hand
-    /// first. Empty when no font has all the letters, or when they need more than being put side by side, as those of Hindi and Arabic do.
+    /// first. Empty when no font has all the letters. Letters that join or change places, as those of Arabic and Hindi do, need the feature
+    /// `shaping`.
     pub fn styles(name: &str) -> Vec<&'static str> {
-        if name.trim().is_empty() || name.chars().any(|c| c.is_control() || needs_shaping(c)) { return Vec::new(); }
-        let fits = |file: &&str| { let font = fonts::first_of(file); !font.is_empty() && name.chars().all(|c| c == ' ' || glyph_of(&font, c).is_some()) };
-        let written: Vec<&str> = WRITTEN.into_iter().filter(fits).collect();
-        if !written.is_empty() { return written; }
-        LEANING.into_iter().find(fits).into_iter().collect()
+        if name.trim().is_empty() || name.chars().any(char::is_control) { return Vec::new(); }
+        let fits = |file: &&str| { let font = fonts::first_of(file); !font.is_empty() && placed(&font, name.trim()).is_some() };
+        let of = |list: &'static [&str], most: usize| list.iter().copied().filter(fits).take(most).collect::<Vec<_>>();
+        let mut out = of(WRITTEN, usize::MAX);
+        // With one other, where there is little to choose from.
+        for list in [LEANING, LEANED, PLAIN] { if out.len() < 2 { out.extend(of(list, 2 - out.len())); } }
+        out
     }
 
     /// `name` in one of its [`Handwritten::styles`].
@@ -58,26 +61,23 @@ impl Handwritten {
         let font = fonts::first_of(style);
         if name.is_empty() || name.chars().count() > 200 || font.is_empty() { return Err(Error::Unsupported); }
         // Glyphs by their numbers, since not every font names its letters in a way that can be told.
-        let glyphs: Vec<(usize, usize)> = name.chars().map(|c| {
-            let glyph = glyph_of(&font, c).unwrap_or(0);
-            (glyph, advance_of(&font, glyph).unwrap_or(500))
-        }).collect();
-        let text: String = glyphs.iter().map(|g| format!("{:04x}", g.0)).collect();
-        let widths: String = glyphs.iter().map(|g| format!("{}[{}]", g.0, g.1)).collect();
+        let (glyphs, wide) = placed(&font, name).ok_or(Error::Unsupported)?;
+        // Upright letters of a book look a little more like a hand's when they lean.
+        let lean = if LEANED.contains(&style) { 0.2 } else { 0.0 };
+        let text: String = glyphs.iter().map(|g| format!("1 0 {lean} 1 {} {} Tm <{:04x}> Tj\n", 150.0 + g.x / 10.0, 170.0 + g.y / 10.0, g.glyph)).collect();
         let (kind, about, number) = if font.starts_with(b"OTTO") { ("FontFile3", "/Subtype/OpenType", 0) } else { ("FontFile2", "", 2) };
         // Letters reach far out of their boxes in such fonts.
-        let count = name.chars().count() as f32;
-        let (width, height) = (count * 100.0 + 300.0, 400.0);
-        let page = one_page(width, height, &format!("BT /F 100 Tf 150 170 Td <{text}> Tj ET"), &[
+        let (width, height) = (wide / 10.0 + 300.0, 400.0);
+        let page = one_page(width, height, &format!("BT /F 100 Tf {text} ET"), &[
             &[b"<</Type/Font/Subtype/Type0/BaseFont/Hand/Encoding/Identity-H/DescendantFonts[6 0 R]>>"],
             &[format!(
-                "<</Type/Font/Subtype/CIDFontType{number}/BaseFont/Hand/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W[{widths}]\
+                "<</Type/Font/Subtype/CIDFontType{number}/BaseFont/Hand/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>\
                  /FontDescriptor<</Type/FontDescriptor/FontName/Hand/Flags 4/{kind} 7 0 R>>>>",
             ).as_bytes()],
             &[format!("<<{about}/Length {}>>\nstream\n", font.len()).as_bytes(), &font, b"\nendstream"],
         ]);
         let doc = Document::open(page)?;
-        let scale = (SIDE as f32 / width).clamp(0.5, 4.0);
+        let scale = (SIDE as f32 / width).clamp(0.1, 4.0);
         // Once small to see where it is, since a name can fill much less than its page, and then as large as it may be.
         let part = cover_of(&doc, scale)?;
         let better = (f64::from(scale) * SIDE as f64 / f64::from(part.0.max(1))).min(6.0);
@@ -192,28 +192,70 @@ impl Handwritten {
     }
 }
 
-/// Fonts that look written by hand, as macOS, Windows, and Linux with common font packages name their files.
-const WRITTEN: [&str; 17] = [
+/// Fonts that look written by hand, as macOS, Windows, and Linux with common font packages name their files. The last ones are for Hindi,
+/// Arabic and Hebrew.
+const WRITTEN: &[&str] = &[
     "SnellRoundhand.ttc", "Bradley Hand Bold.ttf", "Savoye LET.ttc", "Brush Script.ttf", "Apple Chancery.ttf", "Noteworthy.ttc",
     "segoesc.ttf", "Inkfree.ttf", "segoepr.ttf", "LHANDW.TTF", "BRUSHSCI.TTF", "MTCORSVA.TTF",
     "DancingScript-Regular.ttf", "DancingScript[wght].ttf", "GreatVibes-Regular.ttf", "Caveat[wght].ttf", "Z003-MediumItalic.otf",
+    "Kalam-Regular.ttf", "Waseem.ttc", "Farisi.ttf", "DecoTypeNaskh.ttc", "aldhabi.ttf", "arabtype.ttf", "NotoNastaliqUrdu-Regular.ttf", "DavidCLM-MediumItalic.otf",
 ];
-/// What is taken where there is none of those.
-const LEANING: [&str; 9] = [
-    "Times New Roman Italic.ttf", "timesi.ttf", "LiberationSerif-Italic.ttf", "DejaVuSerif-Italic.ttf", "NotoSerif-Italic.ttf", "DejaVuSans.ttf",
-    "Arial Unicode.ttf", "NotoSansCJK-Regular.ttc", "wqy-zenhei.ttc",
+/// What is taken where there is none of those: letters that lean, then upright ones that are made to lean, for the scripts of South and
+/// Southeast Asia, and then any other.
+const LEANING: &[&str] = &["Times New Roman Italic.ttf", "timesi.ttf", "LiberationSerif-Italic.ttf", "DejaVuSerif-Italic.ttf", "NotoSerif-Italic.ttf"];
+const LEANED: &[&str] = &[
+    "ITFDevanagari.ttc", "Kohinoor.ttc", "KohinoorBangla.ttc", "KohinoorGujarati.ttc", "KohinoorTelugu.ttc", "MuktaMahee.ttc", "Tamil Sangam MN.ttc",
+    "Malayalam Sangam MN.ttc", "NotoSansKannada.ttc", "NotoSansOriya.ttc", "Sinhala Sangam MN.ttc", "NotoSansMyanmar.ttc", "Khmer Sangam MN.ttf", "Thonburi.ttc",
+    "kokila.ttf", "mangal.ttf", "Nirmala.ttc", "Nirmala.ttf", "LeelawUI.ttf", "mmrtext.ttf",
+    "NotoSerifDevanagari-Regular.ttf", "NotoSansDevanagari-Regular.ttf", "Lohit-Devanagari.ttf", "NotoSerifBengali-Regular.ttf", "NotoSerifGujarati-Regular.ttf",
+    "NotoSerifGurmukhi-Regular.ttf", "NotoSansOriya-Regular.ttf", "NotoSerifTamil-Regular.ttf", "NotoSerifTelugu-Regular.ttf", "NotoSerifKannada-Regular.ttf",
+    "NotoSerifMalayalam-Regular.ttf", "NotoSerifSinhala-Regular.ttf", "NotoSerifMyanmar-Regular.ttf", "NotoSerifKhmer-Regular.ttf", "NotoSerifLao-Regular.ttf",
+    "NotoSerifThai-Regular.ttf",
 ];
+const PLAIN: &[&str] = &[
+    "GeezaPro.ttc", "ArialHB.ttc", "times.ttf", "Amiri-Regular.ttf", "NotoNaskhArabic-Regular.ttf", "NotoSerifHebrew-Regular.ttf", "DejaVuSans.ttf", "Arial Unicode.ttf",
+    "NotoSansCJK-Regular.ttc", "wqy-zenhei.ttc",
+];
+
+/// A glyph, and where it goes from the start of the line, in thousandths of the size with y up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Placed {
+    pub glyph: usize,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// The glyphs of `name` and how far they go. `None` if the font lacks a letter.
+#[cfg(feature = "shaping")]
+fn placed(font: &[u8], name: &str) -> Option<(Vec<Placed>, f32)> { crate::shaping::shape(font, name) }
+
+/// The same with one glyph after the other. `None` also for letters that need more than that.
+#[cfg(not(feature = "shaping"))]
+fn placed(font: &[u8], name: &str) -> Option<(Vec<Placed>, f32)> {
+    let mut x = 0.0;
+    let mut out = Vec::new();
+    for c in name.chars() {
+        if needs_shaping(c) { return None; }
+        let glyph = glyph_of(font, c).or((c == ' ').then_some(0))?;
+        out.push(Placed { glyph, x, y: 0.0 });
+        x += advance_of(font, glyph).unwrap_or(500) as f32;
+    }
+    Some((out, x))
+}
 
 /// Letters that change with their neighbors or are put together from several: Hebrew marks, Arabic, the scripts of South and Southeast Asia,
 /// and marks that go over or under a letter.
+#[cfg(not(feature = "shaping"))]
 fn needs_shaping(c: char) -> bool {
     matches!(c as u32, 0x300..=0x36f | 0x590..=0x10ff | 0x1100..=0x11ff | 0x1780..=0x18af | 0x1900..=0x1cff | 0x200b..=0x200f | 0x202a..=0x202e | 0xa800..=0xabff | 0xfb1d..=0xfdff | 0xfe00..=0xfe0f | 0xfe70..=0xfeff | 0x1f000..)
 }
 
 /// The number at `at` in a font file, of `n` bytes.
+#[cfg(not(feature = "shaping"))]
 fn number(file: &[u8], at: usize, n: usize) -> Option<usize> { file.get(at..at.checked_add(n)?).map(|b| b.iter().fold(0, |v, &b| v << 8 | b as usize)) }
 
 /// Where a table of the first font in `file` starts.
+#[cfg(not(feature = "shaping"))]
 fn table(file: &[u8], name: &[u8; 4]) -> Option<usize> {
     let start = if file.starts_with(b"ttcf") { number(file, 12, 4)? } else { 0 };
     let entry = (0..number(file, start + 4, 2)?).map(|i| start + 12 + i * 16).find(|&at| file.get(at..at + 4) == Some(name))?;
@@ -221,6 +263,7 @@ fn table(file: &[u8], name: &[u8; 4]) -> Option<usize> {
 }
 
 /// How far glyph `glyph` moves the pen, in thousandths of the size.
+#[cfg(not(feature = "shaping"))]
 fn advance_of(file: &[u8], glyph: usize) -> Option<usize> {
     let units = number(file, table(file, b"head")? + 18, 2).filter(|&u| u > 0)?;
     // Those past the last one listed are as wide as that.
@@ -229,6 +272,7 @@ fn advance_of(file: &[u8], glyph: usize) -> Option<usize> {
 }
 
 /// The glyph for `c` in the first font of `file`, by the tables that nearly all fonts have for Unicode.
+#[cfg(not(feature = "shaping"))]
 fn glyph_of(file: &[u8], c: char) -> Option<usize> {
     let number = |at: usize, n: usize| number(file, at, n);
     let (cmap, c) = (table(file, b"cmap")?, c as usize);
@@ -432,8 +476,22 @@ mod tests {
         hand.add_to(&doc, 0, &Annotation { color: Some(0x2040c0), ..Annotation::new(AnnotationKind::Stamp, Rect { x0: 0.0, y0: 0.0, x1: 200.0, y1: 100.0 }) }).unwrap();
         assert_eq!(doc.annotations(0).unwrap()[0].kind, AnnotationKind::Stamp);
         assert!(doc.render(0, 1.0).unwrap().rgba.chunks_exact(4).any(|p| p[..3] == [0x20, 0x40, 0xc0]));
-        assert!(Handwritten::styles("आर्य").is_empty() && Handwritten::styles("  ").is_empty() && Handwritten::styles("a\u{f8ff}\u{e123}").is_empty());
+        #[cfg(not(feature = "shaping"))]
+        assert!(Handwritten::styles("आर्य").is_empty());
+        assert!(Handwritten::styles("  ").is_empty() && Handwritten::styles("a\u{f8ff}\u{e123}").is_empty());
         assert_eq!(Handwritten::from_bytes(&hand.to_bytes()), Some(hand));
+    }
+
+    #[cfg(feature = "shaping")]
+    #[test]
+    fn names_of_other_scripts_are_typed_too() {
+        for name in ["आर्यकुमार झा", "محمد علي", "דוד לוי", "আর্য", "Arya आर्य"] {
+            // Systems have fonts for some of them.
+            for style in Handwritten::styles(name) {
+                let hand = Handwritten::typed(name, style).unwrap();
+                assert!(hand.aspect() > 0.8 && hand.aspect() < 9.0, "{name} in {style}: {}", hand.aspect());
+            }
+        }
     }
 
     #[test]
