@@ -3,6 +3,7 @@
 
 export const addAnnotation = (e, handle, data, index, record) => Number(e.pdfr_add_annotation(BigInt(handle), data.ptr, data.len, BigInt(index), record.ptr, record.len));
 export const addFont = (e, handle, data, slot, font) => Number(e.pdfr_add_font(BigInt(handle), data.ptr, data.len, BigInt(slot), font.ptr, font.len));
+export const addPicture = (e, handle, data, index, record, width, height, pixels) => Number(e.pdfr_add_picture(BigInt(handle), data.ptr, data.len, BigInt(index), record.ptr, record.len, BigInt(width), BigInt(height), pixels.ptr, pixels.len));
 export const annotations = (e, handle, data, index) => Number(e.pdfr_annotations(BigInt(handle), data.ptr, data.len, BigInt(index)));
 export const attachment = (e, handle, data, index) => Number(e.pdfr_attachment(BigInt(handle), data.ptr, data.len, BigInt(index)));
 export const attachments = (e, handle, data) => Number(e.pdfr_attachments(BigInt(handle), data.ptr, data.len));

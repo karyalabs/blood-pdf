@@ -68,6 +68,8 @@ impl Viewer {
             cx.notify();
         });
         let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned().into();
+        // Kept while the window is open. An app would store them.
+        pdf.update(cx, |pdf, cx| pdf.set_handwriting(Some(Vec::new()), cx));
         let sidebar = cx.new(|cx| PdfSidebar::new(pdf.clone(), cx));
         #[cfg(feature = "signatures")]
         let signatures = {

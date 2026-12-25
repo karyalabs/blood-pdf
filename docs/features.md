@@ -78,7 +78,7 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | --- | --- | --- | --- |
 | Check signatures, and what changed after signing | (A) X (F) O P M | yes | 1 |
 | Sign with a certificate | (A) X (F) O M | part: Rust, command line | 2 |
-| Draw or type a signature | (A) X (F) J | no | 2 |
+| Draw, type or choose a picture of a signature | (A) X (F) J | yes: GPUI view and Rust; not in the Blood viewer. A drawing, and it says so | 2 |
 | Show what the file permits | (A X F O) P | yes, in the properties | 2 |
 | Set or remove a password | X (M) | yes, by calls and the command line | 3 |
 | Take out content for good (redaction) | X M | yes: GPUI view, calls and the command line; not in the Blood viewer | 3 |

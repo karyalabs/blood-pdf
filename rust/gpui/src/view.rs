@@ -1,6 +1,7 @@
 //! The view's state, and the work it hands to other threads.
 
 mod about;
+mod handwriting;
 mod host;
 mod lens;
 pub(crate) mod look;
@@ -27,6 +28,7 @@ use gpui::{
 use image::{Frame, RgbaImage};
 
 pub use about::AboutWords;
+pub use handwriting::HandwritingWords;
 pub use host::PdfWords;
 pub use marks::{MarkTool, MarkWords};
 pub(crate) use marks::Sketch;
@@ -159,6 +161,8 @@ pub enum PdfEvent {
     AttachmentNotTaken(Error),
     /// The reader filled in a field or changed an annotation. [`PdfView::save`] gives the new file.
     Edited,
+    /// The reader kept or dropped a handwritten signature. [`PdfView::handwriting`] has those that are left, for the host to store.
+    HandwritingKept,
     /// An annotation could not be changed.
     NotAnnotated(Error),
     /// A field did not take what the reader put in.
@@ -391,6 +395,7 @@ pub struct PdfView {
     motion: motion::Motion,
     measuring: measure::Measuring,
     redacting: redact::Redacting,
+    handwriting: handwriting::Handwriting,
     /// What the host colored.
     tints: Vec<(usize, Rect, Hsla)>,
     lens: lens::Lens,
@@ -523,6 +528,7 @@ impl PdfView {
             motion: Default::default(),
             measuring: Default::default(),
             redacting: Default::default(),
+            handwriting: Default::default(),
             tints: Vec::new(),
             lens: Default::default(),
             about: false,
@@ -658,6 +664,7 @@ impl PdfView {
         self.marking.forget();
         self.measuring.turned();
         self.redacting.forget();
+        self.handwriting.forget();
         self.drop_lens();
         self.returning = None;
         self.rearranging = pages::Rearranging::default();
@@ -1299,6 +1306,7 @@ impl PdfView {
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.about { return self.show_properties(false, cx); }
         if self.print.is_some() { return self.close_print(window, cx); }
+        if self.showing_handwriting() { return self.close_handwriting(window, cx); }
         if self.form.open.is_some() { return self.drop_field(window, cx); }
         if self.dismiss_mark() { return cx.notify(); }
         if self.leave_stop(window, cx) { return; }
@@ -1314,7 +1322,7 @@ impl PdfView {
 
     /// Where the link the keyboard is at leads, or the one under the pointer.
     fn hint(&self) -> Option<SharedString> {
-        self.measured().or_else(|| self.stop_hint()).or_else(|| if let Over::Link { page, i } = self.over { self.leads_to(page, i) } else { None })
+        self.handwriting_hint().or_else(|| self.measured()).or_else(|| self.stop_hint()).or_else(|| if let Over::Link { page, i } = self.over { self.leads_to(page, i) } else { None })
     }
 
     fn button(&self, id: &'static str, label: impl Into<SharedString>, cx: &mut Context<Self>, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> gpui::Stateful<gpui::Div> {
@@ -1322,6 +1330,7 @@ impl PdfView {
         let hover = self.theme.text.opacity(0.12);
         div()
             .id(id)
+            .debug_selector(move || id.to_string())
             .role(Role::Button)
             .aria_label(label.clone())
             .px_2()
@@ -1502,6 +1511,7 @@ impl Render for PdfView {
                     .children(self.writing_box())
                     .children(self.notice_box(cx))
                     .children(self.print_box(cx))
+                    .children(self.handwriting_box(cx))
                     .children(self.about_box(cx))
                     .children(self.hint().map(|hint| {
                         div()

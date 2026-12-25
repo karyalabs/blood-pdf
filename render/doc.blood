@@ -91,8 +91,8 @@ pub fn PageView.transform(v: PageView, scale: f64) -> svg.Transform {
 priv fn append_stream(data: [u8], mut doc: pdf.Doc, sid: pdf.ObjId, mut out: Vec<u8>) fails { pdf.Error } {
     let r = pdf.resolve_obj(data, mut doc, sid)?
     match pdf.arena_get(doc.arena, r) {
-        .Stream { dict, data_src: .Main, data_start, data_len } => {
-            let (sealed, open) = unsealed(data, mut doc, data_start, data_len)
+        .Stream { dict, data_src, data_start, data_len } => {
+            let (sealed, open) = unsealed(data, mut doc, data_src, data_start, data_len)
             let raw = if sealed { open.view_of() } else { data[data_start..(data_start + data_len)] }
             let dec = decode_stream(data, mut doc, dict, raw)?
             out.push_bytes(dec.view_of())

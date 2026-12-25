@@ -18,6 +18,9 @@ pub enum MarkTool {
     #[default]
     Select,
     Highlight, Underline, StrikeOut, Note, Text, Draw, Rectangle, Ellipse, Line, Arrow, Stamp,
+    /// Puts down a signature written by hand, see [`PdfView::show_handwriting`]. The bar has a button for that instead, so [`MarkTool::ALL`]
+    /// goes without.
+    Handwritten,
 }
 
 impl MarkTool {
@@ -38,7 +41,7 @@ impl MarkTool {
             MarkTool::Rectangle => AnnotationKind::Rectangle,
             MarkTool::Ellipse => AnnotationKind::Ellipse,
             MarkTool::Line | MarkTool::Arrow => AnnotationKind::Line,
-            MarkTool::Stamp => AnnotationKind::Stamp,
+            MarkTool::Stamp | MarkTool::Handwritten => AnnotationKind::Stamp,
         })
     }
 }
@@ -83,6 +86,9 @@ impl Default for MarkWords {
 }
 
 impl MarkWords {
+    /// What `a` is called, with `handwritten` for a signature written by hand.
+    pub(crate) fn name(&self, a: &Annotation, handwritten: &SharedString) -> SharedString { if is_handwritten(a) { handwritten.clone() } else { self.kind(a.kind) } }
+
     /// What an annotation of some kind is called.
     pub fn kind(&self, kind: AnnotationKind) -> SharedString {
         let kind = if kind == AnnotationKind::Squiggly { AnnotationKind::Underline } else { kind };
@@ -196,6 +202,17 @@ fn is_on(a: &Annotation, (x, y): (f32, f32), slack: f32) -> bool {
     a.points.iter().any(|s| s.windows(2).any(|w| off_line((x, y), w[0], w[1]) <= slack + a.width / 2.0))
 }
 
+fn is_handwritten(a: &Annotation) -> bool { a.subject == blood_pdf::HANDWRITTEN }
+
+/// The box of `a` after a drag. Signatures and pictures keep their shape.
+fn dragged_box(a: &Annotation, dx: f32, dy: f32, resize: bool) -> Rect {
+    let r = a.area;
+    if !resize || !(is_handwritten(a) || (a.kind == AnnotationKind::Stamp && a.name.is_empty())) { return dragged(r, dx, dy, resize); }
+    let (w, h) = ((r.x1 - r.x0).max(0.1), (r.y1 - r.y0).max(0.1));
+    let k = ((w + dx) / w).max((h + dy) / h).max(8.0 / w.max(h));
+    Rect { x1: r.x0 + w * k, y1: r.y0 + h * k, ..r }
+}
+
 /// A box after it was dragged by its middle, or by its lower right corner.
 fn dragged(r: Rect, dx: f32, dy: f32, resize: bool) -> Rect {
     if resize { Rect { x1: (r.x1 + dx).max(r.x0 + 6.0), y1: (r.y1 + dy).max(r.y0 + 6.0), ..r } }
@@ -289,6 +306,8 @@ impl PdfView {
     pub fn set_mark_tool(&mut self, tool: MarkTool, window: &mut Window, cx: &mut Context<Self>) {
         self.end_writing(true, window, cx);
         self.marking.picked = None;
+        self.handwriting.forget();
+        if tool == MarkTool::Handwritten { return self.show_handwriting(window, cx); }
         if tool.kind().is_some_and(on_text) && self.selection.is_some_and(|s| s.all || s.anchor != s.head) { return self.mark_selection(tool, cx); }
         self.marking.tool = tool;
         // One tool at a time.
@@ -414,14 +433,14 @@ impl PdfView {
         self.write_in(page, a, window, cx);
     }
 
-    fn sign(&self, a: &mut Annotation) {
+    pub(super) fn sign(&self, a: &mut Annotation) {
         if a.author.is_empty() { a.author.clone_from(&self.marking.author); }
         a.created = now();
         a.modified.clone_from(&a.created);
     }
 
     /// Changes the document on another thread, in the order these are called, and draws what changed.
-    fn edit_marks(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&Document) -> Result<Touched, Error> + Send + 'static) {
+    pub(super) fn edit_marks(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&Document) -> Result<Touched, Error> + Send + 'static) {
         let Some(doc) = self.document().cloned() else { return };
         let (edits, document) = (self.form.push_marks(Box::new(edit)), self.opened);
         let turns = self.turns;
@@ -519,11 +538,15 @@ impl PdfView {
                 if dx.abs() + dy.abs() <= 3.0 {
                     if under.is_some() { self.write_in_picked(false, window, cx); }
                 } else if let Some((page, a)) = self.picked_annotation() {
-                    let a = Annotation { area: dragged(a.area, dx, dy, g.resize), ..a.clone() };
+                    let area = dragged_box(a, dx, dy, g.resize);
+                    // The pen's width goes with a signature's size.
+                    let width = if is_handwritten(a) { a.width * (area.y1 - area.y0) / (a.area.y1 - a.area.y0).max(0.1) } else { a.width };
+                    let a = Annotation { area, width, ..a.clone() };
                     self.change_annotation(page, a, cx);
                 }
                 return;
             }
+            if tool == MarkTool::Handwritten { return self.drop_handwritten(g.page, g.from, g.to, self.page_points(g.page), cx); }
             let Some(mut made) = drawn(tool, g.from, g.to, &self.marking.stroke, self.page_points(g.page)) else { return };
             let color = self.marking.color;
             made.color = Some(if tool == MarkTool::Text && color == YELLOW { BLACK } else { color });
@@ -577,6 +600,7 @@ impl PdfView {
 
     /// Puts the tool away and lets go of the picked annotation. Returns whether there was either.
     pub(super) fn dismiss_mark(&mut self) -> bool {
+        self.handwriting.forget();
         self.marking.picked.take().is_some() | (std::mem::take(&mut self.marking.tool) != MarkTool::Select)
     }
 
@@ -588,7 +612,7 @@ impl PdfView {
         let frame = self.theme.selection.alpha(1.0);
         let grab = self.marking.grab;
         if let Some((page, a)) = self.picked_annotation() {
-            let area = grab.map_or(a.area, |g| dragged(a.area, g.to.0 - g.from.0, g.to.1 - g.from.1, g.resize));
+            let area = grab.map_or(a.area, |g| dragged_box(a, g.to.0 - g.from.0, g.to.1 - g.from.1, g.resize));
             out.push(Sketch::Box { page, area, round: false, color: frame, filled: false });
             if can_resize(a) { out.push(Sketch::Box { page, area: self.handle(area), round: false, color: frame, filled: true }); }
         }
@@ -632,6 +656,7 @@ impl PdfView {
                 div().rounded_md().when(self.marking.tool == tool, |d| d.bg(down)).child(self.button(id, name, cx, move |view, window, cx| view.set_mark_tool(tool, window, cx)))
             })
             .collect();
+        let hand = self.button("handwriting", self.words.handwriting.title.clone(), cx, |view, window, cx| view.show_handwriting(window, cx));
         let colors: Vec<_> = COLORS
             .into_iter()
             .map(|color| {
@@ -654,7 +679,7 @@ impl PdfView {
             .when(picked.is_some(), |d| d.child(self.button("answer", words.answer, cx, |view, window, cx| view.write_in_picked(true, window, cx))))
             .when(picked == Some(false), |d| d.child(self.button("delete", words.delete, cx, |view, _, cx| { view.delete_picked(cx); })));
         let bar = div().flex().flex_col().flex_none().gap_1().p_1().bg(self.theme.panel).border_b_1().border_color(self.theme.border);
-        bar.child(div().flex().flex_wrap().gap_1().children(tools)).child(looks)
+        bar.child(div().flex().flex_wrap().gap_1().children(tools).child(hand)).child(looks)
     }
 }
 

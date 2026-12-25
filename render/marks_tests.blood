@@ -146,3 +146,54 @@ test "a record holds all of an annotation" {
     assert annotation_from(out.view_of()) == .Some(a)
     for n in 0..out.len() { assert annotation_from(out.view_of()[0..n]).is_none() }
 }
+
+/// Two pixels side by side, red and a blue that covers half, above a green one and one that is not there.
+priv fn small_picture() -> Vec<u8> { [255, 0, 0, 255, 0, 0, 255, 128, 0, 255, 0, 255, 9, 9, 9, 0] }
+
+priv fn shows_picture(c: svg.Canvas, x: u64, y: u64, size: u64) -> bool {
+    let q = size / 4
+    at(c, x + q, y + q) == 0xff0000 && is_near(c, x + q * 3, y + q, 0x7f7fff) && at(c, x + q, y + q * 3) == 0x00ff00 && at(c, x + q * 3, y + q * 3) == 0xffffff
+}
+
+test "a picture stands upright as a stamp, moves, stretches, and is saved" {
+    for turn in [0u64, 90, 180, 270] {
+        let file = nav_file("", ["/Rotate $turn/MediaBox[0 0 200 200]"], ["<</Broken"])
+        let whole = Tile { x: 0, y: 0, w: 200, h: 200 }
+        let d = Document.open(file.view_of())?
+        let mark = red_mark(.Ink, area(20.0, 40.0, 60.0, 80.0), [])
+        mark.subject = "Handwritten"
+        mark.name = "Approved"
+        let id = d.add_picture(file.view_of(), 0, mark, 2, 2, small_picture().view_of())?
+        assert shows_picture(d.render(file.view_of(), 0, 1.0, whole)?, 20, 40, 40)
+        let a = d.annotations(file.view_of(), 0)?[0].clone()
+        assert a.id == id && a.kind == .Stamp && a.name.is_empty() && a.subject == "Handwritten" && same_area(a.area, mark.area)
+        // A color says nothing about a picture, and a text does not show.
+        a.area = area(100.0, 100.0, 180.0, 180.0)
+        a.color = .Some(0x123456)
+        a.text = "mine"
+        d.change_annotation(file.view_of(), a)?
+        assert shows_picture(d.render(file.view_of(), 0, 1.0, whole)?, 100, 100, 80)
+        // Another reading of the file takes it along, and so does a second copy.
+        make_sound(mut d, file.view_of())
+        assert d.fixed.is_some() && shows_picture(d.render(file.view_of(), 0, 1.0, whole)?, 100, 100, 80)
+        let copy = d.save(file.view_of())?
+        assert d.save(file.view_of())? == copy
+        let again = Document.open(copy.view_of())?
+        assert shows_picture(again.render(copy.view_of(), 0, 1.0, whole)?, 100, 100, 80)
+        let b = again.annotations(copy.view_of(), 0)?[0].clone()
+        assert b.text == "mine" && b.kind == .Stamp
+        b.area = area(20.0, 40.0, 60.0, 80.0)
+        b.color = .None
+        again.change_annotation(copy.view_of(), b)?
+        assert shows_picture(again.render(copy.view_of(), 0, 1.0, whole)?, 20, 40, 40)
+        assert d.undo_annotation(file.view_of(), false) == .Some(0) && shows_picture(d.render(file.view_of(), 0, 1.0, whole)?, 20, 40, 40)
+    }
+}
+
+test "a picture has to have all its pixels" {
+    let file = marked_file("", "null")
+    let d = Document.open(file.view_of())?
+    let mark = red_mark(.Stamp, area(20.0, 40.0, 60.0, 80.0), [])
+    for (w, h) in [(2u64, 3u64), (0, 0), (1 << 63, 2)] { assert (try d.add_picture(file.view_of(), 0, mark, w, h, small_picture().view_of())).is_err() }
+    assert !d.is_changed()
+}

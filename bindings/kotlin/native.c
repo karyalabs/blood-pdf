@@ -18,6 +18,12 @@ JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_addFont(JNIEnv *env, 
     return checked(pdfr_add_font((uint64_t)handle, at(env, data), (size_t)data_len, (uint64_t)slot, at(env, font), (size_t)font_len));
 }
 
+JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_addPicture(JNIEnv *env, jclass type, jlong handle, jobject data, jlong data_len, jlong index, jobject record, jlong record_len, jlong width, jlong height, jobject pixels, jlong pixels_len) {
+    (void)env, (void)type;
+    blood_thread_enter();
+    return checked(pdfr_add_picture((uint64_t)handle, at(env, data), (size_t)data_len, (uint64_t)index, at(env, record), (size_t)record_len, (uint64_t)width, (uint64_t)height, at(env, pixels), (size_t)pixels_len));
+}
+
 JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_annotations(JNIEnv *env, jclass type, jlong handle, jobject data, jlong data_len, jlong index) {
     (void)env, (void)type;
     blood_thread_enter();
