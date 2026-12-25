@@ -1,0 +1,275 @@
+/// The text without its pages: one column that fits the window, one page's text at a time.
+namespace viewer
+
+/// A cell of a table: its text, the columns it takes, and whether it heads a column.
+priv struct ProseCell {
+    priv text: str,
+    priv span: u64,
+    priv head: bool,
+}
+
+/// A paragraph, a heading or the like. `cells` make it a row of a table with `columns`.
+priv struct ProseBlock {
+    priv role: pdfrender.Role,
+    priv level: u32,
+    priv text: str,
+    /// The bullet or number before it.
+    priv mark: str,
+    /// How many lists it is in.
+    priv indent: u64,
+    priv cells: Vec<ProseCell> = [],
+    priv columns: u64 = 0,
+    /// Of a figure, once it is drawn, and its size in points.
+    priv area: viewer.layout.Area = viewer.layout.Area { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 },
+    priv image: ui.ImageId = ui.ImageId.none(),
+    priv w: f32 = 0.0,
+    priv h: f32 = 0.0,
+}
+
+pub struct Prose {
+    pub on: bool = false,
+    /// The page whose text shows, and the page the layout was on when it was chosen.
+    priv at: u64 = 0,
+    priv seen: u64 = 0,
+    /// The page `blocks` came from.
+    priv loaded: Option<u64> = .None,
+    priv blocks: Vec<ProseBlock> = [],
+    priv size: f32 = 17.0,
+    /// How far keys are still to scroll, in points.
+    priv far: f32 = 0.0,
+}
+
+priv const PROSE_PT: f32 = 17.0
+/// The widest a line gets, in points.
+priv const COLUMN_PT: f32 = 720.0
+priv const MAX_PROSE: u64 = 1500
+/// Figures drawn for one page.
+priv const MAX_FIGURES: u64 = 12
+
+priv fn put_prose(t: pdfrender.PageText, mut out: Vec<ProseBlock>, from: u64, to: u64, role: pdfrender.Role, level: u32, indent: u64, mut mark: str) {
+    if to <= from || out.len() >= MAX_PROSE { return }
+    let text = t.copied(from, to).trim()
+    if text != "" { out.push(ProseBlock { role, level, text: move text, mark: std.mem.take(mut mark), indent }) }
+}
+
+/// The blocks of a page's text, in reading order.
+priv fn prose_of(t: pdfrender.PageText) -> Vec<ProseBlock> {
+    let out: Vec<ProseBlock> = []
+    let lists: Vec<u32> = []
+    let mark: str = ""
+    let columns: u64 = 1
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < t.nodes.len() {
+        let n = t.nodes[i]
+        while lists.len() > 0 && lists[lists.len() - 1] >= n.depth { let _ = try lists.pop() }
+        let indent = lists.len()
+        if n.from > done { put_prose(t, mut out, done, n.from, .Paragraph, 0, indent, mut mark); done = n.from }
+        let next = i + 1
+        while next < t.nodes.len() && t.nodes[next].depth > n.depth { next += 1 }
+        let inside = next > i + 1
+        match n.role {
+            .Artifact => { done = std.num.max<u64>(done, n.to); i = next; continue },
+            .Label => { mark = t.copied(n.from, n.to).trim(); done = std.num.max<u64>(done, n.to); i = next; continue },
+            .Figure => {
+                let area = layout_area(n.area)
+                if out.len() < MAX_PROSE && (n.alt != "" || area.x1 > area.x0) { out.push(ProseBlock { role: .Figure, level: 0, text: n.alt.clone(), mark: "", indent, area }) }
+                done = std.num.max<u64>(done, n.to)
+                i = next
+                continue
+            },
+            .Table => {
+                columns = 1
+                let here: u64 = 0
+                for k in i + 1..next {
+                    if t.nodes[k].role is .Row { here = 0 }
+                    if t.nodes[k].role is .Cell | .HeaderCell { here += std.num.max<u64>(t.nodes[k].columns.to_u64(), 1); columns = std.num.max<u64>(columns, here) }
+                }
+            },
+            .Row => {
+                let cells: Vec<ProseCell> = []
+                for k in i + 1..next {
+                    let c = t.nodes[k]
+                    if c.role is .Cell | .HeaderCell && c.depth == n.depth + 1 {
+                        cells.push(ProseCell { text: t.copied(c.from, c.to).trim(), span: std.num.max<u64>(c.columns.to_u64(), 1), head: c.role is .HeaderCell })
+                    }
+                }
+                if cells.len() > 0 {
+                    if out.len() < MAX_PROSE { out.push(ProseBlock { role: .Row, level: 0, text: "", mark: "", indent, cells: move cells, columns }) }
+                    done = std.num.max<u64>(done, n.to)
+                    i = next
+                    continue
+                }
+            },
+            .List | .Contents => lists.push(n.depth),
+            _ => {},
+        }
+        if !inside || n.role is .Heading {
+            put_prose(t, mut out, std.num.max<u64>(done, n.from), n.to, n.role, n.level, indent, mut mark)
+            done = std.num.max<u64>(done, n.to)
+            i = next
+        } else { i += 1 }
+    }
+    put_prose(t, mut out, done, t.chars.len(), .Paragraph, 0, 0, mut mark)
+    move out
+}
+
+priv fn drop_prose(mut a: App, mut sh: ui.Window) needs { ui.WindowHost } {
+    for b in std.mem.take(mut a.prose.blocks) { if !b.image.is_none() { sh.release_image(b.image) } }
+    a.prose.loaded = .None
+}
+
+/// Reads the page the reader is on, unless it is there. Returns whether it had to.
+priv fn load_prose(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    // Whatever moved the pages moves the text.
+    if a.layout.current() != a.prose.seen { a.prose.seen = a.layout.current(); a.prose.at = a.prose.seen }
+    let page = a.prose.at
+    if a.prose.loaded == .Some(page) || page >= a.layout.page_count() { return false }
+    drop_prose(mut a, mut sh)
+    a.prose.loaded = .Some(page)
+    let blocks = try {
+        let t = doc.page_text(data, page)?
+        while fonts.supply(mut doc) { t = doc.page_text(data, page)? }
+        prose_of(t)
+    } catch { _ => [] }
+    let drawn: u64 = 0
+    for i in 0..blocks.len() {
+        let area = blocks[i].area
+        let w = area.x1 - area.x0
+        let h = area.y1 - area.y0
+        if w < 4.0 || h < 4.0 || drawn >= MAX_FIGURES { continue }
+        drawn += 1
+        let wide = std.num.min<f64>(std.num.min<f64>(w * 4.0 / 3.0, COLUMN_PT.to_f64()), 640.0 * w / h)
+        let scale = wide / w * a.layout.backing
+        let tile = pdfrender.Tile { x: (std.num.max<f64>(area.x0, 0.0) * scale).to_u64(), y: (std.num.max<f64>(area.y0, 0.0) * scale).to_u64(), w: std.num.max<u64>((w * scale).to_u64(), 1), h: std.num.max<u64>((h * scale).to_u64(), 1) }
+        // One that cannot be drawn leaves its description.
+        blocks[i].image = try {
+            let canvas = doc.render(data, page, scale, tile)?
+            while fonts.supply(mut doc) { canvas = doc.render(data, page, scale, tile)? }
+            if paper_colors(a.looks.paper) is .Some(c) { let n = canvas.pixels.len(); pdfrender.recolor(mut canvas.pixels[0..n], c.0, c.1) }
+            sh.upload_image(canvas.pixels.view_of(), tile.w, tile.h)
+        } catch { _ => ui.ImageId.none() }
+        blocks[i].w = wide.to_f32()
+        blocks[i].h = (wide * h / w).to_f32()
+    }
+    a.prose.blocks = move blocks
+    true
+}
+
+pub fn App.toggle_prose(mut a: App) {
+    a.leave_field()
+    a.end_remark(true)
+    a.stop = .None
+    a.over = .Nothing
+    a.prose.on = !a.prose.on
+    a.prose.seen = a.layout.current()
+    a.prose.at = a.prose.seen
+    // What the pages looked like may have changed meanwhile.
+    a.prose.far = 0.0
+}
+
+/// Takes a message for the text in place of the pages. Returns whether it was one.
+priv fn update_prose(mut a: App, msg: Msg) -> bool {
+    if !a.prose.on { return false }
+    let last = a.layout.page_count().saturating_sub(1)
+    match msg {
+        .Zoom { up } => a.prose.size = std.num.clamp<f32>(a.prose.size * (if up { 1.1 } else { 1.0 / 1.1 }), 9.0, 44.0),
+        .ActualSize => a.prose.size = PROSE_PT,
+        .Screens { tenths } => a.prose.far += a.side_height() * tenths.to_f32() / 10.0,
+        .NextPage => turn_prose(mut a, std.num.min<u64>(a.prose.at + 1, last)),
+        .PreviousPage => turn_prose(mut a, a.prose.at.saturating_sub(1)),
+        .First => turn_prose(mut a, 0),
+        .Last => turn_prose(mut a, last),
+        _ => return false,
+    }
+    true
+}
+
+/// Goes to a page's text. The pages follow, though the last ones may all show at once there.
+priv fn turn_prose(mut a: App, page: u64) {
+    a.layout.go_to(page)
+    a.prose.seen = a.layout.current()
+    a.prose.at = page
+}
+
+/// Scrolls the text as far as the keys asked. Past its end comes the next page.
+priv fn scroll_prose(mut a: App, mut w: ui.Scene<Msg>) -> bool {
+    let far = std.mem.replace(mut a.prose.far, 0.0)
+    if !a.prose.on || far == 0.0 { return false }
+    let vp = w.vp()
+    let .Some(range) = w.scroll_range(vp.w / 2.0, vp.h - 40.0) else { return false }
+    if w.eph.scroll_by(ui.Id { bits: range.key }, far, range.most, w.now_ns) { return true }
+    if far > 0.0 && a.prose.at + 1 < a.layout.page_count() { turn_prose(mut a, a.prose.at + 1) }
+    true
+}
+
+priv fn draw_prose(a: App, mut v: ui.View<Msg>, vw: f32, vh: f32) {
+    let colors = paper_colors(a.looks.paper) ?? (0xffffff, 0x18181b)
+    let paper = ui.Color.from_rgb(colors.0, 1.0)
+    let ink = ui.Color.from_rgb(colors.1, 1.0)
+    let faint = ui.Color.over_srgb(paper, ink, 0.06)
+    let edge = ui.Color.over_srgb(paper, ink, 0.25)
+    let soft = ui.Color.over_srgb(paper, ink, 0.65)
+    let size = a.prose.size
+    let wide = std.num.max<f32>(std.num.min<f32>(vw - 48.0, COLUMN_PT), 120.0)
+    let page = a.prose.at
+    v.scroll("text${page}", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: v.style(ui.Style { bg: .Some(paper) }) }) { mut v =>
+        v.col("middle", ui.Box { w: .Fixed { pt: vw }, h: .Hug, align: .Center, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
+            v.col("column", ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v =>
+                let small = v.style(ui.Style { color: .Some(soft), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+                v.text("page", "Page ${a.page_name(page)}", small)
+                for i in 0..a.prose.blocks.len() {
+                    let b = a.prose.blocks[i]
+                    let indent = std.num.min<u64>(b.indent, 8).to_f32() * size * 1.4
+                    let room = std.num.max<f32>(wide - indent, 60.0)
+                    let table = b.cells.len() > 0
+                    let above = if table { 0.0 } else if b.role is .Heading { size } else { size * 0.6 }
+                    v.col_ix(i, ui.Box { w: .Fixed { pt: wide }, h: .Hug, pad: ui.Insets { left: indent, top: above, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        if table { draw_prose_row(b, mut v, room, size, ink, faint, edge) }
+                        else if b.role is .Figure {
+                            if b.image.is_none() { v.text_box("alt", if b.text == "" { "[Figure]" } else { "[Figure: ${b.text}]" }, .Fixed { pt: room }, .Hug, v.style(ui.Style { color: .Some(soft), font: ui.Font.sized(size, ui.FACE_REGULAR) })) }
+                            else {
+                                let fit = std.num.min<f32>(room / b.w, 1.0)
+                                v.image("figure", ui.Size { w: b.w * fit, h: b.h * fit }, b.image)
+                                if b.text != "" { v.text_box("alt", b.text, .Fixed { pt: room }, .Hug, small) }
+                            }
+                        } else {
+                            let grown: f32 = match b.role {
+                                .Heading => if b.level <= 1 { 1.7 } else if b.level == 2 { 1.4 } else if b.level == 3 { 1.2 } else { 1.05 },
+                                .Code | .Caption | .Note => 0.86,
+                                _ => 1.0,
+                            }
+                            let face = if b.role is .Heading { ui.FACE_SEMIBOLD } else if b.role is .Code { ui.FACE_MONO } else { ui.FACE_REGULAR }
+                            let plain = ui.Style { color: .Some(if b.role is .Caption | .Quote { soft } else { ink }), pad: ui.Insets.zero(), font: ui.Font.sized(size * grown, face) }
+                            let look = v.style(if b.role is .Code { ui.Style { bg: .Some(faint), pad: ui.Insets.xy(8.0, 5.0), radius: 4.0, ..plain } } else { plain })
+                            if b.mark == "" { v.text_box("words", b.text, .Fixed { pt: room }, .Hug, look) }
+                            else {
+                                let hang = std.num.max<f32>(size * 1.4, b.mark.len().to_f32() * size * 0.62)
+                                v.row("item", ui.Box { w: .Fixed { pt: room }, h: .Hug }) { mut v =>
+                                    v.text_box("mark", b.mark, .Fixed { pt: hang }, .Hug, look)
+                                    v.text_box("words", b.text, .Fixed { pt: std.num.max<f32>(room - hang, 40.0) }, .Hug, look)
+                                }
+                            }
+                        }
+                    }
+                }
+                if a.prose.loaded == .Some(page) && a.prose.blocks.len() == 0 { v.text("none", "This page has no text.", small) }
+                if page + 1 < a.layout.page_count() {
+                    v.spacer("end", .Fill, .Fixed { pt: 20.0 })
+                    v.button("more", "Next page", .NextPage)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_prose_row(b: ProseBlock, mut v: ui.View<Msg>, room: f32, size: f32, ink: ui.Color, faint: ui.Color, edge: ui.Color) {
+    let share = room / std.num.max<u64>(b.columns, 1).to_f32()
+    v.row("row", ui.Box { w: .Fixed { pt: room }, h: .Hug, style: v.style(ui.Style { border_w: 0.5, border: .Some(edge), pad: ui.Insets.zero() }) }) { mut v =>
+        for i in 0..b.cells.len() {
+            let c = b.cells[i]
+            let look = v.style(ui.Style { bg: .Some(if c.head { faint } else { ui.Color.clear() }), color: .Some(ink), pad: ui.Insets.xy(8.0, 4.0), font: ui.Font.sized(size * 0.86, if c.head { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) })
+            v.col_ix(i, ui.Box { w: .Fixed { pt: share * c.span.to_f32() }, h: .Hug }) { mut v => v.text_box("cell", c.text, .Fixed { pt: share * c.span.to_f32() }, .Hug, look) }
+        }
+    }
+}
