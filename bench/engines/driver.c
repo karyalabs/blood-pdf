@@ -4,9 +4,12 @@
  *   driver doc FILE SCALE WORKERS PAGES     open and draw the first PAGES pages once each
  *   driver check FILE SCALE PAGES DIR       write pages (1,5,9) as DIR/N.ppm; not timed
  *
+ *   driver worker FILE SCALE PAGES SHARED   one worker of `doc` on a Mac
+ *
  * The file is read into memory first, so no disk is timed. Bitmaps are hashed outside the timed part; the runner
  * compares the hash of page 1 with that of the checked picture, so what was timed is what was checked. */
 #include "engine.h"
+#include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -20,6 +23,11 @@
 #include <unistd.h>
 #ifdef __APPLE__
 #include <libproc.h>
+#endif
+
+/* Apple's frameworks, which PDFium uses for fonts on a Mac, don't work in a process that was forked and not started anew. */
+#ifdef __APPLE__
+#define EXEC_WORKERS
 #endif
 
 /* A page past this many pixels is drawn smaller, the same for everyone. */
@@ -47,9 +55,13 @@ static long peak_kb(void) {
     if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&info) == 0) return info.ri_lifetime_max_phys_footprint / 1024;
     return -1;
 #else
-    struct rusage r;
-    getrusage(RUSAGE_SELF, &r);
-    return r.ru_maxrss;
+    /* Not getrusage's: that one remembers the process that started this one. */
+    char line[256];
+    long kb = -1;
+    FILE *f = fopen("/proc/self/status", "r");
+    while (f && fgets(line, sizeof line, f)) sscanf(line, "VmHWM: %ld", &kb);
+    if (f) fclose(f);
+    return kb;
 #endif
 }
 
@@ -145,8 +157,23 @@ static void *work(void *arg) {
     return NULL;
 }
 
-static int time_doc(const uint8_t *bytes, size_t len, double scale, int workers, int limit) {
+/* What the workers share is in a file on a Mac, and in memory alone elsewhere. */
+static Shared *shared_file(const char *path) {
+    int fd = open(path, O_RDWR);
+    if (fd < 0 || ftruncate(fd, sizeof(Shared))) return NULL;
+    Shared *sh = mmap(NULL, sizeof *sh, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    return sh == MAP_FAILED ? NULL : sh;
+}
+
+static int time_doc(char **argv, const uint8_t *bytes, size_t len, double scale, int workers, int limit) {
+#ifdef EXEC_WORKERS
+    char path[] = "/tmp/bench-XXXXXX";
+    close(mkstemp(path));
+    Shared *sh = shared_file(path);
+    if (!sh) return fail("shared memory");
+#else
     Shared *sh = mmap(NULL, sizeof *sh, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+#endif
     Job job = {bytes, len, scale, limit, sh};
     int threads = engine_wants_threads(), died = 0;
     double start = now(), cpu = cpu_of(RUSAGE_SELF) + cpu_of(RUSAGE_CHILDREN);
@@ -166,6 +193,10 @@ static int time_doc(const uint8_t *bytes, size_t len, double scale, int workers,
     } else {
         for (int i = 0; i < workers; i++) {
             if (fork() == 0) {
+#ifdef EXEC_WORKERS
+                execl(argv[0], argv[0], "worker", argv[2], argv[3], argv[5], path, NULL);
+                _exit(1);
+#endif
                 engine_init();
                 work(&job);
                 atomic_fetch_add(&sh->peak, peak_kb());
@@ -178,10 +209,22 @@ static int time_doc(const uint8_t *bytes, size_t len, double scale, int workers,
         }
     }
     double took = now() - start;
+#ifdef EXEC_WORKERS
+    unlink(path);
+#endif
     cpu = cpu_of(RUSAGE_SELF) + cpu_of(RUSAGE_CHILDREN) - cpu;
     if (!atomic_load(&sh->opened)) return fail("open");
     printf("{\"ok\":true,\"pages\":%d,\"drawn\":%d,\"failed\":%d,\"died\":%d,\"workers\":%d,\"ms\":%.4f,\"cpu\":%.4f,\"peak_kb\":%ld}\n",
            atomic_load(&sh->pages), atomic_load(&sh->drawn), atomic_load(&sh->failed), died, workers, took, cpu, atomic_load(&sh->peak));
+    return 0;
+}
+
+static int worker(const uint8_t *bytes, size_t len, double scale, int limit, const char *path) {
+    Shared *sh = shared_file(path);
+    if (!sh) return 1;
+    engine_init();
+    work(&(Job){bytes, len, scale, limit, sh});
+    atomic_fetch_add(&sh->peak, peak_kb());
     return 0;
 }
 
@@ -236,8 +279,9 @@ int main(int argc, char **argv) {
     /* Leaving without cleaning up keeps an engine's teardown out of the results. */
     int code = 2;
     if (!strcmp(argv[1], "page")) code = time_page(bytes, len, scale, atoi(argv[4]));
-    if (!strcmp(argv[1], "doc") && argc > 5) code = time_doc(bytes, len, scale, atoi(argv[4]), atoi(argv[5]));
+    if (!strcmp(argv[1], "doc") && argc > 5) code = time_doc(argv, bytes, len, scale, atoi(argv[4]), atoi(argv[5]));
     if (!strcmp(argv[1], "check") && argc > 5) code = check(bytes, len, scale, argv[4], argv[5]);
+    if (!strcmp(argv[1], "worker") && argc > 5) code = worker(bytes, len, scale, atoi(argv[4]), argv[5]);
     fflush(stdout);
     _exit(code);
 }

@@ -6,7 +6,7 @@ python3 bench/run.py
 
 One command: it downloads the other engines, builds a driver around each, downloads the test files, checks who draws what
 right, times everything, and writes `bench/work/report.md` and `results.json` with every single sample. It needs git, make,
-clang, Python 3.12 or newer, Rust, Blood 0.0.22 and Node. It takes about two hours at the default size; `--per-source 5 --rounds 3` is a
+clang, Python 3.9 or newer, Rust, Blood 0.0.22 and Node. It takes about two hours at the default size; `--per-source 5 --rounds 3` is a
 short run. The latest report is [RESULTS.md](RESULTS.md).
 
 Do you think the files were picked to suit us? `--seed anything-you-like` draws others from the same sources, `--per-source 0`
@@ -38,7 +38,7 @@ commercial engines (Foxit, Apryse, Adobe), whose licenses or builds we can't put
 - **Clock.** `engines/driver.c` times all native engines with the same code. The file is in memory before the clock starts.
 - **Start.** Every sample is a new process, so nothing is left from an earlier file, not even a decoded font. pdf.js gets a new tab.
 - **Threads.** One, for everything but "all workers". There each worker takes the next page of the document; workers are processes for every
-  engine, because PDFium allows nothing else, and threads for Apple's, which can't fork. The processor time is in `results.json`, so you can see who used more than one core.
+  engine, because PDFium allows nothing else, and threads for Apple's frameworks. The processor time is in `results.json`, so you can see who used more than one core.
 - **Order.** Every round goes over all files, and the engines take turns in a random order for each file. The middle round counts.
 
 ## What is measured

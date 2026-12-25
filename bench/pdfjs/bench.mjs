@@ -119,7 +119,8 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
   } catch (e) {
     answer = { ok: false, why: e.message === "timeout" ? "timeout" : "crash" };
   }
-  context.close().catch(() => {});
+  // Wait for the tab to be gone, so that it takes no time from the engine that comes next.
+  await context.close().catch(() => {});
   console.log(JSON.stringify(answer));
 }
 await browser.close();

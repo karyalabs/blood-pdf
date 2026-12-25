@@ -14,7 +14,7 @@ method. Needs git, clang, Rust, Blood 0.0.22 and, for pdf.js, Node. Everything l
     python3 bench/run.py setup | fetch | check | time   # one step
 """
 import argparse, collections, concurrent.futures, hashlib, itertools, json, math, os, pathlib, platform, random, shutil, statistics
-import subprocess, sys, tarfile, tempfile, time, urllib.request
+import subprocess, sys, tempfile, time, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent
@@ -85,8 +85,7 @@ def download(url, sha, folder):
     if hashlib.sha256(data).hexdigest() != sha:
         sys.exit(f"{url} is not the file this benchmark was written for")
     archive.write_bytes(data)
-    with tarfile.open(archive) as t:
-        t.extractall(folder, filter="data")
+    sh(["tar", "xf", archive, "-C", folder])
 
 
 # ---------------------------------------------------------------- setup
@@ -114,6 +113,12 @@ def setup(args):
         sh(["git", "clone", "-q", "--depth", "1", "--branch", MUPDF, "--recurse-submodules", "--shallow-submodules", "-c", "advice.detachedHead=false", "https://github.com/ArtifexSoftware/mupdf", src])
     if not (src / "build/release/libmupdf.a").exists():
         sh([*make, "libs"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # MuPDF with only what the others do, to weigh: no EPUB, XPS or JavaScript, and no fonts for other scripts.
+    small = work / "mupdf/build/small"
+    if not (small / "libmupdf.a").exists():
+        off = ["XPS", "SVG", "CBZ", "IMG", "HTML", "FB2", "MOBI", "EPUB", "OFFICE", "TXT", "HTML_ENGINE", "JS", "OCR_OUTPUT", "DOCX_OUTPUT", "ODT_OUTPUT", "BARCODE", "HYPHEN"]
+        flags = " ".join(["-DTOFU", "-DTOFU_CJK", *[f"-DFZ_ENABLE_{o}=0" for o in off]])
+        sh([*make, "OUT=build/small", f"XCFLAGS={flags}", "libs"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if "pdfjs" in args.engines and not (HERE / "pdfjs/node_modules/pdfjs-dist").exists():
         print("pdf.js")
         sh(["npm", "ci", "--no-audit", "--no-fund"], cwd=HERE / "pdfjs")
@@ -150,9 +155,9 @@ def build(args):
             sh(["codesign", "-f", "-s", "-", lib / "libpdfium.dylib"], stderr=subprocess.DEVNULL)
         sh([*cc, "-I", work / "pdfium/include", f'-DPDFIUM_VERSION="{PDFIUM}"', drv, eng / "pdfium.c", "-o", out / "pdfium", *rpath(lib), "-lpdfium", *tail])
     if "mupdf" in args.engines:
-        lib = work / "mupdf/build/release"
-        libs = [lib / "libmupdf.a", *[p for p in [lib / "libmupdf-third.a"] if p.exists()]]
-        sh([*cc, "-I", work / "mupdf/include", drv, eng / "mupdf.c", *libs, "-o", out / "mupdf", *gc, *tail, *(["-lc++"] if MAC else ["-lstdc++"])])
+        for kind, name in (("release", "mupdf"), ("small", "mupdf-small")):
+            lib = work / "mupdf/build" / kind
+            sh([*cc, "-I", work / "mupdf/include", drv, eng / "mupdf.c", lib / "libmupdf.a", lib / "libmupdf-third.a", "-o", out / name, *gc, *tail, "-lc++" if MAC else "-lstdc++"])
     sh([*cc, "-c", drv, "-o", out / "driver.o"])
     if "poppler" in args.engines:
         sh(["clang++", "-std=c++23", "-O3", "-I", eng, "-I", inc / "poppler", "-I", inc, eng / "poppler.cc", out / "driver.o", "-o", out / "poppler", *rpath(env / "lib"), "-lpoppler", *tail])
@@ -350,14 +355,15 @@ def time_all(args, files, results):
     native = [e for e in args.engines if e != "pdfjs"]
     timed = {f["name"]: {e: {"page": [], "doc": [], "docs": []} for e in args.engines} for f in files}
     total = args.rounds * len(files)
-    begin, loads = time.time(), []
+    begin = time.time()
+    # What else the machine was doing, once the check's own work has worn off.
+    results["load"] = os.getloadavg()[0]
     dead = set()
     # Rounds go over all the files, so a slow spell of the machine falls on everyone and shows in the spread.
     for r in range(args.rounds):
         for i, f in enumerate(files):
             order = args.engines[:]
             random.Random(f"{args.seed}/{r}/{f['name']}").shuffle(order)
-            loads.append(os.getloadavg()[0])
             for e in order:
                 t = timed[f["name"]][e]
                 if (f["name"], e) in dead:
@@ -379,7 +385,6 @@ def time_all(args, files, results):
             left = (time.time() - begin) / n * (total - n)
             print(f"\rtimed {n} of {total}, {left / 60:.0f} minutes left ", end="", flush=True)
     print()
-    results["load"] = {"median": statistics.median(loads), "most": max(loads)}
     results["browser"] = getattr(js, "browser", None)
     js.close()
     return timed
@@ -424,7 +429,7 @@ def stripped(path, whole=True):
 def sizes(args):
     base = stripped(args.work / "bin/none")
     out = {}
-    for e in args.engines:
+    for e in [*args.engines, *(["mupdf-small"] if "mupdf" in args.engines else [])]:
         if e == "pdfjs":
             root = HERE / "pdfjs/node_modules/pdfjs-dist"
             script = sum((root / "build" / n).stat().st_size for n in ("pdf.min.mjs", "pdf.worker.min.mjs"))
@@ -432,7 +437,8 @@ def sizes(args):
             out[e] = {"program": script, "libraries": data, "names": ["wasm, cmaps, standard_fonts, iccs"]}
             continue
         libs = libraries(args.work / "bin" / e)
-        out[e] = {"program": stripped(args.work / "bin" / e) - base, "libraries": sum(stripped(p, False) for p in libs), "names": [p.name for p in libs]}
+        out[e] = {"program": stripped(args.work / "bin" / e) - base, "libraries": sum(stripped(p, False) for p in libs), "names": [p.name for p in libs],
+                  "own": sum(stripped(p, False) for p in libs if "poppler" in p.name or "pdfium" in p.name)}
     return out
 
 
@@ -548,7 +554,7 @@ def report(args, results):
     say("# Benchmark results\n")
     say(f"Written by `bench/run.py`. {results['date']}, {m.get('cpu', '?')}, {m['cores']} cores, {m['system']}"
         + (", a virtual machine" if m.get("virtual machine") else "") + f". {len(results['files'])} files, {s['scale']} pixels per point, {s['rounds']} rounds. "
-        f"The machine's load was {results['load']['median']:.1f} in the middle and {results['load']['most']:.1f} at most. Engine versions: " + ", ".join(results["versions"].values()) + ".\n")
+        f"The machine's load just before was {results['load']:.1f}. Engine versions: " + ", ".join(results["versions"].values()) + ".\n")
     say("How it is measured, and what is wrong with it, is in [README.md](README.md). Every ratio below is the other engine's time divided by ours: "
         "above 1 we are faster, below 1 we are slower.\n")
 
@@ -624,8 +630,11 @@ def report(args, results):
         if e.startswith("apple"):
             cells += ["part of macOS"] * 3
         else:
-            cells += [mb(size["program"]), mb(size["libraries"]) if size["libraries"] else "none", mb(size["program"] + size["libraries"])]
+            own = f" ({mb(size['own'])} its own)" if size.get("own", 0) < size["libraries"] and size.get("own") else ""
+            cells += [mb(size["program"]), mb(size["libraries"]) + own if size["libraries"] else "none", mb(size["program"] + size["libraries"])]
         say(f"| {NAMES[e]} | " + " | ".join(cells) + " |")
+    if "mupdf-small" in results["sizes"]:
+        say(f"\nMuPDF built for PDF alone, without its fonts for other scripts and without JavaScript: {mb(results['sizes']['mupdf-small']['program'])}.")
     say("\n## Spread\n")
     say("The middle file's distance between its slowest and fastest round, as a share of the middle one, first draw: "
         + ", ".join(f"{NAMES[e]} {spread(results, e):.0%}" for e in engines) + ".\n")
@@ -729,7 +738,7 @@ def main():
     if args.step == "check":
         return
     # Let the machine calm down after the check, which uses every core.
-    time.sleep(20)
+    time.sleep(90)
     results["timed"] = time_all(args, files, results)
     if "pdfjs" in args.engines:
         results["versions"]["pdfjs"] = "pdf.js " + json.loads((HERE / "pdfjs/node_modules/pdfjs-dist/package.json").read_text())["version"] + f" in Chromium {results['browser']}"
