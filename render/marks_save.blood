@@ -142,8 +142,9 @@ priv fn new_mark(a: Annotation, view: PageView, key: u64) -> std.bytes.Bytes fai
 
 priv fn put_said(mut o: Ops, a: Annotation) { put_entry_text(mut o, "/Contents", a.text) }
 
-/// The dictionary of `id`, which is `now`, changed to `to`. `None` when they are the same.
-priv fn changed_mark(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, now: Annotation, to: Annotation, view: PageView) -> Option<std.bytes.Bytes> fails { pdf.Error } {
+/// The dictionary of `e`, which is `now`, changed to `to`. `None` when they are the same.
+priv fn changed_mark(data: [u8], mut doc: pdf.Doc, e: MarkEntry, now: Annotation, to: Annotation, view: PageView) -> Option<std.bytes.Bytes> fails { pdf.Error } {
+    let id = e.id
     let drop: Vec<str> = []
     let o = ops_new()
     let redraw = false
@@ -175,7 +176,8 @@ priv fn changed_mark(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, now: Annotatio
         // A drawing moves along. Stretched, its lines would change their width, which only a picture may.
         redraw = !moved && !(now.kind is .Stamp | .Note | .Caret | .File)
     }
-    if !same_looks(now, to) {
+    // A stamp without words is a picture, which has its own colors.
+    if !same_looks(now, to) && !(now.kind is .Stamp && now.name.is_empty() && to.name.is_empty()) {
         let looks = to.clone()
         looks.kind = now.kind
         put_looks(mut o, looks)
@@ -196,7 +198,7 @@ priv fn changed_mark(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, now: Annotatio
     }
     if drop.is_empty() { return .None }
     if !to.modified.is_empty() { drop.push("M"); put_date(mut o, "/M", to.modified) }
-    if redraw { drop.push("AP"); drop.push("AS") }
+    if redraw || e.picture.is_some() { drop.push("AP"); drop.push("AS") }
     let out = std.bytes.Bytes.new()
     write_dict_with(mut out, data, mut doc, no_lock(id), id, 0, 0, drop.view_of(), o.out.view_of())
     .Some(move out)
@@ -244,7 +246,10 @@ priv fn save_marks(mut t: Tail, mut all: Vec<Rewrite>, mut r: Renderer, data: [u
                 let to = nums.get_cloned(e.answers) ?? 0
                 if e.answers != 0 && to != 0 { add.push_str("/IRT $to 0 R/RT/R"); drop.push("IRT") }
             }
-            if dict_find(data, mut doc, e.id, "AP")?.is_none() {
+            if e.picture is .Some(p) {
+                drop.push("AP")
+                add.push_str("/AP<</N ${save_picture(mut t, data, mut doc, seal, p)?} 0 R>>")
+            } else if dict_find(data, mut doc, e.id, "AP")?.is_none() {
                 let made = marked_drawing(mut r, data, mut doc, form, e.id)?
                 if r.fonts.wanted.is_some() { return }
                 if made is .Some(c) {

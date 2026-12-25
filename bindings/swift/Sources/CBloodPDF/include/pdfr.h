@@ -24,6 +24,7 @@ extern "C" {
 
 extern int64_t pdfr_add_annotation(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index, const uint8_t *record_ptr, size_t record_len);
 extern int64_t pdfr_add_font(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t slot, const uint8_t *font_ptr, size_t font_len);
+extern int64_t pdfr_add_picture(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index, const uint8_t *record_ptr, size_t record_len, uint64_t width, uint64_t height, const uint8_t *pixels_ptr, size_t pixels_len);
 extern int64_t pdfr_annotations(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);
 extern int64_t pdfr_attachment(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);
 extern int64_t pdfr_attachments(uint64_t handle, const uint8_t *data_ptr, size_t data_len);

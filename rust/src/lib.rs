@@ -6,6 +6,7 @@ mod edit;
 mod facts;
 mod fonts;
 mod form;
+mod handwritten;
 mod look;
 mod measure;
 mod navigate;
@@ -21,6 +22,7 @@ pub use compare::{compare, Change, ChangeKind, CompareOptions, Comparison, Place
 pub use edit::{Attachment, Detail, NewFile, Pick};
 pub use facts::FontInfo;
 pub use form::{Field, FieldId, FieldKind, FieldValue, Request, Submit, SubmitFormat};
+pub use handwritten::{Handwritten, HANDWRITTEN};
 pub use look::{Layer, Opening, PageLayout, SidePanel};
 pub use measure::Scale;
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
@@ -84,6 +86,7 @@ mod ffi {
         pub fn pdfr_recolor(pixels: *mut u8, len: usize, paper: u32, ink: u32) -> i64;
         pub fn pdfr_annotations(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
         pub fn pdfr_add_annotation(handle: u64, p: *const u8, n: usize, index: u64, record: *const u8, record_len: usize) -> i64;
+        pub fn pdfr_add_picture(handle: u64, p: *const u8, n: usize, index: u64, record: *const u8, record_len: usize, width: u64, height: u64, pixels: *const u8, len: usize) -> i64;
         pub fn pdfr_change_annotation(handle: u64, p: *const u8, n: usize, record: *const u8, record_len: usize) -> i64;
         pub fn pdfr_delete_annotation(handle: u64, p: *const u8, n: usize, id: u64) -> i64;
         pub fn pdfr_undo_annotation(handle: u64, p: *const u8, n: usize, redo: u32) -> i64;
@@ -181,6 +184,8 @@ enum Edit {
     Look(look::Look),
     /// Annotations, as `Annotation::record` writes them.
     Add(usize, Vec<u8>),
+    /// A page, a record, the width and height, and the pixels.
+    Picture(usize, Vec<u8>, u32, u32, Vec<u8>),
     Change(Vec<u8>),
     Delete(AnnotationId),
     Undo { redo: bool },
@@ -277,6 +282,9 @@ impl Inner {
                 Edit::Look(look::Look::Layer(i, shown)) => ffi::pdfr_show_layer(handle, p, n, *i as u64, u32::from(*shown)),
                 Edit::Look(look::Look::Turn(quarters)) => ffi::pdfr_turn_view(handle, p, n, *quarters),
                 Edit::Add(page, record) => ffi::pdfr_add_annotation(handle, p, n, *page as u64, record.as_ptr(), record.len()),
+                Edit::Picture(page, record, w, h, pixels) => {
+                    ffi::pdfr_add_picture(handle, p, n, *page as u64, record.as_ptr(), record.len(), u64::from(*w), u64::from(*h), pixels.as_ptr(), pixels.len())
+                }
                 Edit::Change(record) => ffi::pdfr_change_annotation(handle, p, n, record.as_ptr(), record.len()),
                 Edit::Delete(id) => ffi::pdfr_delete_annotation(handle, p, n, id.0),
                 Edit::Undo { redo } => ffi::pdfr_undo_annotation(handle, p, n, u32::from(*redo)),
@@ -619,6 +627,14 @@ impl Document {
         self.0.edit(Edit::Add(page, annotation.record())).map(|id| AnnotationId(id as u64))
     }
 
+    /// Puts a picture on `page` as a stamp, like [`Document::add_annotation`]. It fills the area of `annotation` and stands upright; what
+    /// that says of its author, text, subject and dates holds, and its opacity goes into the picture. `rgba` has red, green, blue and how
+    /// much it covers (0 to 255, the colors not multiplied by it) for each pixel, row by row from the top. Up to 16 million pixels.
+    pub fn add_picture(&self, page: usize, annotation: &Annotation, width: u32, height: u32, rgba: Vec<u8>) -> Result<AnnotationId, Error> {
+        if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 { return Err(Error::Unsupported); }
+        self.0.edit(Edit::Picture(page, annotation.record(), width, height, rgba)).map(|id| AnnotationId(id as u64))
+    }
+
     /// Makes the annotation with the number of `annotation` look and say what that does. Take one from [`Document::annotations`] and
     /// change it. Its kind and what it answers stay.
     pub fn change_annotation(&self, annotation: &Annotation) -> Result<(), Error> {
@@ -932,6 +948,25 @@ pub(crate) mod tests {
         let fields = again.fields(0).unwrap();
         assert_eq!((fields[0].value.as_str(), fields[1].value.as_str(), &fields[1].picked), ("Zoë and m", "Two", &vec![1]));
         assert_eq!(again.render(0, 1.0).unwrap().rgba, doc.render(0, 1.0).unwrap().rgba);
+    }
+
+    #[test]
+    fn a_picture_is_a_stamp_in_every_thread_and_in_the_saved_file() {
+        let doc = Document::open(one_page("")).unwrap();
+        let mark = Annotation { subject: "Mine".into(), ..Annotation::new(AnnotationKind::Stamp, Rect { x0: 10.0, y0: 10.0, x1: 30.0, y1: 30.0 }) };
+        assert_eq!(doc.add_picture(0, &mark, 2, 1, vec![0; 4]), Err(Error::Unsupported));
+        let id = doc.add_picture(0, &mark, 2, 1, vec![255, 0, 0, 255, 0, 0, 255, 0]).unwrap();
+        let shows = |d: &Document| {
+            let all = d.annotations(0).unwrap();
+            assert_eq!((all.len(), all[0].kind, all[0].subject.as_str()), (1, AnnotationKind::Stamp, "Mine"));
+            let c = d.render(0, 1.0).unwrap();
+            let at = |x: usize, y: usize| { let i = (y * c.width as usize + x) * 4; [c.rgba[i], c.rgba[i + 1], c.rgba[i + 2]] };
+            assert_eq!((at(14, 20), at(26, 20)), ([255, 0, 0], [255, 255, 255]));
+        };
+        std::thread::scope(|s| { for _ in 0..3 { s.spawn(|| shows(&doc)); } });
+        shows(&Document::open(doc.save().unwrap()).unwrap());
+        doc.delete_annotation(id).unwrap();
+        assert_eq!(doc.annotations(0).unwrap(), vec![]);
     }
 
     #[test]

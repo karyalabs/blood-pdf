@@ -1,0 +1,138 @@
+/// Stamps that are a picture. What draws one is a form with an image in it, kept beside the parsed file like the annotation itself, and
+/// written as objects of its own when the file is saved.
+namespace pdfrender
+
+/// Pixels of the longer sides a picture may have together.
+priv const MAX_STAMP_PIXELS: u64 = 1 << 24
+
+/// Puts a picture on page `index` as a stamp, and answers its number like `add_annotation`. It fills the area of `a`, standing upright on the
+/// page as shown. `pixels` has four bytes for each: red, green, blue and how much it covers, from the top left corner row by row. The
+/// opacity of `a` goes into the picture. Kind, name, color and points of `a` do not count.
+pub fn Document.add_picture(mut d: Document, data: [u8], index: u64, a: Annotation, w: u64, h: u64, pixels: [u8]) -> u64 fails { pdf.Error } {
+    if w == 0 || h == 0 || w > MAX_STAMP_PIXELS || h > MAX_STAMP_PIXELS || w * h > MAX_STAMP_PIXELS || pixels.len() != w * h * 4 { fail no_annotation() }
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let info = d.pages.at(bytes, mut d.doc, index)?
+    let onto = onto_page(page_view(bytes, mut d.doc, info)?)
+    let colors: Vec<u8> = Vec.with_capacity(w * h * 3)
+    let cover: Vec<u8> = Vec.with_capacity(w * h)
+    let part = (clamp01(a.opacity) * 256.0 + 0.5).to_u32()
+    let solid = true
+    for i in 0..(w * h) {
+        let c = ((pixels[i * 4 + 3].to_u32() * part) >> 8).to_u8()
+        if c != 255 { solid = false }
+        cover.push(c)
+        // What does not show takes no room.
+        for k in 0..3u64 { colors.push(if c == 0 { 255 } else { pixels[i * 4 + k] }) }
+    }
+    let about = "/Type/XObject/Subtype/Image/Width $w/Height $h/BitsPerComponent 8/Filter/FlateDecode"
+    let mask: Option<pdf.ObjId> = .None
+    if !solid { mask = .Some(made_stream(bytes, mut d.doc, "<<$about/ColorSpace/DeviceGray>>", zipped(cover.view_of()).view_of())?) }
+    let image = made_stream(bytes, mut d.doc, "<<$about/ColorSpace/DeviceRGB${if solid { "" } else { "/SMask 0" }}>>", zipped(colors.view_of()).view_of())?
+    if mask is .Some(m) { set_entry(bytes, mut d.doc, image, "SMask", m) }
+    let o = ops_new()
+    o.out.push_str("<</Type/XObject/Subtype/Form/BBox[0 0 $w $h]/Matrix")
+    put_numbers(mut o, [onto.a, onto.b, 0.0 - onto.c, 0.0 - onto.d, 0.0, 0.0])
+    o.out.push_str("/Resources<</XObject<</Im 0>>>>>>")
+    let form = made_stream(bytes, mut d.doc, (try std.text.from_utf8_slice(o.out.view_of())).ok() ?? "", std.bytes.of_str("$w 0 0 $h 0 0 cm /Im Do\n").view_of())?
+    set_image(bytes, mut d.doc, form, image)?
+    let own = a.clone()
+    own.kind = .Stamp
+    own.name = ""
+    own.color = .None
+    own.points = []
+    own.opacity = 1.0
+    put_new_mark(mut d, data, index, own, .Some(form))?
+}
+
+priv fn zipped(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let scratch = std.compress.deflate.CompressScratch.new()
+    let _ = std.compress.deflate.deflate_zlib_level_with_scratch_into(s, 6, mut scratch, mut out)
+    out
+}
+
+/// A stream that is in memory only, with the entries in `dict`.
+priv fn made_stream(data: [u8], mut doc: pdf.Doc, dict: str, body: [u8]) -> pdf.ObjId fails { pdf.Error } {
+    let id = made_object(data, mut doc, std.bytes.of_str(dict).view_of())?
+    let from = doc.objstm_pool.len()
+    doc.objstm_pool.push_bytes(body)
+    pdf.arena_push(mut doc.arena, .Stream { dict: id, data_src: .ObjStm, data_start: from, data_len: body.len() })?
+}
+
+/// Has entry `key`, which is there, stand for `to`.
+priv fn set_entry(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, key: str, to: pdf.ObjId) {
+    let dict = match pdf.arena_get(doc.arena, id) { .Stream { dict, .. } => dict, _ => id }
+    let .Dict { start, len } = pdf.arena_get(doc.arena, dict) else { return }
+    for i in 0..len.to_u64() {
+        let at = start.to_u64() + i
+        if pdf.span_eq(data, doc.arena.pool(), doc.objstm_pool.view_of(), doc.arena.entries()[at].key, key) { pdf.arena_set_entry(mut doc.arena, at, to) }
+    }
+}
+
+priv fn set_image(data: [u8], mut doc: pdf.Doc, form: pdf.ObjId, image: pdf.ObjId) fails { pdf.Error } {
+    let .Some(r) = dict_find(data, mut doc, form, "Resources")? else { return }
+    if dict_find(data, mut doc, r, "XObject")? is .Some(x) { set_entry(data, mut doc, x, "Im", image) }
+}
+
+/// The image in a form that `add_picture` made.
+priv fn image_in(data: [u8], mut doc: pdf.Doc, form: pdf.ObjId) -> pdf.ObjId fails { pdf.Error } {
+    if dict_find(data, mut doc, form, "Resources")? is .Some(r) { if dict_find(data, mut doc, r, "XObject")? is .Some(x) { if dict_find(data, mut doc, x, "Im")? is .Some(i) { return i } } }
+    fail no_annotation()
+}
+
+/// The dictionary `text` of an annotation, with `form` for its drawing.
+priv fn made_mark(data: [u8], mut doc: pdf.Doc, text: [u8], form: Option<pdf.ObjId>) -> pdf.ObjId fails { pdf.Error } {
+    let .Some(f) = form else { return made_object(data, mut doc, text)? }
+    // Before the two brackets at its end.
+    let s = std.bytes.Bytes.new()
+    s.push_bytes(text[0..(text.len() - 2)])
+    s.push_str("/AP<</N 0>>>>")
+    let id = made_object(data, mut doc, s.view_of())?
+    if dict_find(data, mut doc, id, "AP")? is .Some(ap) { set_entry(data, mut doc, ap, "N", f) }
+    id
+}
+
+/// `form` again for `doc`, another reading of the same file.
+priv fn picture_moved(old_data: [u8], mut old: pdf.Doc, data: [u8], mut doc: pdf.Doc, form: pdf.ObjId) -> pdf.ObjId fails { pdf.Error } {
+    let image = image_in(old_data, mut old, form)?
+    let new = stream_moved(old_data, mut old, data, mut doc, image, "SMask")?
+    if dict_find(old_data, mut old, image, "SMask")? is .Some(m) { let mask = stream_moved(old_data, mut old, data, mut doc, m, "")?; set_entry(data, mut doc, new, "SMask", mask) }
+    let made = stream_moved(old_data, mut old, data, mut doc, form, "Resources")?
+    let r = made_object(data, mut doc, b"<</XObject<</Im 0>>>>")?
+    set_entry(data, mut doc, made, "Resources", r)
+    set_image(data, mut doc, made, new)?
+    made
+}
+
+/// `id` with 0 for entry `drop`.
+priv fn stream_moved(old_data: [u8], mut old: pdf.Doc, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, drop: str) -> pdf.ObjId fails { pdf.Error } {
+    let .Stream { dict, data_src, data_start, data_len } = pdf.arena_get(old.arena, id) else { fail no_annotation() }
+    let has = !drop.is_empty() && dict_find(old_data, mut old, dict, drop)?.is_some()
+    let head = std.bytes.Bytes.new()
+    write_dict_with(mut head, old_data, mut old, no_lock(dict), dict, 0, 0, [drop.clone()], std.bytes.of_str(if has { "/$drop 0" } else { "" }).view_of())
+    let (_, body) = unsealed(old_data, mut old, data_src, data_start, data_len)
+    made_stream(data, mut doc, (try std.text.from_utf8_slice(head.view_of())).ok() ?? "", body.view_of())?
+}
+
+/// Writes `form` and what it draws, and answers its number.
+priv fn save_picture(mut t: Tail, data: [u8], mut doc: pdf.Doc, seal: Lock, form: pdf.ObjId) -> u64 fails { pdf.Error } {
+    let image = image_in(data, mut doc, form)?
+    let add = ""
+    if dict_find(data, mut doc, image, "SMask")? is .Some(m) { add = "/SMask ${save_stream(mut t, data, mut doc, seal, m, "", "")} 0 R" }
+    let n = save_stream(mut t, data, mut doc, seal, image, "SMask", add)
+    save_stream(mut t, data, mut doc, seal, form, "Resources", "/Resources<</XObject<</Im $n 0 R>>>>")
+}
+
+/// Writes stream `id` as a new object, with `add` for its entry `drop`.
+priv fn save_stream(mut t: Tail, data: [u8], mut doc: pdf.Doc, seal: Lock, id: pdf.ObjId, drop: str, add: str) -> u64 {
+    let n = new_number(mut t, data, mut doc)
+    let .Stream { dict, data_src, data_start, data_len } = pdf.arena_get(doc.arena, id) else { return n }
+    let (_, open) = unsealed(data, mut doc, data_src, data_start, data_len)
+    let body = crypt(seal, seal.streams, n, 0, open.view_of())
+    begin_object(mut t, n, 0)
+    write_dict_with(mut t.out, data, mut doc, seal, dict, n, 0, [drop.clone(), "Length"], std.bytes.of_str("$add/Length ${body.len()}").view_of())
+    t.out.push_str("\nstream\n")
+    t.out.push_bytes(body.view_of())
+    t.out.push_str("\nendstream\nendobj\n")
+    n
+}

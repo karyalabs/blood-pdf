@@ -72,6 +72,8 @@ priv struct MarkEntry {
     priv answers: u64,
     /// It differs from the file's.
     priv changed: bool,
+    /// The form that draws it, for a stamp that `add_picture` made.
+    priv picture: Option<pdf.ObjId> = .None,
 }
 
 /// One change, which turned a page's list from one state into another.
@@ -252,7 +254,9 @@ priv fn da_parts(da: str) -> (f64, Option<u32>) {
 }
 
 /// Puts `a` on page `index`, above what is there, and answers its number. Fails for a kind that needs points and has none.
-pub fn Document.add_annotation(mut d: Document, data: [u8], index: u64, a: Annotation) -> u64 fails { pdf.Error } {
+pub fn Document.add_annotation(mut d: Document, data: [u8], index: u64, a: Annotation) -> u64 fails { pdf.Error } { put_new_mark(mut d, data, index, a, .None)? }
+
+priv fn put_new_mark(mut d: Document, data: [u8], index: u64, a: Annotation, picture: Option<pdf.ObjId>) -> u64 fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let info = d.pages.at(bytes, mut d.doc, index)?
     let view = page_view(bytes, mut d.doc, info)?
@@ -260,10 +264,10 @@ pub fn Document.add_annotation(mut d: Document, data: [u8], index: u64, a: Annot
     if a.reply_to != 0 && find_mark(before.view_of(), a.reply_to).is_none() { fail no_annotation() }
     let key = ADDED_KEYS + d.marks.added
     let text = new_mark(a, view, key)?
-    let id = made_object(bytes, mut d.doc, text.view_of())?
+    let id = made_mark(bytes, mut d.doc, text.view_of(), picture)?
     d.marks.added += 1
     let after = before.clone()
-    after.push(MarkEntry { key, num: 0, gen: 0, id, answers: a.reply_to, changed: true })
+    after.push(MarkEntry { key, num: 0, gen: 0, id, answers: a.reply_to, changed: true, picture })
     d.change_marks(data, index, move before, move after)
     key
 }
@@ -277,9 +281,9 @@ pub fn Document.change_annotation(mut d: Document, data: [u8], a: Annotation) fa
     let view = page_view(bytes, mut d.doc, info)?
     let before = marks_on(bytes, mut d.doc, d.marks, info)
     let .Some(now) = annotation_of(bytes, mut d.doc, before[i], view)? else { fail no_annotation() }
-    let .Some(text) = changed_mark(bytes, mut d.doc, before[i].id, now, a, view)? else { return }
+    let .Some(text) = changed_mark(bytes, mut d.doc, before[i], now, a, view)? else { return }
     let after = before.clone()
-    after[i].id = made_object(bytes, mut d.doc, text.view_of())?
+    after[i].id = made_mark(bytes, mut d.doc, text.view_of(), before[i].picture)?
     after[i].changed = true
     d.change_marks(data, index, move before, move after)
 }
@@ -385,10 +389,17 @@ priv fn marks_moved(old_data: [u8], mut old: pdf.Doc, data: [u8], mut doc: pdf.D
 
 priv fn entries_moved(old_data: [u8], mut old: pdf.Doc, data: [u8], mut doc: pdf.Doc, mut list: Vec<MarkEntry>, mut known: Map<pdf.ObjId, pdf.ObjId>) {
     for e in mut list {
-        if known.get_cloned(e.id) is .Some(to) { e.id = to; continue }
+        if known.get_cloned(e.id) is .Some(to) { e.id = to; if e.picture is .Some(p) { e.picture = known.get_cloned(p) }; continue }
         let text = std.bytes.Bytes.new()
-        write_open(mut text, old_data, mut old, no_lock(e.id), e.id, 0, 0)
-        let .Some(to) = (try made_object(data, mut doc, text.view_of())).ok() else { continue }
+        if e.picture is .Some(p) {
+            let form = known.get_cloned(p)
+            if form.is_none() { form = (try picture_moved(old_data, mut old, data, mut doc, p)).ok() }
+            let .Some(form) = form else { continue }
+            known.insert(p, form)
+            e.picture = .Some(form)
+            write_dict_with(mut text, old_data, mut old, no_lock(e.id), e.id, 0, 0, ["AP"], [])
+        } else { write_open(mut text, old_data, mut old, no_lock(e.id), e.id, 0, 0) }
+        let .Some(to) = (try made_mark(data, mut doc, text.view_of(), e.picture)).ok() else { continue }
         known.insert(e.id, to)
         e.id = to
     }

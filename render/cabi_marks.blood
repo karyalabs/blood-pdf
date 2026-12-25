@@ -21,6 +21,16 @@ pub fn c_add_annotation(handle: u64, data: [u8], index: u64, record: [u8]) -> i6
     }
 }
 
+/// Like `pdfr_add_annotation`, for a stamp that is a picture of `width` by `height` pixels. `pixels` has red, green, blue and how much it
+/// covers for each, a byte each, from the top left corner row by row.
+@export("pdfr_add_picture")
+pub fn c_add_picture(handle: u64, data: [u8], index: u64, record: [u8], width: u64, height: u64, pixels: [u8]) -> i64 {
+    let .Some(a) = pdfrender.annotation_from(record) else { return UNSUPPORTED }
+    with_doc(handle, data) { mut d =>
+        if index >= d.page_count() { NO_SUCH_PAGE } else { try { d.add_picture(data, index, a, width, height, pixels)?.to_i64() } catch { e => code_of(e) } }
+    }
+}
+
 /// Makes the annotation with the number in `record` look and say what the rest of it does. Returns 0 or a negative code.
 @export("pdfr_change_annotation")
 pub fn c_change_annotation(handle: u64, data: [u8], record: [u8]) -> i64 {
