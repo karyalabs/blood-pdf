@@ -64,11 +64,11 @@ test "shapes that wait come out as those that do not" {
         let ink = Ink { color: 0xff00_0000u32 | (round.to_u32() * 7919), alpha: if round % 3 == 0 { 255 } else { 90 } }
         let tf = svg.tf_translate((round % 11).to_f64() - 5.0, (round % 7).to_f64() - 3.0)
         let rule: svg.FillRule = if round % 2 == 0 { .NonZero } else { .EvenOdd }
-        paint_fill(mut p, mut a, 0, shape, tf, rule, ink)
-        paint_fill(mut q, mut b, 0, shape, tf, rule, ink)
+        paint_fill(mut p, mut a.pixels, a.width, 0, shape, tf, rule, ink)
+        paint_fill(mut q, mut b.pixels, b.width, 0, shape, tf, rule, ink)
     }
     assert q.waiting.count > 0
-    q.settle(mut b)
+    q.settle(mut b.pixels, b.width)
     assert q.waiting.count == 0 && std.bytes.eq(a.pixels.view_of(), b.pixels.view_of())
 }
 

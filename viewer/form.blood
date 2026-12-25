@@ -350,14 +350,14 @@ priv fn draw_again(mut a: App, mut doc: pdfrender.Document, data: [u8], mut font
 /// Writes the filled-in document next to the file it came from, under a name that nothing has yet. Saving again from the same
 /// window replaces that copy.
 priv fn save_copy(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts) needs { std.sys.Fs, std.sys.Env } {
-    if !doc.is_changed() { a.form.note = "Nothing has changed yet, so there is nothing to save."; return }
+    if !doc.is_changed() && !a.sorting.changed { a.form.note = "Nothing has changed yet, so there is nothing to save."; return }
     try {
-        let bytes = doc.save(data)?
+        let bytes = if doc.is_changed() { doc.save(data)? } else { data.to_vec() }
         while fonts.supply(mut doc) { bytes = doc.save(data)? }
         let to = a.form.copy.clone()
         let n: u64 = 1
         while to == "" {
-            let name = viewer.layout.copy_path(a.form.path, n)
+            let name = viewer.layout.copy_path(a.form.path, if a.sorting.changed { "edited" } else { "filled" }, n)
             if (try std.sys.Fs.stat(name)).ok() is .None { to = move name }
             n += 1
         }

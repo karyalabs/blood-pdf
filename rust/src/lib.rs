@@ -213,6 +213,13 @@ fn enter_thread() {
     ENTERED.with(|_| {});
 }
 
+/// Starts the engine, which the first call would do otherwise: up to a third of a millisecond, once for each process. A program can do
+/// it on another thread before anyone opens a file.
+pub fn start() {
+    // No file is this short, and the answer does not matter.
+    let _ = open_handle(&[], &[]);
+}
+
 fn open_handle(bytes: &[u8], password: &[u8]) -> Result<(u64, usize), Error> {
     enter_thread();
     let mut handle = 0u64;
@@ -238,7 +245,7 @@ impl Inner {
             if slot < 0 { return slot; }
             let len = ffi::pdfr_font_files(slot as u64, names.as_mut_ptr(), names.len());
             let names = std::str::from_utf8(&names[..len.max(0) as usize]).unwrap_or("");
-            let font = fonts::for_slot(slot as usize, names);
+            let font = fonts::first_of(names);
             ffi::pdfr_add_font(handle, p, n, slot as u64, font.as_ptr(), font.len())
         }
     }

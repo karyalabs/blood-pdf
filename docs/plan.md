@@ -21,7 +21,7 @@ by Poppler as reference, pixel difference and text match per file.
 5. **Long tail.** JPX (done), JBIG2 (done), CCITT (done), damaged JPEGs (done), CJK encodings (done), right-to-left text order (done), hidden layers (done),
    annotations and form fields without an appearance (done), page labels and document details (done), repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
-6. **Speed** (done). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
+6. **Speed** (the gate below is met; being the fastest engine is not, see "Against the other engines" in `docs/evaluation.md`). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
    between, `render/letters.blood` keeps the coverage of each letter, `render/stroke.blood` outlines strokes with few edges, and `render/waiting.blood` gathers plain
    shapes on large pages to draw them strip by strip. The Rust crate draws a page on several threads, and `render/jpeg_scan.blood` reads JPEGs in one pass. Gate: dense vector
    page at 2x at or under hayro on the same machine: met with two threads, and about level with one (36 ms
@@ -29,8 +29,8 @@ by Poppler as reference, pixel difference and text match per file.
 
 ## Opening files
 
-`pdf/` is a changed copy of the reading half of Blood's `pkg/pdf`. A part of the cross-reference table with 1,024 rows or more stays
-where it is, and a row is read when its object is asked for (`pdf/xref.blood`). In a file with 4,096 objects or more, a page is found through the
+`pdf/` is a changed copy of the reading half of Blood's `pkg/pdf`. A part of the cross-reference table with 64 rows or more stays
+where it is, and a row is read when its object is asked for (`pdf/xref.blood`). In a file with 64 objects or more, a page is found through the
 `/Count`s of the tree, which are checked at the top when the file is opened; when they turn out wrong the whole tree is walked
 (`pdf/pages.blood`). So a file with damage in a page nobody looks at opens, and the damage is mended when that page is asked for.
 Links, the outline and form fields still walk the whole tree the first time.
@@ -250,7 +250,10 @@ What was filled in or annotated has to be saved first; `NewFile` in Rust does th
 
 `tools/check_edits.py` puts files through eight edits, compares pages with the original as PDFium and MuPDF draw them, and has Poppler read the result.
 
-The Blood viewer has no controls for this yet. Left out for now: files both damaged and encrypted keep no password, and fonts are not cut down to the letters used.
+The Blood viewer changes pages from its list of them (`viewer/pages.blood`): the new file takes the place of the one shown, and "Save" writes it next
+to the original as "NAME (edited).pdf". `ui` has no window to choose files with, so it runs the system's: `osascript`, PowerShell, `zenity` or `kdialog`.
+
+Left out for now: files both damaged and encrypted keep no password, and fonts are not cut down to the letters used.
 
 ### Taking content out for good
 
@@ -273,7 +276,7 @@ visible part of a page goes too, since a page cut in two by cropping has all of 
 
 `tools/check_redaction.py` puts a box over the middle of some text on the first page of each file. Then it asks MuPDF and PDFium for letters
 in it, looks for the removed words in the unpacked file, and compares the drawing in and around the box. Of the 1,133 pdf.js files, 1,100 could be tried on
-2026-12-25 (the others need a password, or MuPDF can't open them). Neither reader found a removed letter: one hit is a letter that only touches the edge. 33 files still have a removed word somewhere, all
+2026-12-25 (the others need a password, or MuPDF can't open them). Neither reader found a removed letter: one hit is a letter that only touches the edge. 32 files still have a removed word somewhere, all
 looked at: they are PDF's own words ("Square", "MediaBox"), font names, the name of the program that made the file, or text elsewhere in the document. In about 100 files the page looks
 different outside the box too, from the limits below or from pictures that MuPDF reads differently than we do.
 
@@ -288,9 +291,10 @@ What it does not do:
 
 ## Encryption
 
-`pkg/pdf` refuses encrypted files. `render/unlock.blood` makes a decrypted copy that it accepts: the
-original, in which large streams stay encrypted until they are read (`unsealed`), and every other encrypted object added again behind it, the way an
-edited PDF gets its changes. So such a file takes about twice its size in memory: the host's bytes and the copy. Revisions 2 to 6 of the standard method
+An encrypted file is read where it is, and nothing is copied. `render/unlock.blood` makes the key from the password and gives it to
+`pdf/` (`Doc.unlock`), which decrypts the strings of an object and whole object streams as they are read. Other streams stay encrypted
+until something wants their data, which asks `unsealed` for it. The ciphers are in `pdf/cipher.blood`. A damaged file is mended first,
+and that takes a decrypted copy of all of it (`unlock`), as does the copy for a printer. Revisions 2 to 6 of the standard method
 work, with the user's or the owner's password, and streams may name a crypt filter of their own.
 
 `Document.open_with`, `Document::open_with_password` in Rust and `BLOOD_PDF_PASSWORD` for the tools take
@@ -380,7 +384,8 @@ text at a time, with figures drawn from the page; its links, bold and italic wor
 `rust/gpui` is a crate of its own, `blood-pdf-gpui`, so that `blood-pdf` stays free of GPUI. `PdfView` is a GPUI view that fills the
 element it is put in: scrolling, zoom, selection and copy, search, links, Back, the password box, and filling in forms. `PdfSidebar` is a second view,
 for beside it: small pictures of the pages, the outline, the layers, the attached files, and what a search found (`sidebar.rs`). Pages are chosen in the list, also with Shift and Command or Control, and
-then deleted, turned, dragged to another place or taken out as a file, with undo (`view/pages.rs`). Each change writes a new file in memory that takes the place of the one shown; the host
+then deleted, turned, dragged to another place or taken out as a file, with undo (`view/pages.rs`). Files are put in or attached with buttons that
+ask through the system's own window, or by letting go of them over the list. Each change writes a new file in memory that takes the place of the one shown; the host
 stores it with `save`, as it does a filled-in form. The toolbar is up to the host; `examples/viewer.rs` has both. It uses GPUI 0.3 from crates.io and needs Rust 1.100.
 
 The design follows the Blood viewer: `layout.rs`, `finder.rs` and `words.rs` need no window and have their tests, `view.rs` holds the state,

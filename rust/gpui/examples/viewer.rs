@@ -49,6 +49,7 @@ impl Viewer {
                 }
                 PdfEvent::PagesNotChanged(e) => viewer.note = format!("The pages did not change: {e}").into(),
                 PdfEvent::AttachmentNotTaken(e) => viewer.note = format!("The attached file cannot be read: {e}").into(),
+                PdfEvent::FilesNotAsked(e) => viewer.note = format!("No window to choose files with: {e}").into(),
                 PdfEvent::PagesChanged => viewer.note = "".into(),
                 PdfEvent::Edited => viewer.note = "".into(),
                 PdfEvent::NotAnnotated(e) => viewer.note = format!("The annotation did not change: {e}").into(),

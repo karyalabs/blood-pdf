@@ -92,7 +92,7 @@ pub fn Document.signatures(mut d: Document, data: [u8]) -> Vec<SignatureField> f
         if !done.insert(v) { continue }
         if move (try signature_new(bytes, mut d.doc, data, d.lock, v, name)).ok() is .Some(s) { out.push(move s) }
     }
-    out.sort_by { a, b => a.second.1.cmp(b.second.1) }
+    pdf.arrange(mut out) { a, b => a.second.1.cmp(b.second.1) }
     for s in mut out { s.later = if s.covers { later_than(data, mut d, s.second.1) } else { .Unknown } }
     out
 }

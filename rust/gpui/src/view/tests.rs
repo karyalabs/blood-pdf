@@ -529,7 +529,7 @@ fn the_sidebar_leads_around(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |v, _| v.thumbnail(0).is_some()));
     side.update(cx, |s, cx| s.show(Panel::Outline, cx));
     cx.run_until_parked();
-    assert_eq!(side.read_with(cx, |s, cx| s.panels(cx)), vec![Panel::Pages, Panel::Outline]);
+    assert_eq!(side.read_with(cx, |s, cx| s.panels(cx)), vec![Panel::Pages, Panel::Outline, Panel::Files]);
 }
 
 #[gpui::test]
@@ -1042,7 +1042,7 @@ fn pages_are_dragged_and_deleted_in_the_sidebar(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(200.0), px(900.0)));
     cx.run_until_parked();
     // The list begins below the tabs and the buttons, and a page takes 186 points.
-    let row = |i: usize| point(px(100.0), px(60.0 + 186.0 * i as f32 + 90.0));
+    let row = |i: usize| point(px(100.0), px(82.0 + 186.0 * i as f32 + 90.0));
     click(cx, row(1));
     assert_eq!(view.read_with(cx, |v, _| (v.chosen_pages(), v.current_page())), (vec![1], 1));
     cx.simulate_click(row(2), Modifiers::shift());
@@ -1079,7 +1079,47 @@ fn attached_files_are_listed_and_handed_over(cx: &mut TestAppContext) {
     assert!(events.borrow().contains(&PdfEvent::AttachmentTaken { name: "notes.txt".into(), bytes: Arc::from(*b"words") }));
     cx.update(|window, cx| view.update(cx, |v, cx| v.remove_attachment(0, window, cx)));
     cx.run_until_parked();
-    assert!(!side.read_with(cx, |s, cx| s.panels(cx)).contains(&Panel::Files));
+    assert!(view.read_with(cx, |v, _| v.attachments().is_empty() && v.can_undo_pages()));
+}
+
+/// Lets go of files from elsewhere at `at`.
+fn drop_files(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, paths: &[&std::path::Path]) {
+    let paths = gpui::ExternalPaths(paths.iter().map(|p| p.to_path_buf()).collect());
+    cx.simulate_event(gpui::FileDropEvent::Entered { position: at, paths });
+    cx.simulate_event(gpui::FileDropEvent::Pending { position: at });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position: at });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn files_are_dropped_on_the_sidebar(cx: &mut TestAppContext) {
+    use crate::{Panel, PdfSidebar};
+    let (view, events, cx) = show(steps(), cx);
+    let (side, cx) = cx.add_window_view(|_, cx| PdfSidebar::new(view.clone(), cx));
+    cx.simulate_resize(size(px(200.0), px(900.0)));
+    cx.run_until_parked();
+    let folder = std::env::temp_dir().join(format!("blood-pdf-drop-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (two, text) = (folder.join("two.pdf"), folder.join("table.csv"));
+    let doc = Document::open(steps()).unwrap();
+    std::fs::write(&two, blood_pdf::NewFile::new().pages(&doc, [3, 2]).save().unwrap()).unwrap();
+    std::fs::write(&text, "1,2").unwrap();
+    let second = point(px(100.0), px(82.0 + 186.0 + 90.0));
+    drop_files(cx, second, &[&two]);
+    assert_eq!(widths(&view, cx), [100.0, 130.0, 120.0, 110.0, 120.0, 130.0]);
+    // One that is no PDF keeps the others out too.
+    drop_files(cx, second, &[&two, &text]);
+    assert!(events.borrow().contains(&PdfEvent::PagesNotChanged(Error::Unreadable)));
+    assert_eq!(view.read_with(cx, |v, _| v.page_count()), 6);
+    // Any file can be attached, here below the one that is there.
+    side.update(cx, |s, cx| s.show(Panel::Files, cx));
+    cx.run_until_parked();
+    drop_files(cx, point(px(100.0), px(600.0)), &[&text, &two]);
+    let mut names: Vec<String> = view.read_with(cx, |v, _| v.attachments().iter().map(|a| a.name.clone()).collect());
+    names.sort();
+    // The pages that went in brought their document's own.
+    assert_eq!(names, ["notes.txt", "notes.txt", "table.csv", "two.pdf"]);
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[gpui::test]

@@ -39,6 +39,13 @@ priv fn rights_with(i: LockInfo, version: u64, password: [u8]) -> u32 {
 /// The document as it is now, for a program that prints: with everything filled in and added, and without encryption, which printing systems do not
 /// open. Ask `permissions` first, and do not keep the copy. As with `save`, a font may be wanted before it can be written.
 pub fn Document.print_copy(mut d: Document, data: [u8]) -> Vec<u8> fails { pdf.Error } {
+    if d.fixed.is_none() && d.locked {
+        let after = d.save(data)?
+        if d.r.fonts.wanted.is_some() { return [] }
+        let known: Option<Lock> = if d.lock is .Some(l) { .Some(same_lock(l, l.dict)) } else { .None }
+        let (open, _) = unlock_with(after.view_of(), [], known)?
+        return move open
+    }
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     d.r.fonts.wanted = .None
     let out = bytes.to_vec()

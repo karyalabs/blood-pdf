@@ -9,6 +9,9 @@ const VERSION: &std::ffi::CStr = match std::ffi::CStr::from_bytes_with_nul(conca
     Err(_) => c"?",
 };
 
+/// The runtime of the language, as PDFium's `FPDF_InitLibrary` and MuPDF's context.
+fn start() { blood_pdf::start() }
+
 pub struct Doc {
     doc: Document,
     last: Option<Pixels>,

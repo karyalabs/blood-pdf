@@ -16,7 +16,7 @@ takes all of them, and `--files FOLDER` takes yours.
 
 | Engine | Version | How it is built | How it is used |
 | --- | --- | --- | --- |
-| blood-pdf | this commit | `blood build --emit staticlib`, through the Rust crate | `Document::open`, `render` |
+| blood-pdf | this commit | The library that the Rust crate's own release build makes, for speed and size alike | `Document::open`, `render` |
 | PDFium | chromium/8230 | The [release builds](https://github.com/bblanchon/pdfium-binaries) most programs use, no JavaScript, no XFA | Page, annotations and form fields, as Chrome's viewer; the page stays loaded for a redraw |
 | MuPDF | 1.28.7 | From source, `make build=release` | `fz_run_page` as `mutool draw`; a redraw goes through a display list as in its viewer |
 | Poppler (Splash) | 26.12.0 | conda-forge's release build | One `SplashOutputDev` for the document, settings of `pdftoppm` |
@@ -37,6 +37,9 @@ commercial engines (Foxit, Apryse, Adobe), whose licenses or builds we can't put
   compute coverage in 8 bits, Poppler's Splash takes 4x4 samples. Nobody's is turned down.
 - **Clock.** `engines/driver.c` times all native engines with the same code. The file is in memory before the clock starts.
 - **Start.** Every sample is a new process, so nothing is left from an earlier file, not even a decoded font. pdf.js gets a new tab.
+- **Surroundings.** Every native engine starts with the same four environment variables. Blood's runtime reads the whole environment when it starts; on
+  a machine with 21 KB of it that took us 0.25 ms more to open a file, and with these four it does not. So this setting helps us, a little, on such machines.
+- **Bytes.** An engine that can borrow the file does. pdfboss and Apple's PDFKit may copy it, because their interfaces ask for bytes of their own.
 - **Threads.** One, for everything but "all workers". There each worker takes the next page of the document; workers are processes for every
   engine, because PDFium allows nothing else, and threads for Apple's frameworks. The processor time is in `results.json`, so you can see who used more than one core.
 - **Order.** Every round goes over all files, and the engines take turns in a random order for each file. The middle round counts.
@@ -47,7 +50,7 @@ commercial engines (Foxit, Apryse, Adobe), whose licenses or builds we can't put
 | --- | --- | --- |
 | Open | The file's bytes are in memory | The number of pages and the size of page 1 are known |
 | First draw | that | The pixels of page 1 are there. Fonts and images are read for the first time |
-| Open and first draw together | also counts the library's own start | what a person waits for |
+| Open and first draw together | also counts the library's own start (`FPDF_InitLibrary`, a MuPDF context, `blood_pdf::start`) | what a person waits for |
 | Draw again | Page 1 is drawn once more in the same process | the middle of 5. **Caches make this number small; it says how zooming and scrolling back feel, not how fast an engine draws** |
 | Whole document | The process has the bytes | Every page, up to the 50th, is drawn once |
 
@@ -76,6 +79,8 @@ by a program to test one rule, and hayro's own suite.
 
 - These are test suites. They hold more odd files, and fewer long ones, than a person's folder of downloads. Use `--files` for that.
 - An engine that is wrong in the same way as two others counts as right, and one that alone is right counts as wrong.
+- pdf.js reads JBIG2 scans with PDFium's decoder, so on those the two are less independent than they count for.
+- A file that an engine fails or takes longer than the time limit on is listed, and in no ratio. That is kind to the engine that failed.
 - A geometric mean of ratios gives a tiny page the weight of a heavy one. That is why the sums are there too.
 - Poppler comes in conda-forge's build and PDFium in bblanchon's. Building them for one CPU model could make them a little faster. On x86-64 our engine and the two Rust ones
   are built for x86-64-v3 (AVX2), and PDFium, MuPDF and Poppler are not, which favors us there. On a Mac everyone is built for the same arm64.
@@ -86,9 +91,11 @@ by a program to test one rule, and hayro's own suite.
 
 ## Sizes
 
-What the engine adds to a small stripped C program that already reads files and prints, unused code dropped where it links statically, plus the shared libraries it needs that the system does not have. The engines don't do the same: MuPDF also opens EPUB
+What the engine adds to a small stripped C program that already reads files and prints, plus the shared libraries it needs that the system does not have. The program only opens
+and draws, and where an engine links statically (ours, MuPDF, hayro, pdfboss) the linker leaves out what the program does not call. A program that also reads text and fills in forms
+gets more; `tools/size.py` shows how much for ours. PDFium comes as a finished shared library with everything in it, so the report also gives the size of ours built that way. The engines don't do the same: MuPDF also opens EPUB
 and other formats and carries fonts for many scripts, PDFium edits, pdf.js needs a browser that is not counted, and ours takes fonts for text without one from the system.
-MuPDF is also weighed without its other formats, extra fonts and JavaScript. conda-forge's Poppler is linked with a network and a certificate library; the report says how much of the sum is Poppler itself.
+So MuPDF, hayro and pdfboss are also weighed without the fonts and character maps they carry, and MuPDF then without its other formats and JavaScript. conda-forge's Poppler is linked with a network and a certificate library; the report says how much of the sum is Poppler itself.
 
 ## Before you publish a number
 

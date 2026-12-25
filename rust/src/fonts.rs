@@ -1,18 +1,13 @@
 //! System fonts, for text whose font the PDF does not carry.
 
+use crate::Source;
 use std::{collections::HashMap, path::Path, path::PathBuf, sync::OnceLock};
 
-const SLOTS: usize = 18;
-
-/// The first of `names` (split by `|`) that this system has; empty when it has none. Read once for each
-/// slot and kept, because many documents ask for the same few.
-pub(crate) fn for_slot(slot: usize, names: &str) -> &'static [u8] {
-    static CACHE: [OnceLock<Vec<u8>>; SLOTS] = [const { OnceLock::new() }; SLOTS];
-    let Some(cell) = CACHE.get(slot) else { return &[] };
-    cell.get_or_init(|| {
-        let files = files();
-        names.split('|').filter_map(|n| files.get(&n.to_lowercase())).find_map(|p| std::fs::read(p).ok()).unwrap_or_default()
-    })
+/// The first of `names` (split by `|`) that this system has; empty when it has none. The engine copies the part it needs, so the file
+/// is mapped and not kept.
+pub(crate) fn first_of(names: &str) -> Source {
+    let files = files();
+    names.split('|').filter_map(|n| files.get(&n.to_lowercase())).find_map(|p| Source::file(p).ok()).unwrap_or_default()
 }
 
 /// Font files by lower-case name.

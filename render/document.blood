@@ -97,11 +97,12 @@ pub fn Document.open(data: [u8]) -> Document fails { pdf.Error } { Document.open
 pub fn Document.open_with(data: [u8], password: [u8]) -> Document fails { pdf.Error } {
     let refusal = try { return open_fixed(data, .None, false)? } catch { e => e }
     if is_encrypted(refusal) {
+        refusal = try { return open_locked(data, password, .None)? } catch { e => e }
+        if needs_password(refusal) { fail refusal }
+        // The first trailer may not have what opens the file.
         refusal = try {
-            let (copy, lock, seals) = unlock_most(data, password)?
+            let (copy, lock) = unlock(data, password)?
             let d = open_fixed(data, .Some(move copy), false)?
-            d.doc.seals = move seals
-            d.doc.seal_key = lock.key.clone()
             d.rights = lock.rights
             d.lock = .Some(move lock)
             d.locked = true
@@ -124,9 +125,27 @@ priv fn mended_copy(data: [u8], password: [u8]) -> (Vec<u8>, Option<u32>) fails 
     (mend(open.view_of())?, .Some(lock.rights))
 }
 
+/// Opens an encrypted file where it is. `known` is what opened it before, and stands for the password.
+priv fn open_locked(data: [u8], password: [u8], known: Option<Lock>) -> Document fails { pdf.Error } {
+    let doc = pdf.parse_locked(data)?
+    let .Some((entry, trailer)) = doc.encrypt else { fail .InvalidTrailer }
+    let dict = pdf.resolve_obj(data, mut doc, entry)?
+    let lock = if known is .Some(k) { same_lock(k, dict) } else { make_lock(data, mut doc, dict, trailer, password)? }
+    doc.unlock(pdf.Guard { key: lock.key.clone(), strings: lock.strings, streams: lock.streams, dict })
+    let d = open_doc(data, .None, false, move doc)?
+    d.rights = lock.rights
+    d.lock = .Some(move lock)
+    d.locked = true
+    d
+}
+
 priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>, mended: bool) -> Document fails { pdf.Error } {
+    let doc = pdf.parse_doc(if fixed is .Some(f) { f.view_of() } else { data })?
+    open_doc(data, move fixed, mended, move doc)?
+}
+
+priv fn open_doc(data: [u8], move fixed: Option<Vec<u8>>, mended: bool, move doc: pdf.Doc) -> Document fails { pdf.Error } {
     let bytes = if fixed is .Some(f) { f.view_of() } else { data }
-    let doc = pdf.parse_doc(bytes)?
     let pages = pdf.Pages.open(bytes, mut doc)?
     let r = Renderer.new()
     r.layers = (try load_layers(bytes, mut doc)).ok() ?? layers_none()
@@ -150,13 +169,18 @@ priv fn Document.repair(mut d: Document, data: [u8]) {
     if d.mended { return }
     d.mended = true
     // Mending copies streams as they are.
-    if !d.doc.seals.is_empty() && d.lock is .Some(lock) {
-        let open = std.mem.take(mut d.fixed) ?? []
-        break_seals(mut open, d.doc.seals.view_of(), lock)
-        d.fixed = .Some(move open)
-        d.doc.seals.clear()
+    if d.fixed.is_none() && d.lock is .Some(lock) {
+        let .Some((open, _)) = move (try unlock_with(data, [], .Some(same_lock(lock, lock.dict)))).ok() else { return }
+        let .Some(copy) = (try mend(open.view_of())).ok() else { return }
+        d.take_copy(data, move copy)
+        return
     }
     let .Some(copy) = (try mend(if d.fixed is .Some(f) { f.view_of() } else { data })).ok() else { return }
+    d.take_copy(data, move copy)
+}
+
+/// Reads `copy`, a mended one, from here on.
+priv fn Document.take_copy(mut d: Document, data: [u8], move copy: Vec<u8>) {
     let .Some(new) = (try open_fixed(data, .Some(move copy), true)).ok() else { return }
     if new.pages.len() != d.pages.len() { return }
     if !d.marks.pages.is_empty() {
@@ -197,7 +221,7 @@ priv fn load_page(mut d: Document, data: [u8], index: u64) fails { pdf.Error } {
 priv fn measure_page(mut d: Document, data: [u8], index: u64, mut nothing: svg.Canvas) {
     if (try d.load(data, index)).is_err() { return }
     d.r.collect = true
-    d.run_loaded(data, svg.tf_identity(), 1.0, mut nothing)
+    d.run_loaded(data, svg.tf_identity(), 1.0, mut nothing.pixels, nothing.width)
     d.r.collect = false
 }
 
@@ -206,12 +230,14 @@ priv fn measure_page(mut d: Document, data: [u8], index: u64, mut nothing: svg.C
 priv fn Document.slim(mut d: Document, data: [u8]) {
     // What the reader has filled in or drawn is tied to objects held here.
     if d.doc.bytes_held() < MAX_HELD || d.r.measuring || !d.form.answers.is_empty() || !d.marks.pages.is_empty() || !d.redactions.is_empty() { return }
-    let fixed = std.mem.take(mut d.fixed)
-    let new = (try open_fixed(data, move fixed, d.mended)).ok()
+    let known: Option<Lock> = if d.lock is .Some(l) { .Some(same_lock(l, l.dict)) } else { .None }
+    let new = if d.fixed.is_none() && known.is_some() { (try open_locked(data, [], known)).ok() } else {
+        let fixed = std.mem.take(mut d.fixed)
+        (try open_fixed(data, move fixed, d.mended)).ok()
+    }
     let .Some(new) = move new else { return }
     d.fixed = std.mem.take(mut new.fixed)
-    new.doc.seals = std.mem.take(mut d.doc.seals)
-    new.doc.seal_key = std.mem.take(mut d.doc.seal_key)
+    if new.lock.is_some() { std.mem.swap(mut d.lock, mut new.lock) }
     std.mem.swap(mut d.doc, mut new.doc)
     std.mem.swap(mut d.pages, mut new.pages)
     d.pages.turned = d.turned
@@ -303,17 +329,33 @@ pub fn Document.whole_page(mut d: Document, data: [u8], index: u64, scale: f64) 
 /// it names a font, the drawing is not finished.
 pub fn Document.render(mut d: Document, data: [u8], index: u64, scale: f64, tile: Tile) -> svg.Canvas fails { pdf.Error } {
     let canvas = svg.canvas_try_new(tile.w, tile.h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
-    d.load(data, index)?
-    let alone = if d.loaded is .Some(l) { l.alone } else { false }
-    if !alone { svg.canvas_clear(mut canvas, 0xffff_ffff) }
-    d.run_loaded(data, svg.tf_translate(0.0 - tile.x.to_f64(), 0.0 - tile.y.to_f64()), scale, mut canvas)
-    if alone { put_on_white(mut canvas) }
+    d.render_into(data, index, scale, tile, mut canvas.pixels)?
     canvas
 }
 
-priv fn put_on_white(mut c: svg.Canvas) {
-    let row = c.pixels.slice_mut(0, c.pixels.len())
-    for i in 0..(c.width * c.height) { std.bytes.store_u32_le_slice(mut row, i * 4, over_px(std.bytes.load_u32_le(row, i * 4), 0xffff_ffffu32)) }
+/// Like `render`, into the first `tile.w * tile.h * 4` bytes of `out`, whatever they hold.
+pub fn Document.render_into(mut d: Document, data: [u8], index: u64, scale: f64, tile: Tile, mut out: [u8]) fails { pdf.Error } {
+    let _ = svg.validate_canvas_size(tile.w, tile.h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
+    let n = tile.w * tile.h * 4
+    d.load(data, index)?
+    let alone = if d.loaded is .Some(l) { l.alone } else { false }
+    paint_over(mut out[0..n], if alone { 0 } else { 0xffff_ffff })
+    d.run_loaded(data, svg.tf_translate(0.0 - tile.x.to_f64(), 0.0 - tile.y.to_f64()), scale, mut out[0..n], tile.w)
+    if alone { put_on_white(mut out[0..n]) }
+}
+
+/// How many rows of `canvas_w` pixels a canvas has. None when the page is only measured.
+priv fn rows_of(canvas: [u8], canvas_w: u64) -> u64 { if canvas_w == 0 { 0 } else { canvas.len() / 4 / canvas_w } }
+
+priv fn paint_over(mut c: [u8], color: u32) {
+    // White and nothing are one byte over and over.
+    let byte = (color & 255).to_u8()
+    if color == byte.to_u32() * 0x0101_0101 { std.slice.fill<u8>(mut c, byte); return }
+    for i in 0..(c.len() / 4) { std.bytes.store_u32_le_slice(mut c, i * 4, color) }
+}
+
+priv fn put_on_white(mut c: [u8]) {
+    for i in 0..(c.len() / 4) { std.bytes.store_u32_le_slice(mut c, i * 4, over_px(std.bytes.load_u32_le(c, i * 4), 0xffff_ffffu32)) }
 }
 
 /// Whether page `p` must be drawn on nothing first and put on white after: it names itself a transparency group and has
@@ -373,7 +415,7 @@ pub fn Document.page_text(mut d: Document, data: [u8], index: u64) -> PageText f
     d.r.sink.reserve(d.r.room)
     d.r.collect = true
     let nothing = svg.Canvas { width: 0, height: 0, pixels: [] }
-    d.run_loaded(data, svg.tf_identity(), 1.0, mut nothing)
+    d.run_loaded(data, svg.tf_identity(), 1.0, mut nothing.pixels, nothing.width)
     d.r.collect = false
     text_in_reading_order(mut d.r.sink)
     let t = std.mem.replace(mut d.r.sink, page_text_new(w, h))
@@ -388,11 +430,11 @@ pub fn Document.font_wanted(d: Document) -> Option<u64> { d.r.fonts.wanted }
 
 /// Answers `font_wanted` with the bytes of a font file. Empty bytes say there is none; the text that
 /// needs it is then left out.
-pub fn Document.add_font(mut d: Document, slot: u64, move bytes: Vec<u8>) { add_standin(mut d.r.fonts, slot, move bytes) }
+pub fn Document.add_font(mut d: Document, slot: u64, bytes: [u8]) { add_standin(mut d.r.fonts, slot, bytes) }
 
-priv fn Document.run_loaded(mut d: Document, data: [u8], shift: svg.Transform, scale: f64, mut canvas: svg.Canvas) {
+priv fn Document.run_loaded(mut d: Document, data: [u8], shift: svg.Transform, scale: f64, mut canvas: [u8], canvas_w: u64) {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     if d.loaded is .Some(l) {
-        run_page(mut d.r, bytes, mut d.doc, l.content.view_of(), l.resources, l.annots, d.form, svg.tf_mul(shift, l.view.transform(scale)), mut canvas)
+        run_page(mut d.r, bytes, mut d.doc, l.content.view_of(), l.resources, l.annots, d.form, svg.tf_mul(shift, l.view.transform(scale)), mut canvas, canvas_w)
     }
 }

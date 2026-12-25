@@ -16,8 +16,13 @@ priv enum ShadeKind {
 
 pub struct Shading {
     priv kind: ShadeKind,
-    /// Type 1 only: the color at each of `PLANE` by `PLANE` points of its domain.
+    /// Type 1 only: the color at each of `PLANE` by `PLANE` points of its domain, or 0 where none was asked for yet. See
+    /// `ready_plane`.
     priv plane: Vec<u32>,
+    /// What gives those colors, and how many are left to work out.
+    priv fs: Vec<Function> = [],
+    priv space: u64 = 0,
+    priv missing: u64 = 0,
     /// Colors from `t0` to `t1`; empty when a mesh has colors of its own.
     priv table: Vec<u32>,
     priv t0: f64,
@@ -73,12 +78,10 @@ priv fn load_shading(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId
         let .Some(to) = (matrix_at(data, mut doc, id, "Matrix")? ?? svg.tf_identity()).invert() else { return .None }
         if !(area.x1 > area.x0) || !(area.y1 > area.y0) { return .None }
         s.kind = .Plane { back: to, area }
-        for y in 0..PLANE {
-            for x in 0..PLANE {
-                let at = [area.x0 + (x.to_f64() + 0.5) / PLANE.to_f64() * (area.x1 - area.x0), area.y0 + (y.to_f64() + 0.5) / PLANE.to_f64() * (area.y1 - area.y0)]
-                s.plane.push(shade_color(st, space, fs, at))
-            }
-        }
+        s.plane = Vec.filled<u32>(PLANE * PLANE, 0)
+        s.missing = PLANE * PLANE
+        s.fs = move fs
+        s.space = space
         return .Some(move s)
     }
     if kind >= 4 && kind <= 7 {
@@ -109,13 +112,114 @@ pub fn Shading.along(s: Shading, u: f64) -> u32 { s.table[(hold(u, 0.0, 1.0) * (
 
 /// Draws the mesh `s` on the clear `canvas`, which stands for the page pixels `at`. `place` leads from shading space to the
 /// page. A pattern shows the background too.
-priv fn paint_shading(s: Shading, place: svg.Transform, mut canvas: svg.Canvas, at: Px, pattern: bool) {
+priv fn paint_shading(s: Shading, place: svg.Transform, mut canvas: [u8], canvas_w: u64, at: Px, pattern: bool) {
     let .Some(back) = place.invert() else { return }
-    if pattern && s.background != 0 { svg.canvas_clear(mut canvas, s.background) }
-    draw_mesh(s, place, mut canvas, at)
+    if pattern && s.background != 0 { paint_over(mut canvas, s.background) }
+    draw_mesh(s, place, mut canvas, canvas_w, at)
     for y in at.y0..at.y1 {
-        shade_box(s, back, y, at.x0, at.x1, mut canvas.pixels.slice_mut((y - at.y0) * canvas.width * 4, (y - at.y0 + 1) * canvas.width * 4))
+        shade_box(s, back, y, at.x0, at.x1, mut canvas[((y - at.y0) * canvas_w * 4)..((y - at.y0 + 1) * canvas_w * 4)])
     }
+}
+
+/// How a row of pixels crosses the domain of a type 1 shading, in cells of `Shading.plane`: where it starts, and how far each
+/// pixel goes.
+@derive(Copy)
+priv struct PlaneWalk {
+    priv u: f64,
+    priv v: f64,
+    priv du: f64,
+    priv dv: f64,
+}
+
+/// Outside the domain.
+priv const NO_CELL: u64 = std.u64.MAX
+
+priv fn plane_walk(back: svg.Transform, area: PageBox, from: svg.Pt, ax: f64, ay: f64) -> PlaneWalk {
+    let across = PLANE.to_f64() / (area.x1 - area.x0)
+    let down = PLANE.to_f64() / (area.y1 - area.y0)
+    let q = back.apply(from.x, from.y)
+    // Pixels often sit right between two cells. This sends them all to the same side, whatever the rounding.
+    let nudge = 1.0e-9
+    PlaneWalk { u: (q.x - area.x0) * across + nudge, v: (q.y - area.y0) * down + nudge, du: (back.a * ax + back.c * ay) * across, dv: (back.b * ax + back.d * ay) * down }
+}
+
+/// The cell under pixel `i` of the row.
+@inline(always)
+priv fn PlaneWalk.cell(w: PlaneWalk, i: u64) -> u64 {
+    let u = w.u + i.to_f64() * w.du
+    let v = w.v + i.to_f64() * w.dv
+    let side = PLANE.to_f64()
+    if !(u >= 0.0 && v >= 0.0 && u <= side && v <= side) { return NO_CELL }
+    std.num.min<u64>(v.to_u64(), PLANE - 1) * PLANE + std.num.min<u64>(u.to_u64(), PLANE - 1)
+}
+
+/// The first cell of the row of cells that a level row of pixels stays in.
+priv fn PlaneWalk.level_row(w: PlaneWalk) -> u64 {
+    if w.v >= 0.0 && w.v <= PLANE.to_f64() { std.num.min<u64>(w.v.to_u64(), PLANE - 1) * PLANE } else { NO_CELL }
+}
+
+/// `cell` for a level row, `level` being its `level_row`.
+@inline(always)
+priv fn PlaneWalk.level_cell(w: PlaneWalk, level: u64, i: u64) -> u64 {
+    let u = w.u + i.to_f64() * w.du
+    if !(u >= 0.0 && u <= PLANE.to_f64()) { return NO_CELL }
+    level + std.num.min<u64>(u.to_u64(), PLANE - 1)
+}
+
+/// Works out the colors that shading `n` shows in the page pixels of `at`, when it is of type 1. Many cover a small part of
+/// the page, where few of the cells are looked at. `place` leads from the page to shading space.
+priv fn ready_plane(mut r: Renderer, n: u64, place: svg.Transform, at: Px) {
+    let .Plane { back, area } = r.paint.shadings[n].kind else { return }
+    if r.paint.shadings[n].missing == 0 { return }
+    let plane = std.mem.take(mut r.paint.shadings[n].plane)
+    let fs = std.mem.take(mut r.paint.shadings[n].fs)
+    let space = r.paint.shadings[n].space
+    let missing = r.paint.shadings[n].missing
+    let wanted: [u64; 64] = [0; 64]
+    let waiting: u64 = 0
+    let last = (NO_CELL, 0.0f64)
+    let out: Vec<f64> = []
+    let spare: Vec<f64> = []
+    for y in at.y0..at.y1 {
+        let walk = plane_walk(back, area, place.apply(at.x0.to_f64() + 0.5, y.to_f64() + 0.5), place.a, place.b)
+        let level = if walk.dv == 0.0 { walk.level_row() } else { NO_CELL }
+        // Rows that meet the cells of the row before ask for nothing new.
+        if walk.dv == 0.0 && (level == NO_CELL || level == last.0 && walk.u == last.1) { continue }
+        last = (level, walk.u)
+        for i in 0..(at.x1 - at.x0) {
+            let cell = if level == NO_CELL { walk.cell(i) } else { walk.level_cell(level, i) }
+            if cell == NO_CELL || plane[cell] != 0 { continue }
+            // Anything but 0, so that it is asked for once.
+            plane[cell] = 1
+            wanted[waiting] = cell
+            waiting += 1
+            if waiting == LANES { missing = missing.saturating_sub(fill_cells(r.spaces, space, fs, area, wanted[0..waiting], mut plane, mut out, mut spare)); waiting = 0 }
+        }
+    }
+    missing = missing.saturating_sub(fill_cells(r.spaces, space, fs, area, wanted[0..waiting], mut plane, mut out, mut spare))
+    r.paint.shadings[n].plane = move plane
+    r.paint.shadings[n].fs = move fs
+    r.paint.shadings[n].missing = missing
+}
+
+/// Works out the colors of up to `LANES` cells of `plane`, and answers how many it did.
+priv fn fill_cells(st: Spaces, space: u64, fs: Vec<Function>, area: PageBox, cells: [u64], mut plane: Vec<u32>, mut out: Vec<f64>, mut spare: Vec<f64>) -> u64 {
+    let x: [f64; 128] = [0.0; 128]
+    for j in 0..cells.len() {
+        x[j] = area.x0 + ((cells[j] % PLANE).to_f64() + 0.5) / PLANE.to_f64() * (area.x1 - area.x0)
+        x[LANES + j] = area.y0 + ((cells[j] / PLANE).to_f64() + 0.5) / PLANE.to_f64() * (area.y1 - area.y0)
+    }
+    out.clear()
+    for f in fs { eval_lanes(f, x[0..128], cells.len(), mut out, mut spare) }
+    let parts = space_count(st, space)
+    let v: [f64; 32] = [0.0; 32]
+    let given = std.num.min<u64>(out.len() / LANES, 32)
+    if parts > 32 { return cells.len() }
+    for j in 0..cells.len() {
+        for k in 0..given { v[k] = out[k * LANES + j] }
+        plane[cells[j]] = space_color(st, space, v[0..std.num.max<u64>(parts, given)])
+    }
+    cells.len()
 }
 
 /// Puts the colors of columns `x0..x1` of row `y` at the start of `out`. `back` leads from the page to shading space. Not
@@ -158,15 +262,13 @@ priv fn shade_row(s: Shading, from: svg.Pt, ax: f64, ay: f64, ground: u32, mut r
     let n = row.len / 4
     match s.kind {
         .Plane { back, area } => {
-            let last = (PLANE - 1).to_f64()
+            if s.plane.len() != PLANE * PLANE { return }
+            let walk = plane_walk(back, area, from, ax, ay)
+            let level = if walk.dv == 0.0 { walk.level_row() } else { NO_CELL }
+            if walk.dv == 0.0 && level == NO_CELL { return lay_plain(mut row, ground) }
             for i in 0..n {
-                let q = back.apply(from.x + i.to_f64() * ax, from.y + i.to_f64() * ay)
-                let u = (q.x - area.x0) / (area.x1 - area.x0)
-                let v = (q.y - area.y0) / (area.y1 - area.y0)
-                let c = if !(u >= 0.0) || !(v >= 0.0) || u > 1.0 || v > 1.0 { ground } else {
-                    s.plane[hold(v * PLANE.to_f64(), 0.0, last).to_u64() * PLANE + hold(u * PLANE.to_f64(), 0.0, last).to_u64()]
-                }
-                std.bytes.store_u32_le_slice(mut row, i * 4, c)
+                let cell = if level == NO_CELL { walk.cell(i) } else { walk.level_cell(level, i) }
+                std.bytes.store_u32_le_slice(mut row, i * 4, if cell == NO_CELL { ground } else { s.plane[cell] })
             }
         },
         .Axial { x0, y0, x1, y1 } => {
@@ -303,8 +405,8 @@ priv fn radial_shows(s: Shading, u: f64, r0: f64, dr: f64) -> bool { r0 + u * dr
 priv fn lay_plain(mut row: [u8], color: u32) { for i in 0..(row.len / 4) { std.bytes.store_u32_le_slice(mut row, i * 4, color) } }
 
 /// `sh`: paints the shading the last name operand names over everything the clip lets show.
-priv fn do_shading(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame) {
-    if canvas.width == 0 || r.hidden { return }
+priv fn do_shading(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, f: Frame) {
+    if canvas_w == 0 || r.hidden { return }
     let at = r.paint.bounds(gs.clip)
     if at.is_empty() { return }
     let .Some(id) = resource(data, mut doc, f.resources, "Shading", r.name.view_of()) else { return }
@@ -314,18 +416,19 @@ priv fn do_shading(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     r.stats.fills += 1
     if r.paint.shadings[n].kind is .Mesh {
         let made = clear_canvas(at)
-        paint_shading(r.paint.shadings[n], gs.ctm, mut made, at, false)
-        return lay_canvas(mut r.paint, mut canvas, gs.clip, made, at, ink)
+        paint_shading(r.paint.shadings[n], gs.ctm, mut made.pixels, made.width, at, false)
+        return lay_canvas(mut r.paint, mut canvas, canvas_w, gs.clip, made, at, ink)
     }
     let .Some(back) = gs.ctm.invert() else { return }
-    r.paint.settle(mut canvas)
+    ready_plane(mut r, n, back, at)
+    r.paint.settle(mut canvas, canvas_w)
     for y in at.y0..at.y1 {
         clip_cover(mut r.paint, gs.clip, y, at.x0, at.x1)
         let (a, z) = shown_run(r.paint.mix.cov.view_of())
         if a >= z { continue }
         if z - a < at.x1 - at.x0 { clip_cover(mut r.paint, gs.clip, y, at.x0 + a, at.x0 + z) }
         shade_line(r.paint.shadings[n], back, 0, y, at.x0 + a, at.x0 + z, mut r.paint.flat)
-        lay_row(mut r.paint.mix, mut canvas, y, at.x0 + a, at.x0 + z, r.paint.flat.view_of()[0..((z - a) * 4)], ink)
+        lay_row(mut r.paint.mix, mut canvas, canvas_w, y, at.x0 + a, at.x0 + z, r.paint.flat.view_of()[0..((z - a) * 4)], ink)
     }
 }
 

@@ -175,11 +175,11 @@ priv fn erase_once(mut d: Document, data: [u8]) {
     d.r.sink = page_text_new(1.0, 1.0)
     d.r.collect = true
     d.r.erasing = true
-    let nothing = svg.Canvas { width: 0, height: 0, pixels: [] }
+    let nothing: [u8; 0] = []
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     if d.loaded is .Some(l) {
         d.r.eraser.cuts.push(cut_new(.None, l.resources))
-        run_page(mut d.r, bytes, mut d.doc, l.content.view_of(), l.resources, [], d.form, l.view.transform(1.0), mut nothing)
+        run_page(mut d.r, bytes, mut d.doc, l.content.view_of(), l.resources, [], d.form, l.view.transform(1.0), mut nothing, 0)
     }
     d.r.collect = false
     d.r.erasing = false
@@ -354,7 +354,7 @@ priv fn fresh_name(mut r: Renderer, data: [u8], mut doc: pdf.Doc, kind: str, f: 
 }
 
 /// Goes through form `id`. Returns its number among the cuts, or `None` when it cannot be read.
-priv fn erase_form(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, id: pdf.ObjId, gs: Gs, f: Frame) -> Option<u64> {
+priv fn erase_form(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, id: pdf.ObjId, gs: Gs, f: Frame) -> Option<u64> {
     let n = content_number(mut r, data, mut doc, id)?
     let resources = if r.contents[n].resources.is_some() { r.contents[n].resources } else { f.resources }
     let outer = r.eraser.now
@@ -362,7 +362,7 @@ priv fn erase_form(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     r.eraser.cuts.push(cut_new(.Some(id), resources))
     let own = r.eraser.cuts.len() - 1
     r.eraser.now = own
-    run_form(mut r, data, mut doc, mut canvas, id, gs, f)
+    run_form(mut r, data, mut doc, mut canvas, canvas_w, id, gs, f)
     r.eraser.now = outer
     r.eraser.from = from
     r.eraser.to = to
@@ -370,8 +370,8 @@ priv fn erase_form(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
 }
 
 /// `Do` on a form.
-priv fn erase_do(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, id: pdf.ObjId, gs: Gs, f: Frame) {
-    let .Some(c) = erase_form(mut r, data, mut doc, mut canvas, id, gs, f) else { swap_hit(mut r.eraser, " "); return }
+priv fn erase_do(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, id: pdf.ObjId, gs: Gs, f: Frame) {
+    let .Some(c) = erase_form(mut r, data, mut doc, mut canvas, canvas_w, id, gs, f) else { swap_hit(mut r.eraser, " "); return }
     if r.eraser.cuts[c].hits == 0 { return }
     let name = fresh_name(mut r, data, mut doc, "XObject", f)
     r.eraser.cuts[r.eraser.now].made.push(Made { kind: .Form, name: name.clone(), from: .Some(id), cut: c, image: .None })
@@ -379,12 +379,12 @@ priv fn erase_do(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.
 }
 
 /// `gs`: a soft mask is content too.
-priv fn erase_state(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, state: pdf.ObjId, gs: Gs, f: Frame) {
+priv fn erase_state(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, state: pdf.ObjId, gs: Gs, f: Frame) {
     let .Some(mask) = (try dict_find(data, mut doc, state, "SMask")).ok() ?? .None else { return }
     if !(pdf.arena_get(doc.arena, mask) is .Dict { .. }) { return }
     let .Some(group) = (try dict_find(data, mut doc, mask, "G")).ok() ?? .None else { return }
     let kept = std.mem.replace(mut r.path, svg.path_buf_new(0))
-    let c = erase_form(mut r, data, mut doc, mut canvas, group, gs, f)
+    let c = erase_form(mut r, data, mut doc, mut canvas, canvas_w, group, gs, f)
     r.path = move kept
     if c is .Some(n) && r.eraser.cuts[n].hits == 0 { return }
     let .Some(n) = c else { swap_hit(mut r.eraser, " "); return }

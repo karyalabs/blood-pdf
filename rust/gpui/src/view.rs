@@ -147,6 +147,8 @@ pub enum PdfEvent {
     PagesChanged,
     /// The pages could not be changed.
     PagesNotChanged(Error),
+    /// The system has no window to choose files with, and why. Some Linux desktops lack one.
+    FilesNotAsked(SharedString),
     /// The reader asked for pages as a file of their own, which is for the host to store.
     PagesTaken(Arc<[u8]>),
     /// The reader asked for an attached file. Its name comes from the document, so take care where it is stored.

@@ -54,6 +54,11 @@ pub struct PdfWords {
     pub turn_pages: SharedString,
     pub delete_pages: SharedString,
     pub take_pages: SharedString,
+    pub insert_file: SharedString,
+    pub insert_blank: SharedString,
+    pub attach_file: SharedString,
+    /// What a screen reader calls the sign that takes an attached file out.
+    pub remove_attachment: SharedString,
     pub undo: SharedString,
     pub redo: SharedString,
     /// Where a link or a search result leads: `{page}`.
@@ -108,6 +113,10 @@ impl Default for PdfWords {
             turn_pages: "Turn".into(),
             delete_pages: "Delete".into(),
             take_pages: "Extract".into(),
+            insert_file: "Insert file".into(),
+            insert_blank: "Empty page".into(),
+            attach_file: "Attach".into(),
+            remove_attachment: "Remove this file".into(),
             undo: "Undo".into(),
             redo: "Redo".into(),
             to_page: "Page {page}".into(),

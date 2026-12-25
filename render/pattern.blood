@@ -113,6 +113,7 @@ priv fn ready_tint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, paint:
     let .Some(at) = shown_area(r.paint, gs.clip, shape, margin) else { return false }
     if r.patterns[paint.pattern - 1].kind is .Shade { shading } && !(r.paint.shadings[shading].kind is .Mesh) {
         let .Some(back) = r.patterns[paint.pattern - 1].place.invert() else { return false }
+        ready_plane(mut r, shading, back, at)
         r.paint.tint = Tint { pattern: paint.pattern, curve: gs.curve, px: r.paint.full, canvas: svg.Canvas { width: 0, height: 0, pixels: [] }, shade: shading + 1, back }
         return true
     }
@@ -127,14 +128,14 @@ priv fn ready_tint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, paint:
     let made = clear_canvas(at)
     let p = r.patterns[paint.pattern - 1]
     match p.kind {
-        .Shade { shading } => paint_shading(r.paint.shadings[shading], p.place, mut made, at, true),
+        .Shade { shading } => paint_shading(r.paint.shadings[shading], p.place, mut made.pixels, made.width, at, true),
         .Tiles { .. } => {
             let kept = set_aside(mut r)
             let holder = gs
             holder.clip = 0
             r.stack.push(holder)
             r.paint.mix.view = at
-            draw_tiles(mut r, data, mut doc, mut made, p, paint.pattern, gs.curve, at, room, f)
+            draw_tiles(mut r, data, mut doc, mut made.pixels, made.width, p, paint.pattern, gs.curve, at, room, f)
             let _ = r.stack.pop() ?? holder
             bring_back(mut r, move kept)
         },
@@ -144,7 +145,7 @@ priv fn ready_tint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, paint:
 }
 
 /// Draws one tile with its origin at the origin of `ctm`.
-priv fn draw_tile(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, p: Pattern, curve: u64, ctm: svg.Transform, f: Frame) {
+priv fn draw_tile(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, p: Pattern, curve: u64, ctm: svg.Transform, f: Frame) {
     let .Tiles { content, colored, .. } = p.kind else { return }
     let gs = gs_new(ctm)
     gs.curve = curve
@@ -155,7 +156,7 @@ priv fn draw_tile(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
         inner.clip = clip_to(mut r.paint, 0, 0, square, ctm, .NonZero)
     }
     let resources = if r.contents[content].resources.is_some() { r.contents[content].resources } else { f.resources }
-    run_nested(mut r, data, mut doc, mut canvas, content, gs, inner, Frame { resources, floor: 0, depth: f.depth + 1, content: 0, base: ctm })
+    run_nested(mut r, data, mut doc, mut canvas, canvas_w, content, gs, inner, Frame { resources, floor: 0, depth: f.depth + 1, content: 0, base: ctm })
 }
 
 priv fn box_path(b: PageBox) -> svg.PathBuf {
@@ -165,7 +166,7 @@ priv fn box_path(b: PageBox) -> svg.PathBuf {
 }
 
 /// Draws the tiles that reach into `at`, the page pixels `canvas` stands for. The pattern can show in `room`.
-priv fn draw_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, p: Pattern, number: u64, curve: u64, at: Px, room: Px, f: Frame) {
+priv fn draw_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, p: Pattern, number: u64, curve: u64, at: Px, room: Px, f: Frame) {
     let .Tiles { content, x_step, y_step, .. } = p.kind else { return }
     let .Some(b) = r.contents[content].bbox else { return }
     let .Some(back) = p.place.invert() else { return }
@@ -185,12 +186,12 @@ priv fn draw_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     let likely = if straight { count * std.num.max<f64>(room.area().to_f64() / at.area().to_f64(), 1.0) } else { count }
     let many = r.tiles.find(number, curve, ONE_PERIOD).is_some() || (count > 4.0 && likely * (r.contents[content].body.len() + 100).to_f64() > MAX_TILE_WORK.to_f64())
     if (apart || !many) && (count > 4.0 || r.tiles.has(number)) && tiles_fit(p, b, x_step, y_step, across, down) {
-        return lay_tiles(mut r, data, mut doc, mut canvas, p, number, curve, at, i0, i1, j0, j1, x_step, y_step, b, f)
+        return lay_tiles(mut r, data, mut doc, mut canvas, canvas_w, p, number, curve, at, i0, i1, j0, j1, x_step, y_step, b, f)
     }
     if !many {
         for j in j0..=j1 {
             for i in i0..=i1 {
-                draw_tile(mut r, data, mut doc, mut canvas, p, curve, svg.tf_mul(p.place, svg.tf_translate(i.to_f64() * x_step, j.to_f64() * y_step)), f)
+                draw_tile(mut r, data, mut doc, mut canvas, canvas_w, p, curve, svg.tf_mul(p.place, svg.tf_translate(i.to_f64() * x_step, j.to_f64() * y_step)), f)
                 if r.fonts.wanted.is_some() { return }
             }
         }
@@ -202,7 +203,7 @@ priv fn draw_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     let to_cell = svg.tf_mul(svg.tf_scale(w.to_f64() / x_step, h.to_f64() / y_step), svg.tf_translate(0.0 - b.x0, 0.0 - b.y0))
     let find = svg.tf_mul(to_cell, back)
     let smooth = !straight
-    if r.tiles.find(number, curve, ONE_PERIOD) is .Some(k) { return copy_cells(mut canvas, at, r.tiles.kept[k].canvas, find, smooth) }
+    if r.tiles.find(number, curve, ONE_PERIOD) is .Some(k) { return copy_cells(mut canvas, canvas_w, at, r.tiles.kept[k].canvas, find, smooth) }
     let cell = Px { x0: 0, y0: 0, x1: w, y1: h }
     let one = clear_canvas(cell)
     r.paint.start(w, h)
@@ -212,17 +213,17 @@ priv fn draw_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     for j in 0..=std.num.max<i64>(more_y, 0) {
         for i in 0..=std.num.max<i64>(more_x, 0) {
             let shift = svg.tf_translate((i - std.num.max<i64>(more_x, 0)).to_f64() * x_step, (j - std.num.max<i64>(more_y, 0)).to_f64() * y_step)
-            draw_tile(mut r, data, mut doc, mut one, p, curve, svg.tf_mul(to_cell, shift), f)
+            draw_tile(mut r, data, mut doc, mut one.pixels, one.width, p, curve, svg.tf_mul(to_cell, shift), f)
         }
     }
-    copy_cells(mut canvas, at, one, find, smooth)
+    copy_cells(mut canvas, canvas_w, at, one, find, smooth)
     if r.fonts.wanted.is_none() { let _ = r.tiles.keep(number, curve, ONE_PERIOD, 0, 0, move one) }
 }
 
 /// Fills `canvas`, which stands for the page pixels `at`, with copies of `one` side by side. `find` leads from the page to
 /// them. Pixels are blended when `smooth` is set.
 @overflow(wrap)
-priv fn copy_cells(mut canvas: svg.Canvas, at: Px, one: svg.Canvas, find: svg.Transform, smooth: bool) {
+priv fn copy_cells(mut canvas: [u8], canvas_w: u64, at: Px, one: svg.Canvas, find: svg.Transform, smooth: bool) {
     let w = one.width
     let h = one.height
     let cells = one.pixels.view_of()
@@ -234,7 +235,7 @@ priv fn copy_cells(mut canvas: svg.Canvas, at: Px, one: svg.Canvas, find: svg.Tr
     let half = if smooth { 0.5 } else { 0.0 }
     let straight = !smooth && step_x == 1u64 << 32 && step_y == 0
     for y in at.y0..at.y1 {
-        let row = canvas.pixels.slice_mut((y - at.y0) * canvas.width * 4, (y - at.y0 + 1) * canvas.width * 4)
+        let row = (y - at.y0) * canvas_w * 4
         let q = find.apply(at.x0.to_f64() + 0.5, y.to_f64() + 0.5)
         let u = cell_place(q.x - half, w)
         let v = cell_place(q.y - half, h)
@@ -242,9 +243,9 @@ priv fn copy_cells(mut canvas: svg.Canvas, at: Px, one: svg.Canvas, find: svg.Tr
             let line = cells[((v >> 32) * w * 4)..(((v >> 32) + 1) * w * 4)]
             let from = (u >> 32) * 4
             let to: u64 = 0
-            while to < row.len {
-                let n = std.num.min<u64>(line.len - from, row.len - to)
-                let _ = std.slice.copy_bytes(mut row[to..(to + n)], line[from..(from + n)])
+            while to < canvas_w * 4 {
+                let n = std.num.min<u64>(line.len - from, canvas_w * 4 - to)
+                let _ = std.slice.copy_bytes(mut canvas[(row + to)..(row + to + n)], line[from..(from + n)])
                 to += n
                 from = 0
             }
@@ -258,7 +259,7 @@ priv fn copy_cells(mut canvas: svg.Canvas, at: Px, one: svg.Canvas, find: svg.Tr
                 let below = if line + w == w * h { 0 } else { line + w }
                 mix_4(std.bytes.load_u32_le(cells, (line + ix) * 4), std.bytes.load_u32_le(cells, (line + right) * 4), std.bytes.load_u32_le(cells, (below + ix) * 4), std.bytes.load_u32_le(cells, (below + right) * 4), (u >> 24) & 255, (v >> 24) & 255, 0)
             } else { std.bytes.load_u32_le(cells, (line + ix) * 4) }
-            std.bytes.store_u32_le_slice(mut row, x * 4, px)
+            std.bytes.store_u32_le_slice(mut canvas, row + x * 4, px)
             u += step_x
             if u >= wide { u -= wide }
             v += step_y

@@ -55,17 +55,17 @@ priv fn move_pen(mut r: Renderer, t: TextState, vertical: bool, d: f64) {
 }
 
 /// Runs a text operator, `op` being its name.
-priv fn text_op(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, mut gs: Gs, op: [u8], f: Frame) {
+priv fn text_op(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, mut gs: Gs, op: [u8], f: Frame) {
     let k = r.nums.len()
     let last = if k > 0 { r.nums[k - 1] } else { 0.0 }
     if op.len() == 1 {
         if op[0] == '"' && k >= 2 { gs.text.word_gap = r.nums[k - 2]; gs.text.char_gap = last }
         next_line(mut r, 0.0, 0.0 - gs.text.leading)
-        show_items(mut r, data, mut doc, mut canvas, gs, f)
+        show_items(mut r, data, mut doc, mut canvas, canvas_w, gs, f)
         return
     }
     match op[1] {
-        'j' | 'J' => show_items(mut r, data, mut doc, mut canvas, gs, f),
+        'j' | 'J' => show_items(mut r, data, mut doc, mut canvas, canvas_w, gs, f),
         'd' if k >= 2 => next_line(mut r, r.nums[k - 2], last),
         'D' if k >= 2 => { gs.text.leading = 0.0 - last; next_line(mut r, r.nums[k - 2], last) },
         'm' if k >= 6 => {
@@ -98,7 +98,7 @@ priv fn font_named(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame) -> u
 }
 
 /// Shows the operands of a text-showing operator.
-priv fn show_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame) {
+priv fn show_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, f: Frame) {
     if r.erasing { erase_items(mut r, data, mut doc, gs); return }
     if gs.text.font == 0 || r.measuring { return }
     let vertical = r.fonts.fonts[gs.text.font - 1].kind is .Composite && r.fonts.fonts[gs.text.font - 1].codes.vertical
@@ -108,7 +108,7 @@ priv fn show_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     for it in items {
         match it {
             .Shift(v) => move_pen(mut r, gs.text, vertical, 0.0 - v / 1000.0 * gs.text.size),
-            .Text { from, to } => show_text(mut r, data, mut doc, mut canvas, gs, strs.view_of()[from..to], vertical, f),
+            .Text { from, to } => show_text(mut r, data, mut doc, mut canvas, canvas_w, gs, strs.view_of()[from..to], vertical, f),
         }
         if r.fonts.wanted.is_some() { break }
     }
@@ -116,7 +116,7 @@ priv fn show_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     r.strs = move strs
 }
 
-priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, s: [u8], vertical: bool, f: Frame) {
+priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, s: [u8], vertical: bool, f: Frame) {
     let t = gs.text
     let fi = t.font - 1
     let sized = svg.Transform { a: t.size * t.stretch, b: 0.0, c: 0.0, d: t.size, e: 0.0, f: t.rise }
@@ -142,14 +142,14 @@ priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
             let said = r.fonts.fonts[fi].glyphs[g]
             text_add(mut r.sink, r.fonts.fonts[fi].said.view_of()[said.said.to_u64()..(said.said + said.said_len).to_u64()], space, style)
         }
-        if canvas.width > 0 && !r.hidden {
+        if canvas_w > 0 && !r.hidden {
             if r.fonts.fonts[fi].kind is .Type3 {
                 if t.mode != 3 {
                     let kept = std.mem.replace(mut r.path, svg.path_buf_new(0))
-                    show_type3(mut r, data, mut doc, mut canvas, gs, fi, c, place, f)
+                    show_type3(mut r, data, mut doc, mut canvas, canvas_w, gs, fi, c, place, f)
                     r.path = move kept
                 }
-            } else { show_glyph(mut r, data, mut doc, mut canvas, gs, fi, g, c, place, f) }
+            } else { show_glyph(mut r, data, mut doc, mut canvas, canvas_w, gs, fi, g, c, place, f) }
             if r.fonts.wanted.is_some() { return }
         }
         let gap = t.char_gap + (if c.size == 1 && c.value == ' ' { t.word_gap } else { 0.0 })
@@ -157,7 +157,7 @@ priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
     }
 }
 
-priv fn show_glyph(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, fi: u64, g: u64, c: Code, place: svg.Transform, f: Frame) {
+priv fn show_glyph(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, fi: u64, g: u64, c: Code, place: svg.Transform, f: Frame) {
     let mode = gs.text.mode
     if mode == 3 { return }
     let .Some(i) = glyph_shape(mut r.fonts, fi, g, c) else { return }
@@ -168,8 +168,8 @@ priv fn show_glyph(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     if mode % 4 == 0 || mode % 4 == 2 {
         if gs.fill.pattern == 0 || ready_tint(mut r, data, mut doc, gs, gs.fill, device_box(r.fonts.fonts[fi].shapes[i], tf), 1.0, f) {
             let ink = fill_ink(r, gs)
-            if mode % 4 == 0 { paint_letter(mut r.paint, mut canvas, gs.clip, fi, i, r.fonts.fonts[fi].shapes[i], tf, ink) } else {
-                paint_fill(mut r.paint, mut canvas, gs.clip, r.fonts.fonts[fi].shapes[i], tf, .NonZero, ink)
+            if mode % 4 == 0 { paint_letter(mut r.paint, mut canvas, canvas_w, gs.clip, fi, i, r.fonts.fonts[fi].shapes[i], tf, ink) } else {
+                paint_fill(mut r.paint, mut canvas, canvas_w, gs.clip, r.fonts.fonts[fi].shapes[i], tf, .NonZero, ink)
             }
         }
         r.stats.glyphs += 1
@@ -178,14 +178,14 @@ priv fn show_glyph(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
         // A path that text comes in the middle of goes on after it.
         let kept = std.mem.replace(mut r.path, svg.path_buf_new(0))
         append_path(mut r.path, r.fonts.fonts[fi].shapes[i], place)
-        stroke_path(mut r, data, mut doc, mut canvas, gs, f, mode % 4 == 2)
+        stroke_path(mut r, data, mut doc, mut canvas, canvas_w, gs, f, mode % 4 == 2)
         r.path = move kept
     }
     if mode >= 4 { append_path(mut r.text_clip, r.fonts.fonts[fi].shapes[i], tf) }
 }
 
 /// Runs the content stream that draws a Type 3 glyph.
-priv fn show_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, fi: u64, c: Code, place: svg.Transform, f: Frame) {
+priv fn show_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, fi: u64, c: Code, place: svg.Transform, f: Frame) {
     let .Some(procs) = r.fonts.fonts[fi].procs else { return }
     let .Some(name) = code_name(r.fonts.fonts[fi], c.value) else { return }
     let .Some(id) = (try dict_find(data, mut doc, procs, name)).ok() ?? .None else { return }
@@ -195,11 +195,11 @@ priv fn show_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     let within = Frame { resources, floor: 0, depth: f.depth + 1, content: 0, base: f.base }
     let pen = r.pen
     let line_start = r.line_start
-    if !(em.is_finite() && lay_type3(mut r, data, mut doc, mut canvas, gs, fi, n, em, within)) && r.fonts.wanted.is_none() {
+    if !(em.is_finite() && lay_type3(mut r, data, mut doc, mut canvas, canvas_w, gs, fi, n, em, within)) && r.fonts.wanted.is_none() {
         let inner = gs
         inner.ctm = svg.tf_mul(em, r.fonts.fonts[fi].matrix)
         inner.text = TextState {}
-        run_nested(mut r, data, mut doc, mut canvas, n, gs, inner, within)
+        run_nested(mut r, data, mut doc, mut canvas, canvas_w, n, gs, inner, within)
     }
     r.pen = pen
     r.line_start = line_start
@@ -210,7 +210,7 @@ priv const MAX_ASIDE: f64 = 256.0
 
 /// Shows a Type 3 glyph that has no colors of its own like any other letter: drawn once, and kept. False when it has to be
 /// run, or when it needs a font first.
-priv fn lay_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, fi: u64, n: u64, em: svg.Transform, f: Frame) -> bool {
+priv fn lay_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, fi: u64, n: u64, em: svg.Transform, f: Frame) -> bool {
     // Glyphs may take these over from the text around them.
     if gs.dash != 0 || gs.lw != 1.0 || gs.cap != .Butt || gs.join != .Miter || gs.miter != 10.0 { return false }
     let tf = letter_place(em)
@@ -237,7 +237,7 @@ priv fn lay_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
             let inner = gs_new(svg.tf_mul(svg.Transform { a: tf.a, b: tf.b, c: tf.c, d: tf.d, e: tf.e - left + side * 0.5, f: side * 0.5 }, r.fonts.fonts[fi].matrix))
             let holder = gs
             holder.clip = 0
-            run_nested(mut r, data, mut doc, mut drawn, n, holder, inner, f)
+            run_nested(mut r, data, mut doc, mut drawn.pixels, drawn.width, n, holder, inner, f)
             bring_back(mut r, move kept)
             if r.fonts.wanted.is_some() { return false }
             id = keep_drawn(mut r.paint.letters, drawn, 0 - (side * 0.5).to_i64(), 0 - (side * 0.5).to_i64())
@@ -253,7 +253,7 @@ priv fn lay_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
         if !ready_tint(mut r, data, mut doc, gs, gs.fill, .Some(b), 8.0, f) { return r.fonts.wanted.is_none() }
     }
     let ink = fill_ink(r, gs)
-    if (ink.color != 0 || ink.tinted) && ink.alpha != 0 { lay_kept(mut r.paint, mut canvas, gs.clip, id, left, tf.f, ink) }
+    if (ink.color != 0 || ink.tinted) && ink.alpha != 0 { lay_kept(mut r.paint, mut canvas, canvas_w, gs.clip, id, left, tf.f, ink) }
     true
 }
 

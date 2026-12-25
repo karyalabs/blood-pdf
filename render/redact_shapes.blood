@@ -291,7 +291,7 @@ priv fn fill_with_cells(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f
     out.push_str("q ")
     put_shards(mut out, shape, back)
     out.push_str(if even { "W* n " } else { "W n " })
-    let nothing = svg.Canvas { width: 0, height: 0, pixels: [] }
+    let nothing: [u8; 0] = []
     let common: Option<str> = .None
     let done = true
     for j in j0.to_i64()..=j1.to_i64() {
@@ -308,7 +308,7 @@ priv fn fill_with_cells(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f
                 inner.ctm = svg.tf_mul(to, t.own)
                 inner.fill = Paint { color: 0xff00_0000u32 }
                 inner.stroke = inner.fill
-                let .Some(c) = erase_form(mut r, data, mut doc, mut nothing, t.id, inner, f) else { done = false; break }
+                let .Some(c) = erase_form(mut r, data, mut doc, mut nothing, 0, t.id, inner, f) else { done = false; break }
                 let fresh = fresh_name(mut r, data, mut doc, "XObject", f)
                 r.eraser.cuts[r.eraser.now].made.push(Made { kind: .Form, name: fresh.clone(), from: .Some(t.id), cut: c, image: .None })
                 if clear { common = .Some(fresh.clone()) }

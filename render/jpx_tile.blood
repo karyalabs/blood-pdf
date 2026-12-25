@@ -395,7 +395,7 @@ priv fn jpx_packets(mut t: JpxTile, s: [u8], p: JpxParams) fails { pdf.Error } {
     let runs = p.runs.clone()
     if runs.is_empty() { runs.push(JpxRun { order: p.order }) }
     for run in runs {
-        t.spots.sort_by { a, b => spot_order(a, b, run.order) }
+        pdf.arrange(mut t.spots) { a, b => spot_order(a, b, run.order) }
         let layers = std.num.min<u64>(run.layers, p.layers)
         let from: u64 = 0
         while from < t.spots.len() {

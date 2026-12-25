@@ -1,7 +1,7 @@
 //! Changing pages: choosing, deleting, turning, moving and taking them out, putting other files in, and undoing that. Every change makes a
 //! new file in memory, which the view shows in place of the one before. What the host opened stays as it was until the host saves.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::PathBuf};
 
 use blood_pdf::{NewFile, Pick};
 
@@ -19,6 +19,8 @@ pub(super) struct Rearranging {
     future: Vec<Document>,
     /// The new file is being made.
     making: Option<Task<()>>,
+    /// Files are being asked for, or read.
+    bringing: Option<Task<()>>,
 }
 
 /// How a click chooses a page.
@@ -95,9 +97,78 @@ impl PdfView {
 
     /// Puts all pages of `other` in front of page `before`, with its outline, fields and attachments.
     pub fn insert_document(&mut self, other: Document, before: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.insert_documents(vec![other], before, window, cx);
+    }
+
+    /// Like [`PdfView::insert_document`], for several, one after another. It is one step to undo.
+    pub fn insert_documents(&mut self, others: Vec<Document>, before: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if others.is_empty() { return; }
         let before = before.min(self.page_count());
-        let make = move |doc: &Document| NewFile::new().pages(doc, 0..before).all(&other).pages(doc, before..doc.page_count());
+        let make = move |doc: &Document| others.iter().fold(NewFile::new().pages(doc, 0..before), NewFile::all).pages(doc, before..doc.page_count());
         self.rearrange(make, BTreeSet::new(), before, window, cx);
+    }
+
+    /// Reads PDFs and puts their pages in front of page `before`. When one cannot be opened, nothing changes.
+    pub fn insert_files(&mut self, paths: Vec<PathBuf>, before: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let read = |path: PathBuf| std::fs::read(path).map_err(|_| Error::Unreadable).and_then(Document::open);
+        self.bring_in(paths, read, move |view, files, window, cx| view.insert_documents(files, before, window, cx), window, cx);
+    }
+
+    /// Attaches files under the names they have. It is one step to undo.
+    pub fn attach_files(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let read = |path: PathBuf| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            std::fs::read(path).map(|body| (name, body)).map_err(|_| Error::Unreadable)
+        };
+        let attach = |view: &mut Self, files: Vec<(String, Vec<u8>)>, window: &mut Window, cx: &mut Context<Self>| {
+            let make = move |doc: &Document| files.into_iter().fold(NewFile::new().all(doc), |new, (name, body)| new.attach(&name, "", "", body));
+            view.rearrange(make, BTreeSet::new(), view.current_page(), window, cx);
+        };
+        self.bring_in(paths, read, attach, window, cx);
+    }
+
+    /// Reads files on another thread and hands them to `then`.
+    fn bring_in<T: Send + 'static>(
+        &mut self, paths: Vec<PathBuf>, read: impl Fn(PathBuf) -> Result<T, Error> + Send + 'static,
+        then: impl FnOnce(&mut Self, Vec<T>, &mut Window, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() || !self.can_change_pages() { return; }
+        let files = self.workers.run_untimed(move || paths.into_iter().map(read).collect::<Result<Vec<T>, Error>>());
+        self.rearranging.bringing = Some(cx.spawn_in(window, async move |view, cx| {
+            let files = files.await.unwrap_or(Err(Error::Internal));
+            let _ = view.update_in(cx, |view, window, cx| match files {
+                Ok(files) => then(view, files, window, cx),
+                Err(e) => cx.emit(PdfEvent::PagesNotChanged(e)),
+            });
+        }));
+    }
+
+    /// Where new pages go: behind the last chosen one, or behind the one that shows.
+    pub fn insertion_point(&self) -> usize { self.rearranging.chosen.last().copied().unwrap_or_else(|| self.current_page()) + 1 }
+
+    /// Asks the reader for PDFs with the system's own window and puts their pages at [`PdfView::insertion_point`].
+    pub fn ask_to_insert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.insertion_point();
+        self.ask_for_files(move |view, paths, window, cx| view.insert_files(paths, before, window, cx), window, cx);
+    }
+
+    /// Asks the reader for files with the system's own window and attaches them.
+    pub fn ask_to_attach(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.ask_for_files(Self::attach_files, window, cx); }
+
+    fn ask_for_files(
+        &mut self, then: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        if !self.can_change_pages() { return; }
+        let asked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        self.rearranging.bringing = Some(cx.spawn_in(window, async move |view, cx| {
+            // An error at the first level is a window that went away.
+            let Ok(answer) = asked.await else { return };
+            let _ = view.update_in(cx, |view, window, cx| match answer {
+                Ok(Some(paths)) => then(view, paths, window, cx),
+                Ok(None) => {}
+                Err(e) => cx.emit(PdfEvent::FilesNotAsked(e.to_string().into())),
+            });
+        }));
     }
 
     /// Puts an empty page in front of page `before`, as large as the one it follows.

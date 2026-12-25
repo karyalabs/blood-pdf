@@ -179,15 +179,15 @@ priv fn picture_number(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.Ob
 /// The samples of image stream `id`, still encoded if they are a JPEG or JPEG 2000.
 priv fn image_bytes(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, i: ImageInfo) -> Vec<u8> fails { pdf.Error } {
     let .Stream { data_src: .Main, data_start, data_len, .. } = pdf.arena_get(doc.arena, id) else { fail .Unsupported { what: "image stream" } }
-    let open = unsealed(data, doc, data_start)
-    let raw = before_image(i.stages.view_of(), if open.is_empty() { data[data_start..(data_start + data_len)] } else { open.view_of() })?
+    let (sealed, open) = unsealed(data, mut doc, data_start, data_len)
+    let raw = before_image(i.stages.view_of(), if sealed { open.view_of() } else { data[data_start..(data_start + data_len)] })?
     let n = i.stages.len()
     if n == 0 || i.stages[n - 1].filter != .Jbig2 { return raw }
     if i.w == 0 || i.h == 0 || i.w > MAX_SIDE || i.h > MAX_SIDE { fail bad_image() }
     let shared: Vec<u8> = []
     if i.stages[n - 1].shared is .Some(g) && pdf.arena_get(doc.arena, g) is .Stream { dict, data_src: .Main, data_start, data_len, .. } {
-        let clear = unsealed(data, doc, data_start)
-        shared = decode_stream(data, mut doc, dict, if clear.is_empty() { data[data_start..(data_start + data_len)] } else { clear.view_of() })?
+        let (hidden, clear) = unsealed(data, mut doc, data_start, data_len)
+        shared = decode_stream(data, mut doc, dict, if hidden { clear.view_of() } else { data[data_start..(data_start + data_len)] })?
     }
     if !has_jbig2() { fail .Unsupported { what: "JBIG2" } }
     jbig2_decode(raw.view_of(), shared.view_of(), i.w, i.h)?
