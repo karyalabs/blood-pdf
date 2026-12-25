@@ -1,6 +1,6 @@
 # Third-party notice
 
-`raster.blood` takes how edges are built and turned into area from `pkg/svg` of Blood
+`raster.blood` takes how edges are built and turned into area, and `stroke.blood` how strokes are outlined, from `pkg/svg` of Blood
 (https://github.com/anomalyco/blood), under this license:
 
 MIT License
