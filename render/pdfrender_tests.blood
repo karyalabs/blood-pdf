@@ -85,6 +85,29 @@ test "Flate with a PNG up predictor" {
     assert std.bytes.eq(got.view_of(), [1u8, 2, 3, 2, 3, 4])
 }
 
+test "each PNG predictor, for pixels of any size" {
+    for bpp in [1u64, 2, 3, 4, 6, 8, 16, 20] {
+        let row = bpp * 7
+        let plain: Vec<u8> = []
+        for i in 0..(row * 12) { plain.push(((i * i * 31 + i * 7) >> 3 & 255).to_u8()) }
+        let coded: Vec<u8> = []
+        for y in 0..12u64 {
+            coded.push((y % 6).to_u8())
+            for x in 0..row {
+                let at = y * row + x
+                let a = if x >= bpp { plain[at - bpp].to_i32() } else { 0 }
+                let b = if y > 0 { plain[at - row].to_i32() } else { 0 }
+                let c = if x >= bpp && y > 0 { plain[at - row - bpp].to_i32() } else { 0 }
+                let (pa, pb, pc) = (std.num.max<i32>(b - c, c - b), std.num.max<i32>(a - c, c - a), std.num.max<i32>(a + b - 2 * c, 2 * c - a - b))
+                let guess = match y % 6 { 1 => a, 2 => b, 3 => (a + b) / 2, 4 => if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }, _ => 0 }
+                coded.push(((plain[at].to_i32() - guess) & 255).to_u8())
+            }
+        }
+        let got = unpredict(Stage { filter: .Flate, predictor: 12, colors: bpp, columns: 7 }, move coded)?
+        assert std.bytes.eq(got.view_of(), plain.view_of())
+    }
+}
+
 test "image filters are refused, not misread" {
     let refused = try { let _ = decoded("/Filter/DCTDecode", "x")?; false } catch { pdf.Error.Unsupported { .. } => true, e => fail e }
     assert refused
