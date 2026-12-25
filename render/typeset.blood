@@ -97,7 +97,7 @@ priv fn use_font(mut r: Renderer, data: [u8], mut doc: pdf.Doc, resources: Optio
 /// The codes and widths of `text` in `f`, which changes to `Any` when its font lacks a character. `None`
 /// when that takes a font from the host.
 priv fn letters(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, mut f: Face, text: [u32]) -> Option<Vec<Typed>> {
-    let codes = codes_for(r.fonts.fonts[f.font], text)
+    let codes = codes_for(mut r.fonts.fonts[f.font], text)
     if codes.is_none() {
         f.name = "Any"
         let _ = use_font(mut r, data, mut doc, form.fonts, mut f)
@@ -123,12 +123,13 @@ priv fn utf16_code(c: u32) -> Code {
 }
 
 /// The code of each scalar in font `f`; `None` when it lacks one of them. Line ends get any code.
-priv fn codes_for(f: PdfFont, text: [u32]) -> Option<Vec<Code>> {
+priv fn codes_for(mut f: PdfFont, text: [u32]) -> Option<Vec<Code>> {
     let of: Map<u32, u32> = Map.new()
     for c in text { if c >= ' ' && c != 0x2028 && c != 0x2029 { of.insert(c, NO_CODE) } }
     let left = of.len()
     let two = f.kind is .Composite
     if two && !(f.codes.kind is .Identity) { return .None }
+    read_reverse(mut f)
     let said: Vec<u32> = []
     let code: u32 = if two { 1 } else { ' ' }
     let end: u32 = if two { 0x10000 } else { 256 }

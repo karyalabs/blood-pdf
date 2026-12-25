@@ -84,8 +84,9 @@ priv struct PdfFont {
     priv unicode: UnicodeMap,
     /// The PDF says its two-byte codes are UTF-16.
     priv codes_are_text: bool,
-    /// Text by glyph, from the embedded font's own character map. Filled for fonts without `ToUnicode`.
+    /// Text by glyph, from the embedded font's own character map. Filled for fonts without `ToUnicode`, once text is asked for.
     priv reverse: Map<u32, u32>,
+    priv reversed: bool,
     /// Reach above and below the baseline for a font of size 1.
     priv ascent: f64,
     priv descent: f64,
@@ -235,6 +236,7 @@ priv fn load_font(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> PdfFont fail
         unicode: unicode_map_empty(),
         codes_are_text: false,
         reverse: Map.new(),
+        reversed: false,
         ascent: 0.0,
         descent: 0.0,
         hang: 0.88,
@@ -302,11 +304,6 @@ priv fn load_font(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> PdfFont fail
     if f.descent > 0.0 { f.descent = 0.0 - f.descent }
     if !(f.descent > -1.0 && f.descent < -0.01) { f.descent = -0.2 }
     if f.kind is .Composite { load_composite(data, mut doc, dict, holder, mut f)? } else { load_simple(data, mut doc, dict, descriptor, subtype, mut f)? }
-    if f.program is .Some(p) && f.unicode.at.len() == 0 && p.format is .TrueType {
-        for ch in 32u32..0x1_0000 {
-            if p.glyph_for_char(ch) is .Some(gid) && !f.reverse.contains(gid) { f.reverse.insert(gid, ch) }
-        }
-    }
     if f.kind is .Type3 {
         f.matrix = matrix_at(data, mut doc, dict, "FontMatrix")? ?? f.matrix
         f.procs = dict_find(data, mut doc, dict, "CharProcs")?
@@ -510,10 +507,23 @@ priv fn is_made_up(name: str) -> bool {
 
 priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
+/// Fills `reverse`, which only text needs: a page can be drawn without it.
+priv fn read_reverse(mut f: PdfFont) {
+    if f.reversed { return }
+    f.reversed = true
+    let .Some(p) = f.program else { return }
+    if f.unicode.at.len() > 0 || !(p.format is .TrueType) { return }
+    let ch: u32 = 32
+    while ch < 0x1_0000 {
+        if p.glyph_for_char(ch) is .Some(gid) { if !f.reverse.contains(gid) { f.reverse.insert(gid, ch) }; ch += 1 } else { ch = p.mapped_from(ch + 1) }
+    }
+}
+
 /// Finds out what glyph `g` of the font, which code `c` shows, stands for: characters that a reader would type.
 priv fn glyph_text(mut f: PdfFont, g: u64, c: Code, mut scratch: Vec<u32>) {
     if f.glyphs[g].said != NOT_SAID { return }
     scratch.clear()
+    read_reverse(mut f)
     if !code_text(f, c, mut scratch) { scratch.push(0xfffd) }
     let from = f.said.len()
     for s in scratch { push_plain(s, mut f.said) }

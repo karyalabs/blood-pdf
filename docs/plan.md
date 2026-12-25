@@ -242,7 +242,10 @@ Fields of the same name get a new one. Streams that are the same are stored once
 
 `attach.blood` lists, reads, adds and leaves out attachments, `details.blood` sets the document's details and outline, and `relock.blood` its password
 (AES, 256 bits). A file keeps the password it had unless told otherwise. `shrink.blood` makes a smaller copy by compressing again, and on request
-brings color images down to a resolution, as JPEGs, but only when that is smaller. C has these as `pdfr_edit_*` (`edit_cabi.blood`), Rust as `NewFile`, and the command
+brings color images down to a resolution, as JPEGs, but only when that is smaller. It also cuts fonts down to the letters that the pages use:
+`used_letters.blood` reads all content the pages can reach, hidden or not, and `font/subset.blood` empties the other glyphs and compares the outlines
+that stay with the original's. A font that a form is filled in with stays whole, as do all when some text has no known font. So do they when content was
+taken out, since the letters left would tell of it. C has these as `pdfr_edit_*` (`edit_cabi.blood`), Rust as `NewFile`, and the command
 line as `edit`. The random bytes a password needs come from the caller, since `render/` has no way to ask the system.
 
 A signature can't hold in a file that is written anew, so its value is left out and the field stays. So is the XML copy of a form.
@@ -253,7 +256,7 @@ What was filled in or annotated has to be saved first; `NewFile` in Rust does th
 The Blood viewer changes pages from its list of them (`viewer/pages.blood`): the new file takes the place of the one shown, and "Save" writes it next
 to the original as "NAME (edited).pdf". `ui` has no window to choose files with, so it runs the system's: `osascript`, PowerShell, `zenity` or `kdialog`.
 
-Left out for now: files both damaged and encrypted keep no password, and fonts are not cut down to the letters used.
+Left out for now: files both damaged and encrypted keep no password.
 
 ### Taking content out for good
 

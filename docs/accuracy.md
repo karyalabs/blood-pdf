@@ -61,6 +61,8 @@ These pages do not match some or all of the others, and we looked at each. They 
 - Chinese, Japanese and Korean text without its font: the Poppler used has no encoding data for it.
 - Borders of links: we and Poppler draw them, the others leave them to the viewer. `bug766086`, `issue14802`, `file_url_link`,
   `issue7115`, `issue18030`, `issue18823`, `issue17056`.
+- Icons of notes in a box too small to see (PyMuPDF's `test_4928`): we, Poppler, PDFium and MuPDF each draw our own icon, pdf.js none.
+- Insertion marks (`Caret`) without a drawing of their own: we fill the box less its margins, MuPDF draws a small one, the others none.
 - Icons of notes, borders of form fields and the color of a picked line: `rc_annotation`, `issue22720`,
   `scripting_user_activation`.
 - Lines thinner than a pixel: we and PDFium draw them a pixel wide. `perf_structure_forms`,

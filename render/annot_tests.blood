@@ -28,6 +28,20 @@ test "shapes without a stream are drawn from their entries" {
     assert at(c, 50, 150) == 0x0000ff && at(c, 50, 154) == 0xffffff && at(c, 5, 150) == 0xffffff
 }
 
+test "an insertion mark stays inside its margins" {
+    let c = draw_annots("", "<</Subtype/Caret/Rect[0 0 100 100]/RD[40 20 20 40]/C[1 0 0]>>")?
+    assert (dot(c, 60, 178), dot(c, 10, 199), dot(c, 50, 199), dot(c, 60, 135)) == (0xff0000, 0xffffff, 0xffffff, 0xffffff)
+}
+
+test "a note in a tiny box still has an icon to see" {
+    for box in ["20 178 22 180", "20 180 22 178", "20 180 20 180"] {
+        let c = draw_annots("", "<</Subtype/Text/Rect[$box]/C[1 0 0]>>")?
+        let red: u64 = 0
+        for y in 20u64..40 { for x in 20u64..40 { if at(c, x, y) == 0xff0000 { red += 1 } } }
+        assert red > 100
+    }
+}
+
 test "a highlight darkens what it covers, by its opacity" {
     let quad = "/Rect[10 150 60 170]/QuadPoints[10 170 60 170 10 150 60 150]"
     let base = "<</Subtype/Square/Rect[10 150 30 170]/C[0 1 1]/IC[0 1 1]>>"

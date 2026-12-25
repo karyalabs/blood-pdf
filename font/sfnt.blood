@@ -232,6 +232,19 @@ priv fn cmap4(d: [u8], c: Cmap, code: u64) -> u64 fails { Error } {
     if gid == 0 { 0 } else { (gid + delta) & 0xffff }
 }
 
+/// The first code from `code` on that is in a segment of the sorted format 4 table at `at`, or 0x10000.
+priv fn cmap4_from(d: [u8], at: u64, code: u64) -> u32 fails { Error } {
+    let segs = read_u16(d, at + 6)? / 2
+    let lo: u64 = 0
+    let hi = segs
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if read_u16(d, at + 14 + mid * 2)? < code { lo = mid + 1 } else { hi = mid }
+    }
+    if lo >= segs { return 0x1_0000 }
+    std.num.max<u64>(code, read_u16(d, at + 16 + (segs + lo) * 2)?).to_u32()
+}
+
 /// Formats 6 and 10: a first code, a count and one glyph per code, with `size`-byte header fields.
 priv fn cmap_trimmed(d: [u8], at: u64, size: u64, code: u64) -> u64 fails { Error } {
     let first = read_uint(d, at, size)?
