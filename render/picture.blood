@@ -129,6 +129,11 @@ priv fn image_info(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, 
         } else { space_number(mut st, data, mut doc, cs, 0) }
     }
     fit_fax(mut i)
+    let n = i.stages.len()
+    if n > 0 && i.stages[n - 1].filter == .Flate && i.w <= MAX_SIDE && i.h <= MAX_SIDE {
+        let colors = if i.space is .Some(g) { space_count(st, g) } else { 1 }
+        i.stages[n - 1].size = std.num.min<u64>(((i.w * colors * std.num.clamp<u64>(i.bits, 1, 16) + 7) / 8 + 1) * i.h, MAX_SAMPLES)
+    }
     i
 }
 
