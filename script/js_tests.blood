@@ -378,6 +378,9 @@ test "nesting is limited too" {
     let s = "1"
     for _ in 0..50000u64 { s.push("+1") }
     let _ = told("console.println($s)")
+    let chain = "var x=700;if(x==0);"
+    for i in 1..800u64 { chain.push("else if(x==$i)console.println($i);") }
+    assert told(chain) == "700" && told("function f(n){return n?1+f(n-1):0}console.println(f(20))") == "20"
     let t = "a"
     for _ in 0..50000u64 { t.push(".b") }
     let _ = told(t)

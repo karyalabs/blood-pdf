@@ -35,7 +35,15 @@ priv fn exec(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val) -> Flow fa
             vm.depth = depth
             .On
         },
-        .If(cond, yes, no) => { let t = eval(mut vm, mut w, cond, scope, this)?; let k = if truthy(vm, t) { yes } else { no }; exec(mut vm, mut w, k, scope, this)? },
+        .If(_, _, _) => {
+            let k = n
+            while vm.nodes[k.to_u64()] is .If(cond, yes, no) {
+                let t = eval(mut vm, mut w, cond, scope, this)?
+                if truthy(vm, t) { k = yes; break }
+                k = no
+            }
+            if k == 0 { .On } else { exec(mut vm, mut w, k, scope, this)? }
+        },
         .Return(v) => .Return(if v == 0 { .Undef } else { eval(mut vm, mut w, v, scope, this)? }),
         .Break(l) => .Break(l),
         .Continue(l) => .Continue(l),
@@ -229,62 +237,86 @@ priv fn eval_node(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val) -> Va
         .Or(a, b) => { let v = eval(mut vm, mut w, a, scope, this)?; if truthy(vm, v) { v } else { eval(mut vm, mut w, b, scope, this)? } },
         .Nullish(a, b) => { let v = eval(mut vm, mut w, a, scope, this)?; if v is .Undef | .Null { eval(mut vm, mut w, b, scope, this)? } else { v } },
         .Comma(a, b) => { let _ = eval(mut vm, mut w, a, scope, this)?; eval(mut vm, mut w, b, scope, this)? },
-        .Binary(op, a, b) => {
-            // A long sum leans to the left; it is walked, so that its length does not count as depth.
-            let rest: Vec<(Op, u32)> = [(op, b)]
-            let first = a
-            while vm.nodes[first.to_u64()] is .Binary(o, l, r) { rest.push((o, r)); first = l }
-            let x = eval(mut vm, mut w, first, scope, this)?
-            while (try rest.pop()).ok() is .Some(step) {
-                let y = eval(mut vm, mut w, step.1, scope, this)?
-                x = operate(mut vm, mut w, step.0, x, y)?
-            }
-            x
-        },
+        .Binary(_, _, _) => chain_value(mut vm, mut w, n, scope, this)?,
         .Member(o, name) => { let on = eval(mut vm, mut w, o, scope, this)?; get_member(mut vm, mut w, on, name)? },
         .Maybe(o, name) => { let on = eval(mut vm, mut w, o, scope, this)?; if on is .Undef | .Null { .Undef } else { get_member(mut vm, mut w, on, name)? } },
         .Index(o, i) => { let on = eval(mut vm, mut w, o, scope, this)?; let k = eval(mut vm, mut w, i, scope, this)?; get_at(mut vm, mut w, on, k)? },
         .Unary(op, a) => unary_value(mut vm, mut w, op, a, scope, this)?,
-        .Step(before, by, a) => {
-            let had = eval(mut vm, mut w, a, scope, this)?
-            let v = number_of(mut vm, mut w, had)?
-            store(mut vm, mut w, a, scope, this, .Num(v + by))?
-            .Num(if before { v + by } else { v })
-        },
-        .Assign(op, a, b) => {
-            let v: Val = .Undef
-            if op is .Assign { v = eval(mut vm, mut w, b, scope, this)? } else {
-                let had = eval(mut vm, mut w, a, scope, this)?
-                let by = eval(mut vm, mut w, b, scope, this)?
-                v = operate(mut vm, mut w, op, had, by)?
-            }
-            store(mut vm, mut w, a, scope, this, v)?
-            v
-        },
-        .Array(l) => {
-            let items: Vec<Val> = []
-            for i in 0..l.len.to_u64() { let k = kid(vm, l, i); items.push(if k == 0 { .Undef } else { eval(mut vm, mut w, k, scope, this)? }) }
-            new_array(mut vm, move items)?
-        },
-        .Object(l) => {
-            let o = new_plain(mut vm)?
-            for i in 0..(l.len.to_u64() / 2) {
-                let (a, b) = (kid(vm, l, i * 2), kid(vm, l, i * 2 + 1))
-                let key = eval(mut vm, mut w, a, scope, this)?
-                let v = eval(mut vm, mut w, b, scope, this)?
-                set_at(mut vm, mut w, .Obj(o), key, v)?
-            }
-            .Obj(o)
-        },
+        .Step(_, _, _) => step_value(mut vm, mut w, n, scope, this)?,
+        .Assign(_, _, _) => assign_value(mut vm, mut w, n, scope, this)?,
+        .Array(_) => array_value(mut vm, mut w, n, scope, this)?,
+        .Object(_) => object_value(mut vm, mut w, n, scope, this)?,
         .Regex(source, flags) => { let (s, f) = (vm.names[source.to_u64()].clone(), vm.names[flags.to_u64()].clone()); new_regex(mut vm, s, f)? },
         .Call(f, l) => call_node(mut vm, mut w, f, l, scope, this)?,
-        .New(f, l) => {
-            let on = eval(mut vm, mut w, f, scope, this)?
-            let args = arg_values(mut vm, mut w, l, scope, this)?
-            construct(mut vm, mut w, on, args)?
-        },
+        .New(_, _) => new_value(mut vm, mut w, n, scope, this)?,
         _ => .Undef,
     }
+}
+
+/// A chain of operators. The functions from here to `object_value` stand apart from `eval_node` to keep its stack frame small.
+priv fn chain_value(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val) -> Val fails { Stop } {
+    let .Binary(op, a, b) = vm.nodes[n.to_u64()] else { return .Undef }
+    // A long sum leans to the left; it is walked, so that its length does not count as depth.
+    let rest: Vec<(Op, u32)> = [(op, b)]
+    let first = a
+    while vm.nodes[first.to_u64()] is .Binary(o, l, r) { rest.push((o, r)); first = l }
+    let x = eval(mut vm, mut w, first, scope, this)?
+    while (try rest.pop()).ok() is .Some(step) {
+        let y = eval(mut vm, mut w, step.1, scope, this)?
+        x = operate(mut vm, mut w, step.0, x, y)?
+    }
+    x
+}
+
+/// `++` and `--`.
+priv fn step_value(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val) -> Val fails { Stop } {
+    let .Step(before, by, a) = vm.nodes[n.to_u64()] else { return .Undef }
+    let had = eval(mut vm, mut w, a, scope, this)?
+    let v = number_of(mut vm, mut w, had)?
+    store(mut vm, mut w, a, scope, this, .Num(v + by))?
+    .Num(if before { v + by } else { v })
+}
+
+/// An assignment.
+priv fn assign_value(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val) -> Val fails { Stop } {
+    let .Assign(op, a, b) = vm.nodes[n.to_u64()] else { return .Undef }
+    let v: Val = .Undef
+    if op is .Assign { v = eval(mut vm, mut w, b, scope, this)? } else {
+        let had = eval(mut vm, mut w, a, scope, this)?
+        let by = eval(mut vm, mut w, b, scope, this)?
+        v = operate(mut vm, mut w, op, had, by)?
+    }
+    store(mut vm, mut w, a, scope, this, v)?
+    v
+}
+
+/// A list written out.
+priv fn array_value(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val) -> Val fails { Stop } {
+    let .Array(l) = vm.nodes[n.to_u64()] else { return .Undef }
+    let items: Vec<Val> = []
+    for i in 0..l.len.to_u64() { let k = kid(vm, l, i); items.push(if k == 0 { .Undef } else { eval(mut vm, mut w, k, scope, this)? }) }
+    new_array(mut vm, move items)?
+}
+
+/// An object written out.
+priv fn object_value(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val) -> Val fails { Stop } {
+    let .Object(l) = vm.nodes[n.to_u64()] else { return .Undef }
+    let o = new_plain(mut vm)?
+    for i in 0..(l.len.to_u64() / 2) {
+        let (a, b) = (kid(vm, l, i * 2), kid(vm, l, i * 2 + 1))
+        let key = eval(mut vm, mut w, a, scope, this)?
+        let v = eval(mut vm, mut w, b, scope, this)?
+        set_at(mut vm, mut w, .Obj(o), key, v)?
+    }
+    .Obj(o)
+}
+
+/// `new`.
+priv fn new_value(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val) -> Val fails { Stop } {
+    let .New(f, l) = vm.nodes[n.to_u64()] else { return .Undef }
+    let on = eval(mut vm, mut w, f, scope, this)?
+    let args = arg_values(mut vm, mut w, l, scope, this)?
+    construct(mut vm, mut w, on, args)?
 }
 
 priv fn arg_values(mut vm: Vm, mut w: World, l: List, scope: u32, this: Val) -> Vec<Val> fails { Stop } {
@@ -341,8 +373,12 @@ priv fn call_value(mut vm: Vm, mut w: World, f: Val, this: Val, args: Vec<Val>) 
         if vm.objs[i].class is .Func { return invoke(mut vm, mut w, i, this, args)? }
         if vm.objs[i].class is .Native {
             let name = vm.names[vm.objs[i].code.to_u64()].clone()
-            if name.len() > 2 && name.byte(1) == ':' { return method(mut vm, mut w, name.byte(0), name[2..name.len()].clone(), this, args)? }
-            return call_global(mut vm, mut w, name, args)?
+            // The library takes more of the stack than a step of the script.
+            vm.depth += 3
+            deeper_call(mut vm)?
+            let v = if name.len() > 2 && name.byte(1) == ':' { method(mut vm, mut w, name.byte(0), name[2..name.len()].clone(), this, args)? } else { call_global(mut vm, mut w, name, args)? }
+            vm.depth -= 4
+            return v
         }
     }
     raise<Val>(mut vm, "TypeError", "that is not a function")?

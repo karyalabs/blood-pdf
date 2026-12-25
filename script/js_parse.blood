@@ -13,7 +13,7 @@ priv struct Parser {
 }
 
 /// How deep a script may nest.
-priv const MAX_NESTED: u64 = 200
+priv const MAX_NESTED: u64 = 100
 
 priv fn blank_code(name: u32) -> Code { Code { name, params: [], vars: [], inner: [], body: List { from: 0, len: 0 }, arrow: false, uses_arguments: false } }
 
@@ -105,11 +105,19 @@ priv fn one_statement(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
                 return 0
             },
             "if" => {
-                p.at += 1
-                let cond = in_parens(mut vm, mut p)?
-                let yes = statement(mut vm, mut p)?
-                let no = if take_word(vm, mut p, "else") { statement(mut vm, mut p)? } else { 0 }
-                return put_node(mut vm, .If(cond, yes, no))
+                // `else if` goes on here instead of deeper, since some forms have long chains of them.
+                let tests: Vec<(u32, u32)> = []
+                let last: u32 = 0
+                loop {
+                    p.at += 1
+                    let cond = in_parens(mut vm, mut p)?
+                    let yes = statement(mut vm, mut p)?
+                    tests.push((cond, yes))
+                    if !take_word(vm, mut p, "else") { break }
+                    if !is_word(vm, p, "if") { last = statement(mut vm, mut p)?; break }
+                }
+                while (try tests.pop()).ok() is .Some(t) { last = put_node(mut vm, .If(t.0, t.1, last)) }
+                return last
             },
             "for" => { p.at += 1; return for_loop(mut vm, mut p)? },
             "while" => { p.at += 1; let cond = in_parens(mut vm, mut p)?; let body = statement(mut vm, mut p)?; return put_node(mut vm, .While(cond, body)) },

@@ -8,7 +8,7 @@ namespace script
 /// Steps one event may take, bytes it may use, and how deep calls and expressions may nest.
 priv const MAX_STEPS: u64 = 3_000_000
 priv const MAX_BYTES: u64 = 48 * 1024 * 1024
-priv const MAX_DEPTH: u64 = 400
+priv const MAX_DEPTH: u64 = 240
 
 @derive(Copy)
 priv enum Val { Undef, Null, Bool(bool), Num(f64), Str(u32), Obj(u32) }
