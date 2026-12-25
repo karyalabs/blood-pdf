@@ -2,8 +2,8 @@
 
 Thin layers over the engine's C interface (`render/cabi.blood`). They all have the same calls: open a file or its bytes, with a password
 if it needs one; the size of a page; draw a page or a part of it; its text with a box for each character; links; the outline; page
-labels; document details; layers; form fields, filling them in, and saving; and pages as plain text, Markdown or HTML. Python and
-Node can also list attachments, and merge, split, reorder and turn pages into a new file. What the C interface has beyond that, such as annotations
+labels; document details; layers; form fields, filling them in, and saving; and pages as plain text, Markdown or HTML. Python, Node
+and Go also run the scripts and buttons of a form, and say what it asks for. Python and Node can list attachments, and merge, split, reorder and turn pages into a new file. What the C interface has beyond that, such as annotations
 and signatures, is in the lowest layer only.
 
 | Language | Folder | Reaches the engine through | Example |

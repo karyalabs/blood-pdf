@@ -86,6 +86,30 @@ type Field struct {
 
 // reader reads the records that render/records.blood writes. The library and this file come from the same source, so a record that
 // is too short is a bug, and panics.
+type RequestKind byte
+
+const (
+	Alert RequestKind = iota
+	Beep
+	GoToPage
+	Print
+	OpenAddress
+	Submit
+	Focus
+)
+
+// Request is what a form asks for. Ask the reader before opening, printing or sending anything: scripts in the file decide what comes here.
+type Request struct {
+	Kind RequestKind
+	// Text is the message, the address or the field.
+	Text string
+	Page int
+	// Format, Fields and Empty say what a Submit sends; see Submission.
+	Format string
+	Fields []string
+	Empty  bool
+}
+
 type reader struct{ rest []byte }
 
 func (r *reader) take(n int) []byte {
@@ -132,6 +156,15 @@ func (r *reader) link() Link { return Link{list(r, (*reader).rect), r.target()} 
 func (r *reader) outlineItem() OutlineItem {
 	depth, flags, color := int(r.u32()), r.u8(), r.u32()
 	return OutlineItem{r.string(), depth, flags&1 != 0, flags&2 != 0, flags&4 != 0, color, r.target()}
+}
+
+func (r *reader) request() Request {
+	kind, number := RequestKind(r.u8()), int(r.u32())
+	q := Request{Kind: kind, Text: r.string(), Format: r.string(), Fields: list(r, (*reader).string), Empty: kind == Submit && number == 1}
+	if kind == GoToPage {
+		q.Page = number
+	}
+	return q
 }
 
 func (r *reader) field() Field {
