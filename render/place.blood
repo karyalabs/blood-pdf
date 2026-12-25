@@ -461,6 +461,7 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
     if pic.packed && !pic.stencil { color_tones(p.placed.tones.view_of(), pic.ends, mut p.placed.colors) }
     let w = at.x1 - at.x0
     let covered = pic.stencil || pic.alpha.is_some()
+    p.settle(mut canvas)
     if pic.stencil {
         flat_row(mut p.flat, color, w)
     }

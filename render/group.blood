@@ -59,6 +59,7 @@ priv struct Aside {
     priv under: Vec<u8>,
     priv knockout: bool,
     priv tint: Tint,
+    priv waits: bool,
 }
 
 priv fn set_aside(mut r: Renderer) -> Aside {
@@ -74,7 +75,9 @@ priv fn set_aside(mut r: Renderer) -> Aside {
         under: std.mem.take(mut r.paint.mix.under),
         knockout: r.paint.mix.knockout,
         tint: std.mem.replace(mut r.paint.tint, tint_new()),
+        waits: r.paint.waiting.open,
     }
+    r.paint.waiting.open = false
     r.pending_clip = .None
     r.paint.mix.knockout = false
     a
@@ -92,6 +95,7 @@ priv fn bring_back(mut r: Renderer, move a: Aside) {
     r.paint.mix.under = std.mem.take(mut a.under)
     r.paint.mix.knockout = a.knockout
     r.paint.tint = std.mem.replace(mut a.tint, tint_new())
+    r.paint.waiting.open = a.waits
 }
 
 pub fn Px.area(p: Px) -> u64 { if p.is_empty() { 0 } else { (p.x1 - p.x0) * (p.y1 - p.y0) } }
@@ -114,6 +118,9 @@ priv fn run_group(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
     let at = r.paint.bounds(inner.clip)
     if at.is_empty() { return }
     let ink = Ink { color: 0xffff_ffffu32, alpha: outer.fill_alpha, mode: outer.mode, mask: outer.mask }
+    r.paint.settle(mut canvas)
+    let waits = r.paint.waiting.open
+    r.paint.waiting.open = false
     let layer = clear_canvas(at)
     let view = r.paint.mix.view
     let behind: Vec<u8> = if !g.isolated && r.contents[n].blends { backdrop(r.paint.mix, canvas, at) } else { [] }
@@ -133,6 +140,7 @@ priv fn run_group(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
     r.paint.mix.view = view
     r.paint.mix.under = move under
     r.paint.mix.knockout = knockout
+    r.paint.waiting.open = waits
     // The clip has cut every object of the group already.
     lay_canvas(mut r.paint, mut canvas, 0, layer, at, ink)
 }
