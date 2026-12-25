@@ -88,8 +88,8 @@ priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, mar
     let redraw = false
     save_marks(mut t, mut all, mut r, data, mut doc, form, seal, marks, pages)?
     if r.fonts.wanted.is_some() { return [] }
+    let widgets = form.widgets ?? []
     for answer in form.answers {
-        let .Some(widgets) = form.widgets else { break }
         for k in answer.places {
             let w = widgets[k]
             let i = rewrite_of(mut all, w.num, w.gen)
@@ -119,6 +119,12 @@ priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, mar
             for key in ["V", "I", "RV"] { all[i].drop.push(key.clone()) }
             put_value(mut all[i].add, data, mut doc, seal, w, answer.holds)?
         }
+    }
+    for w in widgets {
+        if w.num == 0 || !form.displays.contains(w.id) { continue }
+        let i = rewrite_of(mut all, w.num, w.gen)
+        all[i].drop.push("F")
+        all[i].add.push_str("/F ${annot_flags(data, mut doc, form, w.id)?}")
     }
     form_notes(mut all, data, mut doc, seal, root, redraw)?
     all.sort_by { a, b => a.num.cmp(b.num) }

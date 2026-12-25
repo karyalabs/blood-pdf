@@ -34,12 +34,9 @@ priv fn put_color(mut o: Ops, key: str, c: Option<u32>) {
 
 priv fn rgb_parts(c: u32) -> Vec<f64> { [((c >> 16) & 255).to_f64() / 255.0, ((c >> 8) & 255).to_f64() / 255.0, (c & 255).to_f64() / 255.0] }
 
-priv fn put_plain_text(mut o: Ops, key: str, s: str) {
-    let text: Vec<u32> = []
-    for c: u32 in s.chars() { text.push(c) }
-    o.out.push_str("$key<")
-    for b in text_bytes(text.view_of()) { put_hex(mut o, b) }
-    o.out.push_byte('>')
+priv fn put_entry_text(mut o: Ops, key: str, s: str) {
+    o.out.push_str(key)
+    put_plain_text(mut o.out, s)
 }
 
 /// `2024-05-31T09:30:00+02:00` as `D:20240531093000+02'00'`.
@@ -141,8 +138,8 @@ priv fn new_mark(a: Annotation, view: PageView, key: u64) -> std.bytes.Bytes fai
     put_places(mut o, a, view)?
     put_looks(mut o, a)
     put_said(mut o, a)
-    if !a.author.is_empty() { put_plain_text(mut o, "/T", a.author) }
-    if !a.subject.is_empty() { put_plain_text(mut o, "/Subj", a.subject) }
+    if !a.author.is_empty() { put_entry_text(mut o, "/T", a.author) }
+    if !a.subject.is_empty() { put_entry_text(mut o, "/Subj", a.subject) }
     if !a.created.is_empty() { o.out.push_str("/CreationDate(${pdf_date(a.created)})") }
     if !a.modified.is_empty() { o.out.push_str("/M(${pdf_date(a.modified)})") }
     // Text and stamps stand upright on a page that is turned.
@@ -155,7 +152,7 @@ priv fn new_mark(a: Annotation, view: PageView, key: u64) -> std.bytes.Bytes fai
     o.out
 }
 
-priv fn put_said(mut o: Ops, a: Annotation) { put_plain_text(mut o, "/Contents", a.text) }
+priv fn put_said(mut o: Ops, a: Annotation) { put_entry_text(mut o, "/Contents", a.text) }
 
 /// The dictionary of `id`, which is `now`, changed to `to`. `None` when they are the same.
 priv fn changed_mark(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, now: Annotation, to: Annotation, view: PageView) -> Option<std.bytes.Bytes> fails { pdf.Error } {
@@ -203,8 +200,8 @@ priv fn changed_mark(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, now: Annotatio
         for key in ["Contents", "RC", "DS"] { drop.push(key.clone()) }
         if now.kind is .FreeText || dict_find(data, mut doc, id, "Cap")?.is_some() { redraw = true }
     }
-    if now.author != to.author { drop.push("T"); put_plain_text(mut o, "/T", to.author) }
-    if now.subject != to.subject { drop.push("Subj"); put_plain_text(mut o, "/Subj", to.subject) }
+    if now.author != to.author { drop.push("T"); put_entry_text(mut o, "/T", to.author) }
+    if now.subject != to.subject { drop.push("Subj"); put_entry_text(mut o, "/Subj", to.subject) }
     if now.locked != to.locked || now.hidden != to.hidden {
         drop.push("F")
         put_flags(mut o, to, (number_at(data, mut doc, id, "F")? ?? 0.0).to_i64())
