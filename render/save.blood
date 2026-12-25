@@ -73,11 +73,12 @@ pub fn Document.save(mut d: Document, data: [u8]) -> Vec<u8> fails { pdf.Error }
     if d.mended && d.locked { fail .Unsupported { what: "saving a damaged file that is encrypted" } }
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let original = if d.mended { bytes } else { data }
-    d.r.fonts.wanted = .None
+    need_renderer(mut d.r)
+    d.r[0].fonts.wanted = .None
     if !d.is_changed() { return original.to_vec() }
     need_form(mut d.form, bytes, mut d.doc)
-    let end = saved_end(mut d.r, bytes, mut d.doc, d.form, d.marks, mut d.pages, d.lock, original)?
-    if d.r.fonts.wanted.is_some() { return [] }
+    let end = saved_end(mut d.r[0], bytes, mut d.doc, d.form, d.marks, mut d.pages, d.lock, original)?
+    if d.r[0].fonts.wanted.is_some() { return [] }
     let out = Vec.with_capacity<u8>(original.len() + end.len())
     out.push_bytes(original)
     out.push_bytes(end.view_of())

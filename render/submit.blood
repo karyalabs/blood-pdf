@@ -98,7 +98,7 @@ pub fn Document.submission(mut d: Document, data: [u8], url: str, format: str, n
     }
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     need_work(mut d.form, bytes, mut d.doc, mut d.pages)
-    let w = d.form.work.world
+    let w = d.form.work[0].world
     let chosen: Vec<u64> = []
     let filled: u64 = 0
     for name in names {

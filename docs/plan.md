@@ -38,6 +38,9 @@ Links, the outline and form fields still walk the whole tree the first time.
 The command line tool and `Source::file` in Rust map the file, so only what a page needs is read from the disk. Files may be larger than 512 MB; copies made to mend or
 decrypt one may not. Once 64 MB of objects are held, the next page starts over with an empty store (`Document.slim`).
 
+In a small file the time goes into touching fresh memory, not into reading. So `Document` holds what only drawing, scripts or compressed
+streams need (`Renderer`, `Work`, the unpacker's tables) in lists that stay empty until then, and opening writes about half as much memory.
+
 `tools/make_big_pdfs.py` writes the large files that the numbers in `docs/evaluation.md` come from.
 
 ## Text

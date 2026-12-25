@@ -144,7 +144,7 @@ pub fn Document.redact(mut d: Document, data: [u8], index: u64, areas: [Area], c
     if sound.is_empty() { return }
     make_sound(mut d, data)
     let _ = erase_page(mut d, data, index, sound.view_of(), .None)?
-    if d.r.fonts.wanted.is_none() { d.redactions.push(Redaction { page: index, areas: move sound, color, turned: d.turned }) }
+    if d.r[0].fonts.wanted.is_none() { d.redactions.push(Redaction { page: index, areas: move sound, color, turned: d.turned }) }
 }
 
 /// Whether anything is marked to be taken out.
@@ -155,6 +155,7 @@ pub fn Document.is_redacted(d: Document) -> bool { !d.redactions.is_empty() }
 priv fn erase_page(mut d: Document, data: [u8], index: u64, areas: [Area], known: Option<Set<pdf.ObjId>>) -> Eraser fails { pdf.Error } {
     load_page(mut d, data, index)?
     let (w, h) = d.page_size(data, index)?
+    need_renderer(mut d.r)
     let far = 1.0e5
     let around: [Area; 4] = [
         Area { x0: 0.0 - far, y0: 0.0 - far, x1: far, y1: 0.0 }, Area { x0: 0.0 - far, y0: h, x1: far, y1: far },
@@ -162,15 +163,15 @@ priv fn erase_page(mut d: Document, data: [u8], index: u64, areas: [Area], known
     ]
     let doomed: Set<pdf.ObjId> = Set.new()
     for _ in 0..MOST_ROUNDS {
-        d.r.eraser = if known.is_some() { eraser_new(around) } else { eraser_new(areas) }
-        d.r.eraser.sight = Area { x0: 0.0, y0: 0.0, x1: w, y1: h }
-        if known is .Some(k) { d.r.eraser.margin = true; d.r.eraser.known = k.clone() }
-        d.r.eraser.doomed = move doomed
+        d.r[0].eraser = if known.is_some() { eraser_new(around) } else { eraser_new(areas) }
+        d.r[0].eraser.sight = Area { x0: 0.0, y0: 0.0, x1: w, y1: h }
+        if known is .Some(k) { d.r[0].eraser.margin = true; d.r[0].eraser.known = k.clone() }
+        d.r[0].eraser.doomed = move doomed
         erase_once(mut d, data)
-        if !d.r.eraser.again { break }
-        doomed = std.mem.take(mut d.r.eraser.doomed)
+        if !d.r[0].eraser.again { break }
+        doomed = std.mem.take(mut d.r[0].eraser.doomed)
     }
-    let e = std.mem.replace(mut d.r.eraser, eraser_new([]))
+    let e = std.mem.replace(mut d.r[0].eraser, eraser_new([]))
     if e.lost || e.again { fail .LimitExceeded { what: "content to go through" } }
     e
 }
@@ -179,19 +180,19 @@ priv fn erase_page(mut d: Document, data: [u8], index: u64, areas: [Area], known
 priv const MOST_ROUNDS: u64 = 12
 
 priv fn erase_once(mut d: Document, data: [u8]) {
-    d.r.sink = page_text_new(1.0, 1.0)
-    d.r.collect = true
-    d.r.erasing = true
+    d.r[0].sink = page_text_new(1.0, 1.0)
+    d.r[0].collect = true
+    d.r[0].erasing = true
     let nothing: [u8; 0] = []
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     if d.loaded is .Some(l) {
-        d.r.eraser.cuts.push(cut_new(.None, l.resources))
-        run_page(mut d.r, bytes, mut d.doc, l.content.view_of(), l.resources, [], d.form, l.view.transform(1.0), mut nothing, 0)
+        d.r[0].eraser.cuts.push(cut_new(.None, l.resources))
+        run_page(mut d.r[0], bytes, mut d.doc, l.content.view_of(), l.resources, [], d.form, l.view.transform(1.0), mut nothing, 0)
     }
-    d.r.collect = false
-    d.r.erasing = false
-    if d.r.eraser.again || d.r.fonts.wanted.is_some() { d.r.eraser.snaps.clear() } else { take_snaps(mut d.r, bytes, mut d.doc) }
-    d.r.sink = page_text_new(1.0, 1.0)
+    d.r[0].collect = false
+    d.r[0].erasing = false
+    if d.r[0].eraser.again || d.r[0].fonts.wanted.is_some() { d.r[0].eraser.snaps.clear() } else { take_snaps(mut d.r[0], bytes, mut d.doc) }
+    d.r[0].sink = page_text_new(1.0, 1.0)
 }
 
 priv fn swap_text(mut e: Eraser, from: u64, to: u64, text: [u8]) {

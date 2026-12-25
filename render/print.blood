@@ -41,18 +41,19 @@ priv fn rights_with(i: LockInfo, version: u64, password: [u8]) -> u32 {
 pub fn Document.print_copy(mut d: Document, data: [u8]) -> Vec<u8> fails { pdf.Error } {
     if d.fixed.is_none() && d.locked {
         let after = d.save(data)?
-        if d.r.fonts.wanted.is_some() { return [] }
+        if d.r[0].fonts.wanted.is_some() { return [] }
         let known: Option<Lock> = if d.lock is .Some(l) { .Some(same_lock(l, l.dict)) } else { .None }
         let (open, _) = unlock_with(after.view_of(), [], known)?
         return move open
     }
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
-    d.r.fonts.wanted = .None
+    need_renderer(mut d.r)
+    d.r[0].fonts.wanted = .None
     let out = bytes.to_vec()
     if !d.is_changed() { return move out }
     need_form(mut d.form, bytes, mut d.doc)
-    let end = saved_end(mut d.r, bytes, mut d.doc, d.form, d.marks, mut d.pages, .None, bytes)?
-    if d.r.fonts.wanted.is_some() { return [] }
+    let end = saved_end(mut d.r[0], bytes, mut d.doc, d.form, d.marks, mut d.pages, .None, bytes)?
+    if d.r[0].fonts.wanted.is_some() { return [] }
     out.push_bytes(end.view_of())
     move out
 }
