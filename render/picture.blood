@@ -29,6 +29,8 @@ priv struct Picture {
     /// `ends` has the colors of zeros and ones.
     priv packed: bool = false,
     priv ends: [u32; 2] = [0, 0],
+    /// Pixels are single bytes instead, tones between the colors in `ends`.
+    priv gray: bool = false,
     priv alpha: Option<Plane>,
     /// `alpha` is a soft mask.
     priv soft: bool,
@@ -417,6 +419,32 @@ priv fn color_pixels(st: Spaces, space: u64, i: ImageInfo, move s: Samples, mut 
         }
         return
     }
+    if space == RGB && plain && !keyed && s.bits == 16 && s.step == 3 {
+        p.px = Vec.filled<u8>(s.w * s.h * 4, 255)
+        for y in 0..s.h {
+            let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
+            let to = p.px.slice_mut(y * s.w * 4, (y + 1) * s.w * 4)
+            for x in 0..s.w { to[x * 4] = line[x * 6]; to[x * 4 + 1] = line[x * 6 + 2]; to[x * 4 + 2] = line[x * 6 + 4] }
+        }
+        return
+    }
+    if n == 1 && !keyed && (s.bits == 8 || s.bits == 16) && gray_ends(st, space, low[0], gain[0]) is .Some(ends) {
+        p.gray = true
+        p.ends = ends
+        if s.bits == 8 && s.step == 1 && s.row == s.w {
+            p.px = std.mem.take(mut s.bytes)
+            p.px.truncate(s.w * s.h)
+            return
+        }
+        let apart = s.step * s.bits / 8
+        p.px = Vec.filled<u8>(s.w * s.h, 0)
+        for y in 0..s.h {
+            let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
+            let to = p.px.slice_mut(y * s.w, (y + 1) * s.w)
+            if apart == 1 { std.slice.copy_bytes(mut to, line[0..s.w]) } else { for x in 0..s.w { to[x] = line[x * apart] } }
+        }
+        return
+    }
     p.px = Vec.filled<u8>(s.w * s.h * 4, 0)
     if !keyed && s.bits == 8 && n == 4 && st.all[space] is .Cmyk {
         for y in 0..s.h {
@@ -455,6 +483,22 @@ priv fn color_pixels(st: Spaces, space: u64, i: ImageInfo, move s: Samples, mut 
         }
     }
     if keyed { p.alpha = .Some(Plane { w: s.w, h: s.h, px: move mask }) }
+}
+
+/// The colors of the lowest and the highest sample, when all others lie evenly between them, as those of a gray image do.
+priv fn gray_ends(st: Spaces, space: u64, low: f64, gain: f64) -> Option<[u32; 2]> {
+    let ends = [space_color(st, space, [low]) & 0xff_ffff, space_color(st, space, [low + 255.0 * gain]) & 0xff_ffff]
+    let table = tone_colors(ends)
+    for k in 0..256u64 { if space_color(st, space, [low + k.to_f64() * gain]) & 0xff_ffff != table[k] { return .None } }
+    .Some(ends)
+}
+
+/// Gives a picture of gray tones a color for each pixel.
+priv fn color_picture(mut p: Picture) {
+    if !p.gray { return }
+    let tones = std.mem.take(mut p.px)
+    color_tones(tones.view_of(), p.ends, mut p.px)
+    p.gray = false
 }
 
 priv fn in_key(raw: [u8], key: [f64], bits: u64) -> bool {
