@@ -54,7 +54,7 @@ priv const TAB_SIZE: u64 = 7
 
 /// A number of kind `kind`; `None` for the end mark.
 priv fn mq_int(mut r: JbReader, s: [u8], kind: u64) -> Option<i64> fails { pdf.Error } {
-    if r.ints.is_empty() { r.ints = Vec.filled<u8>(13 * 512, 0) }
+    if r.ints.is_empty() { r.ints = Vec.filled<u32>(13 * 512, mq_word(0)) }
     if r.mq.over > MAX_OVER { fail bad_bits() }
     let base = kind * 512
     let prev: u64 = 1
@@ -79,7 +79,7 @@ priv fn int_bit(mut r: JbReader, s: [u8], base: u64, mut prev: u64) -> u64 {
 /// A symbol number of `n` bits.
 priv fn mq_id(mut r: JbReader, s: [u8], n: u32) -> u64 fails { pdf.Error } {
     let size = 1u64 << n.to_u64()
-    if r.ids.len() < size { r.ids = Vec.filled<u8>(size, 0) }
+    if r.ids.len() < size { r.ids = Vec.filled<u32>(size, mq_word(0)) }
     if r.mq.over > MAX_OVER { fail bad_bits() }
     let prev: u64 = 1
     for _ in 0..n { prev = prev * 2 + mq_bit(mut r.mq, s, mut r.ids, prev).to_u64() }
@@ -225,8 +225,8 @@ priv fn symbol_codes(s: [u8], mut bit: u64, n: u64) -> Huff fails { pdf.Error } 
 
 /// What a dictionary leaves for the next one that asks for it.
 priv struct JbKept {
-    priv pixels: Vec<u8> = [],
-    priv changes: Vec<u8> = [],
+    priv pixels: Vec<u32> = [],
+    priv changes: Vec<u32> = [],
 }
 
 /// Reads a dictionary segment. New shapes are added to `shapes`; the answer numbers the ones it hands on. `symbols` are those
