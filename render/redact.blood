@@ -221,9 +221,7 @@ priv fn is_plain_op(op: [u8]) -> bool {
 }
 
 priv fn holds(s: [u8], part: [u8]) -> bool {
-    if part.len() > s.len() { return false }
-    for i in 0..(s.len() - part.len() + 1) { if s[i] == part[0] && std.bytes.eq(s[i..(i + part.len())], part) { return true } }
-    false
+    std.bytes.find(s, 0, s.len(), part) < s.len()
 }
 
 /// Looks at an operator before it runs. `s` is the content, and the operator is `s[a..b]` with its operands from `given` on.

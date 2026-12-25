@@ -363,30 +363,73 @@ priv fn Document.asks_first(mut d: Document, data: [u8]) -> bool {
     true
 }
 
-/// Fonts on one page's list that are looked at for `asks_first`.
+/// Entries of one list of resources that are looked at for `asks_first`.
 priv const MAX_ASKS: u64 = 32
 
 priv fn page_standin(data: [u8], mut doc: pdf.Doc, mut fonts: FontStore, l: LoadedPage) -> Option<u64> fails { pdf.Error } {
+    if !any_unasked(fonts) { return .None }
     let content = l.content.view_of()
     // Text that is not shown, as on a scan that was read by a program, needs no font.
-    if !any_unasked(fonts) || std.bytes.find(content, 0, content.len(), "3 Tr") < content.len() { return .None }
-    let .Some(given) = l.resources else { return .None }
-    let all = pdf.resolve_obj(data, mut doc, given)?
-    let .Some(list) = dict_find(data, mut doc, all, "Font")? else { return .None }
-    let .Dict { start, len } = pdf.arena_get(doc.arena, list) else { return .None }
-    let name: Vec<u8> = []
-    for i in 0..std.num.min<u64>(len.to_u64(), MAX_ASKS) {
-        let e = doc.arena.entries()[start.to_u64() + i]
-        name.clear()
-        name.push('/')
-        name.append_copy(key_bytes(data, doc, e.key))
-        name.push(' ')
-        if std.bytes.find(content, 0, content.len(), name.view_of()) >= content.len() { continue }
-        let dict = pdf.resolve_obj(data, mut doc, e.val)?
+    if l.resources is .Some(given) && !holds(content, "3 Tr") {
+        let all = pdf.resolve_obj(data, mut doc, given)?
+        if listed_standin(data, mut doc, mut fonts, .Some(all), .Some(content))? is .Some(slot) { return .Some(slot) }
+        for form in named_in(data, mut doc, all, "XObject", .Some(content))? {
+            let own = form_resources(data, mut doc, form)?
+            if listed_standin(data, mut doc, mut fonts, own, .None)? is .Some(slot) { return .Some(slot) }
+        }
+    }
+    for a in l.annots {
+        if a.unwritten { continue }
+        let own = form_resources(data, mut doc, a.stream)?
+        if listed_standin(data, mut doc, mut fonts, own, .None)? is .Some(slot) { return .Some(slot) }
+    }
+    .None
+}
+
+/// The first stand-in to ask for of the fonts that `resources` lists and `content`, if given, names.
+priv fn listed_standin(data: [u8], mut doc: pdf.Doc, mut fonts: FontStore, resources: Option<pdf.ObjId>, content: Option<[u8]>) -> Option<u64> fails { pdf.Error } {
+    let .Some(all) = resources else { return .None }
+    for dict in named_in(data, mut doc, all, "Font", content)? {
         let .Some(fi) = font_number(mut fonts, data, mut doc, dict) else { continue }
         if unasked_standin(fonts, fi) is .Some(slot) { return .Some(slot) }
     }
     .None
+}
+
+/// The resources of one kind that `content` names, or all of them without it, up to `MAX_ASKS`.
+priv fn named_in(data: [u8], mut doc: pdf.Doc, resources: pdf.ObjId, kind: str, content: Option<[u8]>) -> Vec<pdf.ObjId> fails { pdf.Error } {
+    let out: Vec<pdf.ObjId> = []
+    let .Some(list) = dict_find(data, mut doc, resources, kind)? else { return out }
+    let .Dict { start, len } = pdf.arena_get(doc.arena, list) else { return out }
+    let name: Vec<u8> = []
+    for i in 0..std.num.min<u64>(len.to_u64(), MAX_ASKS) {
+        let e = doc.arena.entries()[start.to_u64() + i]
+        if content is .Some(c) {
+            name.clear()
+            name.push('/')
+            name.append_copy(key_bytes(data, doc, e.key))
+            if !names(c, name.view_of()) { continue }
+        }
+        out.push(pdf.resolve_obj(data, mut doc, e.val)?)
+    }
+    out
+}
+
+/// Whether `content` has `name` with a blank after it.
+priv fn names(content: [u8], name: [u8]) -> bool {
+    let from: u64 = 0
+    loop {
+        let at = std.bytes.find(content, from, content.len(), name) + name.len()
+        if at >= content.len() { return false }
+        if content[at] <= ' ' { return true }
+        from = at
+    }
+}
+
+/// The resources of a form. `None` for anything else, as for a picture.
+priv fn form_resources(data: [u8], mut doc: pdf.Doc, form: pdf.ObjId) -> Option<pdf.ObjId> fails { pdf.Error } {
+    let .Stream { dict, .. } = pdf.arena_get(doc.arena, form) else { return .None }
+    dict_find(data, mut doc, dict, "Resources")?
 }
 
 /// Draws `tile` of the loaded page on `out`, which is white, or holds nothing for a page that is drawn `alone`.
