@@ -125,6 +125,9 @@ priv fn jb_text(s: [u8], mut r: JbReader, w: i64, h: i64, p: TextParms, shapes: 
             let changed = p.refine && (if r.huff { take_bits(s, mut r.bit, 1)?.to_i64() } else { some_int(mq_int(mut r, s, INT_RI)?)? }) != 0
             let sw = shapes[n].w.to_i64()
             let sh = shapes[n].h.to_i64()
+            // Past the end of the data the coder still gives numbers, so a few bytes could ask for billions of these.
+            r.work += 64 + shapes[n].h * (shapes[n].w / 64 + 2)
+            if r.work > r.limit { fail too_large() }
             let new = Bits {}
             if changed {
                 let dw = some_int(text_int(mut r, s, p, TAB_RDW, INT_RDW)?)?
@@ -172,8 +175,8 @@ priv fn pick_table(n: u64, own: [Huff], mut used: u64) -> Huff fails { pdf.Error
     own[used - 1].clone()
 }
 
-/// Reads a text segment, `s` from after its place on the page.
-priv fn jb_text_segment(s: [u8], w: i64, h: i64, shapes: [Bits], symbols: [u32], own: [Huff]) -> Bits fails { pdf.Error } {
+/// Reads a text segment, `s` from after its place on the page. Takes what that costs from `left`.
+priv fn jb_text_segment(s: [u8], w: i64, h: i64, shapes: [Bits], symbols: [u32], own: [Huff], mut left: u64) -> Bits fails { pdf.Error } {
     if s.len() < 6 { fail bad_bits() }
     let flags = std.bytes.load_u16_be(s, 0).to_u64()
     let huff = flags & 1 == 1
@@ -195,12 +198,14 @@ priv fn jb_text_segment(s: [u8], w: i64, h: i64, shapes: [Bits], symbols: [u32],
     p.count = std.bytes.load_u32_be(s, at).to_u64()
     at += 4
     p.id_bits = bits_for(symbols.len())
-    let r = JbReader { huff }
+    let r = JbReader { huff, limit: std.num.min<u64>(left, MAX_WORK) }
     if huff {
         r.bit = at * 8
         p.codes.push(symbol_codes(s, mut r.bit, symbols.len())?)
     } else { r.mq = mq_start(s, at, s.len()) }
-    jb_text(s, mut r, w, h, p, shapes, symbols)?
+    let out = jb_text(s, mut r, w, h, p, shapes, symbols)?
+    left -= std.num.min<u64>(left, r.work)
+    out
 }
 
 /// The codes a text segment gives to `n` symbols.
