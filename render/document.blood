@@ -47,6 +47,8 @@ pub struct Document {
     priv lock: Option<Lock>,
     /// The original is encrypted.
     priv locked: bool,
+    /// What the password gives a right to; see `permissions`.
+    priv rights: u32,
     /// Quarter turns that `turn_view` added to every page, 0 to 3.
     priv turned: i64,
 }
@@ -94,25 +96,26 @@ pub fn Document.open_with(data: [u8], password: [u8]) -> Document fails { pdf.Er
         refusal = try {
             let (copy, lock) = unlock(data, password)?
             let d = open_fixed(data, .Some(move copy), false)?
+            d.rights = lock.rights
             d.lock = .Some(move lock)
             d.locked = true
             return d
         } catch { e => e }
         if needs_password(refusal) { fail refusal }
     }
-    let (copy, locked) = mended_copy(data, password) catch { e => fail if needs_password(e) { e } else { refusal } }
+    let (copy, rights) = mended_copy(data, password) catch { e => fail if needs_password(e) { e } else { refusal } }
     let d = open_fixed(data, .Some(move copy), true)?
-    d.locked = locked
+    if rights is .Some(r) { d.locked = true; d.rights = r }
     d
 }
 
-/// A clean copy of a damaged file without its encryption, and whether it had any.
-priv fn mended_copy(data: [u8], password: [u8]) -> (Vec<u8>, bool) fails { pdf.Error } {
+/// A clean copy of a damaged file without its encryption, and the rights that gave if it had any.
+priv fn mended_copy(data: [u8], password: [u8]) -> (Vec<u8>, Option<u32>) fails { pdf.Error } {
     let copy = mend(data)?
     let locked = if (try pdf.parse_doc(copy.view_of())).err() is .Some(e) { is_encrypted(e) } else { false }
-    if !locked { return (move copy, false) }
-    let (open, _) = unlock(copy.view_of(), password)?
-    (mend(open.view_of())?, true)
+    if !locked { return (move copy, .None) }
+    let (open, lock) = unlock(copy.view_of(), password)?
+    (mend(open.view_of())?, .Some(lock.rights))
 }
 
 priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>, mended: bool) -> Document fails { pdf.Error } {
@@ -123,7 +126,7 @@ priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>, mended: bool) -> Doc
     r.layers = (try load_layers(bytes, mut doc)).ok() ?? layers_none()
     r.overprints = (try made_for_print(bytes, mut doc)).ok() ?? false
     if pages.len() == 0 && !mended { fail .InvalidPageTree { msg: "no pages" } }
-    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None, tags: .None, form: form_blank(), marks: marks_new(), lock: .None, locked: false, turned: 0 }
+    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None, tags: .None, form: form_blank(), marks: marks_new(), lock: .None, locked: false, rights: MAY_ALL, turned: 0 }
 }
 
 /// Whether the file is PDF/X. Other viewers show overprint only in those, and many other files ask for it by mistake.

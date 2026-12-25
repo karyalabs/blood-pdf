@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::navigate::{Reader, Writer};
-use crate::{check, enter_thread, Document, Error, OutlineItem};
+use crate::{check, enter_thread, Document, Error, OutlineItem, Permissions};
 
 mod ffi {
     extern "C" {
@@ -67,31 +67,9 @@ pub struct Attachment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detail { Title, Author, Subject, Keywords, Creator, Producer, Created, Modified }
 
-/// What those may do who open a file with the user's password. Programs are free to ignore it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Rights {
-    pub print: bool,
-    pub change: bool,
-    pub copy: bool,
-    pub comment: bool,
-    pub fill_in: bool,
-    /// Reorder, turn, add and delete pages.
-    pub assemble: bool,
-}
-
-impl Rights {
-    pub const ALL: Self = Self { print: true, change: true, copy: true, comment: true, fill_in: true, assemble: true };
-    pub const NONE: Self = Self { print: false, change: false, copy: false, comment: false, fill_in: false, assemble: false };
-
-    fn bits(self) -> u32 {
-        let given = [(self.print, 4 | 2048), (self.change, 8), (self.copy, 16), (self.comment, 32), (self.fill_in, 256), (self.assemble, 1024)];
-        given.iter().filter(|(on, _)| *on).map(|(_, bits)| bits).sum()
-    }
-}
-
 enum Part { Page(usize, Pick), Blank(f64, f64) }
 
-enum Lock { Same, Open, Fresh { user: String, owner: String, rights: Rights } }
+enum Lock { Same, Open, Fresh { user: String, owner: String, rights: Permissions } }
 
 /// A new file in the making. Its pages are the ones added, in that order. The first document gives it everything besides pages:
 /// details, layers and settings. Later ones add their outline entries, form fields and attachments to it.
@@ -206,7 +184,7 @@ impl NewFile {
 
     /// Encrypts the file (AES, 256 bits). It opens with the `user` password and has `rights` then; without any when that is empty. With
     /// the `owner` password there are no limits; when that is empty, the user's does for both.
-    pub fn lock(mut self, user: &str, owner: &str, rights: Rights) -> Self {
+    pub fn lock(mut self, user: &str, owner: &str, rights: Permissions) -> Self {
         self.lock = Lock::Fresh { user: user.into(), owner: owner.into(), rights };
         self
     }
@@ -369,8 +347,9 @@ mod tests {
         let to = Destination { page: 1, fit: Fit::Keep, x: None, y: Some(20.0) };
         let item = OutlineItem { title: "Żółw".into(), depth: 0, open: false, bold: true, italic: false, color: 255, target: Target::Page(to) };
         let bytes = NewFile::new().all(&doc).attach("a.txt", "text/plain", "", *b"words").detail(Detail::Title, "New").outline(vec![item.clone()])
-            .lock("user", "owner", Rights::NONE).smaller().save().unwrap();
+            .lock("user", "owner", Permissions::NONE).smaller().save().unwrap();
         assert_eq!(Document::open(bytes.clone()).err(), Some(Error::Locked));
+        assert_eq!(Document::open_with_password(bytes.clone(), "user").unwrap().permissions(), Ok(Permissions::NONE));
         let out = Document::open_with_password(bytes, "owner").unwrap();
         assert_eq!(out.outline(), Ok(vec![item]));
         assert_eq!(out.info().unwrap().title, "New");

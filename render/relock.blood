@@ -4,19 +4,13 @@ namespace pdfrender
 /// Random bytes that `lock_with` needs.
 pub const RANDOM_BYTES: u64 = 68
 
-/// What a file lets those do who open it with the user's password, for `lock_with`. Programs are free to ignore it.
-pub const MAY_PRINT: u32 = 4 | 2048
-pub const MAY_CHANGE: u32 = 8
-pub const MAY_COPY: u32 = 16
-pub const MAY_COMMENT: u32 = 32
-pub const MAY_FILL_IN: u32 = 256
-pub const MAY_ASSEMBLE: u32 = 1024
-pub const MAY_ALL: u32 = 4 | 2048 | 8 | 16 | 32 | 256 | 1024
+/// The rights a file can speak of.
+priv const KNOWN_RIGHTS: u32 = 4 | 8 | 16 | 32 | 256 | 1024 | 2048
 
 /// Leaves the new file without encryption.
 pub fn NewFile.unlock(mut n: NewFile) { n.guarding = .Open }
 
-/// Encrypts the new file. It opens with the `user` password, and without any when that is empty; `rights` are for those who
+/// Encrypts the new file. It opens with the `user` password, and without any when that is empty; `rights`, a sum of the `MAY_` values, are for those who
 /// open it so. The `owner` password opens it with every right; when it is empty, nothing does but the user's. Passwords are in UTF-8.
 /// `random` holds `RANDOM_BYTES` random bytes: the protection is only as good as they are. Call this before `take`.
 pub fn NewFile.lock_with(mut n: NewFile, user: [u8], owner: [u8], rights: u32, random: [u8]) fails { pdf.Error } {
@@ -36,7 +30,7 @@ pub fn NewFile.lock_with(mut n: NewFile, user: [u8], owner: [u8], rights: u32, r
     o.push_bytes(random[48..64])
     let oe = cbc_encrypt(new_hash(6, chief, random[56..64], u.view_of()).view_of(), zero, key)
     // Reserved bits are ones, and so is the one for screen readers.
-    let bits = (rights & MAY_ALL) | 0xffff_f0c0 | 512
+    let bits = (rights & KNOWN_RIGHTS) | 0xffff_f0c0 | 512
     let check: Vec<u8> = [(bits & 255).to_u8(), ((bits >> 8) & 255).to_u8(), ((bits >> 16) & 255).to_u8(), (bits >> 24).to_u8(), 255, 255, 255, 255, 'T', 'a', 'd', 'b']
     check.push_bytes(random[64..68])
     let t = std.bytes.Bytes.new()

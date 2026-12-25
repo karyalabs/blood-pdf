@@ -61,10 +61,10 @@ priv fn rights_of(list: str) -> Option<u32> {
     let out: u32 = 0
     for one in list.split(",") {
         out |= match one {
-            "print" => pdfrender.MAY_PRINT,
+            "print" => pdfrender.MAY_PRINT | pdfrender.MAY_PRINT_WELL,
             "copy" => pdfrender.MAY_COPY,
             "change" => pdfrender.MAY_CHANGE,
-            "comment" => pdfrender.MAY_COMMENT,
+            "comment" => pdfrender.MAY_ANNOTATE,
             "fill" => pdfrender.MAY_FILL_IN,
             "assemble" => pdfrender.MAY_ASSEMBLE,
             "none" => 0,
@@ -101,7 +101,7 @@ priv fn run_edit(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
     let n = pdfrender.NewFile.new()
     let user: Option<str> = .None
     let owner = ""
-    let rights = pdfrender.MAY_ALL
+    let rights = 0xffff_ffffu32
     let dots: f64 = 0.0
     let quality: u32 = 75
     let smaller = false
