@@ -13,32 +13,32 @@ use crate::form::{many_lines, one_line, Touched};
 
 /// What a drag on a page does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Tool {
+pub enum MarkTool {
     /// Selects text, and picks and moves annotations.
     #[default]
     Select,
     Highlight, Underline, StrikeOut, Note, Text, Draw, Rectangle, Ellipse, Line, Arrow, Stamp,
 }
 
-impl Tool {
-    pub const ALL: [Tool; 12] = {
-        use Tool::*;
+impl MarkTool {
+    pub const ALL: [MarkTool; 12] = {
+        use MarkTool::*;
         [Select, Highlight, Underline, StrikeOut, Note, Text, Draw, Rectangle, Ellipse, Line, Arrow, Stamp]
     };
 
     fn kind(self) -> Option<AnnotationKind> {
         Some(match self {
-            Tool::Select => return None,
-            Tool::Highlight => AnnotationKind::Highlight,
-            Tool::Underline => AnnotationKind::Underline,
-            Tool::StrikeOut => AnnotationKind::StrikeOut,
-            Tool::Note => AnnotationKind::Note,
-            Tool::Text => AnnotationKind::FreeText,
-            Tool::Draw => AnnotationKind::Ink,
-            Tool::Rectangle => AnnotationKind::Rectangle,
-            Tool::Ellipse => AnnotationKind::Ellipse,
-            Tool::Line | Tool::Arrow => AnnotationKind::Line,
-            Tool::Stamp => AnnotationKind::Stamp,
+            MarkTool::Select => return None,
+            MarkTool::Highlight => AnnotationKind::Highlight,
+            MarkTool::Underline => AnnotationKind::Underline,
+            MarkTool::StrikeOut => AnnotationKind::StrikeOut,
+            MarkTool::Note => AnnotationKind::Note,
+            MarkTool::Text => AnnotationKind::FreeText,
+            MarkTool::Draw => AnnotationKind::Ink,
+            MarkTool::Rectangle => AnnotationKind::Rectangle,
+            MarkTool::Ellipse => AnnotationKind::Ellipse,
+            MarkTool::Line | MarkTool::Arrow => AnnotationKind::Line,
+            MarkTool::Stamp => AnnotationKind::Stamp,
         })
     }
 }
@@ -46,7 +46,7 @@ impl Tool {
 /// The words around annotations.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MarkWords {
-    /// Names of the tools, in the order of [`Tool::ALL`].
+    /// Names of the tools, in the order of [`MarkTool::ALL`].
     pub tools: [SharedString; 12],
     pub undo: SharedString,
     pub redo: SharedString,
@@ -86,7 +86,7 @@ impl MarkWords {
     /// What an annotation of some kind is called.
     pub fn kind(&self, kind: AnnotationKind) -> SharedString {
         let kind = if kind == AnnotationKind::Squiggly { AnnotationKind::Underline } else { kind };
-        Tool::ALL.iter().position(|t| t.kind() == Some(kind)).map_or(self.other.clone(), |i| self.tools[i].clone())
+        MarkTool::ALL.iter().position(|t| t.kind() == Some(kind)).map_or(self.other.clone(), |i| self.tools[i].clone())
     }
 }
 
@@ -115,7 +115,7 @@ struct Writing {
 
 pub(super) struct Marking {
     shown: bool,
-    tool: Tool,
+    pub tool: MarkTool,
     color: u32,
     author: String,
     picked: Option<(usize, AnnotationId)>,
@@ -135,7 +135,7 @@ pub(super) struct Marking {
 impl Default for Marking {
     fn default() -> Self {
         Self {
-            shown: false, tool: Tool::Select, color: YELLOW, author: String::new(), picked: None, grab: None, stroke: Vec::new(), under: None, writing: None,
+            shown: false, tool: MarkTool::Select, color: YELLOW, author: String::new(), picked: None, grab: None, stroke: Vec::new(), under: None, writing: None,
             pages: BTreeMap::new(), listed: 0, listing: false, can: (false, false),
         }
     }
@@ -205,7 +205,7 @@ fn dragged(r: Rect, dx: f32, dy: f32, resize: bool) -> Rect {
 fn around(a: (f32, f32), b: (f32, f32)) -> Rect { Rect { x0: a.0.min(b.0), y0: a.1.min(b.1), x1: a.0.max(b.0), y1: a.1.max(b.1) } }
 
 /// What a drag makes on a page of some size. A click alone puts down a note, a text box or a stamp of the usual size, and no shape.
-fn drawn(tool: Tool, a: (f32, f32), b: (f32, f32), stroke: &[(f32, f32)], (width, height): (f32, f32)) -> Option<Annotation> {
+fn drawn(tool: MarkTool, a: (f32, f32), b: (f32, f32), stroke: &[(f32, f32)], (width, height): (f32, f32)) -> Option<Annotation> {
     let kind = tool.kind().filter(|&k| !on_text(k))?;
     let mut area = around(a, b);
     let click = area.x1 - area.x0 < 4.0 && area.y1 - area.y0 < 4.0;
@@ -231,7 +231,7 @@ fn drawn(tool: Tool, a: (f32, f32), b: (f32, f32), stroke: &[(f32, f32)], (width
     let mut made = Annotation::new(kind, area);
     made.points = points;
     if !matches!(kind, AnnotationKind::Note | AnnotationKind::FreeText | AnnotationKind::Stamp) { made.width = 2.0; }
-    if tool == Tool::Arrow { made.end = LineEnd::OpenArrow; }
+    if tool == MarkTool::Arrow { made.end = LineEnd::OpenArrow; }
     Some(made)
 }
 
@@ -279,18 +279,20 @@ impl PdfView {
     pub fn set_annotating(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.end_writing(true, window, cx);
         self.marking.shown = on;
-        if !on { (self.marking.tool, self.marking.picked) = (Tool::Select, None); }
+        if !on { (self.marking.tool, self.marking.picked) = (MarkTool::Select, None); }
         cx.notify();
     }
 
-    pub fn tool(&self) -> Tool { self.marking.tool }
+    pub fn mark_tool(&self) -> MarkTool { self.marking.tool }
 
     /// Takes a tool. One for text marks what is selected already, if anything is.
-    pub fn set_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_mark_tool(&mut self, tool: MarkTool, window: &mut Window, cx: &mut Context<Self>) {
         self.end_writing(true, window, cx);
         self.marking.picked = None;
         if tool.kind().is_some_and(on_text) && self.selection.is_some_and(|s| s.all || s.anchor != s.head) { return self.mark_selection(tool, cx); }
         self.marking.tool = tool;
+        // One tool at a time.
+        if tool != MarkTool::Select { self.tool = Tool::Text; }
         cx.notify();
     }
 
@@ -385,7 +387,7 @@ impl PdfView {
     pub fn redo(&mut self, cx: &mut Context<Self>) { self.edit_marks(cx, |doc| Ok(doc.redo_annotation()?.map(|p| (p, None)).into_iter().collect())); }
 
     /// Marks the selected text with the tool for it, and drops the selection.
-    pub fn mark_selection(&mut self, tool: Tool, cx: &mut Context<Self>) {
+    pub fn mark_selection(&mut self, tool: MarkTool, cx: &mut Context<Self>) {
         let (Some(kind), Some(s)) = (tool.kind().filter(|&k| on_text(k)), self.selection.take()) else { return };
         let mut like = Annotation::mark(kind, &[], self.marking.color);
         self.sign(&mut like);
@@ -437,7 +439,7 @@ impl PdfView {
                 for (page, id, list) in lists {
                     if view.turns == turns { view.marking.read(page, list); }
                     // An answer shows with what it answers.
-                    if let Some(id) = id.filter(|_| view.marking.tool != Tool::Draw) { view.marking.picked = Some((page, id)); }
+                    if let Some(id) = id.filter(|_| view.marking.tool != MarkTool::Draw) { view.marking.picked = Some((page, id)); }
                 }
                 view.redraw(cx);
                 cx.emit(done.map_or_else(PdfEvent::NotAnnotated, |_| PdfEvent::Edited));
@@ -464,11 +466,11 @@ impl PdfView {
     pub(super) fn press_mark(&mut self, x: f64, y: f64, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.end_writing(true, window, cx);
         self.marking.under = None;
-        if self.presenting() { return false; }
+        if self.presenting() || self.tool != Tool::Text { return false; }
         let (page, at) = self.on_page(x, y);
         let grab = Grab { page, from: at, to: at, resize: false };
         let tool = self.marking.tool;
-        if tool != Tool::Select {
+        if tool != MarkTool::Select {
             self.marking.picked = None;
             if tool.kind().is_some_and(on_text) { return false; }
             (self.marking.stroke, self.marking.grab) = (vec![at], Some(grab));
@@ -500,7 +502,7 @@ impl PdfView {
         let (s, k, (w, h)) = (self.layout.page_spot(grab.page), self.dots(), self.page_points(grab.page));
         grab.to = ((((x - s.x) / k) as f32).clamp(0.0, w), (((y - s.y) / k) as f32).clamp(0.0, h));
         self.marking.grab = Some(grab);
-        if self.marking.tool == Tool::Draw { self.marking.stroke.push(grab.to); }
+        if self.marking.tool == MarkTool::Draw { self.marking.stroke.push(grab.to); }
         cx.notify();
     }
 
@@ -513,7 +515,7 @@ impl PdfView {
         if self.drag == Drag::Mark {
             let Some(g) = self.marking.grab.take() else { return };
             let (dx, dy) = (g.to.0 - g.from.0, g.to.1 - g.from.1);
-            if tool == Tool::Select {
+            if tool == MarkTool::Select {
                 if dx.abs() + dy.abs() <= 3.0 {
                     if under.is_some() { self.write_in_picked(false, window, cx); }
                 } else if let Some((page, a)) = self.picked_annotation() {
@@ -524,11 +526,11 @@ impl PdfView {
             }
             let Some(mut made) = drawn(tool, g.from, g.to, &self.marking.stroke, self.page_points(g.page)) else { return };
             let color = self.marking.color;
-            made.color = Some(if tool == Tool::Text && color == YELLOW { BLACK } else { color });
-            if tool == Tool::Stamp { made.name = self.words.marks.stamp.to_string(); }
-            if matches!(tool, Tool::Note | Tool::Text) {
+            made.color = Some(if tool == MarkTool::Text && color == YELLOW { BLACK } else { color });
+            if tool == MarkTool::Stamp { made.name = self.words.marks.stamp.to_string(); }
+            if matches!(tool, MarkTool::Note | MarkTool::Text) {
                 // One at a time, so that a click beside the box does not start the next.
-                self.marking.tool = Tool::Select;
+                self.marking.tool = MarkTool::Select;
                 self.write_in(g.page, made, window, cx);
             } else { self.add_annotation(g.page, made, cx); }
         } else if tool.kind().is_some_and(on_text) {
@@ -575,7 +577,7 @@ impl PdfView {
 
     /// Puts the tool away and lets go of the picked annotation. Returns whether there was either.
     pub(super) fn dismiss_mark(&mut self) -> bool {
-        self.marking.picked.take().is_some() | (std::mem::take(&mut self.marking.tool) != Tool::Select)
+        self.marking.picked.take().is_some() | (std::mem::take(&mut self.marking.tool) != MarkTool::Select)
     }
 
     pub(crate) fn drawing_tool(&self) -> bool { self.marking.tool.kind().is_some_and(|k| !on_text(k)) }
@@ -593,12 +595,12 @@ impl PdfView {
         if let Some(w) = self.marking.writing.as_ref().filter(|w| w.annotation.id.is_none()) {
             out.push(Sketch::Box { page: w.page, area: w.annotation.area, round: false, color: frame, filled: false });
         }
-        let Some(g) = grab.filter(|_| self.marking.tool != Tool::Select) else { return out };
+        let Some(g) = grab.filter(|_| self.marking.tool != MarkTool::Select) else { return out };
         let color = gpui::rgb(self.marking.color).into();
         out.push(match self.marking.tool {
-            Tool::Draw => Sketch::Path { page: g.page, points: self.marking.stroke.clone(), color },
-            Tool::Line | Tool::Arrow => Sketch::Path { page: g.page, points: vec![g.from, g.to], color },
-            tool => Sketch::Box { page: g.page, area: around(g.from, g.to), round: tool == Tool::Ellipse, color, filled: false },
+            MarkTool::Draw => Sketch::Path { page: g.page, points: self.marking.stroke.clone(), color },
+            MarkTool::Line | MarkTool::Arrow => Sketch::Path { page: g.page, points: vec![g.from, g.to], color },
+            tool => Sketch::Box { page: g.page, area: around(g.from, g.to), round: tool == MarkTool::Ellipse, color, filled: false },
         });
         out
     }
@@ -621,13 +623,13 @@ impl PdfView {
         const IDS: [&str; 12] = ["select", "highlight", "underline", "strike", "note", "text", "draw", "box", "oval", "line", "arrow", "stamp"];
         let words = self.words.marks.clone();
         let picked = self.picked_annotation().map(|a| a.1.locked);
-        let tools: Vec<_> = Tool::ALL
+        let tools: Vec<_> = MarkTool::ALL
             .into_iter()
             .zip(IDS)
             .zip(words.tools)
             .map(|((tool, id), name)| {
                 let down = self.theme.selection;
-                div().rounded_md().when(self.marking.tool == tool, |d| d.bg(down)).child(self.button(id, name, cx, move |view, window, cx| view.set_tool(tool, window, cx)))
+                div().rounded_md().when(self.marking.tool == tool, |d| d.bg(down)).child(self.button(id, name, cx, move |view, window, cx| view.set_mark_tool(tool, window, cx)))
             })
             .collect();
         let colors: Vec<_> = COLORS
@@ -670,10 +672,10 @@ mod tests {
     #[test]
     fn what_a_click_puts_down_stays_on_the_page() {
         let page = (200.0, 200.0);
-        let a = drawn(Tool::Stamp, (190.0, 195.0), (190.0, 195.0), &[], page).unwrap();
+        let a = drawn(MarkTool::Stamp, (190.0, 195.0), (190.0, 195.0), &[], page).unwrap();
         assert_eq!((a.area.x1, a.area.y1), (200.0, 200.0));
-        assert!(drawn(Tool::Rectangle, (5.0, 5.0), (6.0, 6.0), &[], page).is_none());
-        let line = drawn(Tool::Line, (0.0, 0.0), (100.0, 100.0), &[], page).unwrap();
+        assert!(drawn(MarkTool::Rectangle, (5.0, 5.0), (6.0, 6.0), &[], page).is_none());
+        let line = drawn(MarkTool::Line, (0.0, 0.0), (100.0, 100.0), &[], page).unwrap();
         assert!(is_on(&line, (50.0, 52.0), 3.0) && !is_on(&line, (80.0, 20.0), 3.0));
     }
 }

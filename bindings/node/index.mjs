@@ -17,6 +17,7 @@ const REASONS = {
 };
 const FITS = ["keep", "zoom", "page", "width", "height", "area"];
 const KINDS = ["text", "check", "radio", "button", "list", "combo", "signature"];
+const FORMATS = ["text", "markdown", "html"];
 const EMPTY = { ptr: 0, len: 0 };
 
 export class PdfError extends Error {
@@ -198,6 +199,23 @@ export class PdfDocument {
       text: decoder.decode(text.subarray(starts[i], starts[i + 1])), box: { x0: at[i * 4], y0: at[i * 4 + 1], x1: at[i * 4 + 2], y1: at[i * 4 + 3] },
     }));
     return { text: decoder.decode(text), chars };
+  }
+  /** Pages `first` up to `last`, which is left out, as "text", "markdown" or "html". */
+  export({ first = 0, last = this.pageCount, format = "markdown" } = {}) {
+    return new TextDecoder().decode(this.#kept("exportPages", first, last, FORMATS.indexOf(format)));
+  }
+  layers() { return new Reader(this.#kept("layers")).list((r) => ({ shown: r.u8() === 1, name: r.string() })); }
+  /** Shows or hides the layer at that place in `layers`, from now on. */
+  showLayer(index, shown) { this.#call("showLayer", index, shown ? 1 : 0); }
+  /** Turns every page clockwise by quarter turns, on top of those before. Sizes, text, links and fields turn along. */
+  turnView(quarters) { this.#call("turnView", quarters); }
+  /** Puts pixels that `render` drew on paper of another color, with `ink` for black, both 0xRRGGBB. */
+  recolor(bitmap, paper, ink) {
+    if (!this.#e) throw new PdfError(-7);
+    const pixels = this.#copyIn(bitmap.data);
+    this.#run(() => this.#check(native.recolor(this.#e, pixels, paper, ink)));
+    bitmap.data.set(this.#copyOut(pixels));
+    this.#give(pixels);
   }
   /** Check an address before you open it: it may have any scheme. */
   links(page) { return new Reader(this.#kept("links", page)).list((r) => ({ areas: r.list((r) => r.rect()), target: r.target() })); }

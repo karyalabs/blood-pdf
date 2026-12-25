@@ -27,10 +27,33 @@ Needs Blood 0.0.22 (`blood --version`), Clang 16+, and Rust for `rust/`.
 ```sh
 blood pkg lock && blood check && blood test
 blood build cli.main --strip-blame -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|fields|outline|info | FILE 0 fill OUT.pdf NAME=VALUE ... | FILE 0 signatures | FILE PAGE sign OUT.pdf KEY.p12 ...
+./blood-pdf edit out.pdf a.pdf 3,1-2 b.pdf   # pages of files into a new one; `edit` alone lists what else it does
 python3 tools/make_test_pdfs.py /tmp/pdfs   # test PDFs are generated, never committed
 python3 tools/check_fonts.py /usr/share/fonts   # every glyph against FreeType
 cd rust && cargo run --release --example render -- /tmp/pdfs/vector.pdf
 ```
+
+### Leaving parts out
+
+An app that will never meet some kinds of file can be smaller. Everything is in by default; the Rust crate (and `blood-pdf-gpui`) has a Cargo
+feature for each part, so list the ones to keep:
+
+```toml
+blood-pdf = { path = "...", default-features = false, features = ["jbig2", "jpeg2000"] }
+```
+
+| Feature | Saves about | Without it |
+| --- | --- | --- |
+| `jpeg2000` | 100 KB | JPEG 2000 images are left out |
+| `brotli` | 75 KB | Brotli streams (new in 2025) are not read |
+| `jbig2` | 70 KB | JBIG2 scans are left out |
+| `east-asian` | 40 KB | Text in Shift-JIS, EUC, GBK, Big5 and UHC draws and copies only if its font and text map are in the file |
+
+Checking signatures and signing is the other way round: the feature `signatures` puts it in. From C, build `pdfrender.cabi` in place of
+`pdfrender` for a library that has both.
+
+Without the crate, set the same parts to `false` in `render/parts.blood`. Functions of the crate that an app does not call, such as filling in forms,
+are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.
 
 ### In a GPUI app
 

@@ -24,6 +24,7 @@ macro_rules! word {
     ($key:literal) => { if cfg!(target_os = "macos") { concat!("alt-", $key) } else { concat!("ctrl-", $key) } };
 }
 
+mod access;
 mod finder;
 mod form;
 mod input;
@@ -31,6 +32,7 @@ mod layout;
 mod paint;
 pub mod printer;
 mod sidebar;
+mod stops;
 mod view;
 mod words;
 mod workers;
@@ -38,7 +40,7 @@ mod workers;
 pub use blood_pdf;
 pub use layout::{Across, Fit, Flow};
 pub use sidebar::{Panel, PdfSidebar};
-pub use view::{actions, FoundText, MarkWords, Paper, PdfEvent, PdfTheme, PdfView, PdfWords, PrintWords, Tool};
+pub use view::{actions, AboutWords, FoundText, MarkTool, MarkWords, Paper, PdfEvent, PdfPlace, PdfTheme, PdfView, PdfWords, PrintWords, Tool};
 
 /// Binds the keys. They only work while a view, or something in it, has the focus. Bind the same keys to other
 /// [`actions`] afterwards to change them, in the contexts `PdfView` (the whole view) and `PdfPages` (its pages).

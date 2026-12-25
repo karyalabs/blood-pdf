@@ -17,7 +17,7 @@ priv const FONT_WANTED: i64 = -8
 /// The file is encrypted, and the password given, or none, does not open it.
 priv const PASSWORD_NEEDED: i64 = -9
 
-priv fn code_of(e: pdf.Error) -> i64 {
+pub fn code_of(e: pdf.Error) -> i64 {
     if pdfrender.needs_password(e) { return PASSWORD_NEEDED }
     match e {
         .Unsupported { .. } => UNSUPPORTED,
@@ -27,7 +27,7 @@ priv fn code_of(e: pdf.Error) -> i64 {
 }
 
 /// Runs `f` on the document behind `handle`, answering its result or a negative code.
-priv fn with_doc(handle: u64, data: [u8], f: (mut pdfrender.Document) -> i64) -> i64 {
+pub fn with_doc(handle: u64, data: [u8], f: (mut pdfrender.Document) -> i64) -> i64 {
     match std.hot.try_box_claim<pdfrender.Document>(handle) {
         .Claimed(d) => {
             let r = if d.matches(data) { f(mut d) } else { BAD_HANDLE }
@@ -218,6 +218,18 @@ pub fn c_save(handle: u64, data: [u8]) -> i64 {
             if d.font_wanted().is_some() { FONT_WANTED } else { d.hold(move out).to_i64() }
         } catch { e => code_of(e) }
     }
+}
+
+/// Like `pdfr_links`, for the files the document carries and `attachments_record`.
+@export("pdfr_attachments")
+pub fn c_attachments(handle: u64, data: [u8]) -> i64 {
+    with_doc(handle, data) { mut d => try { d.hold(pdfrender.attachments_record(d.attachments(data)?)).to_i64() } catch { e => code_of(e) } }
+}
+
+/// Keeps the bytes of attachment `index` for `pdfr_copy`, and returns how many there are.
+@export("pdfr_attachment")
+pub fn c_attachment(handle: u64, data: [u8], index: u64) -> i64 {
+    with_doc(handle, data) { mut d => try { d.hold(d.attachment(data, index)?).to_i64() } catch { e => code_of(e) } }
 }
 
 /// Copies out what the last call that keeps something for it found. Returns 0, or -3 when `out` is too

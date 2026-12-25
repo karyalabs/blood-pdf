@@ -35,6 +35,8 @@ data class Info(
     val creator: String, val producer: String, val created: String, val modified: String,
 )
 
+data class Layer(val shown: Boolean, val name: String)
+
 enum class FieldKind { Text, Check, Radio, Button, List, Combo, Signature }
 
 /** A place on a page where a form field shows. [id] is 0 when it cannot be changed. */
@@ -74,6 +76,8 @@ internal class Reader(buffer: ByteBuffer) {
         3 -> Target.File(string(), data.getInt().takeIf { it != -1 })
         else -> Target.Nothing
     }
+
+    fun layer() = Layer(data.get().toInt() == 1, string())
 
     fun link() = Link(list { rect() }, target())
 

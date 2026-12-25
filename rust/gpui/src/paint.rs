@@ -68,6 +68,7 @@ fn compose(view: &mut PdfView, bounds: Bounds<Pixels>, window: &mut Window, cx: 
             }
         }
     }
+    marks.extend(view.drawn_box().map(|(spot, color)| (place(spot), color)));
     let bar = 8.0 * k;
     Scene {
         pages: visible.clone().map(|i| place(view.layout.page_spot(i))).collect(),
@@ -83,12 +84,7 @@ fn compose(view: &mut PdfView, bounds: Bounds<Pixels>, window: &mut Window, cx: 
             let held = view.over == Over::Bar || view.dragging();
             (place(Spot { x: view.layout.vw - bar - 3.0 * k, y: top, w: bar, h: height }), gpui::hsla(0.0, 0.0, 0.45, if held { 0.9 } else { 0.6 }))
         }),
-        cursor: match view.over {
-            _ if view.drawing_tool() => CursorStyle::Crosshair,
-            Over::Link { .. } | Over::Field { .. } => CursorStyle::PointingHand,
-            Over::Text => CursorStyle::IBeam,
-            Over::Nothing | Over::Bar => CursorStyle::Arrow,
-        },
+        cursor: view.cursor(),
         hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
     }
 }
@@ -127,9 +123,10 @@ fn listen(view: &Entity<PdfView>, bounds: Bounds<Pixels>, hitbox: &Hitbox, windo
     window.on_mouse_event({
         let (view, hitbox) = (view.clone(), hitbox.clone());
         move |e: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble || e.button != MouseButton::Left || !hitbox.is_hovered(window) { return; }
+            if phase != DispatchPhase::Bubble || !matches!(e.button, MouseButton::Left | MouseButton::Middle) || !hitbox.is_hovered(window) { return; }
             let (x, y) = place(e.position);
             window.capture_pointer(hitbox.id);
+            if e.button == MouseButton::Middle { return view.update(cx, |view, cx| view.grab(x, y, cx)); }
             view.update(cx, |view, cx| view.press(x, y, e.click_count, e.modifiers.shift, window, cx));
             // The press would give the keyboard to the pages, but the box that just opened has it.
             if view.read(cx).in_field() || view.read(cx).writing() { window.prevent_default(); }
@@ -143,7 +140,7 @@ fn listen(view: &Entity<PdfView>, bounds: Bounds<Pixels>, hitbox: &Hitbox, windo
             let inside = hitbox.is_hovered(window);
             view.update(cx, |view, cx| {
                 // The button can come up where the window does not hear of it.
-                if view.dragging() && !e.dragging() { view.release(window, cx); }
+                if view.dragging() && e.pressed_button.is_none() { view.release(window, cx); }
                 view.point(x, y, inside, cx);
             });
         }
@@ -151,7 +148,7 @@ fn listen(view: &Entity<PdfView>, bounds: Bounds<Pixels>, hitbox: &Hitbox, windo
     window.on_mouse_event({
         let view = view.clone();
         move |e: &MouseUpEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble || e.button != MouseButton::Left { return; }
+            if phase != DispatchPhase::Bubble || !matches!(e.button, MouseButton::Left | MouseButton::Middle) { return; }
             view.update(cx, |view, cx| if view.dragging() { view.release(window, cx) });
             // The box for the text of a new note opens now, and keeps the keyboard.
             if view.read(cx).writing() { window.prevent_default(); }

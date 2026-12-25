@@ -8,7 +8,6 @@ Package {
         Dep { name: "pdf" }
         Dep { name: "svg", source: .Blood }
         Dep { name: "image", source: .Blood }
-        Dep { name: "brotli", source: .Blood }
         Dep { name: "font" }
         Dep { name: "script" }
     ]

@@ -1,0 +1,139 @@
+/// What became of the document's signatures: a line under the toolbar, and every check behind it when the reader asks.
+namespace viewer
+
+/// The height of the line and of the rows under it, and the most rows that show without scrolling.
+priv const SIGNED_PT: f32 = 34.0
+priv const CHECK_PT: f32 = 20.0
+priv const MAX_CHECKS: u64 = 14
+
+/// A row of the details.
+pub struct CheckRow {
+    priv mark: str,
+    priv text: str,
+    priv color: u32,
+    priv strong: bool,
+}
+
+priv struct Signed {
+    priv looked: bool,
+    priv reports: Vec<pdfsign.Report>,
+    priv open: bool,
+    priv first: u64,
+}
+
+priv const GOOD: u32 = 0x86efac
+priv const UNSURE: u32 = 0xfde047
+priv const BAD: u32 = 0xfca5a5
+
+priv fn verdict_look(v: pdfsign.Verdict) -> (str, u32) { match v { .Valid => ("✓", GOOD), .Unsure => ("?", UNSURE), .Invalid => ("✗", BAD) } }
+
+/// Checks the signatures. They speak of the file as it was opened.
+priv fn check_signed(mut a: App, mut doc: pdfrender.Document, data: [u8]) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.TlsRoots } {
+    a.signed.looked = true
+    a.signed.reports = pdfsign.check(mut doc, data, hosttrust.trust()) catch { _ => return }
+}
+
+/// The height all of it takes, in points.
+pub fn App.signed_height(a: App) -> f32 {
+    if a.signed.reports.is_empty() { return 0.0 }
+    if !a.signed.open { return SIGNED_PT }
+    SIGNED_PT + std.num.min<u64>(a.check_rows().len(), MAX_CHECKS).to_f32() * CHECK_PT + 8.0
+}
+
+/// The worst result, which stands for the document: one false signature is not made up for by another.
+pub fn App.signed_verdict(a: App) -> pdfsign.Verdict {
+    let worst: pdfsign.Verdict = .Valid
+    for r in a.signed.reports { if r.verdict == .Invalid { worst = .Invalid } else if r.verdict == .Unsure && worst == .Valid { worst = .Unsure } }
+    worst
+}
+
+priv fn count_of(a: App, v: pdfsign.Verdict) -> u64 { let n: u64 = 0; for r in a.signed.reports { if r.verdict == v { n += 1 } }; n }
+
+pub fn App.signed_line(a: App) -> str {
+    let n = a.signed.reports.len()
+    if n == 1 { return a.signed.reports[0].summary.clone() }
+    let good = count_of(a, .Valid)
+    let bad = count_of(a, .Invalid)
+    if good == n { return if n == 2 { "Both signatures are valid." } else { "All $n signatures are valid." } }
+    let parts: Vec<str> = []
+    if bad > 0 { parts.push("$bad invalid") }
+    if n - good - bad > 0 { parts.push("${n - good - bad} not fully checked") }
+    if good > 0 { parts.push("$good valid") }
+    "$n signatures: ${std.text.join(parts, ", ")}."
+}
+
+/// Breaks text into lines of at most `most` characters, at spaces.
+pub fn broken(s: str, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line: str = ""
+    let n: u64 = 0
+    for w in s.split(" ") {
+        let long = scalar_count(w)
+        if n > 0 && n + 1 + long > most { out.push(line.clone()); line = ""; n = 0 }
+        if n > 0 { line.push(" "); n += 1 }
+        line.push(w)
+        n += long
+    }
+    if n > 0 { out.push(move line) }
+    out
+}
+
+priv fn add_rows(mut out: Vec<CheckRow>, most: u64, mark: str, text: str, color: u32, strong: bool) {
+    let first = true
+    for l in broken(text, most) {
+        out.push(CheckRow { mark: if first { mark.clone() } else { "" }, text: l.clone(), color, strong })
+        first = false
+    }
+}
+
+pub fn App.check_rows(a: App) -> Vec<CheckRow> {
+    let out: Vec<CheckRow> = []
+    let wide = a.layout.vw / a.layout.backing + (if a.outline_open { SIDE_PT.to_f64() } else { 0.0 })
+    // Letters of this size are about 6.6 points wide; the longest lines are a little wider.
+    let most = std.num.max<f64>((wide - 70.0) / 7.0, 40.0).to_u64()
+    for r in a.signed.reports {
+        let (mark, color) = verdict_look(r.verdict)
+        let when = if r.proven_time is .Some(t) { "at ${pdfsign.time_text(t)}, proven by a timestamp" } else if r.said_time is .Some(t) { "at ${pdfsign.time_text(t)}, by their own clock" } else { "" }
+        add_rows(mut out, most, mark, "${if r.signer.is_empty() { "Signature" } else { r.signer.clone() }}${if when.is_empty() { "" } else { ", $when" }}", color, true)
+        if !r.issuer.is_empty() { add_rows(mut out, most, "", "${r.signer_details}. Certificate from ${r.issuer}.", 0xa1a1aa, false) }
+        for (label, said) in [("Reason", r.reason.clone()), ("Place", r.location.clone())] { if !said.is_empty() { add_rows(mut out, most, "", "$label: $said", 0xa1a1aa, false) } }
+        for c in r.checks {
+            let (m, k): (str, u32) = match c.outcome { .Passed => ("✓", GOOD), .Unknown => ("?", UNSURE), .Failed => ("✗", BAD) }
+            add_rows(mut out, most, m, c.text, k, false)
+        }
+    }
+    out
+}
+
+pub fn App.scroll_checks(mut a: App, dy: f32) {
+    let most = a.check_rows().len().saturating_sub(MAX_CHECKS)
+    a.signed.first = if dy > 0.0 { std.num.min<u64>(a.signed.first + 1, most) } else { a.signed.first.saturating_sub(1) }
+}
+
+priv fn mark_look(c: u32) -> ui.Style { ui.Style { color: .Some(ui.Color.from_rgb(c, 1.0)), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) } }
+
+priv fn draw_signed(a: App, mut v: ui.View<Msg>) {
+    if a.signed.reports.is_empty() { return }
+    let t = ui.Theme.dark()
+    let (mark, color) = verdict_look(a.signed_verdict())
+    let back = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.surface, ui.Color.from_rgb(color, 1.0), 0.1)), pad: ui.Insets.xy(12.0, 0.0) })
+    v.col("signed", ui.Box { h: .Fixed { pt: a.signed_height() }, style: back }) { mut v =>
+        v.row("line", ui.Box { h: .Fixed { pt: SIGNED_PT }, align: .Center, gap: 10.0 }) { mut v =>
+            v.text("mark", mark, v.style(mark_look(color)))
+            v.text_box("summary", a.signed_line(), .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+            v.button("details", if a.signed.open { "Hide" } else { "Details" }, .ToggleSigned)
+        }
+        if a.signed.open {
+            let rows = a.check_rows()
+            let first = std.num.min<u64>(a.signed.first, rows.len().saturating_sub(MAX_CHECKS))
+            for i in first..std.num.min<u64>(first + MAX_CHECKS, rows.len()) {
+                let r = rows[i]
+                v.row_ix(i, ui.Box { h: .Fixed { pt: CHECK_PT }, align: .Center, gap: 8.0 }) { mut v =>
+                    v.text_box("mark", r.mark, .Fixed { pt: 14.0 }, .Fixed { pt: 18.0 }, v.style(mark_look(r.color)))
+                    v.text_box("text", r.text, .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(if r.color == 0xa1a1aa { t.muted } else { t.text }), font: ui.Font.sized(13.0, if r.strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) }))
+                }
+            }
+        }
+    }
+    if a.signed.open { v.on_input { move e => if e.kind is .Wheel { dy, .. } { ui.Reply.Send(Msg.ScrollChecks { dy }) } else { .Pass } } }
+}

@@ -4,7 +4,10 @@ namespace pdfrender
 priv fn line_text(glyphs: [([u32], f64)]) -> PageText {
     let t = page_text_new(1000.0, 100.0)
     for g in glyphs {
-        text_add(mut t, g.0, GlyphSpace { tf: svg.Transform { a: 10.0, b: 0.0, c: 0.0, d: -10.0, e: g.1, f: 50.0 }, x1: 0.5, y0: -0.2, y1: 0.8, vertical: false }, 0)
+        // As `glyph_text` does for a glyph of a font.
+        let plain: Vec<u32> = []
+        for c in g.0 { push_plain(c, mut plain) }
+        text_add(mut t, plain.view_of(), GlyphSpace { tf: svg.Transform { a: 10.0, b: 0.0, c: 0.0, d: -10.0, e: g.1, f: 50.0 }, x1: 0.5, y0: -0.2, y1: 0.8, vertical: false }, 0)
     }
     text_in_reading_order(mut t)
     t
