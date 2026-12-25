@@ -33,7 +33,7 @@ ios-* | maccatalyst-* | tvos-* | visionos-* | watchos-*) file=libpdfrender.a kin
 *) echo "unknown target $target" >&2; exit 1 ;;
 esac
 cd "$root"
-"$blood" build pdfrender --release --target "$target" --emit "$kind" --emit-header "$out/pdfr.h" -o "$out/$file"
+"$blood" build pdfrender --release --target "$target" --emit "$kind" --strip-blame --emit-header "$out/pdfr.h" -o "$out/$file"
 python3 bindings/generate.py "$out/pdfr.h"
 [ "$target" != wasm32 ] || cp "$out/$file" bindings/node/
 ls -l "$out/$file"
