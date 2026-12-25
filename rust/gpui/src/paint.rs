@@ -24,6 +24,8 @@ struct Scene {
     paths: Vec<(Vec<Point<Pixels>>, Hsla)>,
     /// Why a page stays blank.
     reasons: Vec<(Bounds<Pixels>, SharedString)>,
+    /// The magnifier, and what is seen through it.
+    lens: Option<(Bounds<Pixels>, Option<(Bounds<Pixels>, Arc<RenderImage>)>, Hsla)>,
     thumb: Option<(Bounds<Pixels>, Hsla)>,
     cursor: CursorStyle,
     hitbox: Hitbox,
@@ -69,6 +71,8 @@ fn compose(view: &mut PdfView, bounds: Bounds<Pixels>, window: &mut Window, cx: 
         }
     }
     marks.extend(view.drawn_box().map(|(spot, color)| (place(spot), color)));
+    let edge = view.theme().selection.alpha(1.0);
+    let lens = view.lens(cx).map(|l| (place(l.lens), l.picture.map(|(at, image)| (place(at), image)), edge));
     let bar = 8.0 * k;
     Scene {
         pages: visible.clone().map(|i| place(view.layout.page_spot(i))).collect(),
@@ -80,6 +84,7 @@ fn compose(view: &mut PdfView, bounds: Bounds<Pixels>, window: &mut Window, cx: 
         reasons: visible
             .filter_map(|i| Some((place(view.layout.page_spot(i)), view.failure(i)?)))
             .collect(),
+        lens,
         thumb: view.layout.thumb().filter(|_| !view.presenting()).map(|(top, height)| {
             let held = view.over == Over::Bar || view.dragging();
             (place(Spot { x: view.layout.vw - bar - 3.0 * k, y: top, w: bar, h: height }), gpui::hsla(0.0, 0.0, 0.45, if held { 0.9 } else { 0.6 }))
@@ -109,6 +114,14 @@ fn paint(scene: Scene, window: &mut Window, cx: &mut App) {
         let run = TextRun { len: reason.len(), font: style.font(), color: scene.sheet.1, background_color: None, underline: None, strikethrough: None };
         let line = window.text_system().shape_line(reason, px(14.0), &[run], None);
         let _ = line.paint(page.origin + point(px(16.0), px(16.0)), px(20.0), TextAlign::Left, None, window, cx);
+    }
+    if let Some((glass, picture, edge)) = scene.lens {
+        // In a layer of its own each, to lie on top of the pages and in this order.
+        window.paint_layer(|window| window.paint_quad(fill(glass, scene.sheet.0)));
+        if let Some((at, image)) = picture {
+            window.with_content_mask(Some(ContentMask { bounds: glass }), |window| { let _ = window.paint_image(at, at, Corners::default(), image, 0, false); });
+        }
+        window.paint_layer(|window| window.paint_quad(outline(glass, edge, BorderStyle::Solid).border_widths(px(1.5))));
     }
     if let Some((bounds, color)) = scene.thumb { window.paint_quad(fill(bounds, color).corner_radii(px(4.0))); }
 }
