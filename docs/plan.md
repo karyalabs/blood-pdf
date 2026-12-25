@@ -315,7 +315,15 @@ list. A file's own wish for a layout and a first page is followed, but not its z
 `unlock` and `notice`. `set_time_limit` gives up a file that keeps a thread busy for too long: a thread cannot be stopped, so the view leaves it
 behind and drops the document, unless something was filled in. Memory has no such limit. Escape and Find go on to the host when the view has no use for them.
 
-Left out for now: reaching links without a pointer, screen readers, and what the Blood viewer leaves out of forms.
+`stops.rs` reaches links with the keyboard: Tab goes to the next link or field on any page, Enter follows a link, Escape leaves it, and past
+the last one the keyboard goes on to what follows the view. In a field, Tab stays with the fields.
+
+`access.rs` lays a node over each part of the pages around the view for screen readers: headings with their level, paragraphs, lists, tables
+with rows and columns, figures with their description, links and fields. They come from `Document::structure`, off the main thread, and only
+once something has asked the window for them. Page numbers and other decoration are left out. The tree is tested; it has not been tried with
+VoiceOver, NVDA or Orca.
+
+Left out for now: what the Blood viewer leaves out of forms.
 
 ## Structure and reading order
 
