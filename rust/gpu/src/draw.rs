@@ -191,7 +191,7 @@ impl Gpu {
     fn run(&self, page: &Page, view: View, back: bool, finish: impl FnOnce(&wgpu::Buffer) -> Option<Instant>) -> Option<Spent> {
         let start = Instant::now();
         let size = u64::from(stride_of(view)) * u64::from(view.height) * 4;
-        if size == 0 || size > self.most || !(view.scale > 0.0) || !view.x.is_finite() || !view.y.is_finite() { return None; }
+        if size == 0 || size > self.most || !view.scale.is_finite() || view.scale <= 0.0 || !view.x.is_finite() || !view.y.is_finite() { return None; }
         let (across, down) = (view.width.div_ceil(16), view.height.div_ceil(16));
         if across.max(down) > self.device.limits().max_compute_workgroups_per_dimension { return None; }
         let work = &mut *self.work.lock().unwrap_or_else(|e| e.into_inner());

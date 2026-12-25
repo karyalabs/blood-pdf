@@ -46,12 +46,15 @@ fn covered(start: u32, count: u32, wound: i32, even_odd: bool, x: f32, y: f32) -
             let slope = (q.x - p.x) / (q.y - p.y);
             let xa = p.x + (a + y - p.y) * slope;
             let xb = p.x + (b + y - p.y) * slope;
-            let lo = min(vec4(min(xa, xb)) - left, vec4(1.0)) - 1e-5;
+            let near = vec4(min(xa, xb)) - left;
             let hi = vec4(max(xa, xb)) - left;
+            let lo = min(near, vec4(1.0)) - 1e-5;
             let m = min(hi, vec4(1.0));
             let c = max(m, vec4(0.0));
             let d = max(lo, vec4(0.0));
-            area += dy * (m + 0.5 * (d * d - c * c) - lo) / (hi - lo);
+            let share = (m + 0.5 * (d * d - c * c) - lo) / (hi - lo);
+            // For an upright line that would divide next to nothing by next to nothing.
+            area += dy * select(share, clamp(1.0 - 0.5 * (near + hi), vec4(0.0), vec4(1.0)), hi - near < vec4(1e-3));
         }
         // A line that comes in or leaves at the left edge changes what lies left of the pixels below that.
         if (line.x & 0xffffu) == 0u { area -= clamp(y + 1.0 - p.y, 0.0, 1.0); }

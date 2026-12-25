@@ -10,6 +10,9 @@ priv const RECORD_MAGIC: u32 = 0x3252_4450
 priv const MAX_RECORD_POINTS: u64 = 16 * 1024 * 1024
 priv const MAX_RECORD_PIXELS: u64 = 64 * 1024 * 1024
 
+/// Pixels from the page's corner past which sums on `f32` are too rough.
+priv const MAX_RECORD_FAR: f64 = 1.0e5
+
 priv const OP_FILL: u32 = 1
 priv const OP_LAYER: u32 = 2
 priv const OP_PUSH: u32 = 3
@@ -58,6 +61,7 @@ priv fn how(ink: Ink) -> u32 { ink.alpha.to_u32() | (mode_number(ink.mode) << 8)
 
 @inline
 priv fn Recorder.point(mut r: Recorder, x: f64, y: f64) {
+    if !(std.f64.abs(x) <= MAX_RECORD_FAR && std.f64.abs(y) <= MAX_RECORD_FAR) { r.refused = true }
     r.points.push(x.to_f32().to_bits())
     r.points.push(y.to_f32().to_bits())
 }
@@ -127,7 +131,8 @@ priv fn Recorder.curve(mut r: Recorder, x0: f64, y0: f64, x1: f64, y1: f64, x2: 
         steps += 1
         if cubic_pop_or_split(mut stack, mut sp, 0.52, mut a, mut b, mut x, mut y) { r.point(x, y) }
     }
-    if sp >= 8 { r.point(x3, y3) }
+    // Too long to halve all the way: what is left becomes straight lines, as in `flatten_cubic_edges_fast`.
+    while sp >= 8 { sp -= 8; r.point(stack[sp + 6], stack[sp + 7]) }
 }
 
 /// Notes the pixels of `at` as a layer. Beyond them `outside` counts.
