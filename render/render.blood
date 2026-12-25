@@ -93,6 +93,9 @@ pub struct Renderer {
     priv tiles: Tiles,
     priv shading_ids: Map<pdf.ObjId, u64>,
     priv curve_ids: Map<pdf.ObjId, u64>,
+    /// Resources given for a whole branch of pages, behind the page's own.
+    priv shared: Option<pdf.ObjId>,
+    priv plain_font: Option<pdf.ObjId>,
     /// Bytes of the group canvases open now.
     priv open: u64,
     /// Bytes of nested content run so far.
@@ -134,6 +137,8 @@ pub fn Renderer.new() -> Renderer {
         tiles: tiles_new(),
         shading_ids: Map.new(),
         curve_ids: Map.new(),
+        shared: .None,
+        plain_font: .None,
         open: 0,
         nested: 0,
         collect: false,
@@ -333,6 +338,10 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canva
     let cx: f64 = 0.0
     let cy: f64 = 0.0
     let p: u64 = 0
+    // Where the operands of the next operator begin, and the marks open around this content.
+    let given: u64 = 0
+    let marked = r.sink.open.len()
+    let mark = r.sink.now
     let n = s.len()
     while p < n {
         let c = s[p]
@@ -444,12 +453,16 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canva
             else if o0 == 'D' && o1 == 'o' { do_xobject(mut r, data, mut doc, mut canvas, gs, f) }
             else if o0 == 's' && o1 == 'h' { do_shading(mut r, data, mut doc, mut canvas, gs, f) }
             else if o0 == 'd' && o1 == '1' { gs.locked = true }
-            else if o0 == 'B' && o1 == 'I' { p = inline_image(mut r, data, mut doc, mut canvas, s, p, gs, f) }
+            else if o0 == 'B' && o1 == 'I' { if r.collect { note_image(mut r, gs.ctm) }; p = inline_image(mut r, data, mut doc, mut canvas, s, p, gs, f) }
         } else if len == 3 {
             if op_is(s, a, b, "scn") { gs.fill = operand_paint(mut r, data, mut doc, gs.fill_space, gs.fill, f) }
-            else if o0 == 'B' || o0 == 'E' { if s[a + 1] == 'M' || s[a + 1] == 'D' { mark_op(mut r, data, mut doc, if o0 == 'E' { o0 } else { s[a + 1] }, mut marks, mut off_mark, f) } }
+            else if o0 == 'B' || o0 == 'E' { if s[a + 1] == 'M' || s[a + 1] == 'D' {
+                if r.collect { mark_text(mut r, data, mut doc, s[given..a], if o0 == 'E' { o0 } else { s[a + 1] }, f) }
+                mark_op(mut r, data, mut doc, if o0 == 'E' { o0 } else { s[a + 1] }, mut marks, mut off_mark, f)
+            } }
             else if op_is(s, a, b, "SCN") { gs.stroke = operand_paint(mut r, data, mut doc, gs.stroke_space, gs.stroke, f) }
         }
+        given = p
         if gs.locked { gs.fill = start.fill; gs.stroke = start.fill }
         if r.fonts.wanted.is_some() { return }
         r.nums.clear()
@@ -458,6 +471,7 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canva
         r.name.clear()
         r.tag.clear()
     }
+    if r.collect { r.sink.open.truncate(marked); r.sink.now = mark }
 }
 
 priv fn cap_of(v: f64) -> svg.LineCap { if v == 1.0 { .Round } else if v == 2.0 { .Square } else { .Butt } }
