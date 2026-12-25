@@ -186,6 +186,36 @@ impl PdfView {
     }
 
     /// Follows `go_to_place` once the view has a size.
+    /// Lays colors over areas of pages, in place of those given before. They have to let the page through.
+    pub fn set_tints(&mut self, tints: Vec<(usize, Rect, Hsla)>, cx: &mut Context<Self>) {
+        self.tints = tints;
+        cx.notify();
+    }
+
+    /// Scrolls until `area` of a page is well inside the view.
+    pub fn show_area(&mut self, page: usize, area: Rect, cx: &mut Context<Self>) {
+        if page >= self.page_count() { return; }
+        self.read_from(page);
+        self.layout.reveal(page, area);
+        self.moved(cx);
+    }
+
+    /// What is a third down the view, where readers look: the page, and how far down on it.
+    pub(crate) fn line_of_sight(&self) -> (usize, f32) {
+        let m = self.layout.mark_at(self.layout.vw / 2.0, self.layout.vh / 3.0);
+        (m.page, m.y)
+    }
+
+    /// Scrolls up or down until `y` on a page is there.
+    pub(crate) fn bring_to_sight(&mut self, page: usize, y: f32, cx: &mut Context<Self>) {
+        if page >= self.page_count() { return; }
+        let y = y.clamp(0.0, self.layout.size_of(page).1 as f32);
+        if self.layout.flow().paged && !self.layout.visible_pages().contains(&page) { self.layout.go_to(page); }
+        let at = self.layout.area_spot(page, Rect { x0: 0.0, y0: y, x1: 0.0, y1: y }).y;
+        self.layout.scroll(0.0, at - self.layout.vh / 3.0);
+        self.moved(cx);
+    }
+
     pub(super) fn settle_in(&mut self) {
         let Some(place) = self.returning.take() else { return };
         self.layout.set_flow(place.flow);

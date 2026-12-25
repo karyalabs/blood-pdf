@@ -58,7 +58,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, MagnifyTool, RedactTool, Properties, EndPresentation, NextPaper, Annotate, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow,
+            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, MagnifyTool, RedactTool, Properties, EndPresentation, NextPaper, Annotate, NextDifference, PreviousDifference, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow,
             DeletePages, UndoPages, RedoPages, ChooseAllPages,
         ]
     );
@@ -99,6 +99,8 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("8"), Reflow, view),
         KeyBinding::new("pagedown", ScreenDown, view),
         KeyBinding::new("pageup", ScreenUp, view),
+        KeyBinding::new("f8", NextDifference, Some("PdfCompare")),
+        KeyBinding::new("shift-f8", PreviousDifference, Some("PdfCompare")),
         KeyBinding::new("delete", DeletePages, side),
         KeyBinding::new("backspace", DeletePages, side),
         KeyBinding::new(command!("z"), UndoPages, side),
@@ -389,6 +391,8 @@ pub struct PdfView {
     motion: motion::Motion,
     measuring: measure::Measuring,
     redacting: redact::Redacting,
+    /// What the host colored.
+    tints: Vec<(usize, Rect, Hsla)>,
     lens: lens::Lens,
     /// The box that says what the document is shows.
     about: bool,
@@ -519,6 +523,7 @@ impl PdfView {
             motion: Default::default(),
             measuring: Default::default(),
             redacting: Default::default(),
+            tints: Vec::new(),
             lens: Default::default(),
             about: false,
             fonts: None,
@@ -656,6 +661,7 @@ impl PdfView {
         self.drop_lens();
         self.returning = None;
         self.rearranging = pages::Rearranging::default();
+        self.tints.clear();
         self.attachments.clear();
         self.about = false;
         self.fonts = None;
@@ -1135,8 +1141,8 @@ impl PdfView {
 
     /// The boxes to highlight on a page, with their colors.
     pub(crate) fn highlights(&self, page: usize) -> Vec<(Rect, Hsla)> {
-        let Some(data) = self.pages.get(&page) else { return Vec::new() };
-        let mut out = Vec::new();
+        let mut out: Vec<(Rect, Hsla)> = self.tints.iter().filter(|t| t.0 == page).map(|t| (t.1, t.2)).collect();
+        let Some(data) = self.pages.get(&page) else { return out };
         let mut add = |range: Range<usize>, color: Hsla| out.extend(data.text.rects(range).into_iter().map(|r| (r, color)));
         if self.finding {
             let current = self.finder.current();
@@ -1513,4 +1519,4 @@ impl Render for PdfView {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
