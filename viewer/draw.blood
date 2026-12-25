@@ -51,7 +51,12 @@ priv fn keys(a: App, mut v: ui.View<Msg>) {
     }
     v.key(.Char { ch: 'e' }, cmd, .Marks { msg: .Open })
     let on_page = a.typing is .Nothing | .Form
-    if on_page && (a.form.is_open() || a.has_fields()) {
+    if on_page && !a.form.is_open() {
+        // With nothing to go to, or going back from the pages themselves, Tab is left to the toolbar.
+        if a.stop.is_some() || a.has_links() || a.has_fields() { v.key(.Tab, plain, .NextStop { forward: true }) }
+        if a.stop.is_some() { v.key(.Tab, shift, .NextStop { forward: false }); v.key(.Enter, plain, .FollowStop) }
+    }
+    if on_page && a.form.is_open() {
         v.key(.Tab, plain, .NextField { forward: true })
         v.key(.Tab, shift, .NextField { forward: false })
     }
@@ -139,6 +144,7 @@ priv fn draw_highlights(a: App, mut v: ui.View<Msg>) {
         }
         shade(a, mut v, at, a.selected(page), ui.Color.from_rgb(0x3b82f6, 0.35))
     }
+    draw_stop(a, mut v)
 }
 
 priv fn draw_pages(a: App, mut v: ui.View<Msg>) {
@@ -146,6 +152,7 @@ priv fn draw_pages(a: App, mut v: ui.View<Msg>) {
     let k = l.backing
     let paper = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if paper_colors(a.looks.paper) is .Some(c) { c.0 } else { 0xffffff }, 1.0)) })
     let note = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x52525b, 1.0)), pad: ui.Insets.all(24.0) })
+    if has_listener() { draw_said(a, mut v) }
     let n: u64 = 0
     let (first, end) = l.visible_pages()
     for i in first..end {

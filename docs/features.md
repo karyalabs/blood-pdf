@@ -28,9 +28,9 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Layer switch | (A) X F (O) (J) P M | yes | yes | yes | 1 |
 | Full screen presentation | (A) X F O J | n/a | in its window | yes | 1 |
 | Open the way the file asks (layout, page, panel) | (A X F O J) | yes | yes | yes | 1 |
-| Print | A X F (O) J | yes | no | yes, not on Windows | 1 |
-| Document properties | A X F (O J) | yes | part | yes, not its fonts | 2 |
-| Find with match case, whole word, accents | (A X F J) | part | no | part | 2 |
+| Print | A X F (O) J | yes | yes, not on Windows | yes, not on Windows | 1 |
+| Document properties | A X F (O J) | yes | yes, not its fonts | yes, not its fonts | 2 |
+| Find with match case, whole word, accents | (A X F J) | part | case and words | part | 2 |
 | List of all hits | (A) X F | yes | no | yes | 2 |
 | Zoom to a box (marquee), magnifier | X F (A O) | n/a | no | the box | 2 |
 | Hand tool | (A X) F (O) J | n/a | no | yes | 2 |
@@ -76,7 +76,7 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 
 | Feature | Who has it | Ours | Order |
 | --- | --- | --- | --- |
-| Check signatures, and what changed after signing | (A) X (F) O P M | part: viewer, Rust, command line | 1 |
+| Check signatures, and what changed after signing | (A) X (F) O P M | yes | 1 |
 | Sign with a certificate | (A) X (F) O M | part: Rust, command line | 2 |
 | Draw or type a signature | (A) X (F) J | no | 2 |
 | Show what the file permits | (A X F O) P | no | 2 |
@@ -100,9 +100,9 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 
 | Feature | Who has it | Ours | Order |
 | --- | --- | --- | --- |
-| Tagged text and reading order | A X F P M | engine, Rust and GPUI view | 1 |
-| Screen readers | A F (J) | GPUI view, not yet tried with a real one | 1 |
-| Links and fields by keyboard | A (X F O J) | GPUI view; fields only in the Blood viewer | 2 |
+| Tagged text and reading order | A X F P M | yes | 1 |
+| Screen readers | A F (J) | GPUI view; text and its kinds in the Blood viewer on a Mac; neither tried with a real one | 1 |
+| Links and fields by keyboard | A (X F O J) | yes | 2 |
 | Read aloud | A F (X O) | no | 3 |
 
 ## Drawing

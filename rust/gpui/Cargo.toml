@@ -12,6 +12,8 @@ jpeg2000 = ["blood-pdf/jpeg2000"]
 jbig2 = ["blood-pdf/jbig2"]
 brotli = ["blood-pdf/brotli"]
 east-asian = ["blood-pdf/east-asian"]
+# `PdfSignatures`, and with it checking and signing. Not there by default.
+signatures = ["blood-pdf/signatures"]
 
 [dependencies]
 blood-pdf = { path = "..", default-features = false }

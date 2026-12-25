@@ -68,6 +68,10 @@ pub enum Msg {
     /// Shows or hides what was checked about the signatures.
     ToggleSigned
     ScrollChecks { dy: f32 }
+    /// Goes to the next link or field, or the one before.
+    NextStop { forward: bool }
+    /// Follows the link the keyboard is at.
+    FollowStop
     /// Goes to the next field of the form, or the one before.
     NextField { forward: bool }
     EditField { change: ui.FieldChange }
@@ -118,6 +122,7 @@ priv struct PageWords {
     priv words: viewer.layout.Words,
     priv links: Vec<pdfrender.Link>,
     priv fields: Vec<pdfrender.Field>,
+    priv said: Vec<Said>,
     /// Something was filled in since the characters were read.
     priv stale: bool,
     priv used: u64,
@@ -155,6 +160,9 @@ pub struct App {
     /// Where the pointer is, in points, while it drags a selection.
     priv drag: Option<(f32, f32)>,
     priv over: Over,
+    /// The page and number of the link the keyboard is at, and the way it is to go from there.
+    priv stop: Option<(u64, u64)>,
+    priv stepping: Option<bool>,
     /// Where the button went down on a link. It is followed when the button comes up there again.
     priv pressed: Option<(Over, f32, f32)>,
     /// An address to hand to the system.
@@ -186,7 +194,7 @@ priv fn App.new(move title: str, move sizes: Vec<(f64, f64)>, move items: Vec<pd
     App {
         layout: viewer.layout.Layout.new(move sizes), title: move title, labels: move labels, tiles: [], failed: [], words: [], plain: move plain,
         typing: .Nothing, page_field: ui.TextField {}, finding: false, query: ui.TextField {}, finder: viewer.layout.Finder.new(), matching: viewer.layout.Matching {},
-        reveal: false, selection: .None, drag: .None, over: .Nothing, pressed: .None, address: .None, copying: false,
+        reveal: false, selection: .None, drag: .None, over: .Nothing, stop: .None, stepping: .None, pressed: .None, address: .None, copying: false,
         outline: viewer.layout.Outline { entries: move entries }, items: move items, outline_open: false, outline_y: 0.0, back: [], form: Filling.new(), marking: Marking {}, looks: Looks {}, printing: Printing {}, may_print: true, details: Details {},
         signed: Signed { looked: false, reports: [], open: false, first: 0 },
     }
@@ -231,7 +239,7 @@ pub fn App.page_name(a: App, i: u64) -> str {
 
 /// What to tell the reader at the bottom of the window: where the link under the pointer leads, or how saving went.
 pub fn App.hint(a: App) -> str {
-    let .Link { page, i } = a.over else { return a.form.note.clone() }
+    let (page, i): (u64, u64) = if a.stop is .Some(s) { s } else if a.over is .Link { page, i } { (page, i) } else { return a.form.note.clone() }
     let .Some(at) = a.find_words(page) else { return "" }
     if i >= a.words[at].links.len() { return "" }
     match a.words[at].links[i].target {
@@ -311,6 +319,7 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             if a.presenting() && !(a.under(x, y) is .Link { .. }) { let _ = a.layout.step_row(!extend); return move cmds }
             if a.in_field_box(x, y) { return move cmds }
             a.form.note = ""
+            a.stop = .None
             if a.press_mark(x, y) { a.leave_field(); a.focus_field(mut cmds); return move cmds }
             if a.under(x, y) is .Field { page: on, i } {
                 a.selection = .None
@@ -368,6 +377,12 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .EditQuery { change } => if a.query.apply_change(change) is .Changed { a.search() },
         .Match { how } => { a.matching = how; a.search() },
         .NextHit { forward } => { a.finder.step(forward); a.reveal = true },
+        .NextStop { forward } => a.stepping = .Some(forward),
+        .FollowStop => if a.stop is .Some(s) {
+            a.follow_link(s.0, s.1)
+            // The next Tab starts where the link led.
+            if a.address is .None { a.stop = .None }
+        },
         .NextField { forward } => { a.next_field(forward); a.focus_field(mut cmds) },
         .EditField { change } => a.edit_field(change),
         .Answer { yes } => { if yes { a.form.agreed = std.mem.take(mut a.form.asking) }; a.form.asking = .None },
@@ -381,7 +396,7 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Print { msg } => update_print(mut a, move msg, mut cmds),
         .ToggleDetails => { a.details.open = !a.details.open; a.details.wanted = a.details.open },
         .Save => { a.end_remark(true); a.leave_field(); a.focus_field(mut cmds); a.form.saving = true },
-        .Escape => if a.form.asking is .Some(_) { a.form.asking = .None } else if a.form.is_open() { a.drop_field(); a.focus_field(mut cmds) } else if a.marking.writing.is_some() { a.end_remark(false); cmds.focus(ui.Id.none()) } else {
+        .Escape => if a.form.asking is .Some(_) { a.form.asking = .None } else if a.stop is .Some(_) { a.stop = .None } else if a.form.is_open() { a.drop_field(); a.focus_field(mut cmds) } else if a.marking.writing.is_some() { a.end_remark(false); cmds.focus(ui.Id.none()) } else {
             if a.presenting() { a.toggle_present() } else if a.typing is .Page { cmds.focus(ui.Id.none()) } else if a.finding {
                 a.finding = false
                 a.typing = .Nothing
@@ -477,6 +492,7 @@ priv fn paint_tile(mut a: App, mut doc: pdfrender.Document, data: [u8], mut font
 /// Reads the text of a page. `boxes` keeps its characters too, for the pointer and the highlights.
 priv fn read_page(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, page: u64, boxes: bool, turn: u64) needs { std.sys.Fs, std.sys.Env } {
     let words = viewer.layout.Words.of("", [])
+    let said: Vec<Said> = []
     let links: Vec<pdfrender.Link> = []
     let fields: Vec<pdfrender.Field> = []
     if boxes {
@@ -487,18 +503,19 @@ priv fn read_page(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts
         let t = doc.page_text(data, page)?
         while fonts.supply(mut doc) { t = doc.page_text(data, page)? }
         let s = t.text.to_str() ?? ""
+        if boxes && has_listener() { said = said_of(t) }
         if boxes { words = viewer.layout.Words.of(s, std.mem.take(mut t.chars)) }
         s
     } catch { _ => "" }
     a.plain[page] = .Some(move text)
     if !boxes { return }
-    if a.find_words(page) is .Some(i) { a.words[i] = PageWords { page, words: move words, links: move links, fields: move fields, stale: false, used: turn }; return }
+    if a.find_words(page) is .Some(i) { a.words[i] = PageWords { page, words: move words, links: move links, fields: move fields, said: move said, stale: false, used: turn }; return }
     if a.words.len() >= MAX_WORDS {
         let oldest: u64 = 0
         for i in 0..a.words.len() { if a.words[i].used < a.words[oldest].used { oldest = i } }
         a.words.remove(oldest) catch { std.NotFound { .. } => return }
     }
-    a.words.push(PageWords { page, words: move words, links: move links, fields: move fields, stale: false, used: turn })
+    a.words.push(PageWords { page, words: move words, links: move links, fields: move fields, said: move said, stale: false, used: turn })
 }
 
 /// Reads a page's characters unless they are there. Returns whether it had to.
@@ -523,11 +540,16 @@ priv fn selected_text(mut a: App, mut doc: pdfrender.Document, data: [u8], mut f
         let _ = need_words(mut a, mut doc, data, mut fonts, last, turn)
     }
     for page in first..=last {
-        if a.plain[page] is .None { read_page(mut a, mut doc, data, mut fonts, page, false, turn) }
         let run = a.selected(page)
-        if a.plain[page] is .Some(text) {
-            if page > first && !out.ends_with("\n") { out.push("\n") }
-            out.push(viewer.layout.cut(text, run))
+        // By paragraphs: their lines run on, and words split by a line end are whole again.
+        let text = try {
+            let t = doc.page_text(data, page)?
+            while fonts.supply(mut doc) { t = doc.page_text(data, page)? }
+            t.copied(run.from, run.to)
+        } catch { _ => "" }
+        if text != "" {
+            if page > first && out != "" && !out.ends_with("\n") { out.push("\n") }
+            out.push(text)
         }
     }
     out
@@ -572,6 +594,7 @@ priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hos
     if std.mem.take(mut a.form.agreed) is .Some(asked) { agree(mut a, asked); return .Shown }
     if a.form.saving { a.form.saving = false; save_copy(mut a, mut doc, data, mut fonts); return .Shown }
     if a.form.hop is .Some(forward) { a.form.hop = .None; hop(mut a, mut doc, data, mut fonts, forward, turn); return .Shown }
+    if std.mem.take(mut a.stepping) is .Some(forward) { next_stop(mut a, mut doc, data, mut fonts, forward, turn); return .Shown }
     if a.copying {
         a.copying = false
         let text = selected_text(mut a, mut doc, data, mut fonts, turn)

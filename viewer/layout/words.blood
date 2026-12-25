@@ -193,15 +193,3 @@ pub fn find(text: str, want: [u32], how: Matching) -> Vec<Run> {
     }
     out
 }
-
-/// The characters `r` of `text`.
-pub fn cut(text: str, r: Run) -> str {
-    let out = std.bytes.Bytes.new()
-    let at: u64 = 0
-    for c in text.chars() {
-        if at >= r.to { break }
-        if at >= r.from { let _ = out.push_scalar(c) }
-        at += 1
-    }
-    out.to_str() ?? ""
-}
