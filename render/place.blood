@@ -101,9 +101,11 @@ priv struct Scaler {
     priv held: [u64; 2],
     priv sums: Vec<u32>,
     priv spans: Vec<BitSpan>,
+    /// The picture's line that its data starts with.
+    priv top: u64,
 }
 
-priv fn scaler_new() -> Scaler { Scaler { lines: [[], []], held: [0, 0], sums: [], spans: [] } }
+priv fn scaler_new() -> Scaler { Scaler { lines: [[], []], held: [0, 0], sums: [], spans: [], top: 0 } }
 
 /// In place of a number of bytes for each pixel: pixels are single bits, and come out as a byte each.
 priv const PACKED: u64 = 0
@@ -257,6 +259,7 @@ priv fn scale_to(mut t: Scaler, src: [u8], w: u64, ch: u64, x: Axis, y: Axis, mu
     out.clear()
     out.resize_u8(n * y.shares.len(), 0)
     let done: u64 = 0
+    let rows = if ch == PACKED || w == 0 { 1 } else { std.num.max<u64>(src.len() / (w * ch), 1) }
     if ch == PACKED { bit_spans(x, mut t.spans) }
     t.held = [std.u64.MAX, std.u64.MAX]
     for s in y.shares {
@@ -273,7 +276,10 @@ priv fn scale_to(mut t: Scaler, src: [u8], w: u64, ch: u64, x: Axis, y: Axis, mu
             let slot = row & 1
             if t.held[slot] != row {
                 if ch == PACKED { scale_bits(src, row * ((w + 7) / 8), t.spans.view_of(), mut t.lines[slot]) }
-                else { scale_line(src[(row * w * ch)..((row + 1) * w * ch)], ch, x, mut t.lines[slot]) }
+                else {
+                    let at = std.num.min<u64>(std.num.max<u64>(row, t.top) - t.top, rows - 1)
+                    scale_line(src[(at * w * ch)..((at + 1) * w * ch)], ch, x, mut t.lines[slot])
+                }
                 t.held[slot] = row
             }
             if !few { add_line(mut t.sums.slice_mut(0, n), t.lines[slot].view_of(), k) }
@@ -458,7 +464,11 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
         if pic.stencil { place_upright(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, u, at, pic.smooth, mut p.placed.cover, mut p.placed.spare) }
         else {
             if pic.packed { place_upright(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, u, at, pic.smooth, mut p.placed.tones, mut p.placed.spare) }
-            else { place_upright(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, u, at, pic.smooth, mut p.placed.colors, mut p.placed.spare) }
+            else {
+                p.placed.scaler.top = pic.top
+                place_upright(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, u, at, pic.smooth, mut p.placed.colors, mut p.placed.spare)
+                p.placed.scaler.top = 0
+            }
             if pic.alpha is .Some(a) { place_upright(mut p.placed.scaler, a.px.view_of(), a.w, a.h, if a.packed { PACKED } else { 1 }, u, at, pic.smooth, mut p.placed.cover, mut p.placed.spare) }
         }
     } else {
@@ -514,4 +524,33 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
         }
         lay_row(mut p.mix, mut canvas, y, at.x0, at.x1, line, ink)
     }
+}
+
+/// Which part of a picture's height is wanted, from 0 at its first line to 1.
+@derive(Copy)
+priv struct PictureSlice {
+    priv from: f64 = 0.0,
+    priv to: f64 = 1.0,
+}
+
+/// The lines of a picture `h` lines high that this takes, with those that blending adds.
+priv fn slice_lines(s: PictureSlice, h: u64) -> (u64, u64) {
+    if s.from <= 0.0 && s.to >= 1.0 || h < 8 { return (0, h) }
+    let from = (hold(s.from, 0.0, 1.0) * h.to_f64()).to_u64().saturating_sub(3)
+    let to = std.num.min<u64>((hold(s.to, 0.0, 1.0) * h.to_f64()).to_u64() + 4, h)
+    if from >= to { (0, h) } else { (from, to) }
+}
+
+/// The part that shows of a picture on the unit square of `m`. All of it unless it stands upright and most is out of sight.
+priv fn part_shown(p: Painter, clip: u64, m: svg.Transform) -> PictureSlice {
+    let .Some(u) = upright(m) else { return PictureSlice {} }
+    let .Some(b) = square_box(m) else { return PictureSlice {} }
+    let .Some(at) = shown_area(p, clip, b, 1.0) else { return PictureSlice {} }
+    let high = u.y1 - u.y0
+    if u.turned || std.f64.abs(high) < 8.0 { return PictureSlice {} }
+    // Pictures are moved out to whole pixels.
+    let a = (at.y0.to_f64() - 2.0 - u.y0) / high
+    let c = (at.y1.to_f64() + 2.0 - u.y0) / high
+    let s = PictureSlice { from: std.num.max<f64>(std.num.min<f64>(a, c), 0.0), to: std.num.min<f64>(std.num.max<f64>(a, c), 1.0) }
+    if s.to - s.from > 0.7 || s.to <= s.from { PictureSlice {} } else { s }
 }

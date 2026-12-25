@@ -11,11 +11,11 @@ priv fn parts_file(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.base64_d
 test "a JPEG looks the same in one scan and in several" {
     let one = parts_file(PARTS_ONE)?
     for need in [1u32, 2, 4, 8] {
-        let .Some(want) = scan_samples(one.view_of(), need) else { assert false; return }
+        let .Some(want) = scan_samples(one.view_of(), need, PictureSlice {}) else { assert false; return }
         assert want.n == 4 && want.w == 5 * need.to_u64() && want.h == 3 * need.to_u64()
         for text in [PARTS_FINER, PARTS_APART] {
             let file = parts_file(text)?
-            let .Some(got) = scan_samples(file.view_of(), need) else { assert false; return }
+            let .Some(got) = scan_samples(file.view_of(), need, PictureSlice {}) else { assert false; return }
             assert got.w == want.w && got.h == want.h && got.bytes.view_of().eq(want.bytes.view_of())
         }
     }
@@ -23,12 +23,12 @@ test "a JPEG looks the same in one scan and in several" {
 
 test "damaged files in several scans are turned down, and no wrong byte traps" {
     let file = parts_file(PARTS_FINER)?
-    assert scan_samples(file.view_of()[0..(file.len() * 3 / 4)], 8).is_none()
+    assert scan_samples(file.view_of()[0..(file.len() * 3 / 4)], 8, PictureSlice {}).is_none()
     for i in 2..file.len() {
         for v in [0u8, 0xff, 0x11, 0x84] {
             let bad = file.clone()
             bad[i] = v
-            let _ = scan_samples(bad.view_of(), [1u32, 2, 4, 8][i & 3])
+            let _ = scan_samples(bad.view_of(), [1u32, 2, 4, 8][i & 3], PictureSlice {})
         }
     }
 }

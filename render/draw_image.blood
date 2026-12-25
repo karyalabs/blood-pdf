@@ -26,7 +26,7 @@ priv fn do_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.
     if !square_shows(r.paint, gs.clip, gs.ctm) { return }
     let w = (try count_at(data, mut doc, id, "Width")).ok() ?? 0
     let h = (try count_at(data, mut doc, id, "Height")).ok() ?? 0
-    let n = picture_number(mut r, data, mut doc, id, eighths_for(gs.ctm, w, h), f)
+    let n = picture_number(mut r, data, mut doc, id, eighths_for(gs.ctm, w, h), if w < 1024 || h < 512 { PictureSlice {} } else { part_shown(r.paint, gs.clip, gs.ctm) }, f)
     draw_picture(mut r, data, mut doc, mut canvas, gs, n, f)
 }
 
@@ -200,8 +200,11 @@ priv fn inline_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: 
     let end = inline_end(s, scan)
     let after = std.num.min<u64>(end + 2, s.len())
     let shown = canvas.width > 0 && square_shows(r.paint, gs.clip, gs.ctm)
-    if held is .None {
-        let made: Option<Picture> = if known && shown { (try inline_picture(r.spaces, i, s[from..std.num.max<u64>(end, from)])).ok() ?? .None } else { .None }
+    if held is .None && !shown {
+        // Another tile may show it, so nothing is kept.
+        if space.names.len() > 1 && i.space.is_some() { r.spaces.all.truncate(r.spaces.all.len() - 1) }
+    } else if held is .None {
+        let made: Option<Picture> = if known { (try inline_picture(r.spaces, i, s[from..std.num.max<u64>(end, from)])).ok() ?? .None } else { .None }
         // A palette written in place belongs to this picture alone.
         if space.names.len() > 1 && i.space.is_some() { r.spaces.all.truncate(r.spaces.all.len() - 1) }
         let n = keep_picture(mut r.pictures, at, move made)
@@ -214,5 +217,5 @@ priv fn inline_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: 
 }
 
 priv fn inline_picture(st: Spaces, i: ImageInfo, raw: [u8]) -> Option<Picture> fails { pdf.Error } {
-    make_picture(st, i, before_image(i.stages.view_of(), raw)?, 8)?
+    make_picture(st, i, before_image(i.stages.view_of(), raw)?, 8, PictureSlice {})?
 }
