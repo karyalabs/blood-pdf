@@ -34,14 +34,11 @@ pub fn c_reset(handle: u64, data: [u8]) -> i64 {
     }
 }
 
-/// Like `pdfr_links`, for what the form asked for since the last call and `requests_record`; 0 when that is nothing. Ask the reader before
+/// Like `pdfr_links`, for what the form asked for since the last call and `requests_record`. Ask the reader before
 /// opening or sending anything.
 @export("pdfr_requests")
 pub fn c_requests(handle: u64, data: [u8]) -> i64 {
-    with_doc(handle, data) { mut d =>
-        let all = d.take_requests()
-        if all.is_empty() { 0 } else { d.hold(pdfrender.requests_record(all)).to_i64() }
-    }
+    with_doc(handle, data) { mut d => d.hold(pdfrender.requests_record(d.take_requests())).to_i64() }
 }
 
 /// Makes the data of a form for `pdfr_copy`, as a request to send it asks: `format` 0 for HTML, 1 FDF, 2 XFDF, 3 PDF; `names` has the

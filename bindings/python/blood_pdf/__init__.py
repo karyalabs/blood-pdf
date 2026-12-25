@@ -9,8 +9,8 @@ Pages count from 0. Positions are in points from the top left corner of the page
 The shared library comes from `BLOOD_PDF_LIB`, or lies next to this file. A document may be used from any thread, one call at a
 time; open the file again to draw on several threads at once, which Python's lock does not hold up.
 """
-import ctypes, dataclasses, functools, os, pathlib, struct, sys, threading
-from typing import Callable, NamedTuple, Optional, Union
+import ctypes, dataclasses, datetime, functools, os, pathlib, struct, sys, threading
+from typing import Callable, NamedTuple, Optional, Sequence, Union
 
 from ._native import Native
 
@@ -152,6 +152,17 @@ class Field(NamedTuple):
     limit: Optional[int]
 
 
+class Request(NamedTuple):
+    """What a form asks for. `kind` is "alert", "beep", "page", "print", "open", "submit" or "focus"; `text` is the message, the address or
+    the field. Ask the reader before opening, printing or sending anything: scripts in the file decide what comes here."""
+    kind: str
+    text: str = ""
+    page: int = 0
+    format: str = ""
+    fields: Sequence[str] = ()
+    empty: bool = False
+
+
 class _Reader:
     """Reads the records that render/records.blood writes."""
 
@@ -196,6 +207,12 @@ class _Reader:
     def outline_item(self):
         depth, flags, color = self.take("IBI")
         return OutlineItem(self.string(), depth, bool(flags & 1), bool(flags & 2), bool(flags & 4), color, self.target())
+
+    def request(self):
+        kind, number = self.take("BI")
+        text, format, fields = self.string(), self.string(), self.list(self.string)
+        kind = ("alert", "beep", "page", "print", "open", "submit", "focus")[kind]
+        return Request(kind, text, number if kind == "page" else 0, format, fields, kind == "submit" and number == 1)
 
     def field(self):
         id, kind, flags = self.take("IBB")
@@ -387,6 +404,32 @@ class Document:
                 self._call(self._native.set_text, field.id, value.encode())
             else:
                 self._call(self._native.set_picked, field.id, (ctypes.c_uint32 * len(value))(*value))
+
+    def start(self, now=None):
+        """Runs the scripts that the form has for the moment it is opened. `now` is a `datetime` on the reader's clock."""
+        now = (now or datetime.datetime.now()).replace(tzinfo=None)
+        with self._lock:
+            self._call(self._native.start, (now - datetime.datetime(1970, 1, 1)).total_seconds() * 1000)
+
+    def press(self, field):
+        """Does what a click on a push button asks for. See `take_requests` too."""
+        with self._lock:
+            self._call(self._native.press, field.id)
+
+    def reset(self):
+        """Puts every field back to what the form starts with."""
+        with self._lock:
+            self._call(self._native.reset)
+
+    def take_requests(self):
+        """What the form asked for since the last call, such as a message on why `set_field` was refused."""
+        reader = _Reader(self._kept(self._native.requests))
+        return reader.list(reader.request)
+
+    def submission(self, request):
+        """The data that a "submit" request wants sent to its address. Nothing is sent."""
+        format = {"HTML": 0, "FDF": 1, "XFDF": 2, "PDF": 3}.get(request.format, 1)
+        return self._kept(self._native.submission, format, b"".join(name.encode() + b"\0" for name in request.fields), request.empty)
 
     def save(self):
         """The bytes of the file with what was filled in."""

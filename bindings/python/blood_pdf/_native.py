@@ -32,6 +32,7 @@ SIGNATURES = {
     "fields": [c_uint64, c_void_p, c_size_t, c_uint64],
     "font_files": [c_uint64, c_void_p, c_size_t],
     "font_wanted": [c_uint64, c_void_p, c_size_t],
+    "fonts": [c_uint64, c_void_p, c_size_t, c_uint64],
     "info": [c_uint64, c_void_p, c_size_t],
     "layers": [c_uint64, c_void_p, c_size_t],
     "links": [c_uint64, c_void_p, c_size_t, c_uint64],
@@ -40,16 +41,23 @@ SIGNATURES = {
     "outline": [c_uint64, c_void_p, c_size_t],
     "page_labels": [c_uint64, c_void_p, c_size_t],
     "page_size": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
+    "page_time": [c_uint64, c_void_p, c_size_t, c_uint64],
     "permissions": [c_uint64, c_void_p, c_size_t],
+    "press": [c_uint64, c_void_p, c_size_t, c_uint64],
     "print_copy": [c_uint64, c_void_p, c_size_t],
     "recolor": [c_void_p, c_size_t, c_uint32, c_uint32],
     "render": [c_uint64, c_void_p, c_size_t, c_uint64, c_double, c_uint32, c_uint32, c_uint32, c_uint32, c_void_p, c_size_t],
+    "requests": [c_uint64, c_void_p, c_size_t],
+    "reset": [c_uint64, c_void_p, c_size_t],
     "save": [c_uint64, c_void_p, c_size_t],
+    "scales": [c_uint64, c_void_p, c_size_t, c_uint64],
     "set_on": [c_uint64, c_void_p, c_size_t, c_uint64, c_uint32],
     "set_picked": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
     "set_text": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
     "show_layer": [c_uint64, c_void_p, c_size_t, c_uint64, c_uint32],
+    "start": [c_uint64, c_void_p, c_size_t, c_double],
     "structure": [c_uint64, c_void_p, c_size_t, c_uint64],
+    "submission": [c_uint64, c_void_p, c_size_t, c_uint32, c_void_p, c_size_t, c_uint32],
     "text": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
     "text_copy": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t, c_void_p, c_size_t, c_void_p, c_size_t],
     "turn_view": [c_uint64, c_void_p, c_size_t, c_int32],
@@ -153,6 +161,9 @@ class Native:
     def font_wanted(self, handle, data):
         return self.checked(self.lib.pdfr_font_wanted(handle, data, len(data)))
 
+    def fonts(self, handle, data, index):
+        return self.checked(self.lib.pdfr_fonts(handle, data, len(data), index))
+
     def info(self, handle, data):
         return self.checked(self.lib.pdfr_info(handle, data, len(data)))
 
@@ -177,8 +188,14 @@ class Native:
     def page_size(self, handle, data, index, size):
         return self.checked(self.lib.pdfr_page_size(handle, data, len(data), index, size, len(size)))
 
+    def page_time(self, handle, data, index):
+        return self.checked(self.lib.pdfr_page_time(handle, data, len(data), index))
+
     def permissions(self, handle, data):
         return self.checked(self.lib.pdfr_permissions(handle, data, len(data)))
+
+    def press(self, handle, data, id):
+        return self.checked(self.lib.pdfr_press(handle, data, len(data), id))
 
     def print_copy(self, handle, data):
         return self.checked(self.lib.pdfr_print_copy(handle, data, len(data)))
@@ -189,8 +206,17 @@ class Native:
     def render(self, handle, data, index, scale, x, y, w, h, out):
         return self.checked(self.lib.pdfr_render(handle, data, len(data), index, scale, x, y, w, h, out, len(out)))
 
+    def requests(self, handle, data):
+        return self.checked(self.lib.pdfr_requests(handle, data, len(data)))
+
+    def reset(self, handle, data):
+        return self.checked(self.lib.pdfr_reset(handle, data, len(data)))
+
     def save(self, handle, data):
         return self.checked(self.lib.pdfr_save(handle, data, len(data)))
+
+    def scales(self, handle, data, index):
+        return self.checked(self.lib.pdfr_scales(handle, data, len(data), index))
 
     def set_on(self, handle, data, id, on):
         return self.checked(self.lib.pdfr_set_on(handle, data, len(data), id, on))
@@ -204,8 +230,14 @@ class Native:
     def show_layer(self, handle, data, i, shown):
         return self.checked(self.lib.pdfr_show_layer(handle, data, len(data), i, shown))
 
+    def start(self, handle, data, now):
+        return self.checked(self.lib.pdfr_start(handle, data, len(data), now))
+
     def structure(self, handle, data, index):
         return self.checked(self.lib.pdfr_structure(handle, data, len(data), index))
+
+    def submission(self, handle, data, format, names, empty):
+        return self.checked(self.lib.pdfr_submission(handle, data, len(data), format, names, len(names), empty))
 
     def text(self, handle, data, index, size):
         return self.checked(self.lib.pdfr_text(handle, data, len(data), index, size, len(size)))
