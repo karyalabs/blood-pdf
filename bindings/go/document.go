@@ -224,6 +224,51 @@ func (d *Document) Text(page int) (*PageText, error) {
 	return out, nil
 }
 
+type Format uint32
+
+const (
+	PlainText Format = iota
+	Markdown
+	HTML
+)
+
+// Export answers pages first up to last, which is left out, as text.
+func (d *Document) Export(first, last int, format Format) (string, error) {
+	record, err := d.kept(func() int64 { return nativeExport(d.handle, d.data, uint64(first), uint64(last), uint32(format)) })
+	return string(record), err
+}
+
+type Layer struct {
+	Shown bool
+	Name  string
+}
+
+func (d *Document) Layers() ([]Layer, error) {
+	record, err := d.kept(func() int64 { return nativeLayers(d.handle, d.data) })
+	if err != nil {
+		return nil, err
+	}
+	return list(&reader{record}, func(r *reader) Layer { return Layer{r.u8() == 1, r.string()} }), nil
+}
+
+// ShowLayer shows or hides the layer at that place in Layers, from now on.
+func (d *Document) ShowLayer(index int, shown bool) error {
+	return d.put(func() int64 { return nativeShowLayer(d.handle, d.data, uint64(index), number(shown)) })
+}
+
+// TurnView turns every page clockwise by quarter turns, on top of those before. Sizes, text, links and fields turn along.
+func (d *Document) TurnView(quarters int) error {
+	return d.put(func() int64 { return nativeTurnView(d.handle, d.data, int32(quarters)) })
+}
+
+// Recolor puts a page that Render drew on paper of another color, with ink for black, both 0xRRGGBB.
+func Recolor(page *image.RGBA, paper, ink uint32) error {
+	if code := nativeRecolor(page.Pix, paper, ink); code < 0 {
+		return Error(code)
+	}
+	return nil
+}
+
 func (d *Document) Links(page int) ([]Link, error) {
 	record, err := d.kept(func() int64 { return nativeLinks(d.handle, d.data, uint64(page)) })
 	if err != nil {
@@ -279,11 +324,14 @@ func (d *Document) SetText(field Field, text string) error {
 
 // SetOn checks a box or picks a radio button, or takes that back.
 func (d *Document) SetOn(field Field, on bool) error {
-	value := uint32(0)
+	return d.put(func() int64 { return nativeSetOn(d.handle, d.data, uint64(field.ID), number(on)) })
+}
+
+func number(on bool) uint32 {
 	if on {
-		value = 1
+		return 1
 	}
-	return d.put(func() int64 { return nativeSetOn(d.handle, d.data, uint64(field.ID), value) })
+	return 0
 }
 
 // SetPicked picks rows of a list, counted from 0.
