@@ -182,3 +182,23 @@ nothing then.
 
 This VM is slower than the one of the trial, where the dense page took
 57 ms and hayro 26 ms.
+
+### On a Mac
+
+2026-12-25, Apple M4 Max, macOS 27.3, Blood 0.0.22, with other programs open. Drawn again, best of 5 with the `time` example and best of 19
+with hayro 0.10 on one thread:
+
+| Page | Scale | 1 thread | 2 | 4 | hayro |
+| --- | --- | --- | --- | --- | --- |
+| Dense vector A4 page | 1x | 10.8 ms | 8.1 ms | 5.8 ms | 6.0 ms |
+| Dense vector A4 page | 2x | 21.1 ms | 14.0 ms | 9.4 ms | 12.0 ms |
+| Dense vector A4 page | 4x | 52.7 ms | 30.1 ms | 17.8 ms | 28.4 ms |
+| A page full of text | 2x | 0.8 ms | 0.7 ms | 0.6 ms | 2.3 ms |
+| `tracemonkey.pdf`, page 1 | 2x | 0.7 ms | 0.6 ms | 0.5 ms | 2.1 ms |
+| `perf_patterns_tiling_images` | 2x | 272 ms | 87 ms | 44 ms | 13.5 ms |
+| `perf_paths_curves` | 2x | 99 ms | 57 ms | 36 ms | 130 ms |
+| `perf_images_jpeg_large` | 2x | 6.8 ms | 3.4 ms | 1.9 ms | 24.9 ms |
+| `perf_transparency_blend_modes` | 2x | 41.5 ms | 23.7 ms | 12.9 ms | 20.1 ms |
+
+Corpus against Poppler 26.10 with the Mac's own fonts: 1,233 drawn, 4 refused, 5 of the wrong size, 32 without a reference, and
+578 / 947 / 1,104 within 0.1 / 1 / 5%. Both the version of Poppler and the fonts differ from the Linux runs, so compare Mac runs with Mac runs.

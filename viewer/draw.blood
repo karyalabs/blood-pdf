@@ -169,8 +169,11 @@ priv fn draw_bar(a: App, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
     let l = a.layout
     let bar = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(12.0, 0.0) })
+    // On a Mac the window's own buttons lie over the start of the toolbar.
+    let left: f32 = if std.os.target() is .MacOs { 80.0 } else { 12.0 }
+    let top = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets { left, top: 0.0, right: 12.0, bottom: 0.0 } })
     let muted = v.style(ui.Style { color: .Some(t.muted) })
-    v.row("bar", ui.Box { h: .Fixed { pt: BAR_PT }, align: .Center, gap: 8.0, style: bar }) { mut v =>
+    v.row("bar", ui.Box { h: .Fixed { pt: BAR_PT }, align: .Center, gap: 8.0, style: top }) { mut v =>
         if a.items.len() > 0 { v.button("contents", "Contents", .ToggleOutline) }
         if a.back.len() > 0 { v.button("return", "Back", .Back) }
         v.text_box("title", a.title, .Fill, .Hug, v.style(ui.Style { color: .Some(t.text) }))

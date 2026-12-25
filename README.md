@@ -35,7 +35,8 @@ cd rust/gpui && cargo run --release --example viewer -- /tmp/pdfs/text100.pdf
 ```
 
 `PdfView` takes the bytes of a file and does the rest; `rust/gpui/src/lib.rs` shows how to put it in a window. It needs Rust 1.100
-and GPUI 0.3, and on Linux the xkbcommon development packages.
+and GPUI 0.3, and on Linux the xkbcommon development packages. The example compiles GPUI's shaders when it starts (`runtime_shaders`), so on a
+Mac it builds without Xcode's Metal toolchain; an app of your own needs that feature of `gpui_platform` or the toolchain.
 
 ### Viewer
 
