@@ -16,6 +16,9 @@ fun main(args: Array<String>) {
             doc.setText(field, "Hi")
             Document(doc.save()).use { saved -> println("saved with '${saved.fields(0).first { it.name == field.name }.value}' in ${field.name}") }
         }
+        val (markdown, layers) = doc.export(0, 1) to doc.layers()
+        doc.turnView(1)
+        println("${markdown.toByteArray().size} bytes of Markdown on page 1, ${layers.size} layers, turned ${doc.pagePixels(0)}")
         if (args.size > 2) {
             val image = BufferedImage(page.width, page.height, BufferedImage.TYPE_INT_RGB)
             for (y in 0 until page.height) for (x in 0 until page.width) {

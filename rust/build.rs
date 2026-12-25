@@ -1,9 +1,70 @@
-//! Builds the Blood `pdfrender` package as a static library and links it.
-//! Needs `blood` on PATH (or BLOOD set to its path) and Clang 16+.
-use std::{env, fs, path::{Path, PathBuf}, process::Command};
+//! Links the Blood `pdfrender` package, and builds it first unless `BLOOD_PDF_LIB_DIR` names a folder that has it ready. That folder holds
+//! the library itself or, like `bindings/lib`, one folder for each target by Blood's name for it.
+//! Building needs `blood` on PATH (or BLOOD set to its path) and Clang 16+. `docs/platforms.md` has what each target needs.
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
-/// The folders of the packages that go into the engine: `pdfrender` and what it depends on in this repository.
-fn packages(root: &Path) -> Vec<String> {
+/// Blood's name for a Rust target.
+fn blood_target(target: &str) -> &str {
+    match target {
+        "x86_64-unknown-linux-gnu" => "linux-x64",
+        "aarch64-unknown-linux-gnu" => "linux-arm64",
+        "aarch64-apple-darwin" => "macos-arm64",
+        "x86_64-apple-darwin" => "macos-x64",
+        "x86_64-pc-windows-msvc" => "windows-x64",
+        "aarch64-pc-windows-msvc" => "windows-arm64",
+        "aarch64-linux-android" => "android-arm64",
+        "aarch64-apple-ios" => "ios-arm64",
+        "aarch64-apple-ios-sim" => "ios-sim-arm64",
+        "aarch64-apple-ios-macabi" => "maccatalyst-arm64",
+        "x86_64-unknown-linux-musl" | "aarch64-unknown-linux-musl" => target,
+        _ => panic!("Blood cannot build for {target}; docs/platforms.md lists the targets"),
+    }
+}
+
+fn link(dir: &Path, target: &str) {
+    println!("cargo:rustc-link-search=native={}", dir.display());
+    let is_static = if target.contains("windows") { !dir.join("pdfrender.dll").exists() } else { dir.join("libpdfrender.a").exists() };
+    println!("cargo:rustc-link-lib={}=pdfrender", if is_static { "static" } else { "dylib" });
+    if is_static && target.contains("windows") {
+        for lib in ["synchronization", "bcrypt", "ucrt", "legacy_stdio_definitions"] { println!("cargo:rustc-link-lib=dylib={lib}"); }
+    }
+}
+
+/// Builds `engine` from `source`, the workspace or a copy of it, for `target`. The scripts are in `root`.
+fn build(out: &Path, root: &Path, source: &Path, target: &str, engine: &str) {
+    let name = blood_target(target);
+    let mut blood = Command::new(env::var("BLOOD").unwrap_or_else(|_| "blood".into()));
+    // Blood makes only shared libraries for these. A script puts the objects in an archive instead, but it can't run on Windows, where an
+    // app then has to come with pdfrender.dll.
+    let shared_only = matches!(name, "windows-x64" | "windows-arm64" | "android-arm64" | "macos-x64");
+    let archive = shared_only && !cfg!(windows);
+    if archive {
+        let scripts = root.join("tools/platforms");
+        let clang = if name == "macos-x64" { scripts.join("macos-x64-cc.sh").into() } else { env::var_os("BLOOD_CC").unwrap_or("clang".into()) };
+        blood.env("ARCHIVE_CC", clang).env("BLOOD_CC", scripts.join("archive-cc.sh"));
+    }
+    let file = match () {
+        _ if name.starts_with("windows") && archive => "pdfrender.lib",
+        _ if name.starts_with("windows") => "pdfrender.dll",
+        _ => "libpdfrender.a",
+    };
+    let status = blood
+        .current_dir(source)
+        .args(["build", engine, "--target", name, "--emit", if shared_only { "cdylib" } else { "staticlib" }, "-o"])
+        .arg(out.join(file))
+        // Leaves out where in the source each check stands: only a trap's message uses it, and it takes a quarter of a megabyte.
+        .args((env::var("PROFILE").unwrap() == "release").then_some("--strip-blame"))
+        .status()
+        .expect("could not run `blood`; install it from https://github.com/anomalyco/blood, or set BLOOD_PDF_LIB_DIR to a folder with the library");
+    assert!(status.success(), "blood build pdfrender failed");
+}
+
+/// The folders of the package `first` and what it depends on in this repository.
+fn packages(root: &Path, first: &str) -> Vec<String> {
     let quoted = |text: &str| text.split('"').skip(1).step_by(2).map(str::to_owned).collect::<Vec<_>>();
     let workspace = fs::read_to_string(root.join("workspace.blood")).unwrap();
     let all: Vec<(String, String, String)> = quoted(&workspace).into_iter().map(|folder| {
@@ -11,7 +72,7 @@ fn packages(root: &Path) -> Vec<String> {
         let name = about.lines().find_map(|l| l.trim().strip_prefix("name: \"")).unwrap().trim_end_matches('"').to_owned();
         (name, folder, about)
     }).collect();
-    let mut wanted = vec!["pdfrender".to_owned()];
+    let mut wanted = vec![first.to_owned()];
     let mut folders = Vec::new();
     while let Some(name) = wanted.pop() {
         let (_, folder, about) = all.iter().find(|p| p.0 == name).unwrap_or_else(|| panic!("no package {name} in the workspace"));
@@ -60,31 +121,28 @@ fn copy_without(root: &Path, to: &Path, packages: &[String], left_out: &[&str]) 
 }
 
 fn main() {
+    let target = env::var("TARGET").unwrap();
+    for name in ["BLOOD_PDF_LIB_DIR", "BLOOD", "BLOOD_CC", "BLOOD_CPU", "MACOSX_DEPLOYMENT_TARGET"] { println!("cargo:rerun-if-env-changed={name}"); }
+    if let Some(dir) = env::var_os("BLOOD_PDF_LIB_DIR") {
+        let dir = PathBuf::from(dir);
+        let own = dir.join(blood_target(&target));
+        let dir = if own.is_dir() { own } else { dir };
+        println!("cargo:rerun-if-changed={}", dir.display());
+        return link(&dir, &target);
+    }
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
-    let blood = env::var("BLOOD").unwrap_or_else(|_| "blood".into());
-    let packages = packages(&root);
+    // The library with signatures is two packages; the name they share stands for both.
+    let signatures = env::var_os("CARGO_FEATURE_SIGNATURES").is_some();
+    let packages = packages(&root, if signatures { "pdfrender.cabi.signatures" } else { "pdfrender" });
     let left_out: Vec<&str> = PARTS.iter().filter(|(feature, _)| env::var_os(format!("CARGO_FEATURE_{feature}")).is_none()).map(|(_, part)| *part).collect();
     let source = if left_out.is_empty() { root.clone() } else { out.join("source") };
     if !left_out.is_empty() {
         copy_without(&root, &source, &packages, &left_out);
-        let locked = Command::new(&blood).current_dir(&source).args(["pkg", "lock"]).status().expect("could not run `blood`");
+        let locked = Command::new(env::var("BLOOD").unwrap_or_else(|_| "blood".into())).current_dir(&source).args(["pkg", "lock"]).status().expect("could not run `blood`");
         assert!(locked.success(), "blood pkg lock failed");
     }
-    let lib = out.join("libpdfrender.a");
-    let status = Command::new(&blood)
-        .current_dir(&source)
-        .args(["build", "pdfrender", "--emit", "staticlib", "-o"])
-        .arg(&lib)
-        // Leaves out where in the source each check stands: only a trap's message uses it, and it takes a quarter of a megabyte.
-        .args((env::var("PROFILE").unwrap() == "release").then_some("--strip-blame"))
-        .status()
-        .expect("could not run `blood`; install it from https://github.com/anomalyco/blood");
-    assert!(status.success(), "blood build pdfrender failed");
-    println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=static=pdfrender");
-    for dir in &packages {
-        println!("cargo:rerun-if-changed={}", root.join(dir).display());
-    }
-    println!("cargo:rerun-if-env-changed=BLOOD");
+    build(&out, &root, &source, &target, if signatures { "pdfrender.cabi" } else { "pdfrender" });
+    link(&out, &target);
+    for dir in &packages { println!("cargo:rerun-if-changed={}", root.join(dir).display()); }
 }

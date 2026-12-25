@@ -101,3 +101,9 @@ test "an annotation that must not turn with the page hangs from its upper left c
         assert at(c, 80, 70) == (if flags == 0 { 0xffffff } else { 0xff0000 })
     }
 }
+
+test "a button without a stream for its state is drawn when the form asks for new ones" {
+    let button = "<</Subtype/Widget/FT/Btn/Ff 32768/Rect[10 100 90 180]/MK<</BG[1 0 0]>>/AP<</N<</One 3 0 R>>>>>>"
+    assert at(draw_annots("", button)?, 50, 60) == 0xffffff
+    assert at(draw_annots("/AcroForm<</NeedAppearances true>>", button)?, 50, 60) == 0xff0000
+}
