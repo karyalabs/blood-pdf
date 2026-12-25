@@ -1,0 +1,9 @@
+#!/bin/sh
+# archive-cc.sh for macos-x64. Blood links a Mac's shared library with BLOOD_CC only when it takes it for a Clang, by its name, and
+# with link-time optimization on. An archive needs plain objects, so this leaves that flag out again. Needs BLOOD_DIRECT_LD=0.
+for arg in "$@"; do
+    shift
+    case $arg in -flto*) ;; *) set -- "$@" "$arg" ;; esac
+done
+here=$(dirname "$0")
+ARCHIVE_CC=$here/macos-x64-cc.sh exec "$here/archive-cc.sh" "$@"

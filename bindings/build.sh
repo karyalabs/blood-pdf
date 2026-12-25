@@ -38,7 +38,14 @@ if [ "${2:-}" = static ]; then
     # Blood makes only shared libraries for some targets; archive-cc.sh puts their objects in an archive.
     case $target in
     linux-* | macos-arm64) kind=staticlib ;;
-    windows-* | android-* | macos-x64)
+    macos-x64)
+        BLOOD_CC=$root/tools/platforms/macos-x64-archive-clang BLOOD_DIRECT_LD=0
+        export BLOOD_CC BLOOD_DIRECT_LD
+        ;;
+    windows-* | android-*)
+        case $target in android-*) # The NDK's clang has llvm-ar beside it.
+            for ndk in "${ANDROID_NDK_HOME:-}"/toolchains/llvm/prebuilt/*/bin/clang; do [ ! -x "$ndk" ] || : "${BLOOD_CC:=$ndk}"; done ;;
+        esac
         ARCHIVE_CC=${BLOOD_CC:-clang}
         BLOOD_CC=$root/tools/platforms/archive-cc.sh
         export ARCHIVE_CC BLOOD_CC

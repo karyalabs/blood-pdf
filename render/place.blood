@@ -360,7 +360,7 @@ priv fn ScaledKey.same(a: ScaledKey, b: ScaledKey) -> bool {
 /// `place_upright`, or a copy of what it gave before. `part` tells the picture's colors, 0, from its alpha, 1, and `cover` whether it says how much
 /// of each pixel is painted.
 priv fn place_again(mut t: Placed, mark: u64, part: u8, src: [u8], w: u64, h: u64, ch: u64, u: Upright, at: Px, smooth: bool, cover: bool) {
-    let out = if cover { std.mem.take(mut t.cover) } else if ch == PACKED { std.mem.take(mut t.tones) } else { std.mem.take(mut t.colors) }
+    let out = if cover { std.mem.take(mut t.cover) } else if ch == PACKED || ch == 1 { std.mem.take(mut t.tones) } else { std.mem.take(mut t.colors) }
     let (dx, dy) = if u.turned { (at.y0.to_f64(), at.x0.to_f64()) } else { (at.x0.to_f64(), at.y0.to_f64()) }
     let key = ScaledKey { mark, part, u: Upright { x0: u.x0 - dx, x1: u.x1 - dx, y0: u.y0 - dy, y1: u.y1 - dy, turned: u.turned }, w: at.x1 - at.x0, h: at.y1 - at.y0 }
     let found = false
@@ -372,7 +372,7 @@ priv fn place_again(mut t: Placed, mark: u64, part: u8, src: [u8], w: u64, h: u6
             if t.kept.len() < SCALED_COPIES { t.kept.push(move copy) } else { t.kept[t.next % SCALED_COPIES] = move copy; t.next += 1 }
         }
     }
-    if cover { t.cover = move out } else if ch == PACKED { t.tones = move out } else { t.colors = move out }
+    if cover { t.cover = move out } else if ch == PACKED || ch == 1 { t.tones = move out } else { t.colors = move out }
 }
 
 /// Turns `out`, whose lines run down the page and are `h` long, into page lines.
@@ -458,6 +458,13 @@ priv fn slant_row(mut row: [u8], from: [u8], w: u64, h: u64, ch: u64, u: i64, v:
 
 /// Colors for shares of ones: all of `ends[0]` for 0, and of `ends[1]` for 255.
 priv fn color_tones(tones: [u8], ends: [u32; 2], mut out: Vec<u8>) {
+    let table = tone_colors(ends)
+    out.resize_u8(tones.len() * 4, 0)
+    let to = out.slice_mut(0, tones.len() * 4)
+    for i in 0..tones.len() { std.bytes.store_u32_le_slice(mut to, i * 4, table[tones[i].to_u64()]) }
+}
+
+priv fn tone_colors(ends: [u32; 2]) -> [u32; 256] {
     let table: [u32; 256] = [0; 256]
     for t in 0..256u32 {
         for shift in [0u32, 8, 16] {
@@ -465,9 +472,7 @@ priv fn color_tones(tones: [u8], ends: [u32; 2], mut out: Vec<u8>) {
             table[t.to_u64()] = table[t.to_u64()] | (((v + 127) / 255) << shift)
         }
     }
-    out.resize_u8(tones.len() * 4, 0)
-    let to = out.slice_mut(0, tones.len() * 4)
-    for i in 0..tones.len() { std.bytes.store_u32_le_slice(mut to, i * 4, table[tones[i].to_u64()]) }
+    table
 }
 
 /// The box around the unit square under `m`, on the page.
@@ -492,7 +497,7 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
     let .Some(b) = square_box(m) else { return }
     let slanted = false
     let at = Px { x0: 0, y0: 0, x1: 0, y1: 0 }
-    let ch: u64 = if pic.packed { PACKED } else if pic.stencil { 1 } else { 4 }
+    let ch: u64 = if pic.packed { PACKED } else if pic.stencil || pic.gray { 1 } else { 4 }
     if upright(m) is .Some(found) {
         let u = found
         if !pic.stencil {
@@ -518,7 +523,7 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
         slanted = true
         if pic.stencil { place_slanted(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, m, back, at, pic.smooth, mut p.placed.cover, mut p.placed.spare) }
         else {
-            if pic.packed { place_slanted(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, m, back, at, pic.smooth, mut p.placed.tones, mut p.placed.spare) }
+            if pic.packed || pic.gray { place_slanted(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, m, back, at, pic.smooth, mut p.placed.tones, mut p.placed.spare) }
             else { place_slanted(mut p.placed.scaler, pic.px.view_of(), pic.w, pic.h, ch, m, back, at, pic.smooth, mut p.placed.colors, mut p.placed.spare) }
             if pic.alpha is .Some(a) { place_slanted(mut p.placed.scaler, a.px.view_of(), a.w, a.h, if a.packed { PACKED } else { 1 }, m, back, at, pic.smooth, mut p.placed.cover, mut p.placed.spare) }
         }
@@ -528,7 +533,7 @@ priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Pi
         p.shape = shape_of(mut p, square, m, .NonZero, at)
     }
     if tinted && !at.within(p.tint.px) { return }
-    if pic.packed && !pic.stencil { color_tones(p.placed.tones.view_of(), pic.ends, mut p.placed.colors) }
+    if (pic.packed || pic.gray) && !pic.stencil { color_tones(p.placed.tones.view_of(), pic.ends, mut p.placed.colors) }
     let w = at.x1 - at.x0
     let covered = pic.stencil || pic.alpha.is_some()
     p.settle(mut canvas)
