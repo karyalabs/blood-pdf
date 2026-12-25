@@ -32,6 +32,7 @@ export const editTake = (e, handle, doc, data, picks) => Number(e.pdfr_edit_take
 export const editUnlock = (e, handle) => Number(e.pdfr_edit_unlock(BigInt(handle)));
 export const exportPages = (e, handle, data, from_value, to, format) => Number(e.pdfr_export(BigInt(handle), data.ptr, data.len, BigInt(from_value), BigInt(to), format));
 export const fields = (e, handle, data, index) => Number(e.pdfr_fields(BigInt(handle), data.ptr, data.len, BigInt(index)));
+export const flowLine = (e, handle, data, index, line, was, text) => Number(e.pdfr_flow_line(BigInt(handle), data.ptr, data.len, BigInt(index), BigInt(line), was.ptr, was.len, text.ptr, text.len));
 export const fontFiles = (e, slot, out) => Number(e.pdfr_font_files(BigInt(slot), out.ptr, out.len));
 export const fontWanted = (e, handle, data) => Number(e.pdfr_font_wanted(BigInt(handle), data.ptr, data.len));
 export const fonts = (e, handle, data, index) => Number(e.pdfr_fonts(BigInt(handle), data.ptr, data.len, BigInt(index)));

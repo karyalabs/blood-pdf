@@ -1,0 +1,90 @@
+/// Tests of words that go on to the next line. Letters are 5 points wide, blanks 2.5.
+namespace pdfrender
+
+/// Lines of `texts`, 12 points apart from y = 700 down, with ` for a blank.
+priv fn rows_file(texts: Vec<str>, more: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("BT /F 10 Tf 12 TL 50 700 Td ")
+    for s in texts { out.push_str("($s) Tj T* ") }
+    out.push_str("ET ")
+    out.push_str(more)
+    lines_file((try std.text.from_utf8_slice(out.view_of())).ok() ?? "", "")
+}
+
+test "words go on to the next line and come back" {
+    let far = "BT /F 10 Tf 50 300 Td (aaaaaaaaaa) Tj ET"
+    let file = rows_file(["aaaa`bbb`cc", "ddd`ee`fff", "aa"], far)
+    let d = Document.open(file.view_of())?
+    assert d.flow_line(file.view_of(), 0, 0, "aaaa bbb cc", "aaaa bbb bbb cc")? == .Some("")
+    assert edits_of(mut d, file.view_of())? == ["aaaa bbb", "bbb cc ddd", "ee fff aa", "aaaaaaaaaa"]
+    let l = d.text_lines(file.view_of(), 0)?
+    assert is_close(l[1].corners[0], 50.0) && is_close(l[2].corners[5] - l[1].corners[5], 12.0) && is_close(l[1].corners[2], 95.0)
+    // In the content the words are in the order in which they are read.
+    let read = d.page_text(file.view_of(), 0)?
+    assert std.text.from_utf8_lossy(read.text.view_of()) == "aaaa bbb\nbbb cc ddd\nee fff aa\naaaaaaaaaa"
+    assert d.flow_line(file.view_of(), 0, 0, "aaaa bbb", "aaaa")? == .Some("")
+    assert edits_of(mut d, file.view_of())? == ["aaaa bbb cc", "ddd ee fff", "aa", "aaaaaaaaaa"]
+    // Two steps, each taken back by itself.
+    assert d.undo_annotation(file.view_of(), false).is_some() && edits_of(mut d, file.view_of())? == ["aaaa bbb", "bbb cc ddd", "ee fff aa", "aaaaaaaaaa"]
+    assert d.undo_annotation(file.view_of(), false).is_some() && edits_of(mut d, file.view_of())? == ["aaaa bbb cc", "ddd ee fff", "aa", "aaaaaaaaaa"]
+}
+
+test "a paragraph that takes another line moves what is below it" {
+    let below = "BT /F 10 Tf 50 664 Td (kk) Tj 0 -60 Td (mm) Tj ET"
+    let file = rows_file(["aaaa`bbb`cc", "ddd`ee`ffff"], below)
+    let d = Document.open(file.view_of())?
+    assert d.flow_line(file.view_of(), 0, 1, "ddd ee ffff", "ddd ee ffff gg hh")? == .Some("")
+    assert edits_of(mut d, file.view_of())? == ["aaaa bbb cc", "ddd ee ffff", "gg hh", "kk", "mm"]
+    let l = d.text_lines(file.view_of(), 0)?
+    // The next text keeps its distance, and the one after the wide gap its place.
+    assert is_close(l[3].corners[5] - l[2].corners[5], 24.0) && is_close(l[4].corners[5] - l[3].corners[5], 48.0)
+    // A drawing in the way.
+    let barred = rows_file(["aaaa`bbb`cc", "ddd`ee`ffff"], "40 675 50 6 re f")
+    let e = Document.open(barred.view_of())?
+    assert e.flow_line(barred.view_of(), 0, 1, "ddd ee ffff", "ddd ee ffff gg hh")? == .None && !e.is_changed()
+    assert e.flow_line(barred.view_of(), 0, 1, "ddd ee ffff", "ddd ee fff")? == .Some("")
+}
+
+test "a word broken by a hyphen is whole again on one line" {
+    let more = "BT /F 10 Tf 50 300 Td (aa-) Tj ET"
+    let file = rows_file(["aaaa`bb`cc-", "ddd`ee`ffff", "aa`bbbbb", "", "kk"], more)
+    let d = Document.open(file.view_of())?
+    assert d.flow_line(file.view_of(), 0, 0, "aaaa bb cc-", "aaaa bbbbb cc-")? == .Some("")
+    assert edits_of(mut d, file.view_of())? == ["aaaa bbbbb", "ccddd ee", "ffff aa", "bbbbb", "kk", "aa-"]
+    // Where only one line ends in one, it stays.
+    let once = rows_file(["aaaa`bb`cc-", "ddd`ee`ffff", "aa`bbbbb"], "")
+    let e = Document.open(once.view_of())?
+    assert e.flow_line(once.view_of(), 0, 0, "aaaa bb cc-", "aaaa bbbbb cc-")? == .Some("")
+    assert edits_of(mut e, once.view_of())?[1] == "cc-ddd ee"
+}
+
+test "lists, centered lines and single lines keep their breaks" {
+    let list = rows_file(["aa", "bbbb`cc`dd", "cc", "dd"], "")
+    let d = Document.open(list.view_of())?
+    assert d.flow_line(list.view_of(), 0, 0, "aa", "aa bb cc dd ee ff")? == .Some("")
+    assert edits_of(mut d, list.view_of())?[0] == "aa bb cc dd ee ff"
+    let centered = lines_file("BT /F 10 Tf 50 700 Td (aaaa`bbb`cc) Tj 17.5 -12 Td (ddd) Tj ET", "")
+    let c = Document.open(centered.view_of())?
+    assert c.flow_line(centered.view_of(), 0, 0, "aaaa bbb cc", "aaaa bbb cc cc")? == .Some("")
+    assert edits_of(mut c, centered.view_of())? == ["aaaa bbb cc cc", "ddd"]
+}
+
+test "text set to both edges stays so" {
+    // Three lines from 50 to 105.
+    let file = lines_file("BT /F 10 Tf 12 TL 50 700 Td [(aaaa)-500(bbb)-500(cc)]TJ T* [(ddd)-500(ee)-500(ffff)]TJ T* [(ggg)-500(hhhh)-500(ii)]TJ T* (aa) Tj ET", "")
+    let d = Document.open(file.view_of())?
+    assert d.flow_line(file.view_of(), 0, 0, "aaaa bbb cc", "aaaa bbb")? == .Some("")
+    assert d.flow_line(file.view_of(), 0, 1, "ddd ee ffff", "ddd e ffff")? == .Some("")
+    let l = d.text_lines(file.view_of(), 0)?
+    assert edits_of(mut d, file.view_of())? == ["aaaa bbb", "ddd e ffff", "ggg hhhh ii", "aa"]
+    assert is_close(l[1].corners[2], 105.0) && is_close(l[2].corners[2], 105.0)
+}
+
+test "a line by itself is broken before it runs into other text" {
+    let file = rows_file(["aa", "", "", "aaaa`bbb`cc"], "BT /F 10 Tf 110 700 Td (kk) Tj ET")
+    let d = Document.open(file.view_of())?
+    // There is room up to 110.
+    assert d.flow_line(file.view_of(), 0, 0, "aa", "aa bb cc dd")? == .Some("") && edits_of(mut d, file.view_of())?[0] == "aa bb cc dd"
+    assert d.flow_line(file.view_of(), 0, 0, "aa bb cc dd", "aa bb cc dd eee")? == .Some("")
+    assert edits_of(mut d, file.view_of())? == ["aa bb cc dd", "kk", "eee", "aaaa bbb cc"]
+}

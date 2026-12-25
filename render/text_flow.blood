@@ -1,0 +1,413 @@
+/// Words that go on to the next line of their paragraph, and come back, when a line above changes. Letters stay in the operators that show them, so their looks,
+/// their order and their tags stay too: an operator sets a letter on another line with `Ts`.
+namespace pdfrender
+
+/// Where a line of the page lies, along and across its direction.
+priv struct RowAt {
+    priv dir: u64,
+    priv across: f64,
+    priv em: f64,
+    priv start: f64,
+    priv end: f64,
+    /// Where its first word ends.
+    priv first: f64,
+    priv free: bool,
+}
+
+/// A letter in a paragraph, or a blank between two.
+@derive(Copy)
+priv struct FlowLetter {
+    /// In `Typist.shown`, or `GAP_CELL` for a new one or a gap.
+    priv letter: u64,
+    /// One past the number of its `NewRun`, or 0, and which of the letters there it is.
+    priv run: u64,
+    priv at: u64,
+    /// Where it starts in the file, and where it does now that its line has changed.
+    priv was: f64,
+    priv start: f64,
+    priv end: f64,
+    /// The first and the last character it stands for.
+    priv says: u32,
+    priv ends: u32,
+}
+
+/// Letters `from..to` of a paragraph, with the blanks up to `next`.
+@derive(Copy)
+priv struct FlowWord {
+    priv from: u64,
+    priv to: u64,
+    priv next: u64,
+    priv start: f64,
+    priv end: f64,
+    /// The line it is on, from the changed one on, and whether it is the first there.
+    priv row: u64,
+    priv first: bool,
+    /// It is the rest of the word before it, which a hyphen broke.
+    priv joins: bool,
+}
+
+/// The lines `first..=last` of `rows` in `chain` belong together.
+priv struct Paragraph {
+    priv chain: Vec<u64>,
+    priv line: u64,
+    priv last: u64,
+    /// Where its lines start, but for the first.
+    priv left: f64,
+    priv right: f64,
+    priv spacing: f64,
+    /// Its full lines mostly end at the right edge.
+    priv even: bool,
+}
+
+/// Notes the place of the path about to be painted.
+priv fn note_drawn(mut r: Renderer, gs: Gs) {
+    if device_box(r.path, gs.ctm) is .Some(b) { r.typist.drawn.push(svg.BBox { min_x: b.x0, min_y: b.y0, max_x: b.x1, max_y: b.y1, valid: true }) }
+}
+
+priv fn row_of(t: Typist, fonts: FontStore, cells: Vec<LineCell>) -> RowAt {
+    let main = t.ops[main_op(t, cells)]
+    let first: u64 = 0
+    while first + 1 < cells.len() && !all_blank(cell_said(t, fonts, cells[first + 1]).view_of()) { first += 1 }
+    // Dots that lead to a number keep a line as it is.
+    let dots: u64 = 0
+    let led = false
+    for c in cells { let s = cell_said(t, fonts, c); if s.len() == 1 && s[0] == '.' { dots += 1; if dots > 3 { led = true } } else if !all_blank(s.view_of()) { dots = 0 } }
+    RowAt { dir: main.dir, across: main.across, em: main.em, start: cells[0].start, end: cells[cells.len() - 1].end, first: cells[first].end, free: !led && bar_of(t, fonts, cells) is .Nothing }
+}
+
+/// The line that `i` goes on with above or below, if the text there looks alike.
+priv fn next_row(rows: Vec<RowAt>, i: u64, down: bool) -> Option<u64> {
+    let r = rows[i]
+    let best = rows.len()
+    let near = r.em * 2.5
+    let beside = false
+    for j in 0..rows.len() {
+        let o = rows[j]
+        if o.dir != r.dir || o.start >= r.end || o.end <= r.start { continue }
+        let far = if down { o.across - r.across } else { r.across - o.across }
+        if far < r.em * 0.5 || far > near + r.em * 0.3 { continue }
+        beside = best < rows.len() && far > near - r.em * 0.3
+        if far < near { best = j; near = far }
+    }
+    if best == rows.len() || beside || !rows[best].free || std.f64.abs(rows[best].em - r.em) > r.em * 0.05 { return .None }
+    .Some(best)
+}
+
+/// The paragraph around line `i`, when it is part of text that is broken at an edge.
+priv fn paragraph_of(rows: Vec<RowAt>, i: u64, gap: f64) -> Option<Paragraph> {
+    let em = rows[i].em
+    let spacing = em * 2.5
+    // Also from lines that it cannot go on with.
+    for r in rows {
+        let far = std.f64.abs(r.across - rows[i].across)
+        if r.dir == rows[i].dir && r.start < rows[i].end && r.end > rows[i].start && far > em * 0.8 { spacing = std.num.min<f64>(spacing, far) }
+    }
+    let up: Vec<u64> = []
+    let at = i
+    while next_row(rows, at, false) is .Some(j) { if std.f64.abs(rows[at].across - rows[j].across - spacing) > em * 0.08 { break }; up.push(j); at = j }
+    let chain: Vec<u64> = []
+    for k in 0..up.len() { chain.push(up[up.len() - 1 - k]) }
+    let line = chain.len()
+    chain.push(i)
+    at = i
+    while next_row(rows, at, true) is .Some(j) { if std.f64.abs(rows[j].across - rows[at].across - spacing) > em * 0.08 { break }; chain.push(j); at = j }
+    let n = chain.len()
+    let right = rows[i].end
+    for j in chain { right = std.num.max<f64>(right, rows[j].end) }
+    // Other text of the column may show better where it ends.
+    let widest = right + em * 4.0
+    for r in rows {
+        if r.dir != rows[i].dir || std.f64.abs(r.em - em) > em * 0.05 || r.end > widest || r.end < right { continue }
+        for j in chain { if std.f64.abs(rows[j].start - r.start) < em * 0.3 { right = std.num.max<f64>(right, r.end) } }
+    }
+    // A line that ends where the next word would still have fit ends its paragraph.
+    let full: Vec<bool> = []
+    let (broken, even): (u64, u64) = (0, 0)
+    for k in 0..n {
+        let r = rows[chain[k]]
+        let is_full = k + 1 < n && r.end + gap + rows[chain[k + 1]].first - rows[chain[k + 1]].start > right + em * 0.05
+        full.push(is_full)
+        if is_full { broken += 1; if right - r.end < em * 0.15 { even += 1 } }
+        if k + 1 < n {
+            let o = rows[chain[k + 1]]
+            // Centered.
+            if (k == line || k + 1 == line) && std.f64.abs(r.start + r.end - o.start - o.end) < em * 0.4 && std.f64.abs(r.start - o.start) > em * 0.5 { return .None }
+        }
+    }
+    // The longest line of a list looks full too.
+    if broken == 0 || (broken * 2 <= n - 1 && broken < n - 1) { return .None }
+    let starts: Vec<f64> = []
+    for j in chain { starts.push(rows[j].start) }
+    let slack = em * 0.3
+    // Set to the right edge alone.
+    let most: u64 = 0
+    for a in starts { let alike: u64 = 0; for b in starts { if std.f64.abs(a - b) < slack { alike += 1 } }; most = std.num.max<u64>(most, alike) }
+    if n > 2 && most * 2 <= n { return .None }
+    let opens = line == 0 || !full[line - 1] || std.f64.abs(starts[line - 1] - starts[line]) > slack
+    let last = line
+    if full[line] {
+        let step = starts[line + 1] - starts[line]
+        let hangs = line + 2 < n && step > 0.0 && step < em * 4.0 && std.f64.abs(starts[line + 1] - starts[line + 2]) < slack
+        if std.f64.abs(step) < slack || (opens && (step < 0.0 || hangs)) {
+            last = line + 1
+            while full[last] && std.f64.abs(starts[last] - starts[last + 1]) < slack { last += 1 }
+        }
+    }
+    let left = starts[if last > line { line + 1 } else { line }]
+    if last == line && opens { for s in starts { if s < left && s > starts[line] - em * 5.0 { left = s } } }
+    .Some(Paragraph { chain: move chain, line, last, left, right, spacing, even: even > 1 && even * 3 >= broken * 2 })
+}
+
+/// The place on the page of `along` by `across` in direction `d`.
+priv fn place_of(d: svg.Pt, s0: f64, v0: f64, s1: f64, v1: f64) -> svg.BBox {
+    turned_box(svg.Transform { a: d.x, b: d.y, c: 0.0 - d.y, d: d.x, e: 0.0, f: 0.0 }, s0, v0, s1, v1)
+}
+
+priv fn row_box(t: Typist, r: RowAt) -> svg.BBox { place_of(t.dirs[r.dir], r.start, r.across - r.em * 0.7, r.end, r.across + r.em * 0.15) }
+
+priv fn touches_box(a: svg.BBox, b: svg.BBox) -> bool { a.min_x <= b.max_x && b.min_x <= a.max_x && a.min_y <= b.max_y && b.min_y <= a.max_y }
+
+priv fn covers_box(a: svg.BBox, b: svg.BBox) -> bool { a.min_x <= b.min_x && a.min_y <= b.min_y && a.max_x >= b.max_x && a.max_y >= b.max_y }
+
+/// Whether text may go from `was` to `now`: it comes over nothing that it was not over before, leaves no frame, and stays on the page.
+priv fn may_go(t: Typist, rows: Vec<RowAt>, moving: Set<u64>, was: svg.BBox, now: svg.BBox, edge: svg.BBox) -> bool {
+    if !covers_box(edge, now) && covers_box(edge, was) { return false }
+    for b in t.drawn { if (touches_box(b, now) && !touches_box(b, was)) || (covers_box(b, was) && !covers_box(b, now)) { return false } }
+    for j in 0..rows.len() { if !moving.contains(j) { let b = row_box(t, rows[j]); if touches_box(b, now) && !touches_box(b, was) { return false } } }
+    true
+}
+
+/// Line `i` by itself, when it would now run to `end` over something else, and other lines of its column show where that ends.
+priv fn lone_line(t: Typist, rows: Vec<RowAt>, i: u64, end: f64, size: (f64, f64)) -> Option<Paragraph> {
+    let r = rows[i]
+    let was = row_box(t, r)
+    let now = place_of(t.dirs[r.dir], r.start, r.across - r.em * 0.7, end, r.across + r.em * 0.15)
+    let me: Set<u64> = Set.new()
+    me.insert(i)
+    if end <= r.end || may_go(t, rows, me, was, now, svg.BBox { min_x: 0.0, min_y: 0.0, max_x: size.0, max_y: size.1, valid: true }) { return .None }
+    let right = r.end
+    let spacing = r.em * 1.6
+    for o in rows {
+        if o.dir != r.dir || std.f64.abs(o.em - r.em) > r.em * 0.05 { continue }
+        if std.f64.abs(o.start - r.start) < r.em * 0.3 { right = std.num.max<f64>(right, o.end) }
+        let far = std.f64.abs(o.across - r.across)
+        if o.start < r.end && o.end > r.start && far > r.em * 0.8 { spacing = std.num.min<f64>(spacing, far) }
+    }
+    if right <= r.end { return .None }
+    .Some(Paragraph { chain: [i], line: 0, last: 0, left: r.start, right, spacing, even: false })
+}
+
+/// The lines below a paragraph that move down by `far` with it, or `None` when they cannot. With `tight` they may come closer to what stays.
+priv fn pushed_by(t: Typist, rows: Vec<RowAt>, p: Paragraph, far: f64, tight: bool, size: (f64, f64)) -> Option<Vec<u64>> {
+    let (top, end) = (rows[p.chain[p.line]], rows[p.chain[p.last]])
+    let order: Vec<u64> = []
+    for j in 0..rows.len() { if rows[j].dir == top.dir && rows[j].across > end.across + end.em * 0.3 { order.push(j) } }
+    pdf.arrange(mut order) { a, b => if rows[a].across < rows[b].across { .Less } else if rows[a].across > rows[b].across { .Greater } else { a.cmp(b) } }
+    let moving: Set<u64> = Set.new()
+    for k in p.line..=p.last { moving.insert(p.chain[k]) }
+    let out: Vec<u64> = []
+    let (low, lo, hi) = (end.across, std.num.min<f64>(p.left, top.start), p.right)
+    for j in order {
+        let r = rows[j]
+        if r.start >= hi || r.end <= lo { continue }
+        let gap = r.across - low
+        if gap - far >= (if tight { p.spacing * 0.95 } else { std.num.max<f64>(p.spacing * 0.95, std.num.min<f64>(gap, p.spacing * 1.9)) }) { break }
+        if !r.free { return .None }
+        out.push(j)
+        moving.insert(j)
+        low = r.across
+        lo = std.num.min<f64>(lo, r.start)
+        hi = std.num.max<f64>(hi, r.end)
+    }
+    let d = t.dirs[top.dir]
+    let inset = top.em * 1.5
+    let edge = svg.BBox { min_x: 0.0, min_y: inset, max_x: size.0, max_y: size.1 - inset, valid: true }
+    let (x0, y0, y1) = (std.num.min<f64>(p.left, top.start), top.across - top.em * 0.7, end.across + end.em * 0.15)
+    if !may_go(t, rows, moving, place_of(d, x0, y0, p.right, y1), place_of(d, x0, y0, p.right, y1 + far), edge) { return .None }
+    for j in out {
+        let r = rows[j]
+        if !may_go(t, rows, moving, row_box(t, r), place_of(d, r.start, r.across - r.em * 0.7 + far, r.end, r.across + r.em * 0.15 + far), edge) { return .None }
+    }
+    .Some(move out)
+}
+
+/// The letters of the changed line, where its change puts them.
+priv fn changed_letters(t: Typist, fonts: FontStore, cells: Vec<LineCell>, runs: Vec<Differing>, want: [u32], change: LineChange) -> Vec<FlowLetter> {
+    let out: Vec<FlowLetter> = []
+    let from: u64 = 0
+    let by: f64 = 0.0
+    for n in 0..=runs.len() {
+        let to = if n < runs.len() { runs[n].first } else { cells.len() }
+        for c in cells.view_of()[from..to] {
+            if c.letter != GAP_CELL { by = change.moved.get_cloned(c.letter) ?? 0.0 }
+            out.push(kept_letter(t, fonts, c, by))
+        }
+        if n == runs.len() { break }
+        let new = change.new[n]
+        let op = t.ops[t.shown[new.models[0]].op]
+        for k in 0..new.letters.len() {
+            let c = want[runs[n].from + k]
+            out.push(FlowLetter { letter: GAP_CELL, run: n + 1, at: k, was: new.at[k], start: new.at[k], end: new.at[k] + new.letters[k].room * op.unit, says: c, ends: c })
+        }
+        from = runs[n].last
+    }
+    out
+}
+
+priv fn kept_letter(t: Typist, fonts: FontStore, c: LineCell, by: f64) -> FlowLetter {
+    let s = cell_said(t, fonts, c)
+    let (a, b) = if s.is_empty() { (0xfffdu32, 0xfffdu32) } else { (s[0], s[s.len() - 1]) }
+    FlowLetter { letter: c.letter, run: 0, at: 0, was: c.start, start: c.start + by, end: c.end + by, says: if all_blank(s.view_of()) { ' ' } else { a }, ends: b }
+}
+
+/// Adds the words of `letters[from..]`, which are line `row`.
+priv fn add_words(letters: Vec<FlowLetter>, from: u64, row: u64, mut words: Vec<FlowWord>) {
+    let i = from
+    let first = true
+    while i < letters.len() && letters[i].says == ' ' { i += 1 }
+    while i < letters.len() {
+        let to = i
+        let end = letters[i].end
+        while to < letters.len() && letters[to].says != ' ' { end = std.num.max<f64>(end, letters[to].end); to += 1 }
+        let next = to
+        while next < letters.len() && letters[next].says == ' ' { next += 1 }
+        let joins = first && !words.is_empty() && { let w = words[words.len() - 1]; w.to > w.from + 1 && is_hyphen(letters[w.to - 1].ends) && is_letter(letters[w.to - 2].ends) && is_small(letters[i].says) }
+        words.push(FlowWord { from: i, to, next, start: letters[i].start, end, row, first, joins })
+        first = false
+        i = next
+    }
+}
+
+/// Breaks the paragraph around the changed line anew, and has `change` put its words there. Answers the operators that this touches, or `None` when there is no
+/// room for the lines it takes. `lines` are those of the page, before the change.
+priv fn flow_on(t: Typist, fonts: FontStore, lines: Vec<Vec<LineCell>>, line: u64, runs: Vec<Differing>, want: [u32], mut change: LineChange, size: (f64, f64)) -> Option<Vec<u64>> {
+    let rows: Vec<RowAt> = []
+    for cells in lines { rows.push(row_of(t, fonts, cells)) }
+    let gaps: Vec<f64> = []
+    let near: Vec<u64> = [line]
+    if next_row(rows, line, false) is .Some(j) { near.push(j) }
+    if next_row(rows, line, true) is .Some(j) { near.push(j) }
+    for j in near {
+        let (letters, words): (Vec<FlowLetter>, Vec<FlowWord>) = ([], [])
+        for c in lines[j] { letters.push(kept_letter(t, fonts, c, 0.0)) }
+        add_words(letters, 0, 0, mut words)
+        for k in 1..words.len() { gaps.push(words[k].start - words[k - 1].end) }
+    }
+    pdf.arrange(mut gaps) { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    // Lines set to both edges have wider gaps than the text would have by itself.
+    let gap = if gaps.is_empty() { rows[line].em * 0.25 } else { gaps[gaps.len() / 4] }
+    // One line that ends in a hyphen may be a word that has it anyway. More of them show that words were broken.
+    let hyphens: u64 = 0
+    for cells in lines { let s = cell_said(t, fonts, cells[cells.len() - 1]); if cells.len() > 2 && !s.is_empty() && is_hyphen(s[s.len() - 1]) { hyphens += 1 } }
+    let soft = hyphens > 1
+    let letters = changed_letters(t, fonts, lines[line], runs, want, change)
+    let whole = paragraph_of(rows, line, gap)
+    if whole.is_none() && !letters.is_empty() { whole = lone_line(t, rows, line, letters[letters.len() - 1].end, size) }
+    let .Some(p) = whole else { return .Some([]) }
+    let em = rows[line].em
+    let count = p.last - p.line + 1
+    // Beside a picture or other text a line keeps its own end.
+    let rights: Vec<f64> = []
+    let own: Set<u64> = Set.new()
+    for k in p.line..=p.last { own.insert(p.chain[k]) }
+    for k in p.line..=p.last {
+        let r = rows[p.chain[k]]
+        let wide = place_of(t.dirs[r.dir], r.start, r.across - r.em * 0.7, p.right, r.across + r.em * 0.15)
+        let clear = true
+        for b in t.drawn { if touches_box(b, wide) && !touches_box(b, row_box(t, r)) { clear = false } }
+        for j in 0..rows.len() { if !own.contains(j) && touches_box(row_box(t, rows[j]), wide) && !touches_box(row_box(t, rows[j]), row_box(t, r)) { clear = false } }
+        rights.push(if clear { p.right } else { r.end })
+    }
+    let words: Vec<FlowWord> = []
+    add_words(letters, 0, 0, mut words)
+    for k in 1..count {
+        let from = letters.len()
+        for c in lines[p.chain[p.line + k]] { letters.push(kept_letter(t, fonts, c, 0.0)) }
+        add_words(letters, from, k, mut words)
+    }
+    let least = if p.even && !gaps.is_empty() { std.num.min<f64>(gap, std.num.max<f64>(gaps[0], gap * 0.7)) } else { gap }
+    let touched: Vec<u64> = []
+    let row: u64 = 0
+    let k: u64 = 0
+    while k < words.len() {
+        // From here on all is as it was.
+        if row > 0 && words[k].first && words[k].row == row { break }
+        let from = if row == 0 { rows[line].start } else { p.left }
+        let right = if row < count { rights[row] } else { p.right }
+        let to = k + 1
+        let reach = from + words[k].end - words[k].start
+        let ink = words[k].end - words[k].start
+        let blanks: u64 = 0
+        while to < words.len() {
+            let far = reach + apart(letters, words, p.even, soft, to, least) + words[to].end - words[to].start
+            if far > right + em * 0.05 { break }
+            reach = far
+            ink += words[to].end - words[to].start + (if words[to].joins { apart(letters, words, p.even, soft, to, 0.0) } else { 0.0 })
+            if !words[to].joins { blanks += 1 }
+            to += 1
+        }
+        let usual = gap
+        if p.even && blanks > 0 && to < words.len() {
+            let set = (right - from - ink) / blanks.to_f64()
+            if set < em * 0.9 { usual = set }
+        } else if p.even && blanks > 0 { usual = std.num.min<f64>(gap, (right - from - ink) / blanks.to_f64()) }
+        let across = if row < count { rows[p.chain[p.line + row]].across } else { rows[p.chain[p.last]].across + (row + 1 - count).to_f64() * p.spacing }
+        let pen = from
+        for n in k..to {
+            let w = words[n]
+            if n > k { pen += apart(letters, words, p.even, soft, n, usual) }
+            if n > k && w.joins && soft { drop_letter(t, letters[words[n - 1].to - 1], mut change, mut touched) }
+            let lift = across - rows[p.chain[p.line + w.row]].across
+            // A blank at the end of a line would come to lie before words that are put there later.
+            let last = if n + 1 == to { w.to } else { w.next }
+            for i in w.from..last { put_letter(t, letters[i], pen - w.start, lift, mut change, mut touched) }
+            for i in last..w.next { drop_letter(t, letters[i], mut change, mut touched) }
+            pen += w.end - w.start
+        }
+        k = to
+        row += 1
+    }
+    // Blanks at the ends of lines would come to lie within others.
+    let kept: Set<u64> = Set.new()
+    for l in letters { if l.letter != GAP_CELL { for c in copies_of(t, l.letter) { kept.insert(c) } } }
+    for i in 0..t.shown.len() {
+        let l = t.shown[i]
+        if kept.contains(i) || change.went.contains(i) || l.op >= t.ops.len() || t.ops[l.op].dir != rows[line].dir || t.ops[l.op].content != 0 || l.start < p.left - em * 2.0 || l.start > p.right + em * 2.0 { continue }
+        let on = false
+        for r in p.line..=p.last { if std.f64.abs(rows[p.chain[r]].across - t.ops[l.op].across) < em * 0.15 { on = true } }
+        if on && all_blank(letter_said(t, fonts, i).view_of()) { change.went.insert(i); touched.push(l.op) }
+    }
+    if k == words.len() && row > count {
+        let far = (row - count).to_f64() * p.spacing
+        let roomy = pushed_by(t, rows, p, far, false, size)
+        let .Some(below) = if roomy.is_some() { roomy } else { pushed_by(t, rows, p, far, true, size) } else { return .None }
+        for j in below { for c in lines[j] { if c.letter != GAP_CELL { for l in copies_of(t, c.letter) { change.lifted.insert(l, far); touched.push(t.shown[l].op) } } } }
+    }
+    .Some(move touched)
+}
+
+/// How far word `k` is from the one before it when both are on one line, where `usual` is how far words mostly are. The rest of a word takes the place of its hyphen when that is
+/// `soft`, and else follows it.
+priv fn apart(letters: Vec<FlowLetter>, words: Vec<FlowWord>, even: bool, soft: bool, k: u64, usual: f64) -> f64 {
+    let w = words[k - 1]
+    if words[k].joins { if soft { letters[w.to - 1].start - w.end } else { 0.0 } } else if !even && words[k].row == w.row { words[k].start - w.end } else { usual }
+}
+
+priv fn put_letter(t: Typist, l: FlowLetter, by: f64, lift: f64, mut change: LineChange, mut touched: Vec<u64>) {
+    if l.run > 0 {
+        change.new[l.run - 1].at[l.at] = l.start + by
+        change.new[l.run - 1].lifts[l.at] = lift
+        return
+    }
+    if l.letter == GAP_CELL || (std.f64.abs(by) < 1e-6 && lift == 0.0) { return }
+    for c in copies_of(t, l.letter) {
+        change.moved.insert(c, l.start + by - l.was)
+        change.lifted.insert(c, lift)
+        touched.push(t.shown[c].op)
+    }
+}
+
+priv fn drop_letter(t: Typist, l: FlowLetter, mut change: LineChange, mut touched: Vec<u64>) {
+    if l.run > 0 { change.new[l.run - 1].letters[l.at].code = .None; return }
+    for c in copies_of(t, l.letter) { change.went.insert(c); touched.push(t.shown[c].op) }
+}

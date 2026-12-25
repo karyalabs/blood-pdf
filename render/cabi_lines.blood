@@ -33,3 +33,19 @@ pub fn c_change_line(handle: u64, data: [u8], index: u64, line: u64, was: [u8], 
         }
     }
 }
+
+/// Like `pdfr_change_line`, but the words after it flow over the lines of its paragraph. When it takes another line, the text below moves down. -10 says that
+/// there is no room for that, and nothing has changed.
+@export("pdfr_flow_line")
+pub fn c_flow_line(handle: u64, data: [u8], index: u64, line: u64, was: [u8], text: [u8]) -> i64 {
+    let was_text = std.text.from_utf8_slice(was) catch { std.Malformed { .. } => return UNSUPPORTED }
+    let new_text = std.text.from_utf8_slice(text) catch { std.Malformed { .. } => return UNSUPPORTED }
+    with_doc(handle, data) { mut d =>
+        if index >= d.page_count() { NO_SUCH_PAGE } else {
+            try {
+                let lacks = d.flow_line(data, index, line, was_text, new_text)?
+                if d.font_wanted().is_some() { FONT_WANTED } else if lacks is .Some(l) { d.hold(std.bytes.of_str(l).view_of().to_vec()).to_i64() } else { NO_ROOM }
+            } catch { e => code_of(e) }
+        }
+    }
+}

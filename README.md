@@ -16,7 +16,7 @@ pages, reads their text, fills in forms, and runs on desktops, phones and the we
 - **Reads them:** text with a box for every character, tagged structure, links, outline, page labels, and export as text.
 - **Works with forms:** shows fields, fills them in, and saves a copy without touching the original's bytes.
 - **Marks them up:** adds, changes and undoes highlights, notes, ink, shapes and stamps, with a list of comments and answers.
-- **Changes words** in a line of the page, in the line's own font, from Rust, C and the GPUI view.
+- **Changes words** on the page in their own font, and has the rest of the paragraph flow on to the next line, from Rust, C and the GPUI view.
 - **Reads scans** with the reader the system has, so that their text can be searched, copied, redacted and saved in the file (Rust and GPUI).
 - **Puts headers, watermarks and page numbers** on pages, in any script that the system has a font for (Rust and GPUI).
 - **Edits files** from the command line: reorders, turns, merges and takes out pages.

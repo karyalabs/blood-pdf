@@ -22,6 +22,10 @@ pub struct LineWords {
     pub unknown: SharedString,
     /// The line cannot say what was typed.
     pub refused: SharedString,
+    /// The switch for words that go on to the next line; see [`PdfView::set_text_flows`].
+    pub flows: SharedString,
+    /// The page has no room for another line.
+    pub no_room: SharedString,
     pub undo: SharedString,
     pub redo: SharedString,
 }
@@ -37,6 +41,8 @@ impl Default for LineWords {
             leftward: "Text that runs from right to left cannot be changed yet".into(),
             unknown: "This file does not say which letters these are, so they cannot be changed".into(),
             refused: "This line cannot be changed like that".into(),
+            flows: "Wrap to next line".into(),
+            no_room: "There is no room for another line here. Without wrapping, the line can still get longer".into(),
             undo: "Undo".into(),
             redo: "Redo".into(),
         }
@@ -64,6 +70,8 @@ pub(super) struct Retyping {
     /// The line under the pointer: its page, and its number there.
     over: Option<(usize, usize)>,
     open: Option<LineBox>,
+    /// Lines get longer in place of going on to the next.
+    unbroken: bool,
     note: Option<SharedString>,
     /// Whether the keyboard has to go to the box, or back to the pages, when the view shows next.
     focus: Option<bool>,
@@ -71,7 +79,7 @@ pub(super) struct Retyping {
 
 impl Retyping {
     /// Drops the box and what was read. The keyboard goes back to the pages.
-    pub fn forget(&mut self) { *self = Self { focus: self.open.is_some().then_some(false).or(self.focus.filter(|on| !on)), ..Self::default() }; }
+    pub fn forget(&mut self) { *self = Self { unbroken: self.unbroken, focus: self.open.is_some().then_some(false).or(self.focus.filter(|on| !on)), ..Self::default() }; }
 
     /// The answer of a job that is out will not come, and lines may lie elsewhere.
     pub fn interrupted(&mut self) { (self.asked, self.over) = (None, None); self.pages.clear(); }
@@ -101,6 +109,11 @@ impl PdfView {
 
     /// Why the last line that the reader clicked cannot change, or what its font lacks. The view shows it too.
     pub fn text_note(&self) -> Option<&SharedString> { self.retyping.note.as_ref() }
+
+    /// Whether words that no longer fit on a changed line go on to the next one of the paragraph, as they do at first.
+    pub fn text_flows(&self) -> bool { !self.retyping.unbroken }
+
+    pub fn set_text_flows(&mut self, on: bool, cx: &mut Context<Self>) { self.retyping.unbroken = !on; self.retyping.note = None; cx.notify(); }
 
     /// Whether the box with the text of a line is open.
     pub fn editing_line(&self) -> bool { self.retyping.open.is_some() }
@@ -184,8 +197,9 @@ impl PdfView {
         open.busy = true;
         let came = Arc::new(Mutex::new(None));
         let tell = came.clone();
+        let flows = self.text_flows();
         let change = move |doc: &Document| {
-            let change = doc.change_line(&line, &text)?;
+            let change = if flows { doc.flow_line(&line, &text) } else { doc.change_line(&line, &text) }?;
             let touched = if change == LineChange::Done { vec![(line.page, None)] } else { Vec::new() };
             *tell.lock().unwrap_or_else(|e| e.into_inner()) = Some(change);
             Ok(touched)
@@ -202,6 +216,7 @@ impl PdfView {
                     let letters: Vec<String> = letters.chars().map(String::from).collect();
                     view.words.lines.lacks.replace("{letters}", &letters.join("  ")).into()
                 }
+                Some(LineChange::NoRoom) => view.words.lines.no_room.clone(),
                 _ => view.words.lines.refused.clone(),
             });
             if let Some(open) = &mut view.retyping.open { open.busy = false; }
@@ -255,6 +270,7 @@ impl PdfView {
         let (undo, redo) = self.can_undo();
         div().flex().flex_none().flex_wrap().items_center().gap_1().p_1().bg(self.theme.panel).border_b_1().border_color(self.theme.border)
             .child(div().px_2().child(words.hint))
+            .child(self.switch("line-flows", words.flows, self.text_flows(), cx, |view, cx| view.set_text_flows(!view.text_flows(), cx)))
             .when(undo, |d| d.child(self.button("undo-line", words.undo, cx, |view, _, cx| view.undo(cx))))
             .when(redo, |d| d.child(self.button("redo-line", words.redo, cx, |view, _, cx| view.redo(cx))))
     }

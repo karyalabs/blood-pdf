@@ -53,6 +53,7 @@ extern int64_t pdfr_edit_take(uint64_t handle, uint64_t doc, const uint8_t *data
 extern int64_t pdfr_edit_unlock(uint64_t handle);
 extern int64_t pdfr_export(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t from, uint64_t to, uint32_t format);
 extern int64_t pdfr_fields(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);
+extern int64_t pdfr_flow_line(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index, uint64_t line, const uint8_t *was_ptr, size_t was_len, const uint8_t *text_ptr, size_t text_len);
 extern int64_t pdfr_font_files(uint64_t slot, uint8_t *out_ptr, size_t out_len);
 extern int64_t pdfr_font_wanted(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
 extern int64_t pdfr_fonts(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);

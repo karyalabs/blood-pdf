@@ -209,6 +209,12 @@ func nativeFields(handle uint64, data []byte, index uint64) int64 {
 	})
 }
 
+func nativeFlowLine(handle uint64, data []byte, index uint64, line uint64, was []byte, text []byte) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_flow_line(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index), C.uint64_t(line), (*C.uint8_t)(unsafe.SliceData(was)), C.size_t(len(was)), (*C.uint8_t)(unsafe.SliceData(text)), C.size_t(len(text)))
+	})
+}
+
 func nativeFontFiles(slot uint64, out []byte) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_font_files(C.uint64_t(slot), (*C.uint8_t)(unsafe.SliceData(out)), C.size_t(len(out)))

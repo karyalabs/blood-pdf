@@ -16,6 +16,8 @@ priv const FONT_WANTED: i64 = -8
 
 /// The file is encrypted, and the password given, or none, does not open it.
 priv const PASSWORD_NEEDED: i64 = -9
+/// A page has no room for the lines that its text would take.
+priv const NO_ROOM: i64 = -10
 
 pub fn code_of(e: pdf.Error) -> i64 {
     if pdfrender.needs_password(e) { return PASSWORD_NEEDED }
