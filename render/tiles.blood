@@ -1,0 +1,127 @@
+/// Tiles of patterns, kept once drawn. Pages tend to go back and forth between a few patterns, and a tile looks the same
+/// wherever it starts at the same place within a pixel. So each is drawn aside once for every eighth of a pixel it starts
+/// at, or quarter when it is large, counted from the pattern's own origin, and laid on the page from there.
+namespace pdfrender
+
+/// A drawing of one tile, or of a whole period of the pattern.
+priv struct KeptTile {
+    priv pattern: u64,
+    priv curve: u64,
+    /// Which eighth of a pixel it starts at, across plus eight times down; `ONE_PERIOD` for a period.
+    priv eighth: u64,
+    /// Its corner on the page when it belongs to the tile at the origin.
+    priv x: i64,
+    priv y: i64,
+    priv canvas: svg.Canvas,
+    /// Whether it has nothing but opaque pixels.
+    priv solid: bool,
+}
+
+priv const ONE_PERIOD: u64 = 64
+
+pub struct Tiles {
+    priv kept: Vec<KeptTile>,
+    priv bytes: u64,
+}
+
+priv fn tiles_new() -> Tiles { Tiles { kept: [], bytes: 0 } }
+
+/// Bytes of tiles to keep, and pixels past which a tile is not worth it.
+priv const MAX_TILES: u64 = 32 * 1024 * 1024
+priv const MAX_TILE: f64 = 262144.0
+/// Pixels up to which tiles start at eighths of a pixel.
+priv const SMALL_TILE: f64 = 4096.0
+/// More of them than this are copied from one period instead.
+priv const MAX_LAID: f64 = 200000.0
+
+pub fn Tiles.clear(mut t: Tiles) { t.kept.clear(); t.bytes = 0 }
+
+pub fn Tiles.find(t: Tiles, pattern: u64, curve: u64, eighth: u64) -> Option<u64> {
+    for i in 0..t.kept.len() { if t.kept[i].eighth == eighth && t.kept[i].pattern == pattern && t.kept[i].curve == curve { return .Some(i) } }
+    .None
+}
+
+/// Whether any drawing of `pattern` is kept.
+pub fn Tiles.has(t: Tiles, pattern: u64) -> bool { for k in t.kept { if k.pattern == pattern { break true } } else { false } }
+
+/// Keeps `canvas` and answers its number.
+pub fn Tiles.keep(mut t: Tiles, pattern: u64, curve: u64, eighth: u64, x: i64, y: i64, move canvas: svg.Canvas) -> u64 {
+    if t.bytes + canvas.pixels.len() > MAX_TILES { t.clear() }
+    t.bytes += canvas.pixels.len()
+    let solid = for i in 0..(canvas.pixels.len() / 4) { if canvas.pixels[i * 4 + 3] != 255 { break false } } else { true }
+    t.kept.push(KeptTile { pattern, curve, eighth, x, y, canvas: move canvas, solid })
+    t.kept.len() - 1
+}
+
+/// Whether tiles `count` steps of `s` pixels apart stay on quarters of a pixel, as good as exactly.
+priv fn in_quarters(s: f64, count: f64) -> bool { std.f64.abs(s * 4.0 - std.f64.floor(s * 4.0 + 0.5)) * count < 0.04 }
+
+/// Whether `across` by `down` tiles may be moved to where kept ones start. Upright ones often touch, and must not move apart.
+priv fn tiles_fit(p: Pattern, b: PageBox, x_step: f64, y_step: f64, across: f64, down: f64) -> bool {
+    let t = turned_box(p.place, b.x0, b.y0, b.x1, b.y1)
+    if !t.valid || !((t.max_x - t.min_x + 2.0) * (t.max_y - t.min_y + 2.0) <= MAX_TILE) || across * down > MAX_LAID { return false }
+    if upright(p.place).is_none() { return true }
+    in_quarters(p.place.a * x_step, across) && in_quarters(p.place.b * x_step, across) && in_quarters(p.place.c * y_step, down) && in_quarters(p.place.d * y_step, down)
+}
+
+/// The number of the kept drawing of pattern `p` at `eighth`. None when it needs a font first.
+priv fn tile_at(mut r: Renderer, data: [u8], mut doc: pdf.Doc, p: Pattern, number: u64, curve: u64, eighth: u64, b: PageBox, f: Frame) -> Option<u64> {
+    if r.tiles.find(number, curve, eighth) is .Some(i) { return .Some(i) }
+    let ctm = p.place
+    ctm.e += (eighth & 7).to_f64() / 8.0
+    ctm.f += (eighth >> 3).to_f64() / 8.0
+    let t = turned_box(ctm, b.x0, b.y0, b.x1, b.y1)
+    let x = std.f64.floor(t.min_x)
+    let y = std.f64.floor(t.min_y)
+    let cell = Px { x0: 0, y0: 0, x1: std.num.max<u64>((std.f64.ceil(t.max_x) - x).to_u64(), 1), y1: std.num.max<u64>((std.f64.ceil(t.max_y) - y).to_u64(), 1) }
+    ctm.e -= x
+    ctm.f -= y
+    let one = clear_canvas(cell)
+    r.paint.start(cell.x1, cell.y1)
+    r.paint.clips.clear()
+    draw_tile(mut r, data, mut doc, mut one, p, curve, ctm, f)
+    if r.fonts.wanted.is_some() { return .None }
+    .Some(r.tiles.keep(number, curve, eighth, x.to_i64(), y.to_i64(), move one))
+}
+
+/// Lays tiles `i0..=i1` across and `j0..=j1` down on `canvas`, which stands for the page pixels `at`.
+priv fn lay_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, p: Pattern, number: u64, curve: u64, at: Px, i0: i64, i1: i64, j0: i64, j1: i64, x_step: f64, y_step: f64, b: PageBox, f: Frame) {
+    // Numbers of the drawings by eighth, until one is made.
+    let known: [u64; 64] = [std.u64.MAX; 64]
+    let t = turned_box(p.place, b.x0, b.y0, b.x1, b.y1)
+    let unit: i64 = if (t.max_x - t.min_x) * (t.max_y - t.min_y) > SMALL_TILE { 2 } else { 1 }
+    let per = 8.0 / unit.to_f64()
+    for j in j0..=j1 {
+        for i in i0..=i1 {
+            let qx = whole(std.f64.floor((i.to_f64() * x_step * p.place.a + j.to_f64() * y_step * p.place.c) * per + 0.5)) * unit
+            let qy = whole(std.f64.floor((i.to_f64() * x_step * p.place.b + j.to_f64() * y_step * p.place.d) * per + 0.5)) * unit
+            let eighth = ((qx & 7) | ((qy & 7) << 3)).to_u64()
+            if known[eighth] == std.u64.MAX {
+                let .Some(k) = tile_at(mut r, data, mut doc, p, number, curve, eighth, b, f) else { return }
+                known = [std.u64.MAX; 64]
+                known[eighth] = k
+            }
+            let t = r.tiles.kept[known[eighth]]
+            lay_tile(mut canvas, at, t, (qx >> 3) + t.x, (qy >> 3) + t.y)
+        }
+    }
+}
+
+/// Lays `t` on `canvas` with its corner at (`x`, `y`) of the page.
+priv fn lay_tile(mut canvas: svg.Canvas, at: Px, t: KeptTile, x: i64, y: i64) {
+    let x0 = std.num.max<i64>(x, at.x0.to_i64())
+    let x1 = std.num.min<i64>(x + t.canvas.width.to_i64(), at.x1.to_i64())
+    let y0 = std.num.max<i64>(y, at.y0.to_i64())
+    let y1 = std.num.min<i64>(y + t.canvas.height.to_i64(), at.y1.to_i64())
+    if x0 >= x1 || y0 >= y1 { return }
+    let n = (x1 - x0).to_u64() * 4
+    let from = ((y0 - y).to_u64() * t.canvas.width + (x0 - x).to_u64()) * 4
+    let to = ((y0.to_u64() - at.y0) * canvas.width + x0.to_u64() - at.x0) * 4
+    for _ in y0..y1 {
+        let src = t.canvas.pixels.view_of()[from..(from + n)]
+        let dst = canvas.pixels.slice_mut(to, to + n)
+        if t.solid { dst.copy_from(src) } else { over_row(mut dst, src) }
+        from += t.canvas.width * 4
+        to += canvas.width * 4
+    }
+}

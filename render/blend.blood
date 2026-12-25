@@ -142,6 +142,22 @@ priv fn blend_row(mut dst: [u8], src: [u8], cov: [u8]) {
     }
 }
 
+/// `blend_row` with every pixel of `src` fully shown.
+@overflow(wrap)
+priv fn over_row(mut dst: [u8], src: [u8]) {
+    if dst.len != src.len { return }
+    let full = std.simd.u32x8.splat(255)
+    let i: u64 = 0
+    while dst.len - i >= 32 {
+        let s = std.simd.u32x8.load(src, i)
+        let a = s >> 24u32
+        if std.simd.boolx8.all(a == full) { std.simd.u32x8.store(s, mut dst, i) }
+        else if std.simd.u32x8.reduce_max(a) > 0 { std.simd.u32x8.store(s + scale_px_8(std.simd.u32x8.load(dst, i), full - a), mut dst, i) }
+        i += 32
+    }
+    while i < dst.len { std.bytes.store_u32_le_slice(mut dst, i, over_px(std.bytes.load_u32_le(src, i), std.bytes.load_u32_le(dst, i))); i += 4 }
+}
+
 /// `blend_row` for a group that knocks out: `src` takes its whole share of what was there, and `dim` makes only `src` fainter.
 @overflow(wrap)
 priv fn knock_row(mut dst: [u8], src: [u8], cov: [u8], dim: [u8]) {

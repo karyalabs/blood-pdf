@@ -1,0 +1,38 @@
+namespace pdfrender
+
+/// The page drawn with the pattern, and with each tile drawn by itself in the page's content.
+priv fn both_ways(matrix: str, step: u64) -> (Vec<u8>, Vec<u8>) fails { pdf.Error } {
+    let tile = "1 0 0 rg 0 0 5 3 re f 0 0 1 rg 1 1 2 4 re f"
+    let by_pattern = draw_with("/Pattern<</P 5 0 R>>", "/Pattern cs /P scn 0 0 20 20 re f 2 2 9 9 re f 10 3 6 6 re f",
+        [("/PatternType 1/PaintType 1/TilingType 1/BBox[-1 -1 6 6]/XStep $step/YStep $step/Resources<<>>/Matrix[$matrix]", std.bytes.of_str(tile))])?
+    let each = std.bytes.Bytes.new()
+    each.push_str("$matrix cm\n")
+    for down in ["", "-"] { for across in ["", "-"] {
+        for j in 0..9u64 { for i in 0..9u64 {
+            if (down.len > 0 && j == 0) || (across.len > 0 && i == 0) { continue }
+            each.push_str("q 1 0 0 1 $across${i * step} $down${j * step} cm ${tile} Q\n")
+        } }
+    } }
+    let one_by_one = draw_with("", std.text.from_utf8(std.bytes.Bytes.into_vec(move each)) catch { _ => fail .InvalidTrailer }, [])?
+    (std.mem.take(mut by_pattern.pixels), std.mem.take(mut one_by_one.pixels))
+}
+
+test "kept tiles look like tiles drawn one by one" {
+    let (a, b) = both_ways("1 0 0 1 0 0", 6)?
+    assert std.bytes.eq(a.view_of(), b.view_of())
+    // Slanted ones may sit a sixteenth of a pixel off.
+    let (c, d) = both_ways("0.8 0.6 -0.6 0.8 0 0", 6)?
+    let sum: u64 = 0
+    for i in 0..c.len() {
+        let off = std.num.max<u8>(c[i], d[i]) - std.num.min<u8>(c[i], d[i])
+        assert off < 80
+        sum += off.to_u64()
+    }
+    assert sum < c.len() * 6
+}
+
+test "no more than so many bytes of tiles are kept" {
+    let t = tiles_new()
+    for i in 0..40u64 { let _ = t.keep(i, 0, 0, 0, 0, clear_canvas(Px { x0: 0, y0: 0, x1: 512, y1: 512 })) }
+    assert t.bytes <= MAX_TILES && t.find(39, 0, 0).is_some() && t.find(0, 0, 0).is_none() && t.has(39)
+}

@@ -41,7 +41,12 @@ pub struct Tint {
     priv curve: u64,
     priv px: Px,
     priv canvas: svg.Canvas,
+    /// How many times in a row it was made for the same pattern.
+    priv remade: u64 = 0,
 }
+
+/// Times to make a tint of kept tiles for one shape only. After that all that can show is drawn.
+priv const MAX_REMADE: u64 = 16
 
 priv fn tint_new() -> Tint { Tint { pattern: 0, curve: 0, px: Px { x0: 0, y0: 0, x1: 0, y1: 0 }, canvas: svg.Canvas { width: 0, height: 0, pixels: [] } } }
 
@@ -98,7 +103,11 @@ priv fn ready_tint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, paint:
     let again = r.paint.tint.pattern == paint.pattern && r.paint.tint.curve == gs.curve
     if again && at.within(r.paint.tint.px) { return true }
     // The first shape may be the only one. After that it pays to draw all that can show.
-    if again { at = r.paint.bounds(gs.clip) }
+    // Kept tiles cost little to lay again.
+    let tiles = r.tiles.has(paint.pattern)
+    let remade = if again { r.paint.tint.remade + 1 } else { 0 }
+    let room = if again { r.paint.bounds(gs.clip) } else { at }
+    if !(tiles && remade <= MAX_REMADE) { at = room }
     let made = clear_canvas(at)
     let p = r.patterns[paint.pattern - 1]
     match p.kind {
@@ -109,12 +118,12 @@ priv fn ready_tint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, paint:
             holder.clip = 0
             r.stack.push(holder)
             r.paint.mix.view = at
-            draw_tiles(mut r, data, mut doc, mut made, p, gs.curve, at, f)
+            draw_tiles(mut r, data, mut doc, mut made, p, paint.pattern, gs.curve, at, room, f)
             let _ = r.stack.pop() ?? holder
             bring_back(mut r, move kept)
         },
     }
-    r.paint.tint = Tint { pattern: paint.pattern, curve: gs.curve, px: at, canvas: move made }
+    r.paint.tint = Tint { pattern: paint.pattern, curve: gs.curve, px: at, canvas: move made, remade }
     true
 }
 
@@ -139,8 +148,8 @@ priv fn box_path(b: PageBox) -> svg.PathBuf {
     out
 }
 
-/// Draws the tiles that reach into `at`, the page pixels `canvas` stands for.
-priv fn draw_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, p: Pattern, curve: u64, at: Px, f: Frame) {
+/// Draws the tiles that reach into `at`, the page pixels `canvas` stands for. The pattern can show in `room`.
+priv fn draw_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, p: Pattern, number: u64, curve: u64, at: Px, room: Px, f: Frame) {
     let .Tiles { content, x_step, y_step, .. } = p.kind else { return }
     let .Some(b) = r.contents[content].bbox else { return }
     let .Some(back) = p.place.invert() else { return }
@@ -152,8 +161,17 @@ priv fn draw_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     let j1 = whole(std.f64.ceil((seen.max_y - b.y0) / y_step)) - 1
     if i1 < i0 || j1 < j0 { return }
     let across = (i1 - i0 + 1).to_f64()
-    let count = across * (j1 - j0 + 1).to_f64()
-    if count <= 4.0 || count * (r.contents[content].body.len() + 100).to_f64() <= MAX_TILE_WORK.to_f64() {
+    let down = (j1 - j0 + 1).to_f64()
+    let count = across * down
+    // Side by side, tiles that touch show their seams where they are slanted. Copies of one period have none.
+    let straight = upright(p.place).is_some()
+    let apart = !straight && b.x1 - b.x0 < x_step * 0.99 && b.y1 - b.y0 < y_step * 0.99
+    let likely = if straight { count * std.num.max<f64>(room.area().to_f64() / at.area().to_f64(), 1.0) } else { count }
+    let many = r.tiles.find(number, curve, ONE_PERIOD).is_some() || (count > 4.0 && likely * (r.contents[content].body.len() + 100).to_f64() > MAX_TILE_WORK.to_f64())
+    if (apart || !many) && (count > 4.0 || r.tiles.has(number)) && tiles_fit(p, b, x_step, y_step, across, down) {
+        return lay_tiles(mut r, data, mut doc, mut canvas, p, number, curve, at, i0, i1, j0, j1, x_step, y_step, b, f)
+    }
+    if !many {
         for j in j0..=j1 {
             for i in i0..=i1 {
                 draw_tile(mut r, data, mut doc, mut canvas, p, curve, svg.tf_mul(p.place, svg.tf_translate(i.to_f64() * x_step, j.to_f64() * y_step)), f)
@@ -165,10 +183,13 @@ priv fn draw_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     // One period of the pattern, from the lower left corner of its box.
     let w = period_pixels(x_step * std.f64.hypot(p.place.a, p.place.b))
     let h = period_pixels(y_step * std.f64.hypot(p.place.c, p.place.d))
+    let to_cell = svg.tf_mul(svg.tf_scale(w.to_f64() / x_step, h.to_f64() / y_step), svg.tf_translate(0.0 - b.x0, 0.0 - b.y0))
+    let find = svg.tf_mul(to_cell, back)
+    let smooth = !straight
+    if r.tiles.find(number, curve, ONE_PERIOD) is .Some(k) { return copy_cells(mut canvas, at, r.tiles.kept[k].canvas, find, smooth) }
     let cell = Px { x0: 0, y0: 0, x1: w, y1: h }
     let one = clear_canvas(cell)
     r.paint.start(w, h)
-    let to_cell = svg.tf_mul(svg.tf_scale(w.to_f64() / x_step, h.to_f64() / y_step), svg.tf_translate(0.0 - b.x0, 0.0 - b.y0))
     // Tiles larger than the step reach into their neighbors.
     let more_x = std.num.min<i64>(whole(std.f64.ceil((b.x1 - b.x0) / x_step - 0.001)) - 1, 8)
     let more_y = std.num.min<i64>(whole(std.f64.ceil((b.y1 - b.y0) / y_step - 0.001)) - 1, 8)
@@ -178,8 +199,8 @@ priv fn draw_tiles(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
             draw_tile(mut r, data, mut doc, mut one, p, curve, svg.tf_mul(to_cell, shift), f)
         }
     }
-    let find = svg.tf_mul(to_cell, back)
-    copy_cells(mut canvas, at, one, find, upright(p.place).is_none())
+    copy_cells(mut canvas, at, one, find, smooth)
+    if r.fonts.wanted.is_none() { let _ = r.tiles.keep(number, curve, ONE_PERIOD, 0, 0, move one) }
 }
 
 /// Fills `canvas`, which stands for the page pixels `at`, with copies of `one` side by side. `find` leads from the page to
