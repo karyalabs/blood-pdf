@@ -17,7 +17,7 @@ test "JPEG 2000 with loss, in tiles and color" {
     for y in 0..11u64 { for x in 0..13u64 {
         let want = [x * 20, y * 23, 255 - x * 10]
         for c in 0..3u64 {
-            let off = p.px[(y * 13 + x) * 3 + c].to_i64() - want[c].to_i64()
+            let off = p.px[(y * 13 + x) * p.step + c].to_i64() - want[c].to_i64()
             assert off <= 3 && off >= -3
         }
     } }
@@ -26,7 +26,7 @@ test "JPEG 2000 with loss, in tiles and color" {
 test "JPEG 2000 at half and at a quarter of its size" {
     let half = jpx_decode(hex(JPX_COLOR).view_of(), 4, false)?
     assert half.w == 7 && half.h == 6 && half.eighths == 4
-    let red = half.px[3 * 3].to_i64()
+    let red = half.px[3 * half.step].to_i64()
     assert red > 100 && red < 140
     // The file has no smaller size than this.
     let quarter = jpx_decode(hex(JPX_COLOR).view_of(), 1, false)?
@@ -46,7 +46,7 @@ test "damaged JPEG 2000 never stops the program" {
                 let bad = s.clone()
                 bad[i] = v
                 let r = try jpx_decode(bad.view_of(), 8, false)
-                assert r is .Err(_) || r is .Ok(p) && p.px.len() == p.w * p.h * p.channels
+                assert r is .Err(_) || r is .Ok(p) && p.px.len() == p.w * p.h * p.step
             }
             assert (try jpx_decode(s.view_of()[0..i], 8, false)) is .Err(_) || i > 80
         }

@@ -91,9 +91,11 @@ pub struct Renderer {
     priv content_ids: Map<pdf.ObjId, u64>,
     priv patterns: Vec<Pattern>,
     priv tiles: Tiles,
-    priv shadings: Vec<Shading>,
     priv shading_ids: Map<pdf.ObjId, u64>,
     priv curve_ids: Map<pdf.ObjId, u64>,
+    /// Resources given for a whole branch of pages, behind the page's own.
+    priv shared: Option<pdf.ObjId>,
+    priv plain_font: Option<pdf.ObjId>,
     /// Bytes of the group canvases open now.
     priv open: u64,
     /// Bytes of nested content run so far.
@@ -133,9 +135,10 @@ pub fn Renderer.new() -> Renderer {
         content_ids: Map.new(),
         patterns: [],
         tiles: tiles_new(),
-        shadings: [],
         shading_ids: Map.new(),
         curve_ids: Map.new(),
+        shared: .None,
+        plain_font: .None,
         open: 0,
         nested: 0,
         collect: false,
@@ -299,7 +302,7 @@ priv fn draw_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resour
     r.patterns.clear()
     r.tiles.clear()
     r.paint.start(canvas.width, canvas.height)
-    r.paint.waiting.open = canvas.width * canvas.height * 4 >= LARGE_PAGE
+    r.paint.waiting.open = canvas.width * canvas.height * 4 >= LARGE_PAGE && !r.paint.record.on
     r.paint.tint = tint_new()
     r.paint.mix.masks.clear()
     r.paint.mix.mask_bytes = 0

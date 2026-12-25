@@ -104,7 +104,8 @@ priv fn paint_letter(mut p: Painter, mut canvas: svg.Canvas, clip: u64, font: u6
         p.mix.cov.clear()
         p.mix.cov.push_bytes(p.letters.cov.view_of()[from..(from + w)])
         if clip > 0 { cut_row(p.clips[clip - 1], row, at.x0, mut p.mix.cov.slice_mut(0, w)) }
-        let src = if ink.tinted { p.tint.row(row, at.x0, at.x1) } else { p.flat.view_of()[0..(w * 4)] }
+        if ink.tinted { shade_tint(mut p, row, at.x0, at.x1) }
+        let src = if ink.tinted && p.tint.shade == 0 { p.tint.row(row, at.x0, at.x1) } else { p.flat.view_of()[0..(w * 4)] }
         lay_row(mut p.mix, mut canvas, row, at.x0, at.x1, src, ink)
     }
 }

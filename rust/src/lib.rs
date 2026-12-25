@@ -1,15 +1,17 @@
 //! Safe Rust API over the Blood PDF renderer. All `unsafe` lives in this file.
 
+mod annotate;
 mod fonts;
 mod form;
 mod look;
 mod navigate;
 mod text;
 
+pub use annotate::{Annotation, AnnotationId, AnnotationKind, LineEnd};
 pub use form::{Field, FieldId, FieldKind, FieldValue};
 pub use look::{Layer, Opening, PageLayout, SidePanel};
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
-pub use text::{find, PageText, Rect};
+pub use text::{find, find_with, FindOptions, PageText, Rect};
 
 use std::sync::{Arc, Mutex};
 
@@ -49,6 +51,12 @@ mod ffi {
         pub fn pdfr_turn_view(handle: u64, p: *const u8, n: usize, quarters: i32) -> i64;
         pub fn pdfr_opening(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_recolor(pixels: *mut u8, len: usize, paper: u32, ink: u32) -> i64;
+        pub fn pdfr_annotations(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
+        pub fn pdfr_add_annotation(handle: u64, p: *const u8, n: usize, index: u64, record: *const u8, record_len: usize) -> i64;
+        pub fn pdfr_change_annotation(handle: u64, p: *const u8, n: usize, record: *const u8, record_len: usize) -> i64;
+        pub fn pdfr_delete_annotation(handle: u64, p: *const u8, n: usize, id: u64) -> i64;
+        pub fn pdfr_undo_annotation(handle: u64, p: *const u8, n: usize, redo: u32) -> i64;
+        pub fn pdfr_can_undo(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn blood_thread_enter() -> i32;
         pub fn blood_last_trap_code() -> i32;
     }
@@ -124,6 +132,18 @@ pub struct Tile {
     pub height: u32,
 }
 
+/// A change that every open handle has to make for itself, in the same order.
+#[derive(Clone)]
+enum Edit {
+    Field(FieldId, FieldValue),
+    Look(look::Look),
+    /// Annotations, as `Annotation::record` writes them.
+    Add(usize, Vec<u8>),
+    Change(Vec<u8>),
+    Delete(AnnotationId),
+    Undo { redo: bool },
+}
+
 /// A PDF document held in memory. Cheap to clone; safe to share across threads, which render
 /// in parallel.
 #[derive(Clone)]
@@ -134,13 +154,11 @@ struct Inner {
     /// What opens the file; empty when it needs nothing.
     password: Box<[u8]>,
     pages: usize,
-    /// Open handles no thread is using, with how many of `edits` and of `looks` each has seen. A thread that finds none
+    /// Open handles no thread is using, with how many of `edits` each has seen. A thread that finds none
     /// opens another, so there are as many as threads that ever rendered at once.
-    idle: Mutex<Vec<(u64, usize, usize)>>,
-    /// Everything filled in so far.
-    edits: Mutex<Arc<Vec<(FieldId, FieldValue)>>>,
-    /// Every change so far to how the pages are looked at.
-    looks: Mutex<Vec<look::Look>>,
+    idle: Mutex<Vec<(u64, usize)>>,
+    /// Everything done to the document so far.
+    edits: Mutex<Arc<Vec<Edit>>>,
 }
 
 fn enter_thread() {
@@ -182,48 +200,58 @@ impl Inner {
     /// Runs `call` with a handle of this thread's own, again for each system font it turns out to need.
     fn with_handle(&self, call: impl FnMut(u64) -> i64) -> Result<i64, Error> {
         let edits = self.edits.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        self.with_handle_at(&edits, call)
+        self.with_handle_at(&edits, 0, call)
     }
 
-    fn put(&self, handle: u64, (id, value): &(FieldId, FieldValue)) -> i64 {
-        let (p, n, id) = (self.bytes.as_ptr(), self.bytes.len(), u64::from(id.0));
-        // SAFETY: the document's bytes and the value are valid for each call and read-only.
+    fn put(&self, handle: u64, edit: &Edit) -> i64 {
+        let (p, n) = (self.bytes.as_ptr(), self.bytes.len());
+        // SAFETY: the document's bytes and those of the edit are valid for each call and read-only.
         unsafe {
-            match value {
-                FieldValue::Text(s) => ffi::pdfr_set_text(handle, p, n, id, s.as_ptr(), s.len()),
-                FieldValue::On(on) => ffi::pdfr_set_on(handle, p, n, id, u32::from(*on)),
-                FieldValue::Picked(rows) => {
-                    let rows: Vec<u32> = rows.iter().map(|&r| u32::try_from(r).unwrap_or(u32::MAX)).collect();
-                    ffi::pdfr_set_picked(handle, p, n, id, rows.as_ptr(), rows.len())
+            match edit {
+                Edit::Field(id, value) => {
+                    let id = u64::from(id.0);
+                    match value {
+                        FieldValue::Text(s) => ffi::pdfr_set_text(handle, p, n, id, s.as_ptr(), s.len()),
+                        FieldValue::On(on) => ffi::pdfr_set_on(handle, p, n, id, u32::from(*on)),
+                        FieldValue::Picked(rows) => {
+                            let rows: Vec<u32> = rows.iter().map(|&r| u32::try_from(r).unwrap_or(u32::MAX)).collect();
+                            ffi::pdfr_set_picked(handle, p, n, id, rows.as_ptr(), rows.len())
+                        }
+                    }
                 }
+                Edit::Look(look::Look::Layer(i, shown)) => ffi::pdfr_show_layer(handle, p, n, *i as u64, u32::from(*shown)),
+                Edit::Look(look::Look::Turn(quarters)) => ffi::pdfr_turn_view(handle, p, n, *quarters),
+                Edit::Add(page, record) => ffi::pdfr_add_annotation(handle, p, n, *page as u64, record.as_ptr(), record.len()),
+                Edit::Change(record) => ffi::pdfr_change_annotation(handle, p, n, record.as_ptr(), record.len()),
+                Edit::Delete(id) => ffi::pdfr_delete_annotation(handle, p, n, id.0),
+                Edit::Undo { redo } => ffi::pdfr_undo_annotation(handle, p, n, u32::from(*redo)),
             }
         }
     }
 
-    fn apply(&self, handle: u64, look: look::Look) {
-        let (p, n) = (self.bytes.as_ptr(), self.bytes.len());
-        // SAFETY: the document's bytes are valid for each call and read-only.
-        unsafe {
-            match look {
-                look::Look::Layer(i, shown) => ffi::pdfr_show_layer(handle, p, n, i as u64, u32::from(shown)),
-                look::Look::Turn(quarters) => ffi::pdfr_turn_view(handle, p, n, quarters),
-            }
-        };
+    fn look(&self, look: look::Look) { Arc::make_mut(&mut self.edits.lock().unwrap_or_else(|e| e.into_inner())).push(Edit::Look(look)); }
+
+    /// Makes a change, and has the other handles make it before they are used again. Does nothing when it is refused.
+    fn edit(&self, edit: Edit) -> Result<i64, Error> {
+        let mut edits = self.edits.lock().unwrap_or_else(|e| e.into_inner());
+        let answer = self.with_handle_at(&edits, 1, |h| self.put(h, &edit))?;
+        Arc::make_mut(&mut edits).push(edit);
+        Ok(answer)
     }
 
-    fn look(&self, look: look::Look) { self.looks.lock().unwrap_or_else(|e| e.into_inner()).push(look); }
-
-    /// Like `with_handle`, with a handle that has seen exactly `edits`.
-    fn with_handle_at(&self, edits: &[(FieldId, FieldValue)], mut call: impl FnMut(u64) -> i64) -> Result<i64, Error> {
+    /// Like `with_handle`, with a handle that has seen exactly `edits`. `call` itself makes `more` edits when it succeeds.
+    fn with_handle_at(&self, edits: &[Edit], more: usize, mut call: impl FnMut(u64) -> i64) -> Result<i64, Error> {
         enter_thread();
-        let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
-        let (handle, seen, looked) = match idle {
-            Some(h) => h,
-            None => (open_handle(&self.bytes, &self.password)?.0, 0, 0),
+        let idle = {
+            let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+            // One that has seen later edits is of no use to a caller that has not.
+            idle.iter().rposition(|h| h.1 <= edits.len()).map(|i| idle.remove(i))
         };
-        let looks = self.looks.lock().unwrap_or_else(|e| e.into_inner())[looked..].to_vec();
-        for look in &looks { self.apply(handle, *look); }
-        for edit in edits.get(seen..).unwrap_or(&[]) { self.put(handle, edit); }
+        let (handle, seen) = match idle {
+            Some(h) => h,
+            None => (open_handle(&self.bytes, &self.password)?.0, 0),
+        };
+        for edit in &edits[seen..] { self.put(handle, edit); }
         let mut code = call(handle);
         while code == FONT_WANTED {
             code = self.supply_font(handle);
@@ -234,7 +262,7 @@ impl Inner {
             // The trapped call never gave the document back, so the handle is spent.
             return Err(Error::Internal);
         }
-        self.idle.lock().unwrap_or_else(|e| e.into_inner()).push((handle, edits.len().max(seen), looked + looks.len()));
+        self.idle.lock().unwrap_or_else(|e| e.into_inner()).push((handle, edits.len() + if code < 0 { 0 } else { more }));
         check(code)
     }
 }
@@ -242,7 +270,7 @@ impl Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         enter_thread();
-        for (h, ..) in self.idle.get_mut().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        for (h, _) in self.idle.get_mut().unwrap_or_else(|e| e.into_inner()).drain(..) {
             // SAFETY: the handle came from `pdfr_open` and nothing uses it any more.
             unsafe { ffi::pdfr_close(h) };
         }
@@ -258,7 +286,7 @@ impl Document {
         let bytes = bytes.into();
         let password: Box<[u8]> = password.as_bytes().into();
         let (handle, pages) = open_handle(&bytes, &password)?;
-        Ok(Self(Arc::new(Inner { bytes, password, pages, idle: Mutex::new(vec![(handle, 0, 0)]), edits: Mutex::default(), looks: Mutex::default() })))
+        Ok(Self(Arc::new(Inner { bytes, password, pages, idle: Mutex::new(vec![(handle, 0)]), edits: Mutex::default() })))
     }
 
     pub fn page_count(&self) -> usize { self.0.pages }
@@ -435,14 +463,53 @@ impl Document {
     /// [`Document::save`] writes it. [`Error::Unsupported`] says that the field is read-only or takes no such value. Text is cut
     /// to the field's limit. The file's own scripts do not run, so sums and formats stay as they were.
     pub fn set_field(&self, id: FieldId, value: FieldValue) -> Result<(), Error> {
-        let mut edits = self.0.edits.lock().unwrap_or_else(|e| e.into_inner());
-        let edit = (id, value);
-        self.0.with_handle_at(&edits, |h| self.0.put(h, &edit))?;
-        Arc::make_mut(&mut edits).push(edit);
-        Ok(())
+        self.0.edit(Edit::Field(id, value)).map(|_| ())
     }
 
-    /// The file with what was filled in: the original, then the objects that changed. It stays encrypted if the original is.
+    /// The annotations of `page` in drawing order, with the answers to others among them. Links and form fields have calls of their own.
+    pub fn annotations(&self, page: usize) -> Result<Vec<Annotation>, Error> {
+        // SAFETY: as in `links`.
+        let record = self.record(|h, p, n| unsafe { ffi::pdfr_annotations(h, p, n, page as u64) })?;
+        navigate::Reader(&record).annotations().ok_or(Error::Internal)
+    }
+
+    /// Puts `annotation` on `page`, above what is there, in every clone of this document. [`Document::save`] writes it, with a drawing for
+    /// programs that make none. [`Error::Unsupported`] says that it lacks the points or the area its kind needs.
+    pub fn add_annotation(&self, page: usize, annotation: &Annotation) -> Result<AnnotationId, Error> {
+        self.0.edit(Edit::Add(page, annotation.record())).map(|id| AnnotationId(id as u64))
+    }
+
+    /// Makes the annotation with the number of `annotation` look and say what that does. Take one from [`Document::annotations`] and
+    /// change it. Its kind and what it answers stay.
+    pub fn change_annotation(&self, annotation: &Annotation) -> Result<(), Error> {
+        self.0.edit(Edit::Change(annotation.record())).map(|_| ())
+    }
+
+    /// Deletes an annotation, with the answers to it.
+    pub fn delete_annotation(&self, id: AnnotationId) -> Result<(), Error> { self.0.edit(Edit::Delete(id)).map(|_| ()) }
+
+    /// Takes back the last change to an annotation. Answers the page it was on, or `None` when there is nothing to take back.
+    pub fn undo_annotation(&self) -> Result<Option<usize>, Error> { self.undo(false) }
+
+    /// Puts back the last change to an annotation that was taken back.
+    pub fn redo_annotation(&self) -> Result<Option<usize>, Error> { self.undo(true) }
+
+    fn undo(&self, redo: bool) -> Result<Option<usize>, Error> {
+        match self.0.edit(Edit::Undo { redo }) {
+            Ok(page) => Ok(Some(page as usize)),
+            Err(Error::Unsupported) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether there is a change to an annotation to take back, and one to put back.
+    pub fn can_undo(&self) -> Result<(bool, bool), Error> {
+        let (p, n) = (self.0.bytes.as_ptr(), self.0.bytes.len());
+        // SAFETY: as in `links`.
+        self.0.with_handle(|h| unsafe { ffi::pdfr_can_undo(h, p, n) }).map(|bits| (bits & 1 != 0, bits & 2 != 0))
+    }
+
+    /// The file with what was filled in and the annotations that changed: the original, then the objects that changed. It stays encrypted if the original is.
     pub fn save(&self) -> Result<Vec<u8>, Error> {
         // SAFETY: as in `links`.
         self.record(|h, p, n| unsafe { ffi::pdfr_save(h, p, n) })
@@ -626,6 +693,37 @@ mod tests {
         let fields = again.fields(0).unwrap();
         assert_eq!((fields[0].value.as_str(), fields[1].value.as_str(), &fields[1].picked), ("Zoë and m", "Two", &vec![1]));
         assert_eq!(again.render(0, 1.0).unwrap().rgba, doc.render(0, 1.0).unwrap().rgba);
+    }
+
+    #[test]
+    fn annotations_change_in_every_thread_and_in_the_saved_file() {
+        let doc = Document::open(one_page("BT /F 20 Tf 10 70 Td (Hello) Tj ET")).unwrap();
+        let blank = doc.render(0, 1.0).unwrap().rgba;
+        let text = doc.text(0).unwrap();
+        let mut mark = Annotation::mark(AnnotationKind::Highlight, &text.rects(0..5), 0xffff00);
+        mark.text = "Größe".into();
+        let every_thread = |check: &(dyn Fn(&Document) + Sync)| std::thread::scope(|s| { for _ in 0..4 { s.spawn(|| check(&doc)); } });
+        every_thread(&|d| assert_eq!(d.annotations(0), Ok(vec![])));
+        let id = doc.add_annotation(0, &mark).unwrap();
+        let note = Annotation { text: "Why?".into(), author: "Ada".into(), reply_to: Some(id), hidden: true, ..Annotation::new(AnnotationKind::Note, mark.area) };
+        doc.add_annotation(0, &note).unwrap();
+        every_thread(&|d| {
+            let all = d.annotations(0).unwrap();
+            assert_eq!((all.len(), all[0].id, all[1].reply_to, all[0].text.as_str()), (2, Some(id), Some(id), "Größe"));
+            assert_ne!(d.render(0, 1.0).unwrap().rgba, blank);
+        });
+        let again = Document::open(doc.save().unwrap()).unwrap();
+        assert_eq!(again.render(0, 1.0).unwrap().rgba, doc.render(0, 1.0).unwrap().rgba);
+        let mut kept = again.annotations(0).unwrap().remove(0);
+        kept.color = Some(0xff);
+        again.change_annotation(&kept).unwrap();
+        assert_eq!(again.annotations(0).unwrap()[0].color, Some(0xff));
+        doc.delete_annotation(id).unwrap();
+        every_thread(&|d| assert_eq!(d.render(0, 1.0).unwrap().rgba, blank));
+        assert_eq!(doc.can_undo(), Ok((true, false)));
+        assert_eq!((doc.undo_annotation(), doc.redo_annotation(), doc.redo_annotation()), (Ok(Some(0)), Ok(Some(0)), Ok(None)));
+        every_thread(&|d| assert_eq!(d.annotations(0), Ok(vec![])));
+        assert_eq!(doc.delete_annotation(id), Err(Error::Unsupported));
     }
 
     #[test]

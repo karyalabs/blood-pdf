@@ -35,11 +35,11 @@ priv const PLANE: u64 = 256
 
 /// The number of the shading `id` describes, read on first use; `None` when it is damaged.
 priv fn shading_number(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<u64> {
-    if r.shading_ids.get_cloned(id) is .Some(n) { return if n < r.shadings.len() { .Some(n) } else { .None } }
+    if r.shading_ids.get_cloned(id) is .Some(n) { return if n < r.paint.shadings.len() { .Some(n) } else { .None } }
     let .Some(s) = (try load_shading(mut r.spaces, data, mut doc, id)).ok() ?? .None else { r.shading_ids.insert(id, std.u64.MAX); return .None }
-    r.shadings.push(move s)
-    r.shading_ids.insert(id, r.shadings.len() - 1)
-    .Some(r.shadings.len() - 1)
+    r.paint.shadings.push(move s)
+    r.shading_ids.insert(id, r.paint.shadings.len() - 1)
+    .Some(r.paint.shadings.len() - 1)
 }
 
 /// The color of `t`, or of all `v`, through the shading's functions.
@@ -111,23 +111,31 @@ pub fn Shading.along(s: Shading, u: f64) -> u32 { s.table[(hold(u, 0.0, 1.0) * (
 /// page. A pattern shows the background too.
 priv fn paint_shading(s: Shading, place: svg.Transform, mut canvas: svg.Canvas, at: Px, pattern: bool) {
     let .Some(back) = place.invert() else { return }
-    let ground = if pattern { s.background } else { 0 }
-    if s.kind is .Mesh {
-        if ground != 0 { svg.canvas_clear(mut canvas, ground) }
-        draw_mesh(s, place, mut canvas, at)
-    } else {
-        for y in at.y0..at.y1 {
-            let row = canvas.pixels.slice_mut((y - at.y0) * canvas.width * 4, (y - at.y0 + 1) * canvas.width * 4)
-            shade_row(s, back.apply(at.x0.to_f64() + 0.5, y.to_f64() + 0.5), back.a, back.b, ground, mut row)
-        }
-    }
-    let .Some(b) = s.bbox else { return }
+    if pattern && s.background != 0 { svg.canvas_clear(mut canvas, s.background) }
+    let mesh = s.kind is .Mesh
+    if mesh { draw_mesh(s, place, mut canvas, at) }
     for y in at.y0..at.y1 {
         let row = canvas.pixels.slice_mut((y - at.y0) * canvas.width * 4, (y - at.y0 + 1) * canvas.width * 4)
-        for x in at.x0..at.x1 {
-            let q = back.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
-            if q.x < b.x0 || q.x > b.x1 || q.y < b.y0 || q.y > b.y1 { std.bytes.store_u32_le_slice(mut row, (x - at.x0) * 4, 0) }
-        }
+        if !mesh { shade_row(s, back.apply(at.x0.to_f64() + 0.5, y.to_f64() + 0.5), back.a, back.b, if pattern { s.background } else { 0 }, mut row) }
+        shade_box(s, back, y, at.x0, at.x1, mut row)
+    }
+}
+
+/// Puts the colors of columns `x0..x1` of row `y` at the start of `out`. `back` leads from the page to shading space. Not
+/// for meshes.
+priv fn shade_line(s: Shading, back: svg.Transform, ground: u32, y: u64, x0: u64, x1: u64, mut out: Vec<u8>) {
+    let n = (x1 - x0) * 4
+    if out.len() < n { out.resize_u8(n, 0) }
+    shade_row(s, back.apply(x0.to_f64() + 0.5, y.to_f64() + 0.5), back.a, back.b, ground, mut out.slice_mut(0, n))
+    shade_box(s, back, y, x0, x1, mut out.slice_mut(0, n))
+}
+
+/// Clears what lies outside the shading's box.
+priv fn shade_box(s: Shading, back: svg.Transform, y: u64, x0: u64, x1: u64, mut row: [u8]) {
+    let .Some(b) = s.bbox else { return }
+    for x in x0..x1 {
+        let q = back.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+        if q.x < b.x0 || q.x > b.x1 || q.y < b.y0 || q.y > b.y1 { std.bytes.store_u32_le_slice(mut row, (x - x0) * 4, 0) }
     }
 }
 
@@ -157,7 +165,8 @@ priv fn shade_row(s: Shading, from: svg.Pt, ax: f64, ay: f64, ground: u32, mut r
             let first = if len == 0.0 { ground } else { shade_at(s, u0, ground) }
             // Straight down the page, a row has one color.
             if std.f64.abs(du) * n.to_f64() * STEPS.to_f64() < 0.01 { return lay_plain(mut row, first) }
-            for i in 0..n { std.bytes.store_u32_le_slice(mut row, i * 4, shade_at(s, u0 + i.to_f64() * du, ground)) }
+            let done = if s.table.len() == STEPS { axial_8(s, u0, du, ground, mut row) } else { 0 }
+            for i in done..n { std.bytes.store_u32_le_slice(mut row, i * 4, shade_at(s, u0 + i.to_f64() * du, ground)) }
         },
         .Radial { x0, y0, r0, x1, y1, r1 } => {
             // Circle `u` of the family has its center and radius that far between the two given. The highest
@@ -170,7 +179,12 @@ priv fn shade_row(s: Shading, from: svg.Pt, ax: f64, ay: f64, ground: u32, mut r
             let per = 1.0 / a
             // Divided by a negative number, the smaller root comes out as the higher circle.
             let side = if a > 0.0 { 1.0 } else { -1.0 }
-            for i in 0..n {
+            // At least as far as anything in the row is from the first center.
+            let far = std.f64.abs(from.x - x0) + std.f64.abs(from.y - y0) + n.to_f64() * (std.f64.abs(ax) + std.f64.abs(ay)) + r0 + r1
+            // Close to `flat` single precision is not enough.
+            let calm = std.f64.abs(a) > 0.05 * (dx * dx + dy * dy + dr * dr) && far > 0.0 && far.is_finite() && std.f64.abs(dx) + std.f64.abs(dy) + std.f64.abs(dr) > far * 0.01
+            let done = if calm && s.table.len() == STEPS { radial_8(s, svg.Pt { x: (from.x - x0) / far, y: (from.y - y0) / far }, ax / far, ay / far, dx / far, dy / far, r0 / far, dr / far, ground, mut row) } else { 0 }
+            for i in done..n {
                 let px = from.x + i.to_f64() * ax - x0
                 let py = from.y + i.to_f64() * ay - y0
                 let b = px * dx + py * dy + r0 * dr
@@ -195,6 +209,78 @@ priv fn shade_row(s: Shading, from: svg.Pt, ax: f64, ay: f64, ground: u32, mut r
     }
 }
 
+/// Colors 8 pixels from byte `at` of `row` on by `u`, or with `ground` where `shows` is not set.
+@inline(always)
+@overflow(wrap)
+priv fn along_8(table: [u32], u: simd<f32, 8>, shows: simd<bool, 8>, ground: u32, mut row: [u8], at: u64) {
+    let k = fp_round_8(std.simd.f32x8.min(std.simd.f32x8.max(u, std.simd.f32x8.splat(0.0f32)), std.simd.f32x8.splat(1.0f32)) * std.simd.f32x8.splat((STEPS - 1).to_i32().to_f32())).to_array()
+    if table.len != STEPS { return }
+    let c: [u32; 8] = [0; 8]
+    for i in 0..8u64 { c[i] = table[(k[i].to_u32() & 1023).to_u64()] }
+    std.simd.u32x8.store(std.simd.u32x8.select(shows, std.simd.u32x8.from_array(c), std.simd.u32x8.splat(ground)), mut row, at)
+}
+
+/// `Shading.shows` for 8 places along the shading.
+@inline(always)
+priv fn shows_8(s: Shading, u: simd<f32, 8>) -> simd<bool, 8> {
+    let low = std.simd.f32x8.splat(if s.before { -3.0e38f32 } else { 0.0f32 })
+    let high = std.simd.f32x8.splat(if s.after { 3.0e38f32 } else { 1.0f32 })
+    std.simd.f32x8.max(std.simd.f32x8.min(u, high), low) == u
+}
+
+priv const RAMP: [f32; 8] = [0.0f32, 1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32]
+
+/// Colors as many whole eights of `row` as there are along an axis, and answers how many pixels that is.
+@overflow(wrap)
+priv fn axial_8(s: Shading, u0: f64, du: f64, ground: u32, mut row: [u8]) -> u64 {
+    let n = row.len / 32 * 8
+    let ramp = std.simd.f32x8.from_array(RAMP) * std.simd.f32x8.splat(du.to_f32())
+    let i: u64 = 0
+    while i < n {
+        let u = std.simd.f32x8.splat((u0 + i.to_f64() * du).to_f32()) + ramp
+        along_8(s.table.view_of(), u, shows_8(s, u), ground, mut row, i * 4)
+        i += 8
+    }
+    n
+}
+
+/// `axial_8` between two circles. `from` counts from the center of the first, and all lengths are at most about 1.
+@overflow(wrap)
+priv fn radial_8(s: Shading, from: svg.Pt, ax: f64, ay: f64, dx: f64, dy: f64, r0: f64, dr: f64, ground: u32, mut row: [u8]) -> u64 {
+    let n = row.len / 32 * 8
+    let ramp = std.simd.f32x8.from_array(RAMP)
+    let step_x = ramp * std.simd.f32x8.splat(ax.to_f32())
+    let step_y = ramp * std.simd.f32x8.splat(ay.to_f32())
+    let a = dx * dx + dy * dy - dr * dr
+    let aa = std.simd.f32x8.splat(a.to_f32())
+    let per = std.simd.f32x8.splat((1.0 / a).to_f32())
+    let side = std.simd.f32x8.splat(if a > 0.0 { 1.0f32 } else { -1.0f32 })
+    let vx = std.simd.f32x8.splat(dx.to_f32())
+    let vy = std.simd.f32x8.splat(dy.to_f32())
+    let vr = std.simd.f32x8.splat(dr.to_f32())
+    let v0 = std.simd.f32x8.splat(r0.to_f32())
+    let rr = std.simd.f32x8.splat((r0 * dr).to_f32())
+    let r2 = std.simd.f32x8.splat((r0 * r0).to_f32())
+    let zero = std.simd.f32x8.splat(0.0f32)
+    let i: u64 = 0
+    while i < n {
+        let px = std.simd.f32x8.splat((from.x + i.to_f64() * ax).to_f32()) + step_x
+        let py = std.simd.f32x8.splat((from.y + i.to_f64() * ay).to_f32()) + step_y
+        let b = px * vx + py * vy + rr
+        let c = px * px + py * py - r2
+        let d = b * b - aa * c
+        let root = std.simd.f32x8.sqrt(std.simd.f32x8.max(d, zero)) * side
+        let high = (b + root) * per
+        let low = (b - root) * per
+        let real = d >= zero
+        let high_shows = real & shows_8(s, high) & (v0 + high * vr >= zero)
+        let low_shows = real & shows_8(s, low) & (v0 + low * vr >= zero)
+        along_8(s.table.view_of(), std.simd.f32x8.select(high_shows, high, low), high_shows | low_shows, ground, mut row, i * 4)
+        i += 8
+    }
+    n
+}
+
 @inline
 priv fn shade_at(s: Shading, u: f64, ground: u32) -> u32 { if u < 0.0 && !s.before || u > 1.0 && !s.after { ground } else { s.along(u) } }
 
@@ -210,10 +296,35 @@ priv fn do_shading(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     if at.is_empty() { return }
     let .Some(id) = resource(data, mut doc, f.resources, "Shading", r.name.view_of()) else { return }
     let .Some(n) = shading_number(mut r, data, mut doc, id) else { return }
-    let made = clear_canvas(at)
-    paint_shading(r.shadings[n], gs.ctm, mut made, at, false)
     let ink = fill_ink(r, gs)
     ink.mode = gs.mode
-    lay_canvas(mut r.paint, mut canvas, gs.clip, made, at, ink)
     r.stats.fills += 1
+    if r.paint.shadings[n].kind is .Mesh || r.paint.record.on {
+        let made = clear_canvas(at)
+        paint_shading(r.paint.shadings[n], gs.ctm, mut made, at, false)
+        return lay_canvas(mut r.paint, mut canvas, gs.clip, made, at, ink)
+    }
+    let .Some(back) = gs.ctm.invert() else { return }
+    r.paint.settle(mut canvas)
+    for y in at.y0..at.y1 {
+        clip_cover(mut r.paint, gs.clip, y, at.x0, at.x1)
+        let (a, z) = shown_run(r.paint.mix.cov.view_of())
+        if a >= z { continue }
+        if z - a < at.x1 - at.x0 { clip_cover(mut r.paint, gs.clip, y, at.x0 + a, at.x0 + z) }
+        shade_line(r.paint.shadings[n], back, 0, y, at.x0 + a, at.x0 + z, mut r.paint.flat)
+        lay_row(mut r.paint.mix, mut canvas, y, at.x0 + a, at.x0 + z, r.paint.flat.view_of()[0..((z - a) * 4)], ink)
+    }
+}
+
+/// From where to where `cov` has anything, give or take 7.
+priv fn shown_run(cov: [u8]) -> (u64, u64) {
+    let a: u64 = 0
+    let z = cov.len
+    while z - a >= 8 && std.bytes.load_u64_le(cov, a) == 0 { a += 8 }
+    while z - a >= 8 && std.bytes.load_u64_le(cov, z - 8) == 0 { z -= 8 }
+    if z - a < 8 {
+        for k in a..z { if cov[k] != 0 { return (a, z) } }
+        return (0, 0)
+    }
+    (a, z)
 }

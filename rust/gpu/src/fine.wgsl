@@ -105,27 +105,6 @@ fn clipped(n: u32, at: vec2<u32>) -> vec4<u32> {
     return vec4<u32>(across * down * 255.0 + 0.5);
 }
 
-fn lum(c: vec3<i32>) -> i32 { return (c.x * 77 + c.y * 151 + c.z * 28 + 128) >> 8u; }
-fn most(c: vec3<i32>) -> i32 { return max(c.x, max(c.y, c.z)); }
-fn least(c: vec3<i32>) -> i32 { return min(c.x, min(c.y, c.z)); }
-
-fn with_sat(c: vec3<i32>, sat: i32) -> vec3<i32> {
-    let low = least(c);
-    let span = most(c) - low;
-    if span == 0 { return vec3(0); }
-    return (c - low) * sat / span;
-}
-
-fn with_lum(c: vec3<i32>, to: i32) -> vec3<i32> {
-    var o = c + (to - lum(c));
-    let l = lum(o);
-    let low = least(o);
-    let high = most(o);
-    if low < 0 && l > low { o = l + (o - l) * l / (l - low); }
-    if high > 255 && high > l { o = l + (o - l) * (255 - l) / (high - l); }
-    return clamp(o, vec3(0), vec3(255));
-}
-
 fn hard(b: i32, s: i32) -> i32 {
     if s < 128 { return (b * 2 * s + 127) / 255; }
     let t = 2 * s - 255;
@@ -140,17 +119,7 @@ fn mixed(mode: u32, b: i32, s: i32) -> i32 {
         case 3u: { return hard(s, b); }
         case 4u: { return min(b, s); }
         case 5u: { return max(b, s); }
-        case 6u: { if b == 0 { return 0; } if b >= 255 - s { return 255; } return b * 255 / (255 - s); }
-        case 7u: { if b == 255 { return 255; } if 255 - b >= s { return 0; } return 255 - (255 - b) * 255 / s; }
         case 8u: { return hard(b, s); }
-        case 9u: {
-            let x = f32(b) / 255.0;
-            let y = f32(s) / 255.0;
-            if y <= 0.5 { return i32(clamp(x - (1.0 - 2.0 * y) * x * (1.0 - x), 0.0, 1.0) * 255.0 + 0.5); }
-            var d = sqrt(x);
-            if x <= 0.25 { d = ((16.0 * x - 12.0) * x + 4.0) * x; }
-            return i32(clamp(x + (2.0 * y - 1.0) * (d - x), 0.0, 1.0) * 255.0 + 0.5);
-        }
         case 10u: { return abs(b - s); }
         case 11u: { return b + s - (2 * b * s + 127) / 255; }
         default: { return s; }
@@ -172,22 +141,67 @@ fn blend(mode: u32, b: u32, s: u32) -> u32 {
     if sa == 0 || ba == 0 { return s; }
     let cs = plain(s);
     let cb = plain(b);
-    var m: vec3<i32>;
-    switch mode {
-        case 12u: { m = with_lum(with_sat(cs, most(cb) - least(cb)), lum(cb)); }
-        case 13u: { m = with_lum(with_sat(cb, most(cs) - least(cs)), lum(cb)); }
-        case 14u: { m = with_lum(cs, lum(cb)); }
-        case 15u: { m = with_lum(cb, lum(cs)); }
-        default: { m = vec3(mixed(mode, cb.x, cs.x), mixed(mode, cb.y, cs.y), mixed(mode, cb.z, cs.z)); }
-    }
+    let m = vec3(mixed(mode, cb.x, cs.x), mixed(mode, cb.y, cs.y), mixed(mode, cb.z, cs.z));
     let v = vec3<u32>((((255 - ba) * cs + ba * m + 127) / 255 * sa + 127) / 255);
     return (u32(sa) << 24u) | v.x | (v.y << 8u) | (v.z << 16u);
+}
+
+fn lum(c: vec3<f32>) -> f32 { return dot(c, vec3(77.0, 151.0, 28.0) / 256.0); }
+fn most(c: vec3<f32>) -> f32 { return max(c.x, max(c.y, c.z)); }
+fn least(c: vec3<f32>) -> f32 { return min(c.x, min(c.y, c.z)); }
+
+fn to_sat(c: vec3<f32>, sat: f32) -> vec3<f32> {
+    let low = least(c);
+    let span = most(c) - low;
+    return (c - low) * select(sat / max(span, 0.001), 0.0, span < 0.001);
+}
+
+fn to_lum(c: vec3<f32>, to: f32) -> vec3<f32> {
+    let l = lum(c);
+    // How far the color may go from gray before a channel leaves the range.
+    let k = min(min(to / max(l - least(c), 0.00001), (1.0 - to) / max(most(c) - l, 0.00001)), 1.0);
+    return clamp(to + (c - l) * k, vec3(0.0), vec3(1.0));
+}
+
+// The modes that divide, take a root or mix channels, which are worked out from 0 to 1.
+fn is_fine(mode: u32) -> bool { return mode == 6u || mode == 7u || mode == 9u || mode >= 12u; }
+
+fn fine(mode: u32, b: vec3<f32>, s: vec3<f32>) -> vec3<f32> {
+    switch mode {
+        case 6u: { return select(min(b / max(1.0 - s, vec3(0.001)), vec3(1.0)), vec3(0.0), b < vec3(0.001)); }
+        case 7u: { return select(max(1.0 - (1.0 - b) / max(s, vec3(0.001)), vec3(0.0)), vec3(1.0), 1.0 - b < vec3(0.001)); }
+        case 9u: {
+            let twice = s + s - 1.0;
+            let up = select(sqrt(b), ((16.0 * b - 12.0) * b + 4.0) * b, b <= vec3(0.25));
+            return select(b + twice * (up - b), b + twice * b * (1.0 - b), s <= vec3(0.5));
+        }
+        case 12u: { return to_lum(to_sat(s, most(b) - least(b)), lum(b)); }
+        case 13u: { return to_lum(to_sat(b, most(s) - least(s)), lum(b)); }
+        case 14u: { return to_lum(s, lum(b)); }
+        default: { return to_lum(b, lum(s)); }
+    }
+}
+
+// `mix_fine` of blend.blood: `s` blended with the backdrop `b` and laid on `d`.
+fn lay_fine(mode: u32, s: u32, b: u32, d: u32) -> u32 {
+    let sa = f32(s >> 24u);
+    let ba = f32(b >> 24u);
+    let sp = vec3<f32>(parts(s));
+    let m = fine(mode, vec3<f32>(parts(b)) / max(ba, 1.0), sp / max(sa, 1.0));
+    let v = sp * (1.0 - ba / 255.0) + sa * ba / 255.0 * m + vec3<f32>(parts(d)) * (1.0 - sa / 255.0);
+    let alpha = (s >> 24u) + ((d >> 24u) * (255u - (s >> 24u)) + 127u) / 255u;
+    let o = min(vec3<u32>(v + 0.5), vec3(alpha));
+    return (alpha << 24u) | o.x | (o.y << 8u) | (o.z << 16u);
 }
 
 fn lay(mode: u32, src: vec4<u32>, dst: vec4<u32>, under: vec4<u32>) -> vec4<u32> {
     var s = src;
     if mode != 0u {
         let below = over(dst, under);
+        if is_fine(mode) {
+            for (var i = 0u; i < 4u; i++) { s[i] = lay_fine(mode, src[i], below[i], dst[i]); }
+            return s;
+        }
         for (var i = 0u; i < 4u; i++) { s[i] = blend(mode, below[i], src[i]); }
     }
     return over(s, dst);

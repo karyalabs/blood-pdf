@@ -55,10 +55,13 @@ impl Dice {
 fn document(content: &str) -> Document {
     let modes = ["Normal", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn", "HardLight", "SoftLight", "Difference", "Exclusion", "Hue", "Saturation", "Color", "Luminosity"];
     let states: String = modes.iter().enumerate().map(|(i, m)| format!("/S{i}<</BM/{m}>>")).collect();
+    let colors = "/ColorSpace/DeviceRGB/Extend[true false]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 .2]/C1[0 .4 1]/N 1>>";
+    let axial = format!("<</ShadingType 2/Coords[20 30 170 150]{colors}>>");
+    let radial = format!("<</ShadingType 3/Coords[60 80 5 120 90 70]{colors}>>");
     let objects = [
         "<</Type/Catalog/Pages 2 0 R>>".to_string(),
         "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string(),
-        format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<</ExtGState<<{states}/S16<</ca .4/CA .7>>>>>>>>"),
+        format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<</ExtGState<<{states}/S16<</ca .4/CA .7>>>>/Shading<</A {axial}/R {radial}>>/Pattern<</PA<</PatternType 2/Shading {axial}>>/PR<</PatternType 2/Shading {radial}>>>>>>>>"),
         format!("<</Length {}>>\nstream\n{content}\nendstream", content.len()),
     ];
     let mut out = String::from("%PDF-1.4\n");
@@ -97,6 +100,24 @@ fn random_shapes_look_the_same() {
         if off > if blends { 45 } else { 9 } { worst.push((n, off)); }
     }
     assert!(worst.is_empty(), "pages that differ, and in how many pixels: {worst:?}");
+}
+
+#[test]
+fn shadings_look_the_same() {
+    let Some(gpu) = Gpu::new() else { return };
+    let mut dice = Dice(5);
+    for name in ["A", "R"] {
+        for state in [0, 1, 16] {
+            let (clip, fill) = (dice.path(), dice.path());
+            let doc = document(&format!("q {clip}W n /{name} sh Q /S{state} gs /Pattern cs /P{name} scn 40 20 m 190 60 l 90 180 l f {fill}f"));
+            let ours = doc.render_tile(0, 1.5, Tile { x: 0, y: 0, width: 300, height: 300 }).unwrap().rgba;
+            assert!(apart(&ours, &vec![255; ours.len()], 9) > 5000, "it shows");
+            let page = gpu.page(&doc, 0, 1.5).unwrap().unwrap();
+            let mut theirs = Vec::new();
+            gpu.read(&page, View { scale: 1.0, x: 0.0, y: 0.0, width: 300, height: 300 }, &mut theirs).unwrap();
+            assert!(apart(&ours, &theirs, 2) < 5, "{name} {state}");
+        }
+    }
 }
 
 #[test]

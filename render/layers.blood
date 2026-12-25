@@ -34,11 +34,15 @@ priv fn load_layers(data: [u8], mut doc: pdf.Doc) -> Layers fails { pdf.Error } 
     let .Some(groups) = dict_find(data, mut doc, all, "OCGs")? else { return out }
     let config = dict_find(data, mut doc, all, "D")?
     let shown = if config is .Some(d) { name_at(data, mut doc, d, "BaseState")? != "OFF" } else { true }
+    let ruled = if config is .Some(d) { dict_find(data, mut doc, d, "AS")?.is_some() } else { false }
     for i in 0..std.num.min<u64>(array_len(doc, groups), MAX_LAYERS) {
         let .Some(id) = array_item(data, mut doc, groups, i)? else { break }
         if out.by_id.contains(id) { continue }
         out.by_id.insert(id, out.all.len())
-        out.all.push(Layer { id, name: bytes_at(data, mut doc, id, "Name")?, shown })
+        // A layer that says it is not for the screen starts hidden, as in other viewers, unless the document has rules of its
+        // own about when layers follow their use.
+        let on = shown && (ruled || view_state(data, mut doc, id)? != "OFF")
+        out.all.push(Layer { id, name: bytes_at(data, mut doc, id, "Name")?, shown: on })
     }
     let .Some(d) = config else { return out }
     for (key, on) in [("ON", true), ("OFF", false)] {
@@ -54,13 +58,18 @@ priv fn load_layers(data: [u8], mut doc: pdf.Doc) -> Layers fails { pdf.Error } 
         for k in 0..array_len(doc, list) {
             let .Some(id) = array_item(data, mut doc, list, k)? else { break }
             let .Some(n) = out.by_id.get_cloned(id) else { continue }
-            let .Some(usage) = dict_find(data, mut doc, id, "Usage")? else { continue }
-            let .Some(view) = dict_find(data, mut doc, usage, "View")? else { continue }
-            let state = name_at(data, mut doc, view, "ViewState")?
+            let state = view_state(data, mut doc, id)?
             if state == "OFF" { out.all[n].shown = false } else if state == "ON" { out.all[n].shown = true }
         }
     }
     out
+}
+
+/// What layer `id` says of itself for the screen: `ON`, `OFF` or nothing.
+priv fn view_state(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> str fails { pdf.Error } {
+    let .Some(usage) = dict_find(data, mut doc, id, "Usage")? else { return "" }
+    let .Some(view) = dict_find(data, mut doc, usage, "View")? else { return "" }
+    name_at(data, mut doc, view, "ViewState")?
 }
 
 /// Whether content that belongs to `id`, a layer or a membership dictionary, shows.
