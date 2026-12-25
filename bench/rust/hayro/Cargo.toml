@@ -5,7 +5,12 @@ edition = "2021"
 publish = false
 
 [dependencies]
-hayro = "=0.10.0"
+hayro = { version = "=0.10.0", default-features = false }
+
+[features]
+default = ["data"]
+# The fonts and character maps it carries. Off only to weigh it without.
+data = ["hayro/embed-fonts", "hayro/embed-cmaps"]
 
 [lib]
 crate-type = ["staticlib"]

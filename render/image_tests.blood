@@ -131,6 +131,19 @@ test "tiles of a scaled and a slanted image match the whole page" {
     }
 }
 
+test "drawing into a used buffer gives the same page, and leaves what lies behind it" {
+    let file = page_with("", "1 0 0 rg 3 4 9 8 re f 0 0 1 rg 6.5 7.5 9 8 re f", [])
+    let d = Document.open(file.view_of())?
+    let whole = Tile { x: 0, y: 0, w: 20, h: 20 }
+    let want = d.render(file.view_of(), 0, 1.0, whole)?
+    let out = Vec.filled<u8>(20 * 20 * 4 + 8, 171)
+    for _ in 0..2u64 {
+        d.render_into(file.view_of(), 0, 1.0, whole, mut out)?
+        assert out.view_of()[0..1600] == want.pixels.view_of()
+        assert out[1600] == 171 && out[1607] == 171
+    }
+}
+
 test "an inline image that a first tile misses shows in the next one" {
     let file = page_with("", "20 0 0 20 0 0 cm q 1 0 0 .5 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000> EI Q", [])
     let d = Document.open(file.view_of())?

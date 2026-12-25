@@ -21,7 +21,7 @@ by Poppler as reference, pixel difference and text match per file.
 5. **Long tail.** JPX (done), JBIG2 (done), CCITT (done), damaged JPEGs (done), CJK encodings (done), right-to-left text order (done), hidden layers (done),
    annotations and form fields without an appearance (done), page labels and document details (done), repair of broken xref tables (done), the gamma and matrix of CalRGB (done).
    Gate: corpus pass rate at or above hayro's on the same files.
-6. **Speed** (done). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
+6. **Speed** (the gate below is met; being the fastest engine is not, see "Against the other engines" in `docs/evaluation.md`). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
    between, `render/letters.blood` keeps the coverage of each letter, `render/stroke.blood` outlines strokes with few edges, and `render/waiting.blood` gathers plain
    shapes on large pages to draw them strip by strip. The Rust crate draws a page on several threads, and `render/jpeg_scan.blood` reads JPEGs in one pass. Gate: dense vector
    page at 2x at or under hayro on the same machine: met with two threads, and about level with one (36 ms
@@ -384,7 +384,7 @@ once something has asked the window for them. Page numbers and other decoration 
 VoiceOver, NVDA or Orca.
 
 `view/tool.rs` and `view/measure.rs` have what the pointer does besides selecting text: moving pages, zooming to a box, copying a box as a picture,
-and measuring from click to click. `render/measure.blood` reads the scales a drawing states for parts of its pages (`Document.scales`); a page
+and measuring from click to click. `view/lens.rs` is the magnifier, which draws what is under the pointer anew at three times the size. `render/measure.blood` reads the scales a drawing states for parts of its pages (`Document.scales`); a page
 without one is measured in millimeters of paper, and a host can set a scale of its own. Maps with coordinates are not read.
 `view/motion.rs` scrolls the pages by themselves and times the slides of a presentation.
 

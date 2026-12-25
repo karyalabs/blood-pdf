@@ -203,6 +203,43 @@ nine test pages changed, they are closer to the same page drawn at 6x and averag
 This VM is slower than the one of the trial, where the dense page took
 57 ms and hayro 26 ms.
 
+### Against the other engines, 25 December
+
+Page 1 of the test files at 2x, one thread, on the 4-core Linux VM, after PR 95. All engines ran in one pass, three files at a time, so
+that they met the same machine: its speed drifts by tens of percent within an hour, and times from different runs cannot be
+compared. Each time is the best of 8. "First" is opening the file and drawing the page, "again" the second draw. Files count where
+both engines gave a time.
+
+| Files where ours is at least as fast | First | Again | Our time over theirs, median, first / again |
+| --- | --- | --- | --- |
+| PDFium 161 | 1,070 of 1,233 | 1,159 of 1,233 | 0.46 / 0.40 |
+| MuPDF 1.28 | 1,172 of 1,228 | 886 of 1,228 | 0.25 / 0.49 |
+| hayro 0.10 | 749 of 1,241 | 1,083 of 1,241 | 0.83 / 0.54 |
+
+The fastest of the three beats us on 495 of 1,246 files again, 73 of them by more than 1 ms, and on 534 the first time, 211 by more
+than 1 ms. Many of these files were used to find what to speed up, so they flatter us. `bench/` has files that were not, and there hayro and
+PDFium were ahead on the first draw by about a fifth.
+
+| Page, drawn again, in ms | Ours | PDFium | MuPDF | hayro |
+| --- | --- | --- | --- | --- |
+| `issue16263` (one picture many times) | 3.6 | 1,926 | 7.8 | failed |
+| `perf_text_labels` (1,984 sizes) | 7.3 | 21.7 | 83.0 | 38.3 |
+| `perf_text_type3_vector` | 2.8 | 50.1 | 2.9 | 103.6 |
+| `perf_patterns_tiling_colored` | 23.2 | 26.3 | 29.5 | 28.1 |
+| `perf_patterns_tiling_images` | 30.6 | 43.4 | 23.5 | 59.3 |
+| `perf_shadings_axial_radial` | 21.5 | 176.1 | 73.2 | 18.2 |
+| `perf_shadings_mesh_patches` | 47.0 | 662.7 | 38.0 | 246.9 |
+| `perf_transparency_blend_modes` | 59.2 | 487.0 | 397.6 | 49.6 |
+| `perf_images_scan_gray` | 17.3 | 23.9 | 13.0 | 20.8 |
+| `perf_text_transformed` (rotated text) | 77.7 | 99.1 | 201.3 | 53.5 |
+| `issue1905` (knockout groups) | 169.2 | 318.6 | 1,093.7 | 99.3 |
+| `issue12810` | 181.7 | 209.4 | 221.8 | 92.9 |
+
+From the third draw on, a scan or photo that fills the page comes from a kept copy, which takes about 4 ms and up to 8 MB.
+
+A page must look the same every time it is drawn. Of the 1,251 test files that draw, page 1 is the same in the first, second and third
+draw for all but `perf_transparency_group_stacks`, where 8 values are one level of 255 off.
+
 ### On a Mac
 
 This is from before the tiles of patterns were kept and strokes got fewer edges.
@@ -270,6 +307,23 @@ four (`rust/examples/search.rs`).
 
 A 95 MB file of 200 scans under AES-256 opens in 57 ms, before 580, and PDFium takes 3.4: we still copy the file, look through all of it and decrypt the small
 streams and strings at once. Only streams of 4 KB or more wait until they are read.
+
+## Drawing in the host's buffer
+
+A page is drawn in the buffer the host gives, not on a canvas of the engine's that is copied there after. On the Linux VM, page 1 at 2x through
+the Rust crate, against the same commit with the copy, best of 2 runs in turns:
+
+| | With the copy | Without |
+| --- | --- | --- |
+| Draw the first time, 1,252 files together | 6,778 ms | 5,847 ms |
+| the same, typical file | | 27% less time |
+| Draw again, together | 3,966 ms | 3,135 ms |
+| the same, typical file | | 39% less time |
+| Peak memory after opening and one draw, middle of 208 files | 20.0 MB | 12.2 MB |
+| the same, most | 112.6 MB | 86.4 MB |
+
+All 1,274 files give the same pixels as before, also in a buffer full of other bytes. The second draw is the same as the first in all but
+`perf_transparency_group_stacks`, which differed before too.
 
 ## Size
 

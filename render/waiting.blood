@@ -40,14 +40,14 @@ priv fn trade(mut ras: Raster, mut s: WaitingShape) {
 }
 
 /// Lets the shape in `p.ras`, which was built over all of `canvas`, wait to be painted in `color`, or paints it.
-priv fn paint_later(mut p: Painter, mut canvas: svg.Canvas, even_odd: bool, color: u32) {
+priv fn paint_later(mut p: Painter, mut canvas: [u8], canvas_w: u64, even_odd: bool, color: u32) {
     let n = p.ras.edges.len()
     if n > MAX_WAITING_EDGES {
-        p.settle(mut canvas)
-        p.ras.paint(mut canvas.pixels.slice_mut(0, canvas.pixels.len()), 0, canvas.width * 4, canvas.width, even_odd, color, 0, canvas.height)
+        p.settle(mut canvas, canvas_w)
+        p.ras.paint(mut canvas, 0, canvas_w * 4, canvas_w, even_odd, color, 0, rows_of(canvas, canvas_w))
         return
     }
-    if p.waiting.edges + n > MAX_WAITING_EDGES || p.waiting.count == MAX_WAITING_SHAPES { p.settle(mut canvas) }
+    if p.waiting.edges + n > MAX_WAITING_EDGES || p.waiting.count == MAX_WAITING_SHAPES { p.settle(mut canvas, canvas_w) }
     let k = p.waiting.count
     if k == p.waiting.shapes.len() { p.waiting.shapes.push(WaitingShape { edges: [], heads: [], active: [], min_y: 0, max_y: 0, even_odd, color }) }
     trade(mut p.ras, mut p.waiting.shapes[k])
@@ -61,18 +61,18 @@ priv fn paint_later(mut p: Painter, mut canvas: svg.Canvas, even_odd: bool, colo
 
 /// Paints what waits. Must come before anything else that reads or writes the page's `canvas`.
 @inline
-pub fn Painter.settle(mut p: Painter, mut canvas: svg.Canvas) { if p.waiting.open && p.waiting.count > 0 { paint_waiting(mut p, mut canvas) } }
+pub fn Painter.settle(mut p: Painter, mut canvas: [u8], canvas_w: u64) { if p.waiting.open && p.waiting.count > 0 { paint_waiting(mut p, mut canvas, canvas_w) } }
 
-priv fn paint_waiting(mut p: Painter, mut canvas: svg.Canvas) {
+priv fn paint_waiting(mut p: Painter, mut canvas: [u8], canvas_w: u64) {
     let n = p.waiting.count
-    let stride = canvas.width * 4
+    let stride = canvas_w * 4
     // The shape at hand may be on its way to wait as well.
     let at_hand = (p.ras.min_y, p.ras.max_y)
     // Strips are whole bands, or a shape would stop in the middle of one.
-    let tall = if n == 1 { canvas.height } else { std.num.max<u64>(STRIP / stride / BAND, 1) * BAND }
+    let tall = if n == 1 { rows_of(canvas, canvas_w) } else { std.num.max<u64>(STRIP / stride / BAND, 1) * BAND }
     let top: u64 = 0
-    while top < canvas.height {
-        let end = std.num.min<u64>(top + tall, canvas.height)
+    while top < rows_of(canvas, canvas_w) {
+        let end = std.num.min<u64>(top + tall, rows_of(canvas, canvas_w))
         for k in 0..n {
             let (min_y, max_y) = (p.waiting.shapes[k].min_y, p.waiting.shapes[k].max_y)
             if max_y <= top || min_y >= end { continue }
@@ -80,7 +80,7 @@ priv fn paint_waiting(mut p: Painter, mut canvas: svg.Canvas) {
             trade(mut p.ras, mut p.waiting.shapes[k])
             p.ras.min_y = min_y
             p.ras.max_y = max_y
-            p.ras.paint(mut canvas.pixels.slice_mut(0, canvas.pixels.len()), 0, stride, canvas.width, even_odd, color, top, end)
+            p.ras.paint(mut canvas, 0, stride, canvas_w, even_odd, color, top, end)
             trade(mut p.ras, mut p.waiting.shapes[k])
         }
         top = end

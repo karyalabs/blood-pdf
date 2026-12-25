@@ -175,15 +175,15 @@ priv fn fill_inside(mut p: [f64; 16]) {
     }
 }
 
-priv fn draw_mesh(s: Shading, place: svg.Transform, mut canvas: svg.Canvas, at: Px) {
+priv fn draw_mesh(s: Shading, place: svg.Transform, mut canvas: [u8], canvas_w: u64, at: Px) {
     let i: u64 = 0
     while i + 2 < s.mesh.corners.len() {
-        draw_triangle(s, mut canvas, at, moved(s.mesh.corners[i], place), moved(s.mesh.corners[i + 1], place), moved(s.mesh.corners[i + 2], place))
+        draw_triangle(s, mut canvas, canvas_w, at, moved(s.mesh.corners[i], place), moved(s.mesh.corners[i + 1], place), moved(s.mesh.corners[i + 2], place))
         i += 3
     }
     let above: Vec<Corner> = []
     let row: Vec<Corner> = []
-    for p in s.mesh.patches { draw_patch(s, mut canvas, at, p, place, mut above, mut row) }
+    for p in s.mesh.patches { draw_patch(s, mut canvas, canvas_w, at, p, place, mut above, mut row) }
 }
 
 priv fn moved(c: Corner, tf: svg.Transform) -> Corner {
@@ -191,7 +191,7 @@ priv fn moved(c: Corner, tf: svg.Transform) -> Corner {
     Corner { x: p.x, y: p.y, c: c.c }
 }
 
-priv fn draw_patch(s: Shading, mut canvas: svg.Canvas, at: Px, given: Patch, place: svg.Transform, mut above: Vec<Corner>, mut row: Vec<Corner>) {
+priv fn draw_patch(s: Shading, mut canvas: [u8], canvas_w: u64, at: Px, given: Patch, place: svg.Transform, mut above: Vec<Corner>, mut row: Vec<Corner>) {
     let p = given
     let b = svg.bbox_empty()
     for i in 0..16u64 {
@@ -231,8 +231,8 @@ priv fn draw_patch(s: Shading, mut canvas: svg.Canvas, at: Px, given: Patch, pla
         }
         if j > 0 {
             for i in 0..cols {
-                draw_triangle(s, mut canvas, at, above[i], above[i + 1], row[i])
-                draw_triangle(s, mut canvas, at, above[i + 1], row[i], row[i + 1])
+                draw_triangle(s, mut canvas, canvas_w, at, above[i], above[i + 1], row[i])
+                draw_triangle(s, mut canvas, canvas_w, at, above[i + 1], row[i], row[i + 1])
             }
         }
         std.mem.swap(mut above, mut row)
@@ -304,7 +304,7 @@ priv fn lean(a: Corner, b: Corner) -> f64 { (b.x - a.x) / (b.y - a.y) }
 priv fn before(a: Corner, b: Corner) -> bool { a.y < b.y || a.y == b.y && a.x < b.x }
 
 /// Fills the pixels whose centers lie in the triangle, with the colors of its corners blended.
-priv fn draw_triangle(s: Shading, mut canvas: svg.Canvas, at: Px, a0: Corner, b0: Corner, c0: Corner) {
+priv fn draw_triangle(s: Shading, mut canvas: [u8], canvas_w: u64, at: Px, a0: Corner, b0: Corner, c0: Corner) {
     let a = a0
     let b = b0
     let c = c0
@@ -330,8 +330,8 @@ priv fn draw_triangle(s: Shading, mut canvas: svg.Canvas, at: Px, a0: Corner, b0
     let long = lean(a, c)
     let top = if b.y > a.y { lean(a, b) } else { 0.0 }
     let low = if c.y > b.y { lean(b, c) } else { 0.0 }
-    let width = canvas.width
-    let pixels = canvas.pixels.slice_mut(0, canvas.pixels.len())
+    let width = canvas_w
+    let pixels = canvas
     for y in y0..y1 {
         let fy = y.to_f64() + 0.5
         let ey = fy - a.y

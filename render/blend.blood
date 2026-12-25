@@ -39,7 +39,7 @@ priv struct Ink {
     priv tinted: bool = false,
     priv alpha: u8 = 255,
     priv mode: Blend = .Normal,
-    /// One past the soft mask's number in `Mixer.masks`; 0 is none.
+    /// One past the soft mask's number in `Mixer.masks`; 0 is none. Never one to be drawn later, see `with_mask`.
     priv mask: u64 = 0,
     /// One past the transfer curves' number in `Mixer.curves`; 0 is none.
     priv curve: u64 = 0,
@@ -64,6 +64,8 @@ pub struct Mixer {
     priv cov: Vec<u8>,
     priv dim: Vec<u8>,
     priv masks: Vec<Mask>,
+    /// Soft masks set but not drawn, since nothing has been painted through them yet.
+    priv later: Vec<LaterMask>,
     priv mask_bytes: u64,
     /// Red, green and blue tables of 256 each.
     priv curves: Vec<Vec<u8>>,
@@ -74,7 +76,7 @@ pub struct Mixer {
 }
 
 priv fn mixer_new() -> Mixer {
-    Mixer { view: Px { x0: 0, y0: 0, x1: 0, y1: 0 }, cov: [], dim: [], masks: [], mask_bytes: 0, curves: [], under: [], knockout: false }
+    Mixer { view: Px { x0: 0, y0: 0, x1: 0, y1: 0 }, cov: [], dim: [], masks: [], later: [], mask_bytes: 0, curves: [], under: [], knockout: false }
 }
 
 /// Whether `ink` just covers what is below it.
@@ -210,29 +212,29 @@ priv fn dim_row(mut m: Mixer, ink: Ink, y: u64, x0: u64, x1: u64) {
 }
 
 /// Lays `src`, premultiplied pixels for columns `x0..x1` of row `y`, on `canvas` where `m.cov` lets it show.
-priv fn lay_row(mut m: Mixer, mut canvas: svg.Canvas, y: u64, x0: u64, x1: u64, src: [u8], ink: Ink) {
+priv fn lay_row(mut m: Mixer, mut canvas: [u8], canvas_w: u64, y: u64, x0: u64, x1: u64, src: [u8], ink: Ink) {
     let w = x1 - x0
-    let from = ((y - m.view.y0) * canvas.width + x0 - m.view.x0) * 4
-    let dst = canvas.pixels.slice_mut(from, from + w * 4)
+    let from = ((y - m.view.y0) * canvas_w + x0 - m.view.x0) * 4
+    let to = from + w * 4
     let first: u64 = 0
     if !m.knockout {
         if ink.mask > 0 {
             dim_row(mut m, ink, y, x0, x1)
             mul_row(mut m.cov.slice_mut(0, w), m.dim.view_of())
         } else if ink.alpha != 255 { dim_all(mut m.cov.slice_mut(0, w), ink.alpha) }
-        if ink.mode == .Normal { blend_row(mut dst, src, m.cov.view_of()); return }
+        if ink.mode == .Normal { blend_row(mut canvas[from..to], src, m.cov.view_of()); return }
         if w >= 8 {
             let done = w / 8 * 8
-            mix_row(ink.mode, mut dst, m.under.view_of()[(if m.under.is_empty() { 0 } else { from })..(if m.under.is_empty() { 0 } else { from + w * 4 })], src, m.cov.view_of(), done)
+            mix_row(ink.mode, mut canvas[from..to], m.under.view_of()[(if m.under.is_empty() { 0 } else { from })..(if m.under.is_empty() { 0 } else { from + w * 4 })], src, m.cov.view_of(), done)
             first = done
         }
     } else {
         dim_row(mut m, ink, y, x0, x1)
-        if ink.mode == .Normal { knock_row(mut dst, src, m.cov.view_of(), m.dim.view_of()); return }
+        if ink.mode == .Normal { knock_row(mut canvas[from..to], src, m.cov.view_of(), m.dim.view_of()); return }
     }
     for i in first..w {
         let s = std.bytes.load_u32_le(src, i * 4)
-        if s != 0 && m.cov[i] != 0 { lay_px(m, mut dst, from, i, s, ink) }
+        if s != 0 && m.cov[i] != 0 { lay_px(m, mut canvas[from..to], from, i, s, ink) }
     }
 }
 
