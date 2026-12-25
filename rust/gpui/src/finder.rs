@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use blood_pdf::FindOptions;
+
 use crate::view::PdfWords;
 
 /// The search stops once it has this many.
@@ -16,6 +18,7 @@ pub struct Hit {
 #[derive(Default)]
 pub struct Finder {
     pub query: String,
+    pub options: FindOptions,
     /// Where the search starts, as a page and an offset: it takes the first hit from here on as the current one.
     from: (usize, usize),
     pages: usize,
@@ -29,9 +32,9 @@ pub struct Finder {
 
 impl Finder {
     /// Starts over for what is now typed, from the current hit, or from the top of `page` when there is none.
-    pub fn start(&mut self, query: &str, page: usize, pages: usize) {
+    pub fn start(&mut self, query: &str, options: FindOptions, page: usize, pages: usize) {
         let from = self.current().map_or((page, 0), |h| (h.page, h.range.start));
-        *self = Self { query: query.to_string(), from, pages: if query.trim().is_empty() { 0 } else { pages }, ..Self::default() };
+        *self = Self { query: query.to_string(), options, from, pages: if query.trim().is_empty() { 0 } else { pages }, ..Self::default() };
     }
 
     /// The next pages to search, at most `most`; empty when all are done.
@@ -69,9 +72,13 @@ impl Finder {
 
     pub fn count(&self) -> usize { self.early.len() + self.late.len() }
 
-    fn hit(&self, i: usize) -> Option<&Hit> { self.early.get(i).or_else(|| self.late.get(i.checked_sub(self.early.len())?)) }
+    pub fn hit(&self, i: usize) -> Option<&Hit> { self.early.get(i).or_else(|| self.late.get(i.checked_sub(self.early.len())?)) }
 
     pub fn current(&self) -> Option<&Hit> { self.hit(self.at?) }
+
+    pub fn current_index(&self) -> Option<usize> { self.at }
+
+    pub fn select(&mut self, i: usize) { if i < self.count() { self.at = Some(i); } }
 
     /// Moves to the next or the previous hit, round the ends.
     pub fn step(&mut self, forward: bool) {
@@ -105,7 +112,7 @@ mod tests {
     #[test]
     fn a_search_starts_at_the_reader_and_wraps() {
         let mut f = Finder::default();
-        f.start("x", 2, 4);
+        f.start("x", FindOptions::default(), 2, 4);
         assert_eq!((f.wants(9), f.summary(&PdfWords::default()).as_str()), (vec![2, 3, 0, 1], "Searching"));
         assert!(!f.found(vec![]));
         assert!(f.found(vec![5..6, 8..9]));
@@ -125,16 +132,16 @@ mod tests {
     #[test]
     fn typing_on_stays_at_the_hit() {
         let mut f = Finder::default();
-        f.start("a", 0, 1);
+        f.start("a", FindOptions::default(), 0, 1);
         f.found(vec![1..2, 5..6, 9..10]);
         f.step(true);
-        f.start("ab", 0, 1);
+        f.start("ab", FindOptions::default(), 0, 1);
         assert!(f.found(vec![1..3, 5..7]));
         assert_eq!(f.current().unwrap().range, 5..7);
-        f.start("abc", 0, 1);
+        f.start("abc", FindOptions::default(), 0, 1);
         f.found(vec![]);
         assert_eq!((f.summary(&PdfWords::default()).as_str(), f.busy()), ("No matches", false));
-        f.start(" ", 0, 1);
+        f.start(" ", FindOptions::default(), 0, 1);
         assert_eq!((f.summary(&PdfWords::default()).as_str(), f.wants(4).len()), ("", 0));
     }
 }

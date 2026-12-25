@@ -26,6 +26,13 @@ priv struct Form {
     priv answered: Map<pdf.ObjId, u64>,
     /// Every field on a page, once they were looked for.
     priv widgets: Option<Vec<Widget>>,
+    /// The copy of the fields that scripts work on, once one is needed.
+    priv work: Work,
+    priv now: f64 = 0.0,
+    /// What fields show for their value, and whether in red.
+    priv formats: Map<pdf.ObjId, (Vec<u32>, bool)>,
+    /// Whether fields show, where a button changed that.
+    priv displays: Map<pdf.ObjId, u64>,
 }
 
 priv fn form_new(data: [u8], mut doc: pdf.Doc) -> Form {
@@ -37,7 +44,7 @@ priv fn form_new(data: [u8], mut doc: pdf.Doc) -> Form {
 }
 
 priv fn form_blank() -> Form {
-    Form { ready: false, resources: .None, fonts: .None, da: "", quad: 0, rewrite: false, answers: [], answered: Map.new(), widgets: .None }
+    Form { ready: false, resources: .None, fonts: .None, da: "", quad: 0, rewrite: false, answers: [], answered: Map.new(), widgets: .None, work: work_blank(), formats: Map.new(), displays: Map.new() }
 }
 
 priv fn read_form(data: [u8], mut doc: pdf.Doc, mut out: Form) fails { pdf.Error } {
@@ -152,6 +159,10 @@ priv fn field_content(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form,
         return .Some(content_new(move o, bounds, face.resources))
     }
     let value = if kind == "Ch" { chosen_text(data, mut doc, form, a)? } else { value_text(data, mut doc, form, a)? }
+    if flags & PASSWORD == 0 && formatted(data, mut doc, form, a, value.view_of()) is .Some(f) {
+        value = f.0.clone()
+        if f.1 { face.color = "1 0 0 rg\n" }
+    }
     let many = kind == "Tx" && flags & MULTILINE != 0
     if flags & PASSWORD != 0 && kind == "Tx" { for c in mut value { c = '*' } }
     if !many { for c in mut value { if c < ' ' { c = ' ' } } }

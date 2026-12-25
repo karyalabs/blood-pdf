@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blood_pdf::{find, Destination, Document, Error, Field, Info, Layer, Link, Opening, OutlineItem, PageText, Rect, Target, Tile};
+use blood_pdf::{find_with, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Rect, Target, Tile};
 use gpui::{
     div, prelude::*, px, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, Pixels,
     RenderImage, SharedString, Subscription, Task, Window,
@@ -38,7 +38,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, EndPresentation, NextPaper,
+            Present, EndPresentation, NextPaper, MatchCase, WholeWords,
         ]
     );
 }
@@ -56,6 +56,8 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("0"), ActualSize, view),
         KeyBinding::new(command!("1"), FitWidth, view),
         KeyBinding::new(command!("2"), FitPage, view),
+        KeyBinding::new("alt-c", MatchCase, view),
+        KeyBinding::new("alt-w", WholeWords, view),
         KeyBinding::new(command!("4"), OneColumn, view),
         KeyBinding::new(command!("5"), TwoColumns, view),
         KeyBinding::new(command!("6"), BookColumns, view),
@@ -151,6 +153,19 @@ impl PdfTheme {
         }
     }
 }
+
+/// A hit of the search with what is around it, on one line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundText {
+    pub page: usize,
+    pub before: String,
+    pub found: String,
+    pub after: String,
+}
+
+/// Characters shown around a hit.
+const BEFORE_HIT: usize = 24;
+const AFTER_HIT: usize = 60;
 
 /// Tiles kept, at up to 1 MB each. Those in the view are always kept.
 const MAX_TILES: usize = 160;
@@ -319,6 +334,7 @@ pub struct PdfView {
     back: Vec<Mark>,
     finding: bool,
     finder: Finder,
+    find_options: FindOptions,
     /// The current hit is still to be scrolled to.
     reveal: bool,
     query: Entity<Input>,
@@ -426,6 +442,7 @@ impl PdfView {
             back: Vec::new(),
             finding: false,
             finder: Finder::default(),
+            find_options: FindOptions::default(),
             reveal: false,
             query,
             password,
@@ -650,7 +667,7 @@ impl PdfView {
     pub fn selected_text(&self, cx: &App) -> Task<String> {
         let (Some(s), Some(doc)) = (self.selection, self.document()) else { return Task::ready(String::new()) };
         let doc = doc.clone();
-        let text = self.workers.run(move || {
+        let text = self.workers.run_untimed(move || {
             let mut out = String::new();
             let pages = s.pages(doc.page_count());
             for page in pages.clone() {
@@ -694,6 +711,46 @@ impl PdfView {
         cx.notify();
     }
 
+    pub fn find_options(&self) -> FindOptions { self.find_options }
+
+    /// Makes the search stricter or less so, and searches again.
+    pub fn set_find_options(&mut self, options: FindOptions, cx: &mut Context<Self>) {
+        self.find_options = options;
+        if self.finding { self.search(cx); }
+        cx.notify();
+    }
+
+    /// How many hits the search has found so far, while its bar is open.
+    pub fn hit_count(&self) -> usize { if self.finding { self.finder.count() } else { 0 } }
+
+    /// The hit the reader is at, counted from 0 in the order of the pages.
+    pub fn current_hit(&self) -> Option<usize> { self.finder.current_index().filter(|_| self.finding) }
+
+    /// Where hit `i` is, and what it says, for a list of them.
+    pub fn hit(&self, i: usize) -> Option<FoundText> {
+        let hit = self.finder.hit(i).filter(|_| self.finding)?;
+        let text = self.plain.get(hit.page)?.as_ref()?;
+        let line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let from = text[..hit.range.start].char_indices().rev().take(BEFORE_HIT).last().map_or(hit.range.start, |c| c.0);
+        let to = text[hit.range.end..].char_indices().nth(AFTER_HIT).map_or(text.len(), |c| hit.range.end + c.0);
+        let (before, after) = (&text[from..hit.range.start], &text[hit.range.end..to]);
+        // Spaces next to the hit count.
+        let spaced = |s: String, start: bool, there: bool| if !there || s.is_empty() { s } else if start { format!(" {s}") } else { format!("{s} ") };
+        Some(FoundText {
+            page: hit.page,
+            before: spaced(line(before), false, before.ends_with(char::is_whitespace)),
+            found: line(text.get(hit.range.clone())?),
+            after: spaced(line(after), true, after.starts_with(char::is_whitespace)),
+        })
+    }
+
+    pub fn go_to_hit(&mut self, i: usize, cx: &mut Context<Self>) {
+        if !self.finding { return; }
+        self.finder.select(i);
+        self.reveal = true;
+        cx.notify();
+    }
+
     pub fn next_hit(&mut self, cx: &mut Context<Self>) { self.step_hit(true, cx); }
 
     pub fn previous_hit(&mut self, cx: &mut Context<Self>) { self.step_hit(false, cx); }
@@ -707,8 +764,8 @@ impl PdfView {
 
     fn search(&mut self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).text().to_string();
-        if query != self.finder.query || self.plain.iter().all(|p| p.is_none()) {
-            self.finder.start(&query, self.layout.current(), self.plain.len());
+        if query != self.finder.query || self.finder.options != self.find_options || self.plain.iter().all(|p| p.is_none()) {
+            self.finder.start(&query, self.find_options, self.layout.current(), self.plain.len());
             // A job still out answers for the old query.
             self.searching = false;
         }
@@ -823,7 +880,7 @@ impl PdfView {
     /// Searches the next pages, as many as fit in a slice of time.
     fn search_on(&mut self, cx: &mut Context<Self>) {
         self.searching = true;
-        let query = self.finder.query.clone();
+        let (query, options) = (self.finder.query.clone(), self.finder.options);
         let next: Vec<(usize, Option<Arc<str>>)> = self.finder.wants(256).into_iter().map(|p| (p, self.plain[p].clone())).collect();
         let asked = query.clone();
         let look = move |doc: &Document| {
@@ -831,7 +888,7 @@ impl PdfView {
             let mut out = Vec::new();
             for (page, known) in next {
                 let text = known.unwrap_or_else(|| doc.text(page).map_or("".into(), |t| t.text.into()));
-                let found = find(&text, &query);
+                let found = find_with(&text, &query, options);
                 out.push((page, text, found));
                 if begun.elapsed() > SEARCH_SLICE { break; }
             }
@@ -839,7 +896,7 @@ impl PdfView {
         };
         self.answer(cx, look, move |view, found, cx| {
             // The query changed meanwhile, and another job is out for it or will be.
-            if view.finder.query != asked {
+            if (&view.finder.query, view.finder.options) != (&asked, options) {
                 for (page, text, _) in found.into_iter().flatten() { view.plain[page] = Some(text); }
                 return;
             }
@@ -918,7 +975,7 @@ impl PdfView {
         }
     }
 
-    pub(crate) fn failure(&self, page: usize) -> Option<Error> { self.failed.get(&page).copied() }
+    pub(crate) fn failure(&self, page: usize) -> Option<SharedString> { self.failed.get(&page).map(|_| self.words.bad_page.clone()) }
 
     /// The boxes to highlight on a page, with their colors.
     pub(crate) fn highlights(&self, page: usize) -> Vec<(Rect, Hsla)> {
@@ -1071,7 +1128,7 @@ impl PdfView {
         let Over::Link { page, i } = self.over else { return None };
         Some(match &self.pages.get(&page)?.links.get(i)?.target {
             Target::Nothing => return None,
-            Target::Page(to) => self.words.to_page.replace("{page}", &self.page_name(to.page)),
+            Target::Page(to) => self.words.page(&self.page_name(to.page)),
             Target::Uri(address) if may_open(address) => address.clone(),
             Target::Uri(address) => self.words.not_opened.replace("{address}", address),
             Target::File { path, .. } => self.words.other_file.replace("{path}", path),
@@ -1088,6 +1145,12 @@ impl PdfView {
             .hover(move |s| s.bg(hover))
             .child(label.into())
             .on_click(cx.listener(move |view, _, window, cx| act(view, window, cx)))
+    }
+
+    /// A button that stays down while it is on.
+    fn switch(&self, id: &'static str, label: impl Into<SharedString>, on: bool, cx: &mut Context<Self>, act: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> impl IntoElement {
+        let down = self.theme.selection;
+        div().rounded_md().when(on, |d| d.bg(down)).child(self.button(id, label, cx, move |view, _, cx| act(view, cx)))
     }
 
     fn field(&self, input: &Entity<Input>, width: Pixels) -> impl IntoElement {
@@ -1107,6 +1170,12 @@ impl PdfView {
             .child(self.field(&self.query, px(260.0)))
             .child(self.button("previous", "‹", cx, |view, _, cx| view.previous_hit(cx)))
             .child(self.button("next", "›", cx, |view, _, cx| view.next_hit(cx)))
+            .child(self.switch("case", "Aa", self.find_options.match_case, cx, |view, cx| {
+                view.set_find_options(FindOptions { match_case: !view.find_options.match_case, ..view.find_options }, cx);
+            }))
+            .child(self.switch("words", self.words.whole_words.clone(), self.find_options.whole_words, cx, |view, cx| {
+                view.set_find_options(FindOptions { whole_words: !view.find_options.whole_words, ..view.find_options }, cx);
+            }))
             .child(div().flex_1().child(self.finder.summary(&self.words)))
             .child(self.button("close", "×", cx, |view, window, cx| view.close_search(window, cx)))
     }
@@ -1183,6 +1252,8 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &NextField, window, cx| if v.in_field() { v.next_field(true, window, cx) } else { cx.propagate() }))
             .on_action(cx.listener(|v, _: &PreviousField, window, cx| if v.in_field() { v.next_field(false, window, cx) } else { cx.propagate() }))
             .on_action(cx.listener(|v, _: &LeaveField, window, cx| if v.in_field() { v.leave_field(window, cx) } else { cx.propagate() }))
+            .on_action(cx.listener(|v, _: &MatchCase, _, cx| v.set_find_options(FindOptions { match_case: !v.find_options.match_case, ..v.find_options }, cx)))
+            .on_action(cx.listener(|v, _: &WholeWords, _, cx| v.set_find_options(FindOptions { whole_words: !v.find_options.whole_words, ..v.find_options }, cx)))
             .on_action(cx.listener(|v, _: &OneColumn, _, cx| v.set_flow(Flow { across: Across::One, ..v.flow() }, cx)))
             .on_action(cx.listener(|v, _: &TwoColumns, _, cx| v.set_flow(Flow { across: Across::Two, ..v.flow() }, cx)))
             .on_action(cx.listener(|v, _: &BookColumns, _, cx| v.set_flow(Flow { across: Across::Book, ..v.flow() }, cx)))

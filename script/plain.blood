@@ -1,0 +1,98 @@
+/// Scripts that only call the standard functions, one after another, which is most of them. They run without an interpreter.
+namespace script
+
+priv struct Plain {
+    priv s: str,
+    priv at: u64,
+}
+
+priv fn Plain.skip(mut p: Plain) {
+    while p.at < p.s.len() {
+        let c = p.s.byte(p.at)
+        if c <= ' ' { p.at += 1 }
+        else if std.text.matches_at(p.s, p.at, "//") { while p.at < p.s.len() && p.s.byte(p.at) != '\n' && p.s.byte(p.at) != '\r' { p.at += 1 } }
+        else if std.text.matches_at(p.s, p.at, "/*") { p.at = (p.s.find_from("*/", p.at + 2) ?? p.s.len().saturating_sub(2)) + 2 }
+        else { return }
+    }
+}
+
+priv fn Plain.takes(mut p: Plain, c: u8) -> bool {
+    p.skip()
+    if p.at < p.s.len() && p.s.byte(p.at) == c { p.at += 1; true } else { false }
+}
+
+priv fn Plain.word(mut p: Plain) -> str {
+    p.skip()
+    let from = p.at
+    while p.at < p.s.len() && (std.text.is_ascii_alnum(p.s.byte(p.at)) || p.s.byte(p.at) == '_') { p.at += 1 }
+    p.s[from..p.at].clone()
+}
+
+priv fn Plain.quoted(mut p: Plain) -> Option<str> {
+    p.skip()
+    if p.at >= p.s.len() { return .None }
+    let end = p.s.byte(p.at)
+    if end != '"' && end != '\'' { return .None }
+    let from = p.at + 1
+    let i = from
+    while i < p.s.len() && p.s.byte(i) != end { if p.s.byte(i) == '\\' || p.s.byte(i) == '\n' { return .None }; i += 1 }
+    if i >= p.s.len() { return .None }
+    p.at = i + 1
+    .Some(p.s[from..i].clone())
+}
+
+priv fn Plain.arg(mut p: Plain) -> Option<Arg> {
+    if p.quoted() is .Some(s) { return .Some(.Text(s)) }
+    let close: u8 = ']'
+    if !p.takes('[') {
+        let minus = p.takes('-')
+        p.skip()
+        let from = p.at
+        while p.at < p.s.len() && (is_digit(p.s.byte(p.at)) || p.s.byte(p.at) == '.') { p.at += 1 }
+        if p.at > from {
+            let v = std.num.parse_f64(p.s[from..p.at]) catch { std.Malformed { .. } => return .None }
+            return .Some(.Num(if minus { 0.0 - v } else { v }))
+        }
+        if minus { return .None }
+        match p.word() { "true" => return .Some(.Flag(true)), "false" => return .Some(.Flag(false)), "new" => {}, _ => return .None }
+        if p.word() != "Array" || !p.takes('(') { return .None }
+        close = ')'
+    }
+    let out: Vec<str> = []
+    if p.takes(close) { return .Some(.List(move out)) }
+    loop {
+        out.push(p.quoted()?)
+        if p.takes(close) { return .Some(.List(move out)) }
+        if !p.takes(',') { return .None }
+    }
+}
+
+/// The calls in `source`, when it is nothing but calls of standard functions.
+priv fn plain_calls(source: str) -> Option<Vec<(str, Vec<Arg>)>> {
+    let p = Plain { s: source.clone(), at: 0 }
+    let out: Vec<(str, Vec<Arg>)> = []
+    loop {
+        while p.takes(';') {}
+        if p.at >= p.s.len() { return .Some(move out) }
+        let name = p.word()
+        if !name.starts_with("AF") || !p.takes('(') { return .None }
+        let args: Vec<Arg> = []
+        if !p.takes(')') {
+            loop {
+                args.push(p.arg()?)
+                if p.takes(')') { break }
+                if !p.takes(',') { return .None }
+            }
+        }
+        out.push((name, move args))
+    }
+}
+
+/// Runs `source` if it only calls standard functions, and tells whether it does.
+pub fn run_plain(mut w: World, source: str) -> bool {
+    let .Some(calls) = plain_calls(source) else { return false }
+    let blank = World.new()
+    for c in calls { if helper(mut blank, c.0, []).is_none() { return false } }
+    for c in calls { if w.event.ok { let _ = helper(mut w, c.0, c.1.view_of()) } }
+    true
+}

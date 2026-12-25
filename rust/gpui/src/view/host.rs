@@ -11,6 +11,7 @@ pub struct PdfWords {
     pub no_matches: SharedString,
     /// Which match shows: `{at}` and `{count}`. A `+` follows the count while there may be more.
     pub matches: SharedString,
+    pub whole_words: SharedString,
     /// In the empty password box.
     pub password: SharedString,
     pub locked: SharedString,
@@ -25,7 +26,14 @@ pub struct PdfWords {
     pub too_slow: SharedString,
     /// The view itself failed.
     pub internal: SharedString,
-    /// Where a link leads: `{page}`.
+    /// Over a page that cannot be drawn.
+    pub bad_page: SharedString,
+    /// Names of the sidebar's lists.
+    pub pages: SharedString,
+    pub outline: SharedString,
+    pub layers: SharedString,
+    pub results: SharedString,
+    /// Where a link or a search result leads: `{page}`.
     pub to_page: SharedString,
     /// A link to an `{address}` that the view does not follow.
     pub not_opened: SharedString,
@@ -40,6 +48,7 @@ impl Default for PdfWords {
             searching: "Searching".into(),
             no_matches: "No matches".into(),
             matches: "{at} of {count}".into(),
+            whole_words: "Whole words".into(),
             password: "Password".into(),
             locked: "This file is locked. Type its password to open it.".into(),
             wrong_password: "That password does not open it.".into(),
@@ -51,6 +60,11 @@ impl Default for PdfWords {
             too_large: "This file is too large to show.".into(),
             too_slow: "This file takes too long to show.".into(),
             internal: "This file cannot be shown.".into(),
+            bad_page: "This page cannot be drawn.".into(),
+            pages: "Pages".into(),
+            outline: "Outline".into(),
+            layers: "Layers".into(),
+            results: "Results".into(),
             to_page: "Page {page}".into(),
             not_opened: "Not opened from here: {address}".into(),
             other_file: "In another file: {path}".into(),
@@ -69,6 +83,8 @@ impl PdfWords {
         }
         .clone()
     }
+
+    pub(crate) fn page(&self, name: &str) -> String { self.to_page.replace("{page}", name) }
 }
 
 /// How long files may take, and what looks after it.
@@ -87,6 +103,8 @@ impl PdfView {
         self.words = words;
         cx.notify();
     }
+
+    pub fn words(&self) -> &PdfWords { &self.words }
 
     /// With `true` the host draws the search and password boxes and says why a file does not show, all with controls of its own.
     /// It passes on what is typed with [`PdfView::search_for`] and [`PdfView::unlock`], and the view leaves [`actions::Find`] to it.

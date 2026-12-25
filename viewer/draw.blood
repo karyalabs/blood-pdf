@@ -151,7 +151,8 @@ priv fn draw_pages(a: App, mut v: ui.View<Msg>) {
     let pane = viewer.layout.Spot { x: 0.0, y: 0.0, w: l.vw, h: l.vh }
     let z = size_of(pane, k)
     let hint = a.hint()
-    if hint != "" {
+    if a.form.asking is .Some(asked) { draw_question(a, asked, mut v, z.w) }
+    else if hint != "" {
         let t = ui.Theme.dark()
         let label = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), pad: ui.Insets.xy(8.0, 4.0), radius: 4.0 })
         let low = viewer.layout.Spot { x: 8.0 * k, y: l.vh - 36.0 * k, w: 0.0, h: 0.0 }

@@ -11,6 +11,8 @@ fn main() {
         .current_dir(&root)
         .args(["build", "pdfrender", "--emit", "staticlib", "-o"])
         .arg(&lib)
+        // Leaves out where in the source each check stands: only a trap's message uses it, and it takes a quarter of a megabyte.
+        .args((env::var("PROFILE").unwrap() == "release").then_some("--strip-blame"))
         .status()
         .expect("could not run `blood`; install it from https://github.com/anomalyco/blood");
     assert!(status.success(), "blood build pdfrender failed");

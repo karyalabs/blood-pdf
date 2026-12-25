@@ -1,0 +1,75 @@
+namespace script
+
+priv fn after(value: str, source: str) -> str {
+    let w = World.new()
+    w.now = time_of(2026.0, 11.0, 25.0, 0.0, 0.0, 0.0, 0.0)
+    w.items.push(Item { name: "a.x", value: "0.1" })
+    w.items.push(Item { name: "a.y", value: "0.2" })
+    w.items.push(Item { name: "b", value: "" })
+    w.items.push(Item { name: "c", value: "1.234,5" })
+    w.event = Event { name: "Format", target: .Some(2), value: value.clone() }
+    if !run_plain(mut w, source) { return "not plain" }
+    if w.event.ok { w.event.value.clone() } else { "refused" }
+}
+
+test "numbers are written the way scripts write them" {
+    let all: Vec<(f64, str)> = [
+        (1.0, "1"), (-0.5, "-0.5"), (1.0e21, "1e+21"), (1.0e20, "100000000000000000000"), (1.0e-7, "1e-7"), (0.000001, "0.000001"), (0.00012, "0.00012"),
+        (123456.789, "123456.789"), (1.5e300, "1.5e+300"), (-1.25e-9, "-1.25e-9"), (9007199254740992.0, "9007199254740992"), (0.0, "0"),
+    ]
+    for (v, s) in all { assert number_text(v) == s }
+    assert fixed_text(1.005, 2) == "1.01" && fixed_text(0.05, 1) == "0.1" && fixed_text(2.5, 0) == "3" && fixed_text(1.0e18, 2) == "1000000000000000000.00"
+}
+
+test "number formats" {
+    assert after("1234.5", "AFNumber_Format(2, 0, 0, 0, \"$\", true);") == "$1,234.50"
+    assert after("-1234.5", "AFNumber_Format(2, 0, 0, 0, \"$\", true);") == "-$1,234.50"
+    assert after("-1234567.891", "AFNumber_Format(2, 2, 2, 0, \" \u{20ac}\", false)") == "(1.234.567,89 \u{20ac})"
+    assert after("-3", "AFNumber_Format(0, 1, 1, 0, '', false)") == "3"
+    assert after("1234.5", "AFNumber_Format(1, 4, 0, 0, '', false)") == "1'234.5"
+    assert after("-0.001", "AFNumber_Format(2, 0, 0, 0, '', false)") == "0.00"
+    assert after("", "AFNumber_Format(2, 0, 0, 0, '', false)") == ""
+    assert after("0.125", "AFPercent_Format(1, 0)") == "12.5%"
+}
+
+test "typed numbers are checked and lose their marks" {
+    let us = "AFNumber_Keystroke(2, 0, 0, 0, \"$\", true);"
+    assert after("$1,234.50", us) == "1234.50" && after("-.5", us) == "-0.5" && after("(7)", us) == "-7" && after("12a", us) == "refused" && after("1,2", us) == "refused"
+    let de = "AFNumber_Keystroke(2, 3, 0, 0, '', true);"
+    assert after("1234,5", de) == "1234.5" && after("1.234,5", de) == "1234.5" && after("12.5", de) == "12.5" && after("1,2,3", de) == "refused"
+    assert after("5%", "AFPercent_Keystroke(2, 0)") == "0.05"
+}
+
+test "sums, averages and groups of fields" {
+    assert after("", "AFSimple_Calculate(\"SUM\", new Array (\"a.x\", \"a.y\"));") == "0.3"
+    assert after("", "AFSimple_Calculate('SUM', ['a', 'b', 'missing']) ;") == "0.3"
+    assert after("", "AFSimple_Calculate('AVG', 'a, b')") == "0.1"
+    assert after("", "AFSimple_Calculate('PRD', ['a'])") == "0.02"
+    assert after("", "AFSimple_Calculate('MAX', ['c', 'a'])") == "1234.5"
+    assert after("", "/* calc */ AFSimple_Calculate('MIN', ['c', 'a.y']) // done") == "0.2"
+}
+
+test "dates are read in the order of their pattern" {
+    let f = "AFDate_FormatEx(\"mm/dd/yyyy\");"
+    assert after("1/2/26", f) == "01/02/2026" && after("Jan 2, 1999", f) == "01/02/1999" && after("2026-03-04", f) == "03/04/2026" && after("12252026", f) == "12/25/2026" && after("3/4", f) == "03/04/2026"
+    assert after("4.3.2026", "AFDate_FormatEx('dddd, d mmmm yyyy')") == "Wednesday, 4 March 2026"
+    assert after("2/30/2026", "AFDate_KeystrokeEx('m/d/yyyy')") == "refused" && after("hello 1", "AFDate_KeystrokeEx('m/d/yyyy')") == "refused"
+    assert after("2/29/2024", "AFDate_KeystrokeEx('m/d/yyyy')") == "2/29/2024"
+    assert after("1:05 pm", "AFTime_Format(0)") == "13:05" && after("13:05", "AFTime_Format(1)") == "1:05 pm" && after("25:00", "AFTime_Keystroke(0)") == "refused"
+    for t in [0.0f64, -1.0, 951_782_400_000.0, 4_102_444_799_999.0, -62_135_596_800_000.0] {
+        let m = moment_of(t)
+        assert time_of(m.year.to_f64(), m.month.to_f64(), m.day.to_f64(), m.hour.to_f64(), m.minute.to_f64(), m.second.to_f64(), m.ms.to_f64()) == t
+    }
+    assert moment_of(0.0).weekday == 4
+}
+
+test "phone numbers, masks and ranges" {
+    assert after("5551234567", "AFSpecial_Format(2)") == "(555) 123-4567" && after("123456789", "AFSpecial_Format(3)") == "123-45-6789" && after("12", "AFSpecial_Format(0)") == "12"
+    assert after("123", "AFSpecial_Keystroke(0)") == "refused" && after("(555) 123-4567", "AFSpecial_Keystroke(2)") == "(555) 123-4567"
+    assert after("ab12", "AFSpecial_KeystrokeEx('AA-99')") == "ab-12" && after("a112", "AFSpecial_KeystrokeEx('AA-99')") == "refused"
+    assert after("5", "AFRange_Validate(true, 0, true, 10)") == "5" && after("11", "AFRange_Validate(true, 0, true, 10)") == "refused"
+}
+
+test "anything else is not plain" {
+    for s in ["event.value = 1", "AFSimple_Calculate('SUM', x)", "AFNumber_Format(1", "AFUnknown()", "AFMakeNumber(\"a\\n\")"] { assert after("", s) == "not plain" }
+}

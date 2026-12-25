@@ -18,12 +18,10 @@ priv struct Appearance {
 }
 
 /// The appearances page `p` shows, in drawing order. Damaged annotations are left out.
-priv fn page_appearances(data: [u8], mut doc: pdf.Doc, form: Form, p: pdf.PageInfo, layers: Layers) -> Vec<Appearance> {
+priv fn page_appearances(data: [u8], mut doc: pdf.Doc, form: Form, marks: Marks, p: pdf.PageInfo, layers: Layers) -> Vec<Appearance> {
     let out: Vec<Appearance> = []
-    let .Some(page) = (try pdf.get_obj(data, mut doc, p.obj_num)).ok() else { return out }
-    let .Some(list) = (try dict_find(data, mut doc, page, "Annots")).ok() ?? .None else { return out }
-    for i in 0..array_len(doc, list) {
-        let .Some(a) = (try array_item(data, mut doc, list, i)).ok() ?? .None else { continue }
+    for e in marks_on(data, mut doc, marks, p) {
+        let a = e.id
         if switched_off(layers, data, mut doc, a) { continue }
         let shown = (try appearance_of(data, mut doc, form, a)).ok() ?? .None
         if shown is .Some(found) { out.push(found) }
@@ -32,7 +30,7 @@ priv fn page_appearances(data: [u8], mut doc: pdf.Doc, form: Form, p: pdf.PageIn
 }
 
 priv fn appearance_of(data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId) -> Option<Appearance> fails { pdf.Error } {
-    let flags = (number_at(data, mut doc, a, "F")? ?? 0.0).to_i64()
+    let flags = annot_flags(data, mut doc, form, a)?
     let kind = name_at(data, mut doc, a, "Subtype")?
     if flags & (HIDDEN | NO_VIEW) != 0 || kind == "Popup" { return .None }
     let is_field = kind == "Widget"
@@ -111,9 +109,12 @@ priv fn put_op(mut o: Ops, operands: [f64], name: str) {
         let n = (std.num.clamp<f64>(if v.is_finite() { v } else { 0.0 }, -1.0e9, 1.0e9) * 10000.0).round().to_i64()
         if n < 0 { o.out.push_byte('-'); n = 0 - n }
         o.out.push_u64((n / 10000).to_u64())
-        o.out.push_byte('.')
         let rest = (n % 10000).to_u64()
-        for unit in [1000u64, 100, 10, 1] { o.out.push_byte('0' + (rest / unit % 10).to_u8()) }
+        // Some operators take whole numbers only.
+        if rest != 0 {
+            o.out.push_byte('.')
+            for unit in [1000u64, 100, 10, 1] { o.out.push_byte('0' + (rest / unit % 10).to_u8()) }
+        }
         o.out.push_byte(' ')
     }
     o.out.push_str(name)
