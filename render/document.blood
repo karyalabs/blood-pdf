@@ -56,6 +56,8 @@ pub struct Document {
 /// Keeps `bytes` for `copy_held`, and answers how many there are.
 pub fn Document.hold(mut d: Document, move bytes: Vec<u8>) -> u64 { d.held = move bytes; d.held.len() }
 
+pub fn Document.held_len(d: Document) -> u64 { d.held.len() }
+
 /// Copies out what `hold` kept. False when `out` is too short.
 pub fn Document.copy_held(d: Document, mut out: [u8]) -> bool {
     if out.len() < d.held.len() { return false }
