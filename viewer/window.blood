@@ -300,6 +300,14 @@ priv fn App.search(mut a: App) {
 }
 
 priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let before = a.presenting()
+    let out = take(mut a, move msg, move cmds)
+    // A presentation has the whole screen, however it was started or left.
+    if a.presenting() != before { out.fullscreen() }
+    move out
+}
+
+priv fn take(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let k = a.layout.backing
     if update_prose(mut a, msg) { return move cmds }
     match move msg {
@@ -681,6 +689,7 @@ priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut
         let vh = std.num.max<f64>((vp.h - a.bars_height()).to_f64(), 1.0)
         let vw = std.num.max<f64>((vp.w - (if a.outline_open { SIDE_PT } else { 0.0 }) - (if a.marking.listed { SIDE_PT } else { 0.0 })).to_f64(), 1.0)
         if a.layout.resize(std.f64.round(vw * backing), std.f64.round(vh * backing), backing) { a.scroll_outline(0.0); w.invalidate() }
+        if turn == 1 { go_to_last(mut a, data) }
         let typing: Typing = if w.focused() == query_id() { .Query } else if w.focused() == page_id() { .Page } else if w.focused() == entry_id() { .Form } else if w.focused() == remark_id() { .Remark } else if w.focused() == print_pages_id() { .Print } else { .Nothing }
         if typing != a.typing {
             // The keyboard went elsewhere, or the field was scrolled out of the window.
@@ -707,6 +716,7 @@ priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut
         let wait: u64 = if !(did is .Nothing) { 0 } else if scrolled || w.wants_frame() { 16 } else { 1000 }
         if !sh.poll_inputs_with(wait, mut into, mut w, mut a, ui.OutlineText {}, draw, update) { break }
     }
+    keep_last(a, data)
     // The window's own close button does not wait for an answer, so what was filled in goes to a copy.
     a.leave_field()
     a.end_remark(true)

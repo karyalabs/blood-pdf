@@ -1,0 +1,54 @@
+/// Opens a file where the reader last left it. What is kept is a fingerprint of the file, a page and a height, never a name.
+namespace viewer
+
+/// How much of either end of a file goes into its fingerprint. The whole of a large one would take a while.
+priv const END_BYTES: u64 = 65536
+
+/// The folder for it, where each system keeps such things. Empty when there is none.
+priv fn last_folder() -> str needs { std.sys.Env } {
+    match std.os.target() {
+        .Windows => if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(d) { "$d/blood-pdf-viewer" } else { "" },
+        .MacOs => if std.sys.Env.var_non_empty("HOME") is .Some(h) { "$h/Library/Application Support/blood-pdf-viewer" } else { "" },
+        _ => if std.sys.Env.var_non_empty("XDG_STATE_HOME") is .Some(d) { "$d/blood-pdf-viewer" } else if std.sys.Env.var_non_empty("HOME") is .Some(h) { "$h/.local/state/blood-pdf-viewer" } else { "" },
+    }
+}
+
+priv fn fingerprint(data: [u8]) -> str {
+    let n = data.len()
+    let h = std.hash.Blake3.new()
+    h.update(std.bytes.of_str("$n ").view_of())
+    h.update(data[0..std.num.min<u64>(n, END_BYTES)])
+    h.update(data[n.saturating_sub(END_BYTES)..n])
+    let sum = h.finish()
+    let digits = "0123456789abcdef"
+    let out: str = ""
+    for i in 0..16u64 {
+        let hi = (sum[i] >> 4).to_u64()
+        let lo = (sum[i] & 15).to_u64()
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+    }
+    out
+}
+
+priv fn kept_places() -> str needs { std.sys.Fs, std.sys.Env } {
+    let folder = last_folder()
+    // Nothing was kept yet, or it cannot be read; either way the file opens at its start.
+    if folder == "" { "" } else { (try std.sys.Fs.read_text("$folder/places")).ok() ?? "" }
+}
+
+/// Goes to where this file was left. The window's size has to be known.
+priv fn go_to_last(mut a: App, data: [u8]) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(m) = viewer.layout.last_place(kept_places(), fingerprint(data), a.layout.page_count()) else { return }
+    a.layout.go_to(m.page)
+    a.layout.scroll(0.0, a.layout.page_spot(m.page).y + m.y * a.layout.scale())
+}
+
+/// Keeps where the reader is. Not being able to is no reason to hold up closing the window.
+priv fn keep_last(a: App, data: [u8]) needs { std.sys.Fs, std.sys.Env } {
+    let folder = last_folder()
+    if folder == "" { return }
+    let text = viewer.layout.with_place(kept_places(), fingerprint(data), a.layout.mark_at(0.0, 0.0))
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => return }
+    std.sys.Fs.write_atomic("$folder/places", std.bytes.of_str(text).view_of()) catch { std.sys.IoError { .. } => return }
+}

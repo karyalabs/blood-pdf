@@ -26,7 +26,7 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Turn the view | (A) F (O) J | yes | yes | yes | 1 |
 | Dark pages, own paper and text colors | A F (O) | yes | yes | yes | 1 |
 | Layer switch | (A) X F (O) (J) P M | yes | yes | yes | 1 |
-| Full screen presentation | (A) X F O J | n/a | in its window | yes | 1 |
+| Full screen presentation | (A) X F O J | n/a | yes | yes | 1 |
 | Open the way the file asks (layout, page, panel) | (A X F O J) | yes | yes | yes | 1 |
 | Print | A X F (O) J | yes | yes, not on Windows | yes, not on Windows | 1 |
 | Document properties | A X F (O J) | yes | yes, not its fonts | yes, not its fonts | 2 |
@@ -35,7 +35,7 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Zoom to a box (marquee), magnifier | X F (A O) | n/a | no | the box | 2 |
 | Hand tool | (A X) F (O) J | n/a | no | yes | 2 |
 | Copy part of a page as an image | X F (A O) | yes | no | yes | 2 |
-| Remember the last page of a file | (A X F O J) | n/a | no | the host keeps it | 2 |
+| Remember the last page of a file | (A X F O J) | n/a | yes | the host keeps it | 2 |
 | Page transitions, timed advance | X F (O) | no | no | timed only | 3 |
 | Automatic scrolling | X F (A O) | n/a | no | yes | 3 |
 | Split window, several files in tabs | X F (A O) | n/a | no | no | 3 |

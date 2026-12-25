@@ -310,13 +310,15 @@ keeps each page's text so that the next one is quicker.
 
 `looks.blood` has the ways to look at a document: one or two pages across, one row at a time, turned, dark or sepia paper, layers off, a
 presentation, and the list beside the pages with small pictures of them. `viewer/layout` puts pages in rows for that. A file's own wish
-for layout and side panel is followed when it opens. Blood's `ui` cannot put a window on the whole screen, so a presentation fills the
-window it is in. Changed colors, layers or turns drop every tile and draw them again.
+for layout and side panel is followed when it opens. A presentation takes the whole screen. Changed colors, layers or turns drop every tile and draw them again.
 
 `print.blood` is the print panel. It finds printers with `lpstat` and hands `Document.print_copy` to `lp`, each choice an argument of its own
 (`viewer/layout/printing.blood`, the same rules as `printer.rs` in the GPUI view). A document that does not allow printing gets no button for
 it, and one that asks to be printed only opens the panel. `details.blood` lists the document's properties. A search can match case and take
 whole words only.
+
+`last.blood` opens a file where it was last left. It keeps a fingerprint of the file, a page and a height for the last 500 files, never a
+name, in the folder each system has for such things (`~/.local/state/blood-pdf-viewer` on Linux). It is written when the window closes.
 
 A link in a file can name any program's address, so only `http`, `https` and `mailto` ones open. The address goes
 to the system's opener as one argument, never through a shell.
