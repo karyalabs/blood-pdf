@@ -218,6 +218,12 @@ with hayro 0.10 on one thread:
 Corpus against Poppler 26.10 with the Mac's own fonts: 1,233 drawn, 4 refused, 5 of the wrong size, 32 without a reference, and
 578 / 947 / 1,104 within 0.1 / 1 / 5%. Both the version of Poppler and the fonts differ from the Linux runs, so compare Mac runs with Mac runs.
 
+### On a graphics card
+
+`rust/gpu` against our own processor path, page 1 of the 1,274 corpus files at 1x, on a software Vulkan driver (llvmpipe): 1,238 drawn both
+ways, 1,233 of them with no color channel more than 2 of 255 levels apart, 13 left to the processor and 23 that neither can draw. The other five differ
+by up to 65 levels in at most 0.3% of their pixels.
+
 ## Size
 
 `python3 tools/size.py` measures what the engine adds to a stripped Rust program that uses all of it, on Linux x86-64. No fonts are in it:

@@ -242,6 +242,21 @@ a name that is free, because `ui` has no save dialog on Linux.
 
 Left out for now: signing, links to other files, and reaching links without a pointer.
 
+## Graphics card
+
+`rust/gpu` is a crate of its own, `blood-pdf-gpu`, which nothing else needs. `render/record.blood` goes through a page as if to draw it, but
+notes shapes: outlines as straight lines, clips, groups and blend modes. Pictures, patterns, shadings and soft masks are still drawn
+by the processor and noted as pixels. `tiles.rs` sorts the shapes into tiles of 16 by 16 pixels on a few threads and leaves out what
+is hidden, and one compute shader (`fine.wgsl`, through wgpu) fills the pixels with the sums of `render/blend.blood`. A change to those
+sums has to be made in both. A page is noted once and can then be drawn at any zoom. Noted pixels are stretched then, so note
+the page again when the zoom comes to rest.
+
+`Gpu::draw` falls back to the processor when there is no graphics card, and for pages with knockout groups, coordinates past 100,000 pixels
+or more than 64 million noted pixels. The tests draw random pages both ways; set `BLOOD_PDF_SOFTWARE_GPU=1` to run them on an imitated card.
+
+Left out for now: the GPUI view does not use it. GPUI 0.3 takes images from memory, and from the
+card only as a `CVPixelBuffer` on macOS and iOS, so elsewhere the pixels would come back from the card first.
+
 ## GPUI view
 
 `rust/gpui` is a crate of its own, `blood-pdf-gpui`, so that `blood-pdf` stays free of GPUI. `PdfView` is a GPUI view that fills the
