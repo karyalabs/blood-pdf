@@ -1,0 +1,115 @@
+/// What a script sees and can change: the fields of a form by value, the event it runs for, and what it asks of the reader.
+/// The host copies fields in and changes out, so a script never touches the document, a file or the network.
+namespace script
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Text, Check, Radio, Button, List, Combo, Signature }
+
+/// One field. Several places on the pages that share a name are one.
+pub struct Item {
+    pub name: str,
+    pub kind: Kind = .Text,
+    /// The text, what a choice stores, or the state of a button.
+    pub value: str = "",
+    /// What a reset puts back.
+    pub initial: str = "",
+    /// For a choice, what it stores and what it shows.
+    pub options: Vec<(str, str)> = [],
+    /// For a check box or radio button, the states its places are on in.
+    pub states: Vec<str> = [],
+    pub read_only: bool = false,
+    pub required: bool = false,
+    pub multiline: bool = false,
+    pub limit: u64 = 0,
+    pub page: u64 = 0,
+    pub label: str = "",
+    /// 0 shown, 1 hidden, 2 shown but not printed, 3 printed but not shown.
+    pub display: u64 = 0,
+    /// A script set `value`, `display` or `read_only`.
+    pub set: bool = false,
+    pub redrawn: bool = false,
+}
+
+/// What happened. A script answers by changing `value` and `ok`.
+pub struct Event {
+    /// `Keystroke`, `Validate`, `Calculate`, `Format`, `Mouse Up` or `Open`.
+    pub name: str = "",
+    /// The number of the field it happened to, and of the one whose change led to it.
+    pub target: Option<u64> = .None,
+    pub source: Option<u64> = .None,
+    pub value: str = "",
+    pub commit: bool = true,
+    pub ok: bool = true,
+    /// Whether a format asks for red.
+    pub red: bool = false,
+    pub shift: bool = false,
+    pub ctrl: bool = false,
+}
+
+/// Something only the host can do, after asking the reader where that matters.
+@derive(Eq, Show)
+pub enum Request {
+    /// Text for the reader.
+    Alert(str),
+    Beep,
+    /// Shows a page, counted from 0.
+    Page(u64),
+    Print,
+    /// An address to open.
+    Open(str),
+    /// Puts the fields named back, or all when there are none.
+    Reset(Vec<str>),
+    /// Sends the form to an address, as `HTML`, `FDF`, `XFDF` or `PDF`.
+    Submit { url: str, format: str, names: Vec<str>, empty: bool },
+    Focus(str),
+}
+
+/// A script may ask for this much in one go.
+pub const MAX_REQUESTS: u64 = 64
+
+pub struct World {
+    pub items: Vec<Item>,
+    pub event: Event,
+    pub requests: Vec<Request>,
+    /// Milliseconds since 1970 on the reader's clock and in their time zone.
+    pub now: f64 = 0.0,
+    pub page_count: u64 = 1,
+    pub page: u64 = 0,
+    pub title: str = "",
+    pub file_name: str = "",
+}
+
+pub fn World.new() -> World { World { items: [], event: Event {}, requests: [] } }
+
+pub fn World.ask(mut w: World, move r: Request) { if w.requests.len() < MAX_REQUESTS { w.requests.push(move r) } }
+
+pub fn World.find(w: World, name: str) -> Option<u64> {
+    for i in 0..w.items.len() { if w.items[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// The fields called `name`, or those below it.
+pub fn World.under(w: World, name: str) -> Vec<u64> {
+    if w.find(name) is .Some(i) { return [i] }
+    let out: Vec<u64> = []
+    for i in 0..w.items.len() {
+        let n = w.items[i].name
+        if n.len() > name.len() && n.starts_with(name) && n.byte(name.len()) == '.' { out.push(i) }
+    }
+    out
+}
+
+/// Puts `value` in field `i`, as a script does.
+pub fn World.put(mut w: World, i: u64, value: str) {
+    if w.items[i].value == value { return }
+    w.items[i].value = value.clone()
+    w.items[i].set = true
+}
+
+priv fn target_name(w: World) -> str { if w.event.target is .Some(i) && i < w.items.len() { w.items[i].name.clone() } else { "" } }
+
+/// Refuses the event's value and says why.
+priv fn refuse(mut w: World, why: str) {
+    w.event.ok = false
+    w.ask(.Alert(why.clone()))
+}

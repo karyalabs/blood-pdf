@@ -9,7 +9,7 @@ mod text;
 pub use form::{Field, FieldId, FieldKind, FieldValue};
 pub use look::{Layer, Opening, PageLayout, SidePanel};
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
-pub use text::{find, PageText, Rect};
+pub use text::{find, find_with, FindOptions, PageText, Rect};
 
 use std::sync::{Arc, Mutex};
 
