@@ -80,7 +80,8 @@ priv fn Recorder.path(mut r: Recorder, path: svg.PathBuf, tf: svg.Transform) -> 
     let number = (r.paths.len() / 2).to_u32()
     r.paths.push(from.to_u32())
     r.paths.push(r.ends.len().to_u32())
-    let has_sub = false
+    // A line may go on from where an outline was closed, but not from nowhere.
+    let has_sub = false; let has_closed = false
     let cx: f64 = 0.0; let cy: f64 = 0.0; let sx: f64 = 0.0; let sy: f64 = 0.0
     for cmd in path.cmds {
         match cmd {
@@ -89,24 +90,24 @@ priv fn Recorder.path(mut r: Recorder, path: svg.PathBuf, tf: svg.Transform) -> 
                 let p = tf.apply(x, y)
                 cx = p.x; cy = p.y; sx = cx; sy = cy
                 r.point(cx, cy)
-                has_sub = true
+                has_sub = true; has_closed = false
             }
-            .Close => { if has_sub { r.close(mut from); has_sub = false; cx = sx; cy = sy } }
+            .Close => { if has_sub { r.close(mut from); has_sub = false; has_closed = true; cx = sx; cy = sy } }
             .Line { x, y } => {
-                if !has_sub { r.point(cx, cy); has_sub = true }
+                if !has_sub { if !has_closed { continue }; r.point(cx, cy); has_sub = true }
                 let p = tf.apply(x, y)
                 cx = p.x; cy = p.y
                 r.point(cx, cy)
             }
             .Quad { cx: qx, cy: qy, x, y } => {
-                if !has_sub { r.point(cx, cy); has_sub = true }
+                if !has_sub { if !has_closed { continue }; r.point(cx, cy); has_sub = true }
                 let q = tf.apply(qx, qy)
                 let e = tf.apply(x, y)
                 r.curve(cx, cy, cx + (2.0 / 3.0) * (q.x - cx), cy + (2.0 / 3.0) * (q.y - cy), e.x + (2.0 / 3.0) * (q.x - e.x), e.y + (2.0 / 3.0) * (q.y - e.y), e.x, e.y)
                 cx = e.x; cy = e.y
             }
             .Cubic { c1x, c1y, c2x, c2y, x, y } => {
-                if !has_sub { r.point(cx, cy); has_sub = true }
+                if !has_sub { if !has_closed { continue }; r.point(cx, cy); has_sub = true }
                 let a = tf.apply(c1x, c1y)
                 let b = tf.apply(c2x, c2y)
                 let e = tf.apply(x, y)
