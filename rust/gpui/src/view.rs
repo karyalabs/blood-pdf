@@ -5,6 +5,7 @@ mod host;
 pub(crate) mod look;
 mod motion;
 mod marks;
+mod measure;
 mod pages;
 mod print;
 mod tool;
@@ -30,6 +31,7 @@ pub(crate) use marks::Sketch;
 pub use print::PrintWords;
 pub use tool::{PdfPlace, Tool};
 pub use look::Paper;
+pub use measure::Measured;
 pub use pages::Choose;
 
 use crate::{
@@ -53,7 +55,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, Properties, EndPresentation, NextPaper, Annotate, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow,
+            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, Properties, EndPresentation, NextPaper, Annotate, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow,
             DeletePages, UndoPages, RedoPages, ChooseAllPages,
         ]
     );
@@ -374,6 +376,7 @@ pub struct PdfView {
     turns: u64,
     tool: Tool,
     motion: motion::Motion,
+    measuring: measure::Measuring,
     /// The box that says what the document is shows.
     about: bool,
     /// Where to go once the view has a size.
@@ -499,6 +502,7 @@ impl PdfView {
             turns: 0,
             tool: Tool::Text,
             motion: Default::default(),
+            measuring: Default::default(),
             about: false,
             returning: None,
             rearranging: pages::Rearranging::default(),
@@ -628,6 +632,7 @@ impl PdfView {
         self.rights = Permissions::ALL;
         self.print = None;
         self.marking.forget();
+        self.measuring.turned();
         self.returning = None;
         self.rearranging = pages::Rearranging::default();
         self.attachments.clear();
@@ -1145,7 +1150,7 @@ impl PdfView {
             return self.moved(cx);
         }
         if self.press_mark(x, y, window, cx) { return self.leave_field(window, cx); }
-        let boxing = matches!(self.tool, Tool::Zoom | Tool::Picture) && !self.presenting();
+        let boxing = matches!(self.tool, Tool::Zoom | Tool::Picture | Tool::Measure) && !self.presenting();
         let under = if boxing { Over::Nothing } else { self.under(x, y) };
         if let Over::Field { page, i } = under {
             self.selection = None;
@@ -1159,7 +1164,7 @@ impl PdfView {
             _ => None,
         };
         if self.presenting() && self.pressed.is_none() { self.flip(!extend, cx); return; }
-        if !self.presenting() && self.use_tool(x, y, extend, cx) { return; }
+        if !self.presenting() && self.use_tool(x, y, clicks, extend, cx) { return; }
         let head = self.layout.mark_at(x, y);
         let unit = match clicks { 0 | 1 => Unit::Letter, 2 => Unit::Word, _ => Unit::Line };
         self.selection = Some(match self.selection.filter(|s| extend && !s.all) {
@@ -1194,6 +1199,7 @@ impl PdfView {
             }
             Drag::Mark => self.drag_mark(x, y, cx),
             Drag::None => {
+                if self.measure_to(x, y, cx) { return; }
                 let over = if inside { self.under(x, y) } else { Over::Nothing };
                 if over != self.over { self.over = over; cx.notify(); }
             }
@@ -1271,6 +1277,7 @@ impl PdfView {
         if self.finding { return self.close_search(window, cx); }
         if self.presenting() { return self.end_presentation(window, cx); }
         if self.motion_stops(cx) { return; }
+        if self.measuring.forget() { return cx.notify(); }
         if self.tool != Tool::Text { return self.set_tool(Tool::Text, cx); }
         // With nothing of its own to leave, the key is the host's.
         if self.selection.take().is_none() { cx.propagate(); }
@@ -1279,7 +1286,7 @@ impl PdfView {
 
     /// Where the link the keyboard is at leads, or the one under the pointer.
     fn hint(&self) -> Option<SharedString> {
-        self.stop_hint().or_else(|| if let Over::Link { page, i } = self.over { self.leads_to(page, i) } else { None })
+        self.measured().or_else(|| self.stop_hint()).or_else(|| if let Over::Link { page, i } = self.over { self.leads_to(page, i) } else { None })
     }
 
     fn button(&self, id: &'static str, label: impl Into<SharedString>, cx: &mut Context<Self>, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> gpui::Stateful<gpui::Div> {
@@ -1426,6 +1433,7 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &TextTool, _, cx| v.set_tool(Tool::Text, cx)))
             .on_action(cx.listener(|v, _: &HandTool, _, cx| v.set_tool(Tool::Hand, cx)))
             .on_action(cx.listener(|v, _: &ZoomTool, _, cx| v.set_tool(Tool::Zoom, cx)))
+            .on_action(cx.listener(|v, _: &MeasureTool, _, cx| v.set_tool(Tool::Measure, cx)))
             .on_action(cx.listener(|v, _: &PictureTool, _, cx| v.set_tool(Tool::Picture, cx)))
             .on_action(cx.listener(|v, _: &Properties, _, cx| if v.host_controls { cx.propagate() } else { v.show_properties(!v.about, cx) }))
             .on_action(cx.listener(|v, _: &Print, window, cx| if v.host_controls { cx.propagate() } else { v.show_print(window, cx) }))

@@ -14,6 +14,12 @@ pub struct PdfWords {
     pub whole_words: SharedString,
     /// The switch that makes accents count in a search.
     pub accents: SharedString,
+    /// What the measuring tool found, and the units of a page without a scale.
+    pub distance: SharedString,
+    pub perimeter: SharedString,
+    pub area: SharedString,
+    pub millimeters: SharedString,
+    pub square_millimeters: SharedString,
     /// What a screen reader calls the search bar's buttons that only show a sign.
     pub previous_match: SharedString,
     pub next_match: SharedString,
@@ -70,6 +76,11 @@ impl Default for PdfWords {
             matches: "{at} of {count}".into(),
             whole_words: "Whole words".into(),
             accents: "Accents".into(),
+            distance: "Distance".into(),
+            perimeter: "Perimeter".into(),
+            area: "Area".into(),
+            millimeters: "mm".into(),
+            square_millimeters: "mm²".into(),
             previous_match: "Previous match".into(),
             next_match: "Next match".into(),
             match_case: "Match case".into(),

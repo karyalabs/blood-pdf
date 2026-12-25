@@ -175,7 +175,7 @@ priv fn Document.repair(mut d: Document, data: [u8]) {
 priv fn make_sound(mut d: Document, data: [u8]) {
     if d.mended { return }
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
-    let sound = for n in 1..std.num.min<u64>(d.doc.declared_size, bytes.len()) { if (try pdf.get_obj(bytes, mut d.doc, n.to_u32())).is_err() { break false } } else { true }
+    let sound = for n in 1..std.num.min<u64>(d.doc.count(), bytes.len()) { if (try pdf.get_obj(bytes, mut d.doc, n.to_u32())).is_err() { break false } } else { true }
     if !sound { d.repair(data) }
 }
 
