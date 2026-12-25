@@ -513,7 +513,7 @@ priv fn Document.load(mut d: Document, data: [u8], index: u64) fails { pdf.Error
         let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
         let content: Vec<u8> = []
         let view = page_view(bytes, mut d.doc, info)?
-        page_contents(bytes, mut d.doc, info, mut content)?
+        if d.marks.texts.get_cloned(info.obj_num) is .Some(p) { content = p.body.clone() } else { page_contents(bytes, mut d.doc, info, mut content)? }
         let alone = (try blends_alone(bytes, mut d.doc, info)).ok() ?? false
         need_form(mut d.form, bytes, mut d.doc)
         need_renderer(mut d.r)

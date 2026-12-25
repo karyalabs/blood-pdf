@@ -398,12 +398,20 @@ impl PdfView {
         true
     }
 
-    /// Whether there is a change to an annotation to take back, and one to put back.
+    /// Whether there is a change to an annotation or a line of text to take back, and one to put back.
     pub fn can_undo(&self) -> (bool, bool) { self.marking.can }
 
-    pub fn undo(&mut self, cx: &mut Context<Self>) { self.edit_marks(cx, |doc| Ok(doc.undo_annotation()?.map(|p| (p, None)).into_iter().collect())); }
+    pub fn undo(&mut self, cx: &mut Context<Self>) { self.step_marks(cx, Document::undo_annotation); }
 
-    pub fn redo(&mut self, cx: &mut Context<Self>) { self.edit_marks(cx, |doc| Ok(doc.redo_annotation()?.map(|p| (p, None)).into_iter().collect())); }
+    pub fn redo(&mut self, cx: &mut Context<Self>) { self.step_marks(cx, Document::redo_annotation); }
+
+    fn step_marks(&mut self, cx: &mut Context<Self>, step: fn(&Document) -> Result<Option<usize>, Error>) {
+        self.edit_marks_then(cx, move |doc| Ok(step(doc)?.map(|p| (p, None)).into_iter().collect()), |view, done, cx| {
+            // The words of a page may have changed.
+            view.refresh(cx);
+            cx.emit(done.map_or_else(PdfEvent::NotAnnotated, |_| PdfEvent::Edited));
+        });
+    }
 
     /// Marks the selected text with the tool for it, and drops the selection.
     pub fn mark_selection(&mut self, tool: MarkTool, cx: &mut Context<Self>) {
@@ -441,6 +449,14 @@ impl PdfView {
 
     /// Changes the document on another thread, in the order these are called, and draws what changed.
     pub(super) fn edit_marks(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&Document) -> Result<Touched, Error> + Send + 'static) {
+        self.edit_marks_then(cx, edit, |_, done, cx| cx.emit(done.map_or_else(PdfEvent::NotAnnotated, |_| PdfEvent::Edited)));
+    }
+
+    /// Like `edit_marks`, with `then` in place of telling the host.
+    pub(super) fn edit_marks_then(
+        &mut self, cx: &mut Context<Self>, edit: impl FnOnce(&Document) -> Result<Touched, Error> + Send + 'static,
+        then: impl FnOnce(&mut Self, Result<(), Error>, &mut Context<Self>) + 'static,
+    ) {
         let Some(doc) = self.document().cloned() else { return };
         let (edits, document) = (self.form.push_marks(Box::new(edit)), self.opened);
         let turns = self.turns;
@@ -461,7 +477,7 @@ impl PdfView {
                     if let Some(id) = id.filter(|_| view.marking.tool != MarkTool::Draw) { view.marking.picked = Some((page, id)); }
                 }
                 view.redraw(cx);
-                cx.emit(done.map_or_else(PdfEvent::NotAnnotated, |_| PdfEvent::Edited));
+                then(view, done, cx);
             });
         })
         .detach();
@@ -608,7 +624,7 @@ impl PdfView {
 
     /// What to draw over the pages: the frame of the picked annotation, and what a drag is making.
     pub(crate) fn sketches(&self) -> Vec<Sketch> {
-        let mut out: Vec<Sketch> = self.measured_line().into_iter().chain(self.redaction_frames()).collect();
+        let mut out: Vec<Sketch> = self.measured_line().into_iter().chain(self.redaction_frames()).chain(self.line_frame()).collect();
         let frame = self.theme.selection.alpha(1.0);
         let grab = self.marking.grab;
         if let Some((page, a)) = self.picked_annotation() {

@@ -35,7 +35,7 @@ fn pdf_of(pages: &[(&str, &str)], catalog: &str, more: &[&str], trailer: &str) -
 }
 
 /// Three pages. The first says two lines and links to the third and to an address.
-fn sample() -> Vec<u8> {
+pub(crate) fn sample() -> Vec<u8> {
     pdf(
         &[
             (
@@ -68,7 +68,10 @@ fn show(bytes: Vec<u8>, cx: &mut TestAppContext) -> (Entity<PdfView>, Events, &m
 
 /// Where a point of a page is in the window.
 fn on_page(view: &Entity<PdfView>, cx: &mut VisualTestContext, page: usize, x: f32, y: f32) -> Point<Pixels> {
-    view.read_with(cx, |v, _| {
+    cx.run_until_parked();
+    // A bar above the pages moves them down.
+    let origin = cx.debug_bounds("pages").map_or(Point::default(), |b| b.origin);
+    origin + view.read_with(cx, |v, _| {
         let s = v.layout.area_spot(page, Rect { x0: x, y0: y, x1: x, y1: y });
         let k = v.layout.backing;
         point(px((s.x / k) as f32), px((s.y / k) as f32))
@@ -1442,4 +1445,57 @@ fn reading_aloud_begins_with_what_is_selected_or_shown(cx: &mut TestAppContext) 
     view.update(cx, |v, cx| v.read_aloud(cx));
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |v, _| v.aloud_trouble()), Some("There is no text to read from here on.".into()));
+}
+
+#[gpui::test]
+fn a_click_opens_a_line_and_enter_changes_it(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(sample(), cx);
+    view.update(cx, |v, cx| v.set_tool(Tool::EditText, cx));
+    let at = on_page(&view, cx, 0, 30.0, 45.0);
+    click(cx, at);
+    assert!(view.read_with(cx, |v, _| v.editing_line()) && cx.debug_bounds("line-box").is_some());
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("ger \u{1F600}");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    // No font has that, so the box stays and says so.
+    assert!(view.read_with(cx, |v, _| v.editing_line() && v.text_note().is_some_and(|n| n.contains('\u{1F600}')) && !v.is_edited()));
+    cx.simulate_keystrokes("backspace backspace enter");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| !v.editing_line() && v.text_note().is_none() && v.is_edited() && v.can_undo().0));
+    assert!(events.borrow().contains(&PdfEvent::Edited));
+    // The page is read again, and the keyboard is back on it.
+    let text = |cx: &mut VisualTestContext| {
+        view.update(cx, |v, cx| v.set_tool(Tool::Text, cx));
+        cx.simulate_keystrokes(command!("a"));
+        cx.simulate_keystrokes(command!("c"));
+        cx.run_until_parked();
+        copied(cx)
+    };
+    assert_eq!(text(cx), "Hello bigger World\nSecond\nhello again");
+    cx.simulate_keystrokes(command!("z"));
+    cx.run_until_parked();
+    assert_eq!(text(cx), "Hello big World\nSecond\nhello again");
+}
+
+#[gpui::test]
+fn what_is_typed_into_a_line_is_in_the_saved_file(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    view.update(cx, |v, cx| v.set_tool(Tool::EditText, cx));
+    let at = on_page(&view, cx, 0, 30.0, 75.0);
+    click(cx, at);
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("s");
+    let file = view.update_in(cx, |v, window, cx| v.save(window, cx));
+    cx.run_until_parked();
+    let saved = Document::open(cx.foreground_executor.block_test(file).unwrap()).unwrap();
+    assert!(saved.text(0).unwrap().text.starts_with("Hello big\nWorlds"));
+    // Escape leaves a line as it is, then the tool.
+    let at = on_page(&view, cx, 0, 30.0, 45.0);
+    click(cx, at);
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |v, _| !v.editing_line() && v.tool() == Tool::EditText));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(view.read_with(cx, |v, _| v.tool()), Tool::Text);
 }

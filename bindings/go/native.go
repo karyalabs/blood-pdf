@@ -71,6 +71,12 @@ func nativeChangeAnnotation(handle uint64, data []byte, record []byte) int64 {
 	})
 }
 
+func nativeChangeLine(handle uint64, data []byte, index uint64, line uint64, was []byte, text []byte) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_change_line(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index), C.uint64_t(line), (*C.uint8_t)(unsafe.SliceData(was)), C.size_t(len(was)), (*C.uint8_t)(unsafe.SliceData(text)), C.size_t(len(text)))
+	})
+}
+
 func nativeClose(handle uint64) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_close(C.uint64_t(handle))
@@ -212,6 +218,12 @@ func nativeInfo(handle uint64, data []byte) int64 {
 func nativeLayers(handle uint64, data []byte) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_layers(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)))
+	})
+}
+
+func nativeLines(handle uint64, data []byte, index uint64) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_lines(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index))
 	})
 }
 

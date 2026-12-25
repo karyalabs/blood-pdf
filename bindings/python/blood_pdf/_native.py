@@ -12,6 +12,7 @@ SIGNATURES = {
     "attachments": [c_uint64, c_void_p, c_size_t],
     "can_undo": [c_uint64, c_void_p, c_size_t],
     "change_annotation": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t],
+    "change_line": [c_uint64, c_void_p, c_size_t, c_uint64, c_uint64, c_void_p, c_size_t, c_void_p, c_size_t],
     "close": [c_uint64],
     "copy": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t],
     "delete_annotation": [c_uint64, c_void_p, c_size_t, c_uint64],
@@ -36,6 +37,7 @@ SIGNATURES = {
     "fonts": [c_uint64, c_void_p, c_size_t, c_uint64],
     "info": [c_uint64, c_void_p, c_size_t],
     "layers": [c_uint64, c_void_p, c_size_t],
+    "lines": [c_uint64, c_void_p, c_size_t, c_uint64],
     "links": [c_uint64, c_void_p, c_size_t, c_uint64],
     "open": [c_void_p, c_size_t, c_void_p, c_size_t, c_void_p],
     "opening": [c_uint64, c_void_p, c_size_t],
@@ -102,6 +104,9 @@ class Native:
 
     def change_annotation(self, handle, data, record):
         return self.checked(self.lib.pdfr_change_annotation(handle, data, len(data), record, len(record)))
+
+    def change_line(self, handle, data, index, line, was, text):
+        return self.checked(self.lib.pdfr_change_line(handle, data, len(data), index, line, was, len(was), text, len(text)))
 
     def close(self, handle):
         return self.checked(self.lib.pdfr_close(handle))
@@ -174,6 +179,9 @@ class Native:
 
     def layers(self, handle, data):
         return self.checked(self.lib.pdfr_layers(handle, data, len(data)))
+
+    def lines(self, handle, data, index):
+        return self.checked(self.lib.pdfr_lines(handle, data, len(data), index))
 
     def links(self, handle, data, index):
         return self.checked(self.lib.pdfr_links(handle, data, len(data), index))

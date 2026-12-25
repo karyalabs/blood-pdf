@@ -24,6 +24,8 @@ pub enum Tool {
     Magnify,
     /// Marks the box that is drawn to be removed for good; a click on a mark takes it back. See [`PdfView::apply_redactions`].
     Redact,
+    /// Opens a box with the text of the line that is clicked, to change it. Letters that the line's font does not have cannot come in.
+    EditText,
 }
 
 /// Where a reader is in a document and how it shows, for the host to keep and give back to [`PdfView::go_to_place`].
@@ -56,6 +58,8 @@ impl PdfView {
         self.drag = Drag::None;
         self.measuring.forget();
         self.drop_lens();
+        self.commit_line(cx);
+        self.retyping.forget();
         self.over = Over::Nothing;
         cx.notify();
     }
@@ -70,7 +74,7 @@ impl PdfView {
     /// Begins what the tool does. Returns false when it is selecting text.
     pub(super) fn use_tool(&mut self, x: f64, y: f64, clicks: usize, back: bool, cx: &mut Context<Self>) -> bool {
         self.drag = match self.tool {
-            Tool::Text => return false,
+            Tool::Text | Tool::EditText => return false,
             Tool::Hand | Tool::Magnify => Drag::Pan { x, y },
             Tool::Measure => {
                 self.measure_at(x, y, clicks, cx);
@@ -162,7 +166,7 @@ impl PdfView {
             (_, Over::Bar, _) => CursorStyle::Arrow,
             (_, _, Tool::Hand) => CursorStyle::OpenHand,
             (_, _, Tool::Zoom | Tool::Picture | Tool::Measure | Tool::Redact) => CursorStyle::Crosshair,
-            (_, Over::Text, Tool::Text) => CursorStyle::IBeam,
+            (_, Over::Text, Tool::Text | Tool::EditText) => CursorStyle::IBeam,
             _ => CursorStyle::Arrow,
         }
     }

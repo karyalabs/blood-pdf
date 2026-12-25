@@ -5,6 +5,7 @@ mod aloud;
 mod handwriting;
 mod host;
 mod lens;
+mod lines;
 pub(crate) mod look;
 mod motion;
 mod marks;
@@ -38,6 +39,7 @@ pub use tool::{PdfPlace, Tool};
 pub use look::Paper;
 pub use measure::Measured;
 pub use aloud::AloudWords;
+pub use lines::LineWords;
 pub use redact::RedactWords;
 pub use pages::Choose;
 
@@ -62,7 +64,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, MagnifyTool, RedactTool, Properties, EndPresentation, NextPaper, Annotate, NextDifference, PreviousDifference, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow, ReadAloud,
+            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, MagnifyTool, RedactTool, EditTextTool, Properties, EndPresentation, NextPaper, Annotate, NextDifference, PreviousDifference, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow, ReadAloud,
             DeletePages, UndoPages, RedoPages, ChooseAllPages,
         ]
     );
@@ -164,7 +166,7 @@ pub enum PdfEvent {
     AttachmentTaken { name: String, bytes: Arc<[u8]> },
     /// The attached file cannot be read.
     AttachmentNotTaken(Error),
-    /// The reader filled in a field or changed an annotation. [`PdfView::save`] gives the new file.
+    /// The reader filled in a field, or changed an annotation or the words of a line. [`PdfView::save`] gives the new file.
     Edited,
     /// The reader kept or dropped a handwritten signature. [`PdfView::handwriting`] has those that are left, for the host to store.
     HandwritingKept,
@@ -400,6 +402,7 @@ pub struct PdfView {
     motion: motion::Motion,
     measuring: measure::Measuring,
     redacting: redact::Redacting,
+    retyping: lines::Retyping,
     aloud: aloud::Aloud,
     handwriting: handwriting::Handwriting,
     /// What the host colored.
@@ -534,6 +537,7 @@ impl PdfView {
             motion: Default::default(),
             measuring: Default::default(),
             redacting: Default::default(),
+            retyping: Default::default(),
             aloud: Default::default(),
             handwriting: Default::default(),
             tints: Vec::new(),
@@ -671,6 +675,7 @@ impl PdfView {
         self.marking.forget();
         self.measuring.turned();
         self.redacting.forget();
+        self.retyping.forget();
         self.aloud.forget();
         self.handwriting.forget();
         self.drop_lens();
@@ -711,6 +716,7 @@ impl PdfView {
     pub(crate) fn redraw(&mut self, cx: &mut Context<Self>) {
         self.epoch += 1;
         self.marking.interrupted();
+        self.retyping.interrupted();
         self.drawing.clear();
         self.thumb_drawing = None;
         self.reading.clear();
@@ -1194,6 +1200,10 @@ impl PdfView {
             return self.moved(cx);
         }
         if self.press_mark(x, y, window, cx) { return self.leave_field(window, cx); }
+        if self.tool == Tool::EditText && !self.presenting() {
+            self.leave_field(window, cx);
+            return self.press_line(x, y, cx);
+        }
         let boxing = matches!(self.tool, Tool::Zoom | Tool::Picture | Tool::Measure | Tool::Redact) && !self.presenting();
         let under = if boxing { Over::Nothing } else { self.under(x, y) };
         if let Over::Field { page, i } = under {
@@ -1244,6 +1254,7 @@ impl PdfView {
             Drag::Mark => self.drag_mark(x, y, cx),
             Drag::None => {
                 if self.measure_to(x, y, cx) || self.move_lens(x, y, inside, cx) { return; }
+                if self.tool == Tool::EditText && inside && !self.presenting() { self.hover_line(x, y, cx); }
                 let over = if inside { self.under(x, y) } else { Over::Nothing };
                 if over != self.over { self.over = over; cx.notify(); }
             }
@@ -1317,6 +1328,7 @@ impl PdfView {
         if self.print.is_some() { return self.close_print(window, cx); }
         if self.showing_handwriting() { return self.close_handwriting(window, cx); }
         if self.form.open.is_some() { return self.drop_field(window, cx); }
+        if self.editing_line() { return self.close_line(cx); }
         if self.dismiss_mark() { return cx.notify(); }
         if self.leave_stop(window, cx) { return; }
         if self.close_voices(cx) { return; }
@@ -1333,7 +1345,7 @@ impl PdfView {
 
     /// Where the link the keyboard is at leads, or the one under the pointer.
     fn hint(&self) -> Option<SharedString> {
-        self.handwriting_hint().or_else(|| self.measured()).or_else(|| self.stop_hint()).or_else(|| if let Over::Link { page, i } = self.over { self.leads_to(page, i) } else { None })
+        self.handwriting_hint().or_else(|| self.line_note()).or_else(|| self.measured()).or_else(|| self.stop_hint()).or_else(|| if let Over::Link { page, i } = self.over { self.leads_to(page, i) } else { None })
     }
 
     fn button(&self, id: &'static str, label: impl Into<SharedString>, cx: &mut Context<Self>, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> gpui::Stateful<gpui::Div> {
@@ -1424,6 +1436,7 @@ impl Render for PdfView {
         if !self.host_controls && matches!(self.state, State::Locked) && self.focus.is_focused(window) { window.focus(&self.password.focus_handle(cx), cx); }
         if self.document().is_some() && self.password.focus_handle(cx).is_focused(window) { window.focus(&self.focus, cx); }
         if self.stops.at.is_none() && self.stops.focus.is_focused(window) { window.focus(&self.focus, cx); }
+        self.focus_line(window, cx);
         self.heard = window.is_a11y_active();
         use actions::*;
         div()
@@ -1485,6 +1498,7 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &MeasureTool, _, cx| v.set_tool(Tool::Measure, cx)))
             .on_action(cx.listener(|v, _: &MagnifyTool, _, cx| v.set_tool(Tool::Magnify, cx)))
             .on_action(cx.listener(|v, _: &RedactTool, _, cx| if v.can_redact() { v.set_tool(Tool::Redact, cx) }))
+            .on_action(cx.listener(|v, _: &EditTextTool, _, cx| if v.can_edit_text() { v.set_tool(Tool::EditText, cx) }))
             .on_action(cx.listener(|v, _: &PictureTool, _, cx| v.set_tool(Tool::Picture, cx)))
             .on_action(cx.listener(|v, _: &Properties, _, cx| if v.host_controls { cx.propagate() } else { v.show_properties(!v.about, cx) }))
             .on_action(cx.listener(|v, _: &Print, window, cx| if v.host_controls { cx.propagate() } else { v.show_print(window, cx) }))
@@ -1497,6 +1511,7 @@ impl Render for PdfView {
             .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|v, _, _, cx| v.go_back(cx)))
             .when(self.annotating() && !self.host_controls && !self.presenting() && self.document().is_some(), |d| d.child(self.mark_bar(cx)))
             .when(self.tool == Tool::Redact && !self.host_controls && !self.presenting() && self.document().is_some(), |d| d.child(self.redact_bar(cx)))
+            .when(self.tool == Tool::EditText && !self.host_controls && !self.presenting() && self.document().is_some(), |d| d.child(self.line_bar(cx)))
             .when(self.reading_aloud() && !self.host_controls && !self.presenting(), |d| d.child(self.aloud_bar(cx)))
             .when(self.finding && !self.host_controls && self.document().is_some(), |d| d.child(self.search_bar(cx)))
             .child(
@@ -1514,6 +1529,7 @@ impl Render for PdfView {
                             .size_full()
                             .overflow_hidden()
                             .key_context("PdfPages")
+                            .debug_selector(|| "pages".into())
                             .track_focus(&self.focus)
                             .map(|d| match self.reading_list(window, cx) {
                                 Some(text) => d.child(text),
@@ -1522,6 +1538,7 @@ impl Render for PdfView {
                     )
                     .children(self.field_box(cx))
                     .children(self.writing_box())
+                    .children(self.line_box())
                     .children(self.notice_box(cx))
                     .children(self.voices_box(cx))
                     .children(self.print_box(cx))

@@ -15,6 +15,7 @@ internal object Native {
     @JvmStatic external fun attachments(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun canUndo(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun changeAnnotation(handle: Long, data: ByteBuffer?, dataLen: Long, record: ByteBuffer?, recordLen: Long): Long
+    @JvmStatic external fun changeLine(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long, line: Long, was: ByteBuffer?, wasLen: Long, text: ByteBuffer?, textLen: Long): Long
     @JvmStatic external fun close(handle: Long): Long
     @JvmStatic external fun copy(handle: Long, data: ByteBuffer?, dataLen: Long, out: ByteBuffer?, outLen: Long): Long
     @JvmStatic external fun deleteAnnotation(handle: Long, data: ByteBuffer?, dataLen: Long, id: Long): Long
@@ -39,6 +40,7 @@ internal object Native {
     @JvmStatic external fun fonts(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
     @JvmStatic external fun info(handle: Long, data: ByteBuffer?, dataLen: Long): Long
     @JvmStatic external fun layers(handle: Long, data: ByteBuffer?, dataLen: Long): Long
+    @JvmStatic external fun lines(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
     @JvmStatic external fun links(handle: Long, data: ByteBuffer?, dataLen: Long, index: Long): Long
     @JvmStatic external fun open(data: ByteBuffer?, dataLen: Long, password: ByteBuffer?, passwordLen: Long, handle: ByteBuffer): Long
     @JvmStatic external fun opening(handle: Long, data: ByteBuffer?, dataLen: Long): Long

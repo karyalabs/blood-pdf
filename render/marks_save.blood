@@ -224,6 +224,17 @@ priv fn save_marks(mut t: Tail, mut all: Vec<Rewrite>, mut r: Renderer, data: [u
     if marks.done.is_empty() { return }
     pages.walk(data, mut doc)?
     for p in pages.list() {
+        if marks.texts.get_cloned(p.obj_num) is .Some(now) {
+            let n = new_number(mut t, data, mut doc)
+            let body = crypt(seal, seal.streams, n, 0, zipped(now.body.view_of()).view_of())
+            begin_object(mut t, n, 0)
+            t.out.push_str("<</Filter/FlateDecode/Length ${body.len()}>>\nstream\n")
+            t.out.push_bytes(body.view_of())
+            t.out.push_str("\nendstream\nendobj\n")
+            let i = rewrite_of(mut all, p.obj_num, p.gen)
+            all[i].drop.push("Contents")
+            all[i].add.push_str("/Contents $n 0 R")
+        }
         let .Some(list) = marks.pages.get_cloned(p.obj_num) else { continue }
         let nums: Map<u64, u64> = Map.new()
         for e in list { nums.insert(e.key, if e.num != 0 { e.num.to_u64() } else if e.changed { new_number(mut t, data, mut doc) } else { 0 }) }
