@@ -11,6 +11,5 @@
 - Every rendering change reports corpus numbers against Poppler (pixel difference per file).
 - Blood does not take outside pull requests. Offer upstream work (for example the font
   engine, or `pkg/pdf` filters) as an issue on anomalyco/blood that links this repository.
-- Do not lecture about Blood being pre-alpha; the owner knows and chose it.
 - This is a Karya Labs repo: CI, releases and process follow `karyalabs/matty`
   `docs/engineering-process.md`. Keep CI minimal and fast.

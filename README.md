@@ -1,86 +1,138 @@
-# blood-pdf
+# Blood PDF
 
-A PDF engine written in [Blood](https://github.com/anomalyco/blood): a font engine, a page
-renderer, a standalone viewer, and a Rust crate so GPUI apps (such as Matty) can show PDFs.
+A PDF engine written in [Blood](https://github.com/anomalyco/blood), with its own font engine, image decoders and rasterizer. It draws
+pages, reads their text, fills in forms, and runs on desktops, phones and the web. There is a ready-made view for
+[GPUI](https://crates.io/crates/gpui) apps, and there are bindings for Rust, Python, JavaScript, Go, Swift and Kotlin.
 
-Status: early. Pages render their text, images, vector content and transparency, and have a text layer for
-selection and search. Encrypted files open with their password. Scans open in every format PDF allows: CCITT fax, JBIG2 and JPEG 2000. See [`docs/plan.md`](docs/plan.md).
+![The GPUI viewer with a document open: its outline on the left, a search for "shape" with the hits marked on the page](docs/viewer.png)
 
-| Folder | Package | What it is |
-| --- | --- | --- |
-| `font/` | `font` | Pure-Blood font engine: TrueType, CFF and Type1 outlines |
-| `render/` | `pdfrender` | Pages to pixels and a text layer, with a C ABI (`pdfr_*`) |
-| `script/` | `script` | What forms work out: number and date formats, checks and totals |
-| `viewer/` | `viewer` | The standalone viewer: a `pkg/ui` window with search, text selection, links, form filling, an outline and a password prompt |
-| `cli/` | `cli` | Draws one page to a PPM file or prints its text; needs no display |
-| `hostfonts/` | `hostfonts` | Finds system fonts for text whose font a PDF does not carry |
-| `rust/` | `blood-pdf` crate | Safe Rust API that links `pdfrender` as a static library |
-| `bindings/` | Python, Node and browsers, Go, Swift, Kotlin | Thin layers over the C ABI, with an example each |
-| `rust/gpui/` | `blood-pdf-gpui` crate | `PdfView`, a view that shows PDFs in GPUI apps, and an example window |
+> **Status: early.** It opens and draws nearly all of the 1,274 files it is tested on, but no version has been released and calls
+> still change. You build it from source.
 
-It runs on Linux, macOS, Windows, iOS, Android and WebAssembly: [`docs/platforms.md`](docs/platforms.md) says which were run and which only compiled.
+## What it does
 
-## Build
+- **Draws pages:** TrueType, CFF and Type 1 fonts, every image format in the standard (JPEG, JPEG 2000, JBIG2, fax), transparency,
+  shadings, patterns, layers, and print colors. A page can be drawn whole, in tiles, or on several threads.
+- **Reads them:** text with a box for every character, tagged structure, links, outline, page labels, and export as text.
+- **Works with forms:** shows fields, fills them in, and saves a copy without touching the original's bytes.
+- **Marks them up:** adds, changes and undoes highlights, notes, ink and shapes (in the engine; not in the windows yet).
+- **Copes with bad files:** encrypted files open with their password, and damaged ones are mended where that is possible.
+- **Checks and adds signatures** from the command line.
 
-Needs Blood 0.0.22 (`blood --version`), Clang 16+, and Rust for `rust/`.
+What is missing is listed just as openly: [`docs/features.md`](docs/features.md) compares with Acrobat Reader, PDF-XChange, Foxit,
+Okular, pdf.js, PDFium and MuPDF, row by row.
 
-```sh
-blood pkg lock && blood check && blood test
-blood build cli.main --strip-blame -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|fields|outline|info | FILE 0 fill OUT.pdf NAME=VALUE ... | FILE 0 signatures | FILE PAGE sign OUT.pdf KEY.p12 ...
-python3 tools/make_test_pdfs.py /tmp/pdfs   # test PDFs are generated, never committed
-python3 tools/check_fonts.py /usr/share/fonts   # every glyph against FreeType
-cd rust && cargo run --release --example render -- /tmp/pdfs/vector.pdf
-```
+## Try it
 
-### In a GPUI app
+You need [Blood 0.0.22](https://github.com/anomalyco/blood#readme) and Clang 16 or newer; the Rust parts also need Rust 1.100 or newer.
 
 ```sh
-cd rust/gpui && cargo run --release --example viewer -- /tmp/pdfs/text100.pdf
+git clone https://github.com/karyalabs/blood-pdf && cd blood-pdf
+blood pkg fetch
+blood build cli.main --strip-blame -o blood-pdf
+
+./blood-pdf FILE.pdf 1 2 page.ppm     # draw page 1 at twice its size
+./blood-pdf FILE.pdf 1 text           # print its text; also: markdown, html, links, fields, outline, info
 ```
 
-`PdfView` takes the bytes of a file and does the rest; `rust/gpui/src/lib.rs` shows how to put it in a window. It needs Rust 1.100
-and GPUI 0.3, and on Linux the xkbcommon development packages. The example compiles GPUI's shaders when it starts (`runtime_shaders`), so on a
-Mac it builds without Xcode's Metal toolchain; an app of your own needs that feature of `gpui_platform` or the toolchain.
+No PDF at hand? `python3 tools/make_test_pdfs.py /tmp/pdfs` makes a few (it needs `pip install reportlab`).
 
-### Viewer
+To see the window in the picture:
 
 ```sh
-blood build viewer.main --strip-blame -o blood-pdf-viewer
-./blood-pdf-viewer /tmp/pdfs/vector.pdf
+cd rust/gpui
+cargo run --release --example viewer -- FILE.pdf
 ```
 
-On Linux, Blood 0.0.22 can't build `pkg/ui` as a dependency of another project, so use
-`tools/linux-viewer.sh BLOOD_CHECKOUT blood-pdf-viewer`. It needs Clang 19 (`BLOOD_CC=clang-19`),
-wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
-[`pkg/ui` lists](https://github.com/anomalyco/blood/blob/v0.0.22/pkg/ui/README.md).
+On Linux that needs the development packages of xkbcommon and a Vulkan driver (on Debian and Ubuntu:
+`libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers`).
 
-| Keys (Cmd on a Mac, Ctrl elsewhere) | |
+## Use it in your own program
+
+### Rust
+
+```toml
+[dependencies]
+blood-pdf = { git = "https://github.com/karyalabs/blood-pdf" }
+```
+
+```rust
+let doc = blood_pdf::Document::open(std::fs::read("file.pdf")?)?;
+for page in 0..doc.page_count() {
+    let picture = doc.render(page, 2.0)?;           // RGBA pixels
+    println!("{} x {}", picture.width, picture.height);
+}
+```
+
+The engine is compiled along with your program and linked into it, so `blood` has to be installed. On Windows it is a DLL instead.
+
+### GPUI
+
+```rust
+blood_pdf_gpui::init(cx);
+let view = cx.new(|cx| blood_pdf_gpui::PdfView::new(bytes, window, cx));
+```
+
+That is a complete viewer: scrolling, zoom, selection, search, links, passwords, forms and printing. The host adds a toolbar if it wants
+one, and can replace the colors and every text. [`rust/gpui/examples/viewer.rs`](rust/gpui/examples/viewer.rs) is the window in the picture.
+The example compiles GPUI's shaders when it starts (`runtime_shaders`), so on a Mac it builds without Xcode's Metal toolchain; your own
+app needs that feature of `gpui_platform` or the toolchain.
+
+### Other languages
+
+Python, Node and browsers, Go, Swift, Kotlin and Java, and anything that can call C: see [`bindings/`](bindings/README.md). `bindings/build.sh linux-x64`
+builds the library for one platform.
+
+### Blood
+
+One package can be used alone, such as the font engine. Pin a commit:
+
+```
+Dep { name: "font", source: .Git { url: "https://github.com/karyalabs/blood-pdf.git", rev: "COMMIT", path: "font" } }
+```
+
+## Platforms
+
+| | |
 | --- | --- |
-| Wheel, arrows up and down, Page Up and Down, Space | Scroll |
-| Ctrl with the wheel, `+` or `-` | Zoom |
-| Ctrl with `0` / `9` / `8` | Actual size / fit width / fit page |
-| Left, Right, Home, End | Previous, next, first, last page |
-| Drag, double click, triple click, Shift with a click | Select letters, words, lines, or up to here |
-| Ctrl with `A` / `C` | Select all / copy |
-| Ctrl with `F`, then Enter or Shift Enter | Find, next match, previous match |
-| Ctrl with `B` | Show or hide the document's outline |
-| Click a link; Ctrl with `[` | Follow it; go back |
-| Click a field, Tab, Shift Tab | Fill in a form: open a field, the next one, the one before |
-| Enter, Space, arrows up and down in a field | End a line or finish the field; change a check box; pick from a list |
-| Ctrl with `S` | Save a filled-in copy |
-| Escape | Leave a field as it was, leave the search, or drop the selection |
+| Run and compared page by page | Linux (x86-64, ARM), macOS (Apple silicon, Intel under Rosetta), Windows x86-64 under Wine, WebAssembly, the iOS simulator, an Android emulator |
+| Compiled only | iPhone and iPad hardware, tvOS, watchOS, visionOS, Windows on ARM |
 
-Web and mail links open in the system's own programs, and the window shows an address before you click it.
-What you fill in is saved to a new file next to the original, such as `form (filled).pdf`; the original is never changed.
-Closing the window with its own button saves that copy too, if there is something new in it. Closing with Ctrl and `W` warns first.
-Click the page number to type another, or a label such as `iv` when the document has its own. An encrypted file asks for its password; `BLOOD_PDF_PASSWORD` in
-the environment answers for you.
+[`docs/platforms.md`](docs/platforms.md) has the details, and says what each run did and did not cover. The default build for x86-64 needs a processor with AVX2; build with
+`BLOOD_CPU=generic` for programs that strangers install.
 
-### Corpus score
+## How good is it?
 
-`python3 tools/corpus.py fetch`, then `score` for pixels or `text` for words: page 1 of every pdf.js
-and PDFBox test file against Poppler. The latest numbers are in [`docs/evaluation.md`](docs/evaluation.md),
-and [`docs/accuracy.md`](docs/accuracy.md) compares with PDFium, MuPDF and pdf.js as well.
+**Accuracy.** Page 1 of 1,250 test files from pdf.js and PDFBox was drawn and compared with PDFium, MuPDF, Poppler and pdf.js. On 1,198 of
+them (96%), at most 1% of the picture differs from the engine nearest to ours. [`docs/accuracy.md`](docs/accuracy.md) says how that is
+counted, which is kinder than a comparison with a single engine, and lists the pages that are still wrong.
 
-Another Blood project can use one package from this repository:
-`Dep { name: "font", source: .Git { url: "https://github.com/karyalabs/blood-pdf.git", tag: "v0.1.0", path: "font" } }`.
+## Limits to know about
+
+- PDFs that ask for a font without carrying it use a system font. In a browser or on a phone, your program has to supply one.
+- Files locked to a certificate do not open, and XFA forms show only their plain copy.
+- The engine puts no cap on memory. A hostile file can ask for a lot; see [`SECURITY.md`](SECURITY.md).
+
+## What is where
+
+| Folder | What it is |
+| --- | --- |
+| `pdf/` | Reads the file: objects, cross-reference tables, encryption |
+| `font/` | Font engine: TrueType, CFF and Type 1 outlines, East Asian encodings |
+| `render/` | Pages to pixels and text, and the C interface (`pdfr_*`) |
+| `script/` | What forms work out: number and date formats, checks and totals |
+| `sign/`, `hosttrust/` | Signatures, and the certificates a system trusts |
+| `hostfonts/` | Finds system fonts |
+| `cli/` | The command line tool; needs no display |
+| `viewer/` | A viewer written in Blood alone: [`docs/viewer.md`](docs/viewer.md) |
+| `rust/`, `rust/gpui/` | The Rust crate and the GPUI view |
+| `bindings/` | The other languages |
+| `docs/` | The [plan and design](docs/plan.md), [accuracy](docs/accuracy.md), [timings and scores](docs/evaluation.md), [features](docs/features.md) |
+
+## Contributing
+
+Bug reports with a file that draws wrong are the most useful thing you can send. [`CONTRIBUTING.md`](CONTRIBUTING.md) says how, and how to run the tests.
+
+## License
+
+[MIT](LICENSE). The parser and parts of the rasterizer started from Blood's own packages, and the glyph names come from Adobe; see [`NOTICE.md`](NOTICE.md).
