@@ -76,7 +76,8 @@ the environment answers for you.
 ### Corpus score
 
 `python3 tools/corpus.py fetch`, then `score` for pixels or `text` for words: page 1 of every pdf.js
-and PDFBox test file against Poppler. The latest numbers are in [`docs/evaluation.md`](docs/evaluation.md).
+and PDFBox test file against Poppler. The latest numbers are in [`docs/evaluation.md`](docs/evaluation.md),
+and [`docs/accuracy.md`](docs/accuracy.md) compares with PDFium, MuPDF and pdf.js as well.
 
 Another Blood project can use one package from this repository:
 `Dep { name: "font", source: .Git { url: "https://github.com/karyalabs/blood-pdf.git", tag: "v0.1.0", path: "font" } }`.

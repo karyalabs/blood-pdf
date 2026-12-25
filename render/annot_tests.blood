@@ -90,3 +90,14 @@ test "what a field holds is text of the page" {
     let file = nav_file(FORM_ROOT, ["/Annots[<</Subtype/Widget/Rect[10 100 90 140]/FT/Tx/V(AB A)>>]"], [stream("", "1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f")])
     assert says(text_of(file)?, "AB A")
 }
+
+test "an annotation that must not turn with the page hangs from its upper left corner" {
+    for flags in [0u64, 16] {
+        // 20 wide and 60 high on the page as written, which is shown turned a quarter clockwise.
+        let file = nav_file("", ["/MediaBox[0 0 100 100]/Rotate 90/Annots[<</Subtype/Square/F $flags/Rect[40 10 60 70]/C[1 0 0]/IC[1 0 0]>>]"], [])
+        let d = Document.open(file.view_of())?
+        let c = d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 100 })?
+        assert at(c, 30, 50) == (if flags == 0 { 0xff0000 } else { 0xffffff })
+        assert at(c, 80, 70) == (if flags == 0 { 0xffffff } else { 0xff0000 })
+    }
+}

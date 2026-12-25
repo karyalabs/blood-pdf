@@ -147,10 +147,13 @@ priv fn run_group(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
 
 /// The pixels of `at` as they look so far, with everything behind the group being drawn.
 priv fn backdrop(m: Mixer, canvas: svg.Canvas, at: Px) -> Vec<u8> {
+    // An object of a knockout group does not see the ones before it.
+    if m.knockout && m.under.is_empty() { return [] }
     let out = Vec.with_capacity<u8>(at.area() * 4)
     let w = (at.x1 - at.x0) * 4
     for y in at.y0..at.y1 {
         let from = ((y - m.view.y0) * canvas.width + at.x0 - m.view.x0) * 4
+        if m.knockout { out.push_bytes(m.under.view_of()[from..(from + w)]); continue }
         let to = out.len()
         out.push_bytes(canvas.pixels.view_of()[from..(from + w)])
         if m.under.is_empty() { continue }

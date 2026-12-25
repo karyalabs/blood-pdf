@@ -154,13 +154,18 @@ pub fn Font.glyph_for_code(f: Font, code: u8) -> Option<u32> {
     if f.format is .Cff && !f.cff.cid_keyed && f.cff.encoding[c] != 0 {
         return known_glyph(f, .Some(f.cff.encoding[c].to_u64()))
     }
-    let symbol = f.sfnt.symbol
-    // Symbol fonts keep their codes in a private use block, usually U+F000.
-    for high in [0xf000u64, 0, 0xf100, 0xf200] {
-        if cmap_glyph(f.data, symbol, high + c) is .Some(g) { return known_glyph(f, .Some(g)) }
-    }
+    if f.glyph_for_symbol(code) is .Some(g) { return .Some(g) }
     if cmap_glyph(f.data, f.sfnt.mac, c) is .Some(g) { return known_glyph(f, .Some(g)) }
     known_glyph(f, cmap_glyph(f.data, f.sfnt.unicode, c))
+}
+
+/// The glyph a TrueType font's symbol `cmap` gives a one-byte code.
+pub fn Font.glyph_for_symbol(f: Font, code: u8) -> Option<u32> {
+    // Symbol fonts keep their codes in a private use block, usually U+F000.
+    for high in [0xf000u64, 0, 0xf100, 0xf200] {
+        if cmap_glyph(f.data, f.sfnt.symbol, high + code.to_u64()) is .Some(g) { return known_glyph(f, .Some(g)) }
+    }
+    .None
 }
 
 /// The glyph with this name. TrueType fonts go through Unicode, then MacRoman, then the names in

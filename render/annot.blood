@@ -4,6 +4,7 @@ namespace pdfrender
 
 priv const HIDDEN: i64 = 2
 priv const NO_VIEW: i64 = 32
+priv const NO_ROTATE: i64 = 16
 
 /// What to draw for an annotation, and where its space lands on the page.
 @derive(Copy)
@@ -26,9 +27,25 @@ priv fn page_appearances(data: [u8], mut doc: pdf.Doc, form: Form, p: pdf.PageIn
         let .Some(a) = (try array_item(data, mut doc, list, i)).ok() ?? .None else { continue }
         if switched_off(layers, data, mut doc, a) { continue }
         let shown = (try appearance_of(data, mut doc, form, a)).ok() ?? .None
-        if shown is .Some(found) { out.push(found) }
+        if shown is .Some(found) {
+            let one = found
+            if (try stays_upright(data, mut doc, a)).ok() ?? false { one.place = svg.tf_mul((try upright_about(data, mut doc, a, p.inh_rotate ?? 0)).ok() ?? svg.tf_identity(), one.place) }
+            out.push(one)
+        }
     }
     out
+}
+
+/// Whether annotation `a` keeps its direction on a page that is turned.
+priv fn stays_upright(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> bool fails { pdf.Error } { (number_at(data, mut doc, a, "F")? ?? 0.0).to_i64() & NO_ROTATE != 0 }
+
+/// Turns annotation `a` back on a page turned by `degrees`, about its upper left corner.
+priv fn upright_about(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId, degrees: i64) -> svg.Transform fails { pdf.Error } {
+    let turns = ((degrees % 360 + 360) % 360) / 90
+    let rect_id = dict_find(data, mut doc, a, "Rect")?
+    let .Some(rect) = read_box(data, mut doc, rect_id)? else { return svg.tf_identity() }
+    let (c, s): (f64, f64) = if turns == 1 { (0.0, 1.0) } else if turns == 2 { (-1.0, 0.0) } else if turns == 3 { (0.0, -1.0) } else { return svg.tf_identity() }
+    svg.Transform { a: c, b: s, c: 0.0 - s, d: c, e: rect.x0 - c * rect.x0 + s * rect.y1, f: rect.y1 - s * rect.x0 - c * rect.y1 }
 }
 
 priv fn appearance_of(data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId) -> Option<Appearance> fails { pdf.Error } {
