@@ -20,14 +20,14 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Links, and going back | A X F O J P M | yes | yes | yes | |
 | Password prompt | A X F O J P M | yes | yes | yes | |
 | Page labels, go to page | A X F (O) J | yes | yes | yes | |
-| Page thumbnails | A X F (O) J | yes | no | yes | 1 |
-| Two pages, with or without a cover page | (A) X F (O) (J) | n/a | no | yes | 1 |
-| One page at a time | (A) X F (O) (J) | n/a | no | yes | 1 |
-| Turn the view | (A) F (O) J | yes | no | yes | 1 |
-| Dark pages, own paper and text colors | A F (O) | yes | no | yes | 1 |
-| Layer switch | (A) X F (O) (J) P M | yes | no | yes | 1 |
-| Full screen presentation | (A) X F O J | n/a | no | yes | 1 |
-| Open the way the file asks (layout, page, panel) | (A X F O J) | yes | no | yes | 1 |
+| Page thumbnails | A X F (O) J | yes | yes | yes | 1 |
+| Two pages, with or without a cover page | (A) X F (O) (J) | n/a | yes | yes | 1 |
+| One page at a time | (A) X F (O) (J) | n/a | yes | yes | 1 |
+| Turn the view | (A) F (O) J | yes | yes | yes | 1 |
+| Dark pages, own paper and text colors | A F (O) | yes | yes | yes | 1 |
+| Layer switch | (A) X F (O) (J) P M | yes | yes | yes | 1 |
+| Full screen presentation | (A) X F O J | n/a | in its window | yes | 1 |
+| Open the way the file asks (layout, page, panel) | (A X F O J) | yes | yes | yes | 1 |
 | Print | A X F (O) J | yes | no | yes, not on Windows | 1 |
 | Document properties | A X F (O J) | yes | part | yes, not its fonts | 2 |
 | Find with match case, whole word, accents | (A X F J) | part | no | part | 2 |
