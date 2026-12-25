@@ -1,0 +1,201 @@
+/// Dates as forms write and read them. Times are milliseconds since 1970 on the reader's own clock.
+namespace script
+
+pub const DAY_MS: f64 = 86_400_000.0
+
+priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+priv const DAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+@derive(Copy, Eq, Show)
+pub struct Moment {
+    pub year: i64,
+    /// From 0.
+    pub month: i64,
+    pub day: i64,
+    pub hour: i64,
+    pub minute: i64,
+    pub second: i64,
+    pub ms: i64,
+    /// From 0 for Sunday.
+    pub weekday: i64,
+}
+
+priv fn floor_div(a: i64, b: i64) -> i64 { let q = a / b; if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q } }
+
+/// Days from 1970 to the first of a month, which may lie outside its year.
+priv fn days_to(year: i64, month: i64) -> i64 {
+    let y = year + floor_div(month, 12)
+    let m = month - floor_div(month, 12) * 12 + 1
+    let shifted = if m <= 2 { y - 1 } else { y }
+    let era = floor_div(shifted, 400)
+    let of_era = shifted - era * 400
+    let of_year = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5
+    era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
+}
+
+/// The time of the parts given, any of which may be out of its range.
+pub fn time_of(year: f64, month: f64, day: f64, hour: f64, minute: f64, second: f64, ms: f64) -> f64 {
+    let all: [f64; 7] = [year, month, day, hour, minute, second, ms]
+    for v in all { if !v.is_finite() || std.f64.abs(v) > 1.0e12 { return std.f64.NAN } }
+    if std.f64.abs(year) > 400_000.0 || std.f64.abs(month) > 4.0e6 { return std.f64.NAN }
+    let days = days_to(year.trunc().to_i64(), month.trunc().to_i64()).to_f64() + day.trunc() - 1.0
+    let t = days * DAY_MS + hour.trunc() * 3_600_000.0 + minute.trunc() * 60_000.0 + second.trunc() * 1000.0 + ms.trunc()
+    if std.f64.abs(t) <= 8.64e15 { t } else { std.f64.NAN }
+}
+
+pub fn moment_of(time: f64) -> Moment {
+    let t = if std.f64.abs(time) <= 8.64e15 { time.floor().to_i64() } else { 0 }
+    let days = floor_div(t, 86_400_000)
+    let rest = t - days * 86_400_000
+    let z = days + 719_468
+    let era = floor_div(z, 146_097)
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 2 } else { mp - 10 }
+    Moment {
+        year: yoe + era * 400 + (if month <= 1 { 1 } else { 0 }), month, day: doy - (153 * mp + 2) / 5 + 1,
+        hour: rest / 3_600_000, minute: rest / 60_000 % 60, second: rest / 1000 % 60, ms: rest % 1000, weekday: ((days + 4) % 7 + 7) % 7,
+    }
+}
+
+priv fn padded(n: i64, width: u64) -> str {
+    let s = "${if n < 0 { 0 - n } else { n }}"
+    while s.len() < width { s = "0$s" }
+    if n < 0 { "-$s" } else { s }
+}
+
+/// Writes `time` as `pattern` says: `m d y` for the date, `H h M s t` for the time, more of them for longer forms.
+pub fn date_text(pattern: str, time: f64) -> str {
+    let t = moment_of(time)
+    let out = ""
+    let i: u64 = 0
+    let half = if t.hour % 12 == 0 { 12 } else { t.hour % 12 }
+    while i < pattern.len() {
+        let c = pattern.byte(i)
+        if c == '\\' && i + 1 < pattern.len() {
+            let end = i + 2
+            while end < pattern.len() && !pattern.is_char_boundary(end) { end += 1 }
+            out.push(pattern[(i + 1)..end])
+            i = end
+            continue
+        }
+        let n: u64 = 1
+        let most: u64 = match c { 'm' | 'd' | 'y' => 4, 'H' | 'h' | 'M' | 's' | 't' => 2, _ => 1 }
+        while n < most && i + n < pattern.len() && pattern.byte(i + n) == c { n += 1 }
+        match c {
+            'm' => out.push(match n { 1 => "${t.month + 1}", 2 => padded(t.month + 1, 2), 3 => MONTHS[t.month.to_u64()][0..3].clone(), _ => MONTHS[t.month.to_u64()].clone() }),
+            'd' => out.push(match n { 1 => "${t.day}", 2 => padded(t.day, 2), 3 => DAYS[t.weekday.to_u64()][0..3].clone(), _ => DAYS[t.weekday.to_u64()].clone() }),
+            'y' => if n == 4 { out.push(padded(t.year, 4)) } else if n >= 2 { out.push(padded(t.year % 100, 2)); n = 2 } else { out.push("y") },
+            'H' => out.push(padded(t.hour, n)),
+            'h' => out.push(padded(half, n)),
+            'M' => out.push(padded(t.minute, n)),
+            's' => out.push(padded(t.second, n)),
+            't' => { let word = if t.hour < 12 { "am" } else { "pm" }; out.push(word[0..n]) },
+            _ => {
+                n = 1
+                while i + n < pattern.len() && !pattern.is_char_boundary(i + n) { n += 1 }
+                out.push(pattern[i..(i + n)])
+            },
+        }
+        i += n
+    }
+    out
+}
+
+/// The month whose name starts with `word`, from 0.
+priv fn month_named(word: str) -> Option<i64> {
+    if word.len() < 3 { return .None }
+    let w = std.text.ascii_lower_str(word)
+    for i in 0..12u64 { if std.text.ascii_lower_str(MONTHS[i]).starts_with(w) { return .Some(i.to_i64()) } }
+    if w == "sept" { .Some(8) } else { .None }
+}
+
+/// Reads a date that a reader typed, in the order that `pattern` has, or starting with a year of four digits. Parts that are left out are
+/// today's, and the time of day is 0. `None` when there is no such date.
+pub fn date_in(pattern: str, text: str, now: f64) -> Option<f64> {
+    let order: Vec<u8> = []
+    let i: u64 = 0
+    while i < pattern.len() {
+        let c = pattern.byte(i)
+        if c == '\\' { i += 2; continue }
+        let n: u64 = 1
+        while i + n < pattern.len() && pattern.byte(i + n) == c { n += 1 }
+        i += n
+        if (c == 'd' && n > 2) || !(c == 'm' || c == 'd' || c == 'y' || c == 'H' || c == 'h' || c == 'M' || c == 's') { continue }
+        let part: u8 = if c == 'h' { 'H' } else { c }
+        if !order.contains(part) { order.push(part) }
+    }
+    let numbers: Vec<(i64, u64)> = []
+    let month: Option<i64> = .None
+    let (am, pm) = (false, false)
+    i = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        let from = i
+        if is_digit(c) {
+            let v: i64 = 0
+            while i < text.len() && is_digit(text.byte(i)) { if i - from < 9 { v = v * 10 + (text.byte(i) - '0').to_i64() }; i += 1 }
+            numbers.push((v, i - from))
+        } else if std.text.is_ascii_alnum(c) {
+            while i < text.len() && std.text.is_ascii_alnum(text.byte(i)) && !is_digit(text.byte(i)) { i += 1 }
+            let word = std.text.ascii_lower_str(text[from..i].clone())
+            if word == "am" || word == "a" { am = true } else if word == "pm" || word == "p" { pm = true } else if month_named(word) is .Some(m) { month = .Some(m) }
+            else {
+                let known = word == "th" || word == "st" || word == "nd" || word == "rd" || word == "t" || word == "z"
+                for d in DAYS { if word.len() >= 3 && std.text.ascii_lower_str(d).starts_with(word) { known = true } }
+                if !known { return .None }
+            }
+        } else { i += 1 }
+    }
+    if numbers.is_empty() { return .None }
+    let has_date = order.contains('m') || order.contains('d') || order.contains('y')
+    // Digits run together, such as 12252026.
+    if numbers.len() == 1 && order.len() >= 3 && has_date && (numbers[0].1 == 6 || numbers[0].1 == 8) && month.is_none() {
+        let left = numbers[0].0
+        let digits = padded(left, numbers[0].1)
+        let wide = numbers[0].1 - 4
+        numbers = []
+        let at: u64 = 0
+        for k in 0..3u64 {
+            let n = if order[k] == 'y' { wide } else { 2 }
+            if at + n > digits.len() { return .None }
+            numbers.push((std.num.parse_i64(digits[at..(at + n)]) ?? 0, n))
+            at += n
+        }
+    }
+    if has_date && numbers[0].1 == 4 && numbers.len() >= 2 && order[0] != 'y' && !(numbers.len() == 2 && month.is_none() && order.len() == 2) {
+        let rest: Vec<u8> = ['y', 'm', 'd']
+        for c in order { if !rest.contains(c) { rest.push(c) } }
+        order = rest
+    }
+    let today = moment_of(now)
+    let parts = Moment { hour: 0, minute: 0, second: 0, ms: 0, ..today }
+    let (has_day, at) = (false, 0u64)
+    for c in order {
+        if c == 'm' && month.is_some() { continue }
+        if at >= numbers.len() { break }
+        let (v, wide) = numbers[at]
+        at += 1
+        match c {
+            'm' => month = .Some(v - 1),
+            'd' => { parts.day = v; has_day = true },
+            'y' => parts.year = if wide > 2 { v } else if v < 50 { 2000 + v } else { 1900 + v },
+            'H' => parts.hour = v,
+            'M' => parts.minute = v,
+            _ => parts.second = v,
+        }
+    }
+    // A time after a date whose pattern has none.
+    if at < numbers.len() && !order.contains('H') && has_date { parts.hour = numbers[at].0; at += 1; if at < numbers.len() { parts.minute = numbers[at].0; at += 1 }; if at < numbers.len() { parts.second = numbers[at].0; at += 1 } }
+    if at < numbers.len() { return .None }
+    if month is .Some(m) { parts.month = m }
+    if has_date && !has_day { parts.day = 1 }
+    if (am || pm) && (parts.hour < 1 || parts.hour > 12) && !(pm && parts.hour > 12) { return .None }
+    if pm && parts.hour < 12 { parts.hour += 12 }
+    if am && parts.hour == 12 { parts.hour = 0 }
+    if parts.month < 0 || parts.month > 11 || parts.day < 1 || parts.day > days_to(parts.year, parts.month + 1) - days_to(parts.year, parts.month) { return .None }
+    if parts.hour > 23 || parts.minute > 59 || parts.second > 59 { return .None }
+    .Some(time_of(parts.year.to_f64(), parts.month.to_f64(), parts.day.to_f64(), parts.hour.to_f64(), parts.minute.to_f64(), parts.second.to_f64(), 0.0))
+}

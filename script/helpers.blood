@@ -1,0 +1,216 @@
+/// The functions that Acrobat brings for the forms made with it. Nearly every form that works something out uses only these.
+namespace script
+
+/// What goes into such a function, and what comes out.
+@derive(Eq, Show)
+pub enum Arg {
+    Nothing,
+    Flag(bool),
+    Num(f64),
+    Text(str),
+    List(Vec<str>),
+}
+
+priv const DATE_PATTERNS: [str; 14] = [
+    "m/d", "m/d/yy", "mm/dd/yy", "mm/yy", "d-mmm", "d-mmm-yy", "dd-mmm-yy", "yy-mm-dd", "mmm-yy", "mmmm-yy", "mmm d, yyyy", "mmmm d, yyyy", "m/d/yy h:MM tt", "m/d/yy HH:MM",
+]
+priv const TIME_PATTERNS: [str; 4] = ["HH:MM", "h:MM tt", "HH:MM:ss", "h:MM:ss tt"]
+
+pub fn Arg.number(a: Arg) -> Option<f64> {
+    match a { .Num(v) => if std.f64.is_nan(v) { .None } else { .Some(v) }, .Text(s) => loose_number(s), .Flag(b) => .Some(if b { 1.0 } else { 0.0 }), _ => .None }
+}
+
+pub fn Arg.text(a: Arg) -> str {
+    match a { .Text(s) => s.clone(), .Num(v) => number_text(v), .Flag(b) => if b { "true" } else { "false" }, .List(l) => std.text.join(l, ","), .Nothing => "" }
+}
+
+pub fn Arg.is_true(a: Arg) -> bool {
+    match a { .Flag(b) => b, .Num(v) => v != 0.0 && !std.f64.is_nan(v), .Text(s) => !s.is_empty(), .List(_) => true, .Nothing => false }
+}
+
+priv fn number_arg(args: [Arg], i: u64) -> f64 { if i < args.len() { args[i].number() ?? 0.0 } else { 0.0 } }
+
+priv fn count_arg(args: [Arg], i: u64) -> u64 { std.num.clamp<f64>(number_arg(args, i), 0.0, 1000.0).to_u64() }
+
+priv fn text_arg(args: [Arg], i: u64) -> str { if i < args.len() { args[i].text() } else { "" } }
+
+priv fn flag_arg(args: [Arg], i: u64) -> bool { i < args.len() && args[i].is_true() }
+
+/// Runs the standard function `name`. `None` when there is none of that name.
+pub fn helper(mut w: World, name: str, args: [Arg]) -> Option<Arg> {
+    if !name.starts_with("AF") { return .None }
+    match name {
+        "AFNumber_Format" => number_format(mut w, args),
+        "AFNumber_Keystroke" => number_typed(mut w, count_arg(args, 1), text_arg(args, 4)),
+        "AFPercent_Format" => percent_format(mut w, args),
+        "AFPercent_Keystroke" => number_typed(mut w, count_arg(args, 1), "%"),
+        "AFDate_Format" => date_format(mut w, DATE_PATTERNS[std.num.min<u64>(count_arg(args, 0), 13)]),
+        "AFDate_FormatEx" | "AFTime_FormatEx" => date_format(mut w, text_arg(args, 0)),
+        "AFDate_Keystroke" => date_typed(mut w, DATE_PATTERNS[std.num.min<u64>(count_arg(args, 0), 13)]),
+        "AFDate_KeystrokeEx" | "AFTime_KeystrokeEx" => date_typed(mut w, text_arg(args, 0)),
+        "AFTime_Format" => date_format(mut w, TIME_PATTERNS[std.num.min<u64>(count_arg(args, 0), 3)]),
+        "AFTime_Keystroke" => date_typed(mut w, "HH:MM:ss"),
+        "AFSpecial_Format" => special_format(mut w, count_arg(args, 0)),
+        "AFSpecial_Keystroke" => special_typed(mut w, count_arg(args, 0)),
+        "AFSpecial_KeystrokeEx" => mask_typed(mut w, text_arg(args, 0)),
+        "AFRange_Validate" => range(mut w, args),
+        "AFSimple_Calculate" => {
+            let names: Vec<str> = []
+            if args.len() > 1 {
+                match args[1] { .List(l) => names = l.clone(), a => for part in a.text().split(",") { names.push(part.trim()) } }
+            }
+            w.event.value = number_text(calculate(w, text_arg(args, 0), names.view_of()))
+        },
+        "AFSimple" => return .Some(.Num(combine(text_arg(args, 0), number_arg(args, 1), number_arg(args, 2)))),
+        "AFMakeNumber" => return .Some(if args.len() > 0 && args[0].number() is .Some(v) { Arg.Num(v) } else { Arg.Nothing }),
+        "AFExtractNums" => {
+            let out: Vec<str> = []
+            let s = text_arg(args, 0)
+            if s.starts_with(".") || s.starts_with(",") { s = "0$s" }
+            let run = ""
+            for i in 0..s.len() { if is_digit(s.byte(i)) { run.push_byte(s.byte(i)) } else if !run.is_empty() { out.push(run); run = "" } }
+            if !run.is_empty() { out.push(run) }
+            return .Some(if out.is_empty() { Arg.Nothing } else { Arg.List(move out) })
+        },
+        "AFMergeChange" => return .Some(.Text(w.event.value.clone())),
+        "AFParseDateEx" => return .Some(if date_in(text_arg(args, 1), text_arg(args, 0), w.now) is .Some(t) { Arg.Num(t) } else { Arg.Nothing }),
+        _ => return .None,
+    }
+    .Some(.Nothing)
+}
+
+priv fn number_format(mut w: World, args: [Arg]) {
+    if w.event.value.trim().is_empty() { return }
+    let v = loose_number(w.event.value) ?? 0.0
+    let look = count_arg(args, 2)
+    let money = text_arg(args, 4)
+    let s = grouped_text(v, count_arg(args, 0), count_arg(args, 1))
+    // What rounds to nothing has no sign.
+    let below = v < 0.0 && (loose_number(fixed_text(v, count_arg(args, 0))) ?? 0.0) != 0.0
+    s = if flag_arg(args, 5) { "$money$s" } else { "$s$money" }
+    if below && look >= 2 { s = "($s)" } else if below && look == 0 { s = "-$s" }
+    if below && look % 2 == 1 { w.event.red = true }
+    w.event.value = s
+}
+
+priv fn percent_format(mut w: World, args: [Arg]) {
+    if w.event.value.trim().is_empty() { return }
+    let v = (loose_number(w.event.value) ?? 0.0) * 100.0
+    let s = grouped_text(v, count_arg(args, 0), count_arg(args, 1))
+    if v < 0.0 && (loose_number(fixed_text(v, count_arg(args, 0))) ?? 0.0) != 0.0 { s = "-$s" }
+    w.event.value = if flag_arg(args, 2) { "%$s" } else { "$s%" }
+}
+
+/// Checks a number as it is entered, and keeps it without its marks.
+priv fn number_typed(mut w: World, style: u64, sign: str) {
+    let s = w.event.value.trim()
+    if s.is_empty() { return }
+    if !w.event.commit { return }
+    let percent = sign == "%" && s.contains("%")
+    if typed_number(s, style, sign) is .Some(plain) {
+        // 5% typed out means 0.05, as the field would show it.
+        w.event.value = if percent { number_text((std.num.parse_f64("${loose_number(plain) ?? 0.0}") ?? 0.0) / 100.0) } else { plain }
+        return
+    }
+    let name = target_name(w)
+    refuse(mut w, "The value entered does not match the format of the field [ $name ]")
+}
+
+priv fn date_format(mut w: World, pattern: str) {
+    if w.event.value.trim().is_empty() { return }
+    if date_in(pattern, w.event.value, w.now) is .Some(t) { w.event.value = date_text(pattern, t) }
+}
+
+priv fn date_typed(mut w: World, pattern: str) {
+    if !w.event.commit || w.event.value.trim().is_empty() || date_in(pattern, w.event.value, w.now).is_some() { return }
+    let name = target_name(w)
+    refuse(mut w, "Invalid date/time: please ensure that the date/time exists. Field [ $name ] should match format $pattern")
+}
+
+priv fn digits_in(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() { if is_digit(s.byte(i)) { out.push_byte(s.byte(i)) } }
+    out
+}
+
+/// Zip codes, phone numbers and social security numbers.
+priv fn special_format(mut w: World, kind: u64) {
+    let d = digits_in(w.event.value)
+    let mask = match kind { 0 => "99999", 1 => "99999-9999", 2 => if d.len() >= 10 { "(999) 999-9999" } else { "999-9999" }, _ => "999-99-9999" }
+    if std.text.count(mask, "9") == d.len() { w.event.value = masked(mask, d) ?? w.event.value.clone() }
+}
+
+priv fn special_typed(mut w: World, kind: u64) {
+    let s = w.event.value.trim()
+    if s.is_empty() || !w.event.commit { return }
+    let n = digits_in(s).len()
+    let good = match kind { 0 => n == 5, 1 => n == 9 || n == 5, 2 => n == 10 || n == 7, _ => n == 9 }
+    for i in 0..s.len() { let c = s.byte(i); if !is_digit(c) && !(c == '-' || c == ' ' || c == '.' || (kind == 2 && (c == '(' || c == ')'))) { good = false } }
+    if good { return }
+    let name = target_name(w)
+    refuse(mut w, "The value entered does not match the format of the field [ $name ]")
+}
+
+priv fn mask_takes(mask: u8, c: u32) -> bool {
+    let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+    let digit = c >= '0' && c <= '9'
+    match mask { '9' => digit, 'A' => letter, 'O' => letter || digit, _ => true }
+}
+
+/// `s` laid into `mask`, whose fixed characters may be left out: 9 is a digit, A a letter, O either and X anything.
+priv fn masked(mask: str, s: str) -> Option<str> {
+    let out = ""
+    let given: Vec<u32> = []
+    for c: u32 in s.chars() { given.push(c) }
+    let at: u64 = 0
+    for m: u32 in mask.chars() {
+        if m == '9' || m == 'A' || m == 'O' || m == 'X' {
+            if at >= given.len() || !mask_takes(m.to_u8(), given[at]) { return .None }
+            std.text.push_scalar(mut out, given[at])
+            at += 1
+        } else {
+            std.text.push_scalar(mut out, m)
+            if at < given.len() && given[at] == m { at += 1 }
+        }
+    }
+    if at == given.len() { .Some(out) } else { .None }
+}
+
+priv fn mask_typed(mut w: World, mask: str) {
+    if mask.is_empty() || w.event.value.is_empty() || !w.event.commit { return }
+    if masked(mask, w.event.value) is .Some(s) { w.event.value = s; return }
+    let name = target_name(w)
+    refuse(mut w, "The value entered does not match the format of the field [ $name ]. It should look like $mask")
+}
+
+priv fn range(mut w: World, args: [Arg]) {
+    if w.event.value.trim().is_empty() { return }
+    let (low, high) = (flag_arg(args, 0), flag_arg(args, 2))
+    let (least, most) = (number_arg(args, 1), number_arg(args, 3))
+    let v = loose_number(w.event.value) ?? 0.0
+    if (!low || v >= least) && (!high || v <= most) { return }
+    let from = "greater than or equal to ${number_text(least)}"
+    let to = "less than or equal to ${number_text(most)}"
+    refuse(mut w, if low && high { "Invalid value: must be $from and $to." } else { "Invalid value: must be ${if low { from } else { to }}." })
+}
+
+priv fn combine(how: str, a: f64, b: f64) -> f64 {
+    match how { "AVG" | "SUM" => a + b, "PRD" => a * b, "MIN" => std.num.min<f64>(a, b), "MAX" => std.num.max<f64>(a, b), _ => 0.0 }
+}
+
+/// A sum, average, product, least or most over fields. An empty one counts as 0.
+priv fn calculate(w: World, how: str, names: [str]) -> f64 {
+    let total: f64 = if how == "PRD" { 1.0 } else { 0.0 }
+    let count: u64 = 0
+    for name in names {
+        for i in w.under(name) {
+            let v = loose_number(w.items[i].value) ?? 0.0
+            total = if count == 0 && (how == "MIN" || how == "MAX") { v } else { combine(how, total, v) }
+            count += 1
+        }
+    }
+    if how == "AVG" && count > 0 { total = total / count.to_f64() }
+    if !total.is_finite() { return 0.0 }
+    // 0.1 and 0.2 make 0.3.
+    if std.f64.abs(total) < 1.0e9 { (total * 1.0e6).round() / 1.0e6 } else { total }
+}

@@ -4,7 +4,7 @@ test "the arithmetic decoder on the test sequence of T.88" {
     let s = hex("84c73bfce1a1430402200000410dbb86f4317fff88ff37471adb6adfffac")
     let want = hex("00020051000000c00352872aaaaaaaaa82c02000fcd79ef6bf7fed904f46a3bf")
     let q = mq_start(s.view_of(), 0, s.len())
-    let contexts: [u8; 1] = [0]
+    let contexts: [u32; 1] = [mq_word(0)]
     for b in want {
         let v: u32 = 0
         for _ in 0..8 { v = v * 2 + mq_bit(mut q, s.view_of(), mut contexts, 0) }
