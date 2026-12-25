@@ -2,7 +2,7 @@
 fn main() {
     let path = std::env::args().nth(1).expect("usage: render FILE.pdf [scale]");
     let scale: f64 = std::env::args().nth(2).map(|s| s.parse().unwrap()).unwrap_or(2.0);
-    let doc = blood_pdf::Document::open(std::fs::read(&path).unwrap()).expect("open");
+    let doc = blood_pdf::Document::open(blood_pdf::Source::file(&path).unwrap()).expect("open");
     for i in 0..doc.page_count() {
         let t = std::time::Instant::now();
         let b = doc.render(i, scale).expect("render");
