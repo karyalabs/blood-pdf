@@ -81,8 +81,12 @@ priv fn px_floor(v: f64, max: u64) -> u64 {
 }
 
 priv fn px_ceil(v: f64, max: u64) -> u64 {
-    let f = px_floor(v, max)
-    if f < max && f.to_f64() < v { f + 1 } else { f }
+    if !(v > 0.0) { return 0 }
+    // Signed 32 bits turn into a float and back much faster than 64, and no page is that wide.
+    let most = std.num.min<u64>(max, 0x7fff_ffff).to_i32()
+    if v >= most.to_f64() { return if max > 0x7fff_ffff { px_floor(v, max) } else { max } }
+    let f = v.to_i32()
+    (if f.to_f64() < v { f + 1 } else { f }).to_u64()
 }
 
 pub fn Px.is_empty(p: Px) -> bool { p.x0 >= p.x1 || p.y0 >= p.y1 }
