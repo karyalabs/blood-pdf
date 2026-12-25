@@ -605,7 +605,7 @@ priv fn add_edge(e: Edge, mut delta: [i32], mut marks: [u64], mut lefts: [i32; 8
     let v2 = (all - near_i - b).to_array()
     for r in first..end {
         let ix = std.num.max<i32>(at[r], 0).to_u64()
-        if ix >= w { if ix == w { delta[r * wide + ix] += v0[r] + v1[r] + v2[r] }; continue }
+        if ix >= w { continue }
         let o = r * wide + ix
         add_3(mut delta[o..(o + 3)], v0[r], v1[r], v2[r])
         mark(mut marks[(r * long)..((r + 1) * long)], ix, ix + (if v2[r] == 0 { 1u64 } else { 2 }))

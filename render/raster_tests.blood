@@ -71,3 +71,14 @@ test "shapes that wait come out as those that do not" {
     q.settle(mut b)
     assert q.waiting.count == 0 && std.bytes.eq(a.pixels.view_of(), b.pixels.view_of())
 }
+
+test "an edge that ends on the right border leaves nothing behind for the next shape" {
+    let p = Painter.new()
+    p.start(100, 40)
+    let edge = svg.path_buf_new(5)
+    edge.move_to(3.0, 0.0); edge.line_to(24.0, 0.0); edge.line_to(24.4, 1.5); edge.line_to(24.0, 30.0); edge.line_to(3.0, 30.0); edge.close()
+    let _ = shape_of(mut p, edge, svg.tf_identity(), .NonZero, Px { x0: 0, y0: 0, x1: 24, y1: 40 })
+    let box = box_path(PageBox { x0: 60.0, y0: 10.0, x1: 70.0, y1: 20.0 })
+    let got = shape_of(mut p, box, svg.tf_identity(), .NonZero, Px { x0: 0, y0: 0, x1: 100, y1: 40 })
+    for i in 0..got.len() { assert got[i] == (if i / 100 >= 10 && i / 100 < 20 && i % 100 >= 60 && i % 100 < 70 { 255 } else { 0 }) }
+}
