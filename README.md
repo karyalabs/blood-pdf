@@ -148,6 +148,12 @@ that are still wrong.
 
 **Damaged files.** 127,505 damaged copies of the test files were drawn without a crash or a hang, with limits of 8 seconds and 3 GB each.
 
+**Size.** The renderer adds about 3 MB to a program. It carries no fonts and takes them from the system.
+
+**Speed.** `python3 bench/run.py` compares it with PDFium, MuPDF, Poppler, hayro, pdfboss and pdf.js, on public files chosen by a fixed rule and
+not by hand. The [first results](bench/RESULTS.md) are preliminary, from a virtual machine, so we don't quote speeds here yet. They also list
+where it loses: PDFium and hayro are ahead on opening a file and drawing its first page, and its use of memory is among the highest.
+
 ## Limits to know about
 
 - PDFs that ask for a font without carrying it use a system font. In a browser or on a phone, your program has to supply one.
@@ -168,6 +174,7 @@ that are still wrong.
 | `viewer/` | A viewer written in Blood alone: [`docs/viewer.md`](docs/viewer.md) |
 | `rust/`, `rust/gpui/` | The Rust crate and the GPUI view |
 | `bindings/` | The other languages |
+| `bench/` | The comparison with other engines, and [how it measures](bench/README.md) |
 | `docs/` | The [plan and design](docs/plan.md), [accuracy](docs/accuracy.md), [timings and scores](docs/evaluation.md), [features](docs/features.md) |
 
 ## Contributing
