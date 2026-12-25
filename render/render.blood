@@ -310,7 +310,7 @@ priv fn draw_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resour
     r.patterns.clear()
     r.tiles.clear()
     r.paint.start(canvas.width, canvas.height)
-    r.paint.waiting.open = canvas.width * canvas.height * 4 >= LARGE_PAGE
+    r.paint.waiting.open = canvas.width * canvas.height * 4 >= LARGE_PAGE && !r.paint.record.on
     r.paint.tint = tint_new()
     r.paint.mix.masks.clear()
     r.paint.mix.mask_bytes = 0

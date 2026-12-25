@@ -167,6 +167,7 @@ that are still wrong.
 | `cli/` | The command line tool; needs no display |
 | `viewer/` | A viewer written in Blood alone: [`docs/viewer.md`](docs/viewer.md) |
 | `rust/`, `rust/gpui/` | The Rust crate and the GPUI view |
+| `rust/gpu/` | Optional: draws pages on the graphics card, for zooming through heavy ones |
 | `bindings/` | The other languages |
 | `docs/` | The [plan and design](docs/plan.md), [accuracy](docs/accuracy.md), [timings and scores](docs/evaluation.md), [features](docs/features.md) |
 

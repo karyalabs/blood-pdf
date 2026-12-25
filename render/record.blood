@@ -1,0 +1,296 @@
+/// A page as a list of shapes instead of pixels, for a host that draws on a graphics card. While `Recorder.on` is set, everything
+/// that would be painted on the page is noted here: outlines as straight lines in pixels, clips as outlines or rectangles, and
+/// what only the processor can draw (pictures, patterns, shadings, soft masks) as finished pixels. What is drawn aside to make
+/// those is painted as always.
+namespace pdfrender
+
+/// What a recording starts with, and the version of its layout.
+priv const RECORD_MAGIC: u32 = 0x3252_4450
+/// Points and pixels a recording may hold. Past that the page is left to the processor.
+priv const MAX_RECORD_POINTS: u64 = 16 * 1024 * 1024
+priv const MAX_RECORD_PIXELS: u64 = 64 * 1024 * 1024
+
+/// Pixels from the page's corner past which sums on `f32` are too rough.
+priv const MAX_RECORD_FAR: f64 = 1.0e5
+
+priv const OP_FILL: u32 = 1
+priv const OP_LAYER: u32 = 2
+priv const OP_PUSH: u32 = 3
+priv const OP_POP: u32 = 4
+
+/// The recording so far. Every list is of `u32`; coordinates are the bits of `f32`. Numbers of clips and layers start at 1, and 0
+/// is none.
+priv struct Recorder {
+    priv on: bool,
+    /// The page has something that has to be left to the processor.
+    priv refused: bool,
+    /// x and y of each point.
+    priv points: Vec<u32>,
+    /// For each closed outline of a path, one past its last point.
+    priv ends: Vec<u32>,
+    /// For each path its first point and first outline; what follows starts the next path.
+    priv paths: Vec<u32>,
+    /// 8 for each clip: the clip around it, 1 if it is a rectangle, its path and even-odd flag, and the rectangle's edges.
+    priv clips: Vec<u32>,
+    /// 8 for each layer: x, y, width, height, the first of its pixels, what counts outside of it, and two unused.
+    priv layers: Vec<u32>,
+    priv pixels: Vec<u32>,
+    /// 10 for each step; see `Recorder.step`.
+    priv ops: Vec<u32>,
+    priv sizes: Vec<LetterSize>,
+    /// Layers of the soft masks, by the mask's number.
+    priv masks: Map<u64, u32>,
+}
+
+priv fn recorder_new() -> Recorder {
+    Recorder { on: false, refused: false, points: [], ends: [], paths: [], clips: [], layers: [], pixels: [], ops: [], sizes: [], masks: Map.new() }
+}
+
+/// Notes one step: its kind, path (or `[x, y]` of a group's corner), even-odd flag or a group's size, color, `alpha | mode << 8`, clip, layer
+/// to take colors from, layer of the soft mask, and how far the path is moved.
+priv fn Recorder.step(mut r: Recorder, op: [u32; 10]) { for v in op { r.ops.push(v) } }
+
+priv fn mode_number(m: Blend) -> u32 {
+    match m {
+        .Normal => 0, .Multiply => 1, .Screen => 2, .Overlay => 3, .Darken => 4, .Lighten => 5, .ColorDodge => 6, .ColorBurn => 7,
+        .HardLight => 8, .SoftLight => 9, .Difference => 10, .Exclusion => 11, .Hue => 12, .Saturation => 13, .Color => 14, .Luminosity => 15,
+    }
+}
+
+priv fn how(ink: Ink) -> u32 { ink.alpha.to_u32() | (mode_number(ink.mode) << 8) }
+
+@inline
+priv fn Recorder.point(mut r: Recorder, x: f64, y: f64) {
+    if !(std.f64.abs(x) <= MAX_RECORD_FAR && std.f64.abs(y) <= MAX_RECORD_FAR) { r.refused = true }
+    r.points.push(x.to_f32().to_bits())
+    r.points.push(y.to_f32().to_bits())
+}
+
+/// Ends the outline that began at point `from`, unless it has no area.
+priv fn Recorder.close(mut r: Recorder, mut from: u64) {
+    let now = r.points.len() / 2
+    if now - from < 3 { r.points.truncate(from * 2) } else { r.ends.push(now.to_u32()); from = now }
+}
+
+/// Notes `path` after `tf`, cut into lines as finely as `build_edges` cuts it. Answers its number, or `None` when it cannot be drawn.
+priv fn Recorder.path(mut r: Recorder, path: svg.PathBuf, tf: svg.Transform) -> Option<u32> {
+    let from = r.points.len() / 2
+    if !tf.is_finite() { return .None }
+    if from > MAX_RECORD_POINTS { r.refused = true; return .None }
+    let number = (r.paths.len() / 2).to_u32()
+    r.paths.push(from.to_u32())
+    r.paths.push(r.ends.len().to_u32())
+    // A line may go on from where an outline was closed, but not from nowhere.
+    let has_sub = false; let has_closed = false
+    let cx: f64 = 0.0; let cy: f64 = 0.0; let sx: f64 = 0.0; let sy: f64 = 0.0
+    for cmd in path.cmds {
+        match cmd {
+            .Move { x, y } => {
+                if has_sub { r.close(mut from) }
+                let p = tf.apply(x, y)
+                cx = p.x; cy = p.y; sx = cx; sy = cy
+                r.point(cx, cy)
+                has_sub = true; has_closed = false
+            }
+            .Close => { if has_sub { r.close(mut from); has_sub = false; has_closed = true; cx = sx; cy = sy } }
+            .Line { x, y } => {
+                if !has_sub { if !has_closed { continue }; r.point(cx, cy); has_sub = true }
+                let p = tf.apply(x, y)
+                cx = p.x; cy = p.y
+                r.point(cx, cy)
+            }
+            .Quad { cx: qx, cy: qy, x, y } => {
+                if !has_sub { if !has_closed { continue }; r.point(cx, cy); has_sub = true }
+                let q = tf.apply(qx, qy)
+                let e = tf.apply(x, y)
+                r.curve(cx, cy, cx + (2.0 / 3.0) * (q.x - cx), cy + (2.0 / 3.0) * (q.y - cy), e.x + (2.0 / 3.0) * (q.x - e.x), e.y + (2.0 / 3.0) * (q.y - e.y), e.x, e.y)
+                cx = e.x; cy = e.y
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                if !has_sub { if !has_closed { continue }; r.point(cx, cy); has_sub = true }
+                let a = tf.apply(c1x, c1y)
+                let b = tf.apply(c2x, c2y)
+                let e = tf.apply(x, y)
+                r.curve(cx, cy, a.x, a.y, b.x, b.y, e.x, e.y)
+                cx = e.x; cy = e.y
+            }
+        }
+    }
+    if has_sub { r.close(mut from) }
+    .Some(number)
+}
+
+/// Notes the points of a curve after its first, by halving it until it is flat.
+priv fn Recorder.curve(mut r: Recorder, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) {
+    let stack: [f64; 512] = [0.0; 512]
+    let all = x0 + y0 + x1 + y1 + x2 + y2 + x3 + y3
+    if !all.is_finite() || cubic_is_flat(x0, y0, x1, y1, x2, y2, x3, y3, 0.52) { r.point(x3, y3); return }
+    let sp = cubic_push_pair(mut stack, 0, x0, y0, x1, y1, x2, y2, x3, y3)
+    let steps: u64 = 0
+    let a: f64 = 0.0; let b: f64 = 0.0; let x: f64 = 0.0; let y: f64 = 0.0
+    while sp >= 8 && steps < 4096 {
+        steps += 1
+        if cubic_pop_or_split(mut stack, mut sp, 0.52, mut a, mut b, mut x, mut y) { r.point(x, y) }
+    }
+    // Too long to halve all the way: what is left becomes straight lines, as in `flatten_cubic_edges_fast`.
+    while sp >= 8 { sp -= 8; r.point(stack[sp + 6], stack[sp + 7]) }
+}
+
+/// Notes the pixels of `at` as a layer. Beyond them `outside` counts.
+priv fn Recorder.layer(mut r: Recorder, at: Px, outside: u32) -> u32 {
+    if r.pixels.len() + at.area() > MAX_RECORD_PIXELS { r.refused = true; return 0 }
+    for v in [at.x0, at.y0, at.x1 - at.x0, at.y1 - at.y0, r.pixels.len()] { r.layers.push(v.to_u32()) }
+    r.layers.push(outside)
+    r.layers.push(0)
+    r.layers.push(0)
+    (r.layers.len() / 8).to_u32()
+}
+
+priv fn Recorder.canvas_layer(mut r: Recorder, c: svg.Canvas, at: Px) -> u32 {
+    let n = r.layer(at, 0)
+    if n > 0 { for i in 0..at.area() { r.pixels.push(std.bytes.load_u32_le(c.pixels.view_of(), i * 4)) } }
+    n
+}
+
+/// The layer of soft mask number `mask`.
+priv fn mask_layer(mut p: Painter, mask: u64) -> u32 {
+    if mask == 0 { return 0 }
+    if p.record.masks.get_cloned(mask) is .Some(n) { return n }
+    let k = mask - 1
+    let n = p.record.layer(p.mix.masks[k].px, p.mix.masks[k].outside.to_u32())
+    if n > 0 { for v in p.mix.masks[k].cells { p.record.pixels.push(v.to_u32()) } }
+    p.record.masks.insert(mask, n)
+    n
+}
+
+priv fn record_clip(p: Painter, clip: u64) -> u32 { if clip == 0 { 0 } else { p.clips[clip - 1].record } }
+
+/// The layer of the tint at hand, for an ink that wants one.
+priv fn tint_layer(mut p: Painter, ink: Ink) -> u32 {
+    if !ink.tinted { return 0 }
+    if p.tint.record == 0 { p.tint.record = p.record.canvas_layer(p.tint.canvas, p.tint.px) }
+    p.tint.record
+}
+
+/// `paint_fill` while recording.
+priv fn record_fill(mut p: Painter, clip: u64, path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule, ink: Ink) {
+    let .Some(b) = device_box(path, tf) else { return }
+    if shown_area(p, clip, b, 0.0).is_none() { return }
+    let .Some(n) = p.record.path(path, tf) else { return }
+    p.record.step([OP_FILL, n, if rule is .EvenOdd { 1 } else { 0 }, ink.color, how(ink), record_clip(p, clip), tint_layer(mut p, ink), mask_layer(mut p, ink.mask), 0, 0])
+}
+
+/// `paint_letter` while recording. A letter's outline is noted once for each size and quarter pixel.
+priv fn record_letter(mut p: Painter, clip: u64, font: u64, shape: u64, path: svg.PathBuf, tf: svg.Transform, ink: Ink) {
+    let .Some(b) = device_box(path, tf) else { return }
+    if shown_area(p, clip, b, 0.0).is_none() { return }
+    let left = std.f64.floor(tf.e)
+    let size = p.record.sizes.len()
+    // The size used last is the most likely one.
+    while size > 0 && !p.record.sizes[size - 1].is(font, tf) { size -= 1 }
+    if size == 0 {
+        p.record.sizes.push(LetterSize { font, tf, ids: [] })
+        size = p.record.sizes.len()
+    }
+    let k = shape * 4 + ((tf.e - left) * LETTER_STEPS).to_u64()
+    while p.record.sizes[size - 1].ids.len() <= k { p.record.sizes[size - 1].ids.push(0) }
+    let id = p.record.sizes[size - 1].ids[k]
+    if id == 0 {
+        let .Some(n) = p.record.path(path, svg.Transform { a: tf.a, b: tf.b, c: tf.c, d: tf.d, e: tf.e - left, f: 0.0 }) else { return }
+        id = n + 1
+        p.record.sizes[size - 1].ids[k] = id
+    }
+    p.record.step([OP_FILL, id - 1, 0, ink.color, how(ink), record_clip(p, clip), tint_layer(mut p, ink), mask_layer(mut p, ink.mask), left.to_f32().to_bits(), tf.f.to_f32().to_bits()])
+}
+
+/// `lay_canvas` while recording.
+priv fn record_canvas(mut p: Painter, clip: u64, src: svg.Canvas, at: Px, ink: Ink) {
+    let n = p.record.canvas_layer(src, at)
+    if n == 0 { return }
+    p.record.step([OP_LAYER, 0, 0, 0, how(ink), record_clip(p, clip), n, mask_layer(mut p, ink.mask), 0, 0])
+}
+
+/// `paint_picture` while recording: the picture is drawn aside, and how it joins the page is left to the host.
+priv fn record_picture(mut p: Painter, clip: u64, pic: Picture, m: svg.Transform, ink: Ink, thick: bool) {
+    if ink.alpha == 0 { return }
+    let .Some(b) = square_box(m) else { return }
+    let .Some(at) = shown_area(p, clip, b, 1.0) else { return }
+    let made = clear_canvas(at)
+    let view = p.mix.view
+    p.mix.view = at
+    p.record.on = false
+    paint_picture(mut p, mut made, 0, pic, m, Ink { color: ink.color, tinted: ink.tinted, curve: ink.curve }, thick)
+    p.record.on = true
+    p.mix.view = view
+    record_canvas(mut p, clip, made, at, ink)
+}
+
+/// Notes the clip that `path` makes of clip number `outer`.
+priv fn record_path_clip(mut p: Painter, outer: u64, path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule) -> u32 {
+    let around = record_clip(p, outer)
+    let .Some(n) = p.record.path(path, tf) else { p.record.refused = true; return 0 }
+    for v in [around, 0u32, n, if rule is .EvenOdd { 1u32 } else { 0 }, 0, 0, 0, 0] { p.record.clips.push(v) }
+    (p.record.clips.len() / 8).to_u32()
+}
+
+/// Notes the clip that the rectangle `r` makes of clip number `outer`. Two rectangles become one, or an edge they share would count
+/// twice.
+priv fn record_rect_clip(mut p: Painter, outer: u64, r: PageBox) -> u32 {
+    let around = record_clip(p, outer)
+    let both = [r.x0.to_f32(), r.y0.to_f32(), r.x1.to_f32(), r.y1.to_f32()]
+    if around > 0 {
+        let at = (around.to_u64() - 1) * 8
+        if p.record.clips[at + 1] == 1 {
+            for k in 0..4u64 {
+                let v = std.f32.from_bits(p.record.clips[at + 4 + k])
+                if (k < 2) == (v > both[k]) { both[k] = v }
+            }
+            around = p.record.clips[at]
+        }
+    }
+    for v in [around, 1u32, 0, 0] { p.record.clips.push(v) }
+    for v in both { p.record.clips.push(v.to_bits()) }
+    (p.record.clips.len() / 8).to_u32()
+}
+
+/// `run_group` while recording. A group that knocks out is left to the processor.
+priv fn record_group(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, n: u64, g: GroupInfo, ink: Ink, outer: Gs, inner: Gs, f: Frame) {
+    let at = r.paint.bounds(inner.clip)
+    if g.knockout || r.paint.mix.knockout { r.paint.record.refused = true; return }
+    let behind = !g.isolated && r.contents[n].blends
+    let view = r.paint.mix.view
+    let mask = mask_layer(mut r.paint, ink.mask)
+    r.paint.mix.view = at
+    r.paint.record.step([OP_PUSH, at.x0.to_u32(), at.y0.to_u32(), at.x1.to_u32(), at.y1.to_u32(), if behind { 1 } else { 0 }, 0, 0, 0, 0])
+    run_nested(mut r, data, mut doc, mut canvas, n, outer, inner, f)
+    r.paint.record.step([OP_POP, at.x0.to_u32(), at.y0.to_u32(), at.x1.to_u32(), how(ink), at.y1.to_u32(), 0, mask, 0, 0])
+    r.paint.mix.view = view
+}
+
+/// Draws `tile` of page `index` like `render`, but as a recording. It is a list of `u32`: `RECORD_MAGIC`, the width and height,
+/// 1 when the page starts out blank rather than white, and the lengths of `points`, `ends`, `paths`, `clips`, `layers`, `ops`
+/// and `pixels`, which then follow in that order. Empty when the page has to be drawn by `render`. Check `font_wanted` after.
+pub fn Document.record(mut d: Document, data: [u8], index: u64, scale: f64, tile: Tile) -> Vec<u8> fails { pdf.Error } {
+    if tile.w == 0 || tile.h == 0 || tile.w > MAX_CANVAS_DIM || tile.h > MAX_CANVAS_DIM { fail .LimitExceeded { what: "canvas size" } }
+    d.load(data, index)?
+    let alone = if d.loaded is .Some(l) { l.alone } else { false }
+    // It has a size, which much depends on, but nothing may touch its pixels.
+    let canvas = svg.Canvas { width: tile.w, height: tile.h, pixels: [] }
+    d.r.paint.record = recorder_new()
+    d.r.paint.record.on = true
+    d.run_loaded(data, svg.tf_translate(0.0 - tile.x.to_f64(), 0.0 - tile.y.to_f64()), scale, mut canvas)
+    let r = std.mem.replace(mut d.r.paint.record, recorder_new())
+    if r.refused { return [] }
+    let lists = [r.points.len(), r.ends.len(), r.paths.len(), r.clips.len(), r.layers.len(), r.ops.len(), r.pixels.len()]
+    let total: u64 = 11
+    for n in lists { total += n }
+    let out = Vec.filled<u8>(total * 4, 0)
+    let to = out.slice_mut(0, total * 4)
+    let at: u64 = 0
+    for v in [RECORD_MAGIC, tile.w.to_u32(), tile.h.to_u32(), if alone { 1u32 } else { 0 }] { std.bytes.store_u32_le_slice(mut to, at, v); at += 4 }
+    for n in lists { std.bytes.store_u32_le_slice(mut to, at, n.to_u32()); at += 4 }
+    for part in [r.points.view_of(), r.ends.view_of(), r.paths.view_of(), r.clips.view_of(), r.layers.view_of(), r.ops.view_of(), r.pixels.view_of()] {
+        for v in part { std.bytes.store_u32_le_slice(mut to, at, v); at += 4 }
+    }
+    out
+}

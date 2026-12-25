@@ -27,7 +27,7 @@ priv struct Letter {
 }
 
 /// The letters of one font at one size and slant.
-priv struct LetterSize {
+pub struct LetterSize {
     priv font: u64,
     priv tf: svg.Transform,
     /// By four times the shape's number, plus the quarter pixel it starts at: one past its number in `Letters.all`.
@@ -66,7 +66,7 @@ priv fn letter_place(tf: svg.Transform) -> svg.Transform {
     svg.Transform { a: tf.a, b: tf.b, c: tf.c, d: tf.d, e: std.f64.floor(tf.e * steps) / steps, f: std.f64.floor(tf.f) }
 }
 
-priv fn LetterSize.is(s: LetterSize, font: u64, tf: svg.Transform) -> bool {
+pub fn LetterSize.is(s: LetterSize, font: u64, tf: svg.Transform) -> bool {
     s.font == font && s.tf.a == tf.a && s.tf.b == tf.b && s.tf.c == tf.c && s.tf.d == tf.d
 }
 
@@ -91,6 +91,7 @@ priv fn paint_letter(mut p: Painter, mut canvas: svg.Canvas, clip: u64, font: u6
     if ink.color == 0 && !ink.tinted || ink.alpha == 0 { return }
     let far = 1.0e6
     if std.f64.abs(tf.e) > far || std.f64.abs(tf.f) > far { return paint_fill(mut p, mut canvas, clip, path, tf, .NonZero, ink) }
+    if p.record.on { return record_letter(mut p, clip, font, shape, path, tf, ink) }
     let left = std.f64.floor(tf.e)
     let k = shape * 4 + ((tf.e - left) * LETTER_STEPS).to_u64()
     let size = letter_size(mut p.letters, font, tf)

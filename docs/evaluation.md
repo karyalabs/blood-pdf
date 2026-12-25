@@ -225,6 +225,29 @@ with hayro 0.10 on one thread:
 Corpus against Poppler 26.10 with the Mac's own fonts: 1,233 drawn, 4 refused, 5 of the wrong size, 32 without a reference, and
 578 / 947 / 1,104 within 0.1 / 1 / 5%. Both the version of Poppler and the fonts differ from the Linux runs, so compare Mac runs with Mac runs.
 
+### On a graphics card
+
+`rust/gpu` against our own processor path, page 1 of the 1,274 corpus files at 1x, on a software Vulkan driver (llvmpipe): 1,238 drawn both
+ways, 1,233 of them with no color channel more than 2 of 255 levels apart, 13 left to the processor and 23 that neither can draw. The other five differ
+by up to 65 levels in at most 0.3% of their pixels.
+
+Apple M4 Max, 2026-12-25, commit 6b72a58, median ms as the range over two runs, at 2x unless noted. Other builds kept 5 to 12 of the 16 cores
+busy, so small differences mean nothing. The processor draws on 8 threads. The first draw on the card includes reading the page and copying
+the pixels back. A zoom frame there reuses the page already read and leaves the pixels on the card.
+
+| Page | First draw, processor | First draw, card | Zoom frame, processor | Zoom frame, card |
+| --- | --- | --- | --- | --- |
+| A page full of text | 0.7–0.8 | 3.7 | 1.0–1.1 | 2.1–2.3 |
+| `tracemonkey.pdf`, page 1 | 0.7–0.8 | 4.4–4.8 | 2.5–3.3 | 2.4–3.3 |
+| Dense vector A4 page | 6.2–7.3 | 6.8–6.9 | 7.1–8.1 | 4.5–5.7 |
+| Dense vector A4 page, 4x | 10.7–11.5 | 9.4–10.9 | 10.4–10.8 | 5.4–5.8 |
+| `perf_paths_curves` | 25–32 | 38–42 | 30–35 | 13–14 |
+| `perf_transparency_blend_modes` | 7.6–7.8 | 14 | 7.3–8.1 | 4.5–5.7 |
+| `perf_patterns_tiling_images` | 16–17 | 22–23 | 20 | 2.1–2.6 |
+
+The last page is not the same work: the card stretches a finished picture there. The card is slower for text and for most first draws, and
+faster only for zooming through complex pages. That does not pay for keeping the blending twice, so this is not on main.
+
 ## Opening large files
 
 Milliseconds to open the file and then to draw the page at 1x for the first time, on the 4-core VM (2026-12-25), one thread. `tools/make_big_pdfs.py`

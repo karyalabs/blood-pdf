@@ -107,14 +107,17 @@ priv fn load_shading(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId
 @inline
 pub fn Shading.along(s: Shading, u: f64) -> u32 { s.table[(hold(u, 0.0, 1.0) * (STEPS - 1).to_f64() + 0.5).to_u64()] }
 
-/// Draws the mesh `s` on the clear `canvas`, which stands for the page pixels `at`. `place` leads from shading space to the
+/// Draws `s` on the clear `canvas`, which stands for the page pixels `at`. `place` leads from shading space to the
 /// page. A pattern shows the background too.
 priv fn paint_shading(s: Shading, place: svg.Transform, mut canvas: svg.Canvas, at: Px, pattern: bool) {
     let .Some(back) = place.invert() else { return }
     if pattern && s.background != 0 { svg.canvas_clear(mut canvas, s.background) }
-    draw_mesh(s, place, mut canvas, at)
+    let mesh = s.kind is .Mesh
+    if mesh { draw_mesh(s, place, mut canvas, at) }
     for y in at.y0..at.y1 {
-        shade_box(s, back, y, at.x0, at.x1, mut canvas.pixels.slice_mut((y - at.y0) * canvas.width * 4, (y - at.y0 + 1) * canvas.width * 4))
+        let row = canvas.pixels.slice_mut((y - at.y0) * canvas.width * 4, (y - at.y0 + 1) * canvas.width * 4)
+        if !mesh { shade_row(s, back.apply(at.x0.to_f64() + 0.5, y.to_f64() + 0.5), back.a, back.b, if pattern { s.background } else { 0 }, mut row) }
+        shade_box(s, back, y, at.x0, at.x1, mut row)
     }
 }
 
@@ -312,7 +315,7 @@ priv fn do_shading(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     let ink = fill_ink(r, gs)
     ink.mode = gs.mode
     r.stats.fills += 1
-    if r.paint.shadings[n].kind is .Mesh {
+    if r.paint.shadings[n].kind is .Mesh || r.paint.record.on {
         let made = clear_canvas(at)
         paint_shading(r.paint.shadings[n], gs.ctm, mut made, at, false)
         return lay_canvas(mut r.paint, mut canvas, gs.clip, made, at, ink)

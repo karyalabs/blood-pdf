@@ -94,6 +94,21 @@ pub fn c_render(handle: u64, data: [u8], index: u64, scale: f64, x: u32, y: u32,
     }
 }
 
+/// Like `pdfr_render`, but keeps the page for `pdfr_copy` as a list of shapes, laid out as `Document.record` describes. Returns its
+/// length in bytes, 0 when the page has to go through `pdfr_render`, or a negative code; -8 asks for a font.
+@export("pdfr_record")
+pub fn c_record(handle: u64, data: [u8], index: u64, scale: f64, x: u32, y: u32, w: u32, h: u32) -> i64 {
+    let tile = pdfrender.Tile { x: x.to_u64(), y: y.to_u64(), w: w.to_u64(), h: h.to_u64() }
+    with_doc(handle, data) { mut d =>
+        if index >= d.page_count() { NO_SUCH_PAGE } else {
+            try {
+                let made = d.record(data, index, scale, tile)?
+                if d.font_wanted().is_some() { FONT_WANTED } else { d.hold(move made).to_i64() }
+            } catch { e => code_of(e) }
+        }
+    }
+}
+
 /// After -8: the slot of the font wanted, or -8 when none is.
 @export("pdfr_font_wanted")
 pub fn c_font_wanted(handle: u64, data: [u8]) -> i64 {

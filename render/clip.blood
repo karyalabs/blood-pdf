@@ -17,6 +17,8 @@ priv struct Clip {
     priv px: Px,
     priv rect: PageBox,
     priv mask: Option<Vec<u8>>,
+    /// Its number in the recording, if one is made.
+    priv record: u32 = 0,
 }
 
 /// Everything painting needs besides the canvas, reused from shape to shape.
@@ -36,6 +38,7 @@ pub struct Painter {
     priv shadings: Vec<Shading>,
     priv letters: Letters,
     priv waiting: Waiting,
+    priv record: Recorder,
 }
 
 pub fn Painter.new() -> Painter {
@@ -52,6 +55,7 @@ pub fn Painter.new() -> Painter {
         shadings: [],
         letters: letters_new(),
         waiting: waiting_new(),
+        record: recorder_new(),
     }
 }
 
@@ -234,6 +238,7 @@ priv fn unclipped(p: Painter, clip: u64, at: Px) -> bool {
 /// page is painted here, but for the letters that are kept. For a tinted ink `p.tint` must cover the shape.
 priv fn paint_fill(mut p: Painter, mut canvas: svg.Canvas, clip: u64, path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule, ink: Ink) {
     if ink.color == 0 && !ink.tinted || ink.alpha == 0 { return }
+    if p.record.on { return record_fill(mut p, clip, path, tf, rule, ink) }
     let .Some(b) = device_box(path, tf) else { return }
     let at = px_around(b, p.full.x1, p.full.y1)
     let view = p.mix.view
@@ -280,6 +285,7 @@ priv fn flat_row(mut out: Vec<u8>, color: u32, n: u64) {
 
 /// Lays `src`, which holds the pixels of `at`, on `canvas` through clip number `clip`.
 priv fn lay_canvas(mut p: Painter, mut canvas: svg.Canvas, clip: u64, src: svg.Canvas, at: Px, ink: Ink) {
+    if p.record.on { return record_canvas(mut p, clip, src, at, ink) }
     p.settle(mut canvas)
     let w = (at.x1 - at.x0) * 4
     for y in at.y0..at.y1 {
@@ -322,7 +328,8 @@ priv fn clip_to(mut p: Painter, clip: u64, keep: u64, path: svg.PathBuf, tf: svg
         let at = px_around(both, p.full.x1, p.full.y1).meet(bounds)
         if !at.is_empty() && both.x0 < both.x1 && both.y0 < both.y1 {
             next = Clip { px: at, rect: both, mask: .None }
-            if outer_masked {
+            if p.record.on { next.record = record_rect_clip(mut p, clip, r) }
+            else if outer_masked {
                 // The outer mask already carries the outer edges.
                 next.rect = r
                 let shape = Vec.filled<u8>(at.area(), 255)
@@ -334,9 +341,11 @@ priv fn clip_to(mut p: Painter, clip: u64, keep: u64, path: svg.PathBuf, tf: svg
     } else if device_box(path, tf) is .Some(b) {
         let at = px_around(b, p.full.x1, p.full.y1).meet(bounds)
         if !at.is_empty() {
-            let shape = shape_of(mut p, path, tf, rule, at)
-            if clip > 0 { cut_all(p.clips[clip - 1], at, mut shape) }
-            next = Clip { px: at, rect: outer, mask: .Some(move shape) }
+            if p.record.on { next = Clip { px: at, rect: outer, mask: .None, record: record_path_clip(mut p, clip, path, tf, rule) } } else {
+                let shape = shape_of(mut p, path, tf, rule, at)
+                if clip > 0 { cut_all(p.clips[clip - 1], at, mut shape) }
+                next = Clip { px: at, rect: outer, mask: .Some(move shape) }
+            }
         }
     }
     p.clips.truncate(if clip > keep { clip - 1 } else { clip })

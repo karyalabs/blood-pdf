@@ -43,6 +43,8 @@ pub struct Tint {
     priv canvas: svg.Canvas,
     /// How many times in a row it was made for the same pattern.
     priv remade: u64 = 0,
+    /// Its layer in the recording, if one is made.
+    priv record: u32 = 0,
     /// One past the number of the shading it is, whose colors are worked out row by row; `canvas` is empty then.
     priv shade: u64 = 0,
     /// From page pixels to the space of that shading.
@@ -111,7 +113,7 @@ priv fn load_pattern(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.ObjI
 priv fn ready_tint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, paint: Paint, b: Option<PageBox>, margin: f64, f: Frame) -> bool {
     let .Some(shape) = b else { return false }
     let .Some(at) = shown_area(r.paint, gs.clip, shape, margin) else { return false }
-    if r.patterns[paint.pattern - 1].kind is .Shade { shading } && !(r.paint.shadings[shading].kind is .Mesh) {
+    if r.patterns[paint.pattern - 1].kind is .Shade { shading } && !(r.paint.shadings[shading].kind is .Mesh) && !r.paint.record.on {
         let .Some(back) = r.patterns[paint.pattern - 1].place.invert() else { return false }
         r.paint.tint = Tint { pattern: paint.pattern, curve: gs.curve, px: r.paint.full, canvas: svg.Canvas { width: 0, height: 0, pixels: [] }, shade: shading + 1, back }
         return true
