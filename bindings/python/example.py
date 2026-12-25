@@ -13,6 +13,9 @@ with blood_pdf.open(sys.argv[1]) as doc:
         doc.set_field(field, "Hi")
         with blood_pdf.open(doc.save()) as saved:
             print(f"saved with '{next(f.value for f in saved.fields(0) if f.name == field.name)}' in {field.name}")
+    markdown, layers = doc.export(0, 1), doc.layers()
+    doc.turn_view(1)
+    print(f"{len(markdown.encode())} bytes of Markdown on page 1, {len(layers)} layers, turned {doc.page_pixels(0)}")
     if len(sys.argv) > 2:
         with open(sys.argv[2], "wb") as out:
             out.write(b"P6 %d %d 255\n" % (page.width, page.height))

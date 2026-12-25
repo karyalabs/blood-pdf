@@ -82,7 +82,7 @@ pub fn App.presenting(a: App) -> bool { a.looks.before.is_some() }
 /// The toolbars' height, in points.
 pub fn App.bars_height(a: App) -> f32 {
     if a.presenting() { return 0.0 }
-    BAR_PT * (if a.finding { 2.0 } else { 1.0 }) + (if a.marking.open { TOOLS_PT } else { 0.0 }) + (if a.looks.open { VIEW_PT } else { 0.0 })
+    BAR_PT * (if a.finding { 2.0 } else { 1.0 }) + (if a.marking.open { TOOLS_PT } else { 0.0 }) + (if a.looks.open { VIEW_PT } else { 0.0 }) + a.signed_height()
 }
 
 /// The height the list beside the pages has under its tabs, in points.

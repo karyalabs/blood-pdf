@@ -61,6 +61,9 @@ pub enum Msg {
     Entry { i: u64 }
     /// Goes back to before the last link or outline entry.
     Back
+    /// Shows or hides what was checked about the signatures.
+    ToggleSigned
+    ScrollChecks { dy: f32 }
     /// Goes to the next field of the form, or the one before.
     NextField { forward: bool }
     EditField { change: ui.FieldChange }
@@ -156,6 +159,7 @@ pub struct App {
     priv back: Vec<viewer.layout.Mark>,
     priv copying: bool,
     priv form: Filling,
+    priv signed: Signed,
     priv marking: Marking,
     pub looks: Looks,
 }
@@ -172,6 +176,7 @@ priv fn App.new(move title: str, move sizes: Vec<(f64, f64)>, move items: Vec<pd
         typing: .Nothing, page_field: ui.TextField {}, finding: false, query: ui.TextField {}, finder: viewer.layout.Finder.new(),
         reveal: false, selection: .None, drag: .None, over: .Nothing, pressed: .None, address: .None, copying: false,
         outline: viewer.layout.Outline { entries: move entries }, items: move items, outline_open: false, outline_y: 0.0, back: [], form: Filling.new(), marking: Marking {}, looks: Looks {},
+        signed: Signed { looked: false, reports: [], open: false, first: 0 },
     }
 }
 
@@ -327,6 +332,8 @@ priv fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         },
         .Hover { over } => a.over = over,
         .ToggleOutline => { a.outline_open = !a.outline_open; a.looks.followed = .None },
+        .ToggleSigned => { a.signed.open = !a.signed.open; a.signed.first = 0 },
+        .ScrollChecks { dy } => a.scroll_checks(dy),
         .ScrollOutline { dy } => a.scroll_outline(dy),
         .Fold { i } => { a.outline.toggle(i); a.scroll_outline(0.0) },
         .Entry { i } => { let t = a.items[i].target.clone(); a.go(t) },
@@ -539,7 +546,7 @@ priv enum Did {
 
 /// Does the most pressing piece of work: what was filled in, a copy, the hit to scroll to, a missing tile, the text of the pages
 /// in the window, then the next page of the search.
-priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) -> Did needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) -> Did needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.TlsRoots } {
     if a.form.answers.len() > 0 { fill_in(mut a, mut doc, data, mut fonts, mut sh, turn); return .Shown }
     if a.marking.jobs.len() > 0 { change_marks(mut a, mut doc, data, mut fonts, mut sh, turn); return .Shown }
     if a.looks.jobs.len() > 0 { change_looks(mut a, mut doc, data, mut sh); return .Shown }
@@ -566,6 +573,7 @@ priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hos
         return .Shown
     }
     if load_one(mut a, mut doc, data, mut fonts, mut sh, turn) { return .Shown }
+    if !a.signed.looked { check_signed(mut a, mut doc, data); return .Shown }
     if load_thumb(mut a, mut doc, data, mut fonts, mut sh, turn) { return .Shown }
     let (first, end) = a.layout.visible_pages()
     // At a tiny zoom more pages show than are kept, and nobody selects text there.
@@ -584,7 +592,7 @@ priv fn work(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hos
 
 /// Shows a file until its window closes, asking for its password first if it needs one that `password`
 /// is not. A filled-in form is saved next to `path`. Returns 2 when no window can open.
-pub fn show(title: str, path: str, data: [u8], password: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { pdf.Error } {
+pub fn show(title: str, path: str, data: [u8], password: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.TlsRoots } fails { pdf.Error } {
     let opened: Option<pdfrender.Document> = .None
     try { opened = .Some(pdfrender.Document.open_with(data, std.bytes.of_str(password).view_of())?) } catch { e => if !pdfrender.needs_password(e) { fail e } }
     let sh = ui.Window.open(WINDOW_W, WINDOW_H, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
@@ -597,7 +605,7 @@ pub fn show(title: str, path: str, data: [u8], password: str) -> u8 needs { ui.W
     0
 }
 
-priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { pdf.Error } {
+priv fn read(title: str, path: str, data: [u8], mut doc: pdfrender.Document, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.TlsRoots } fails { pdf.Error } {
     let sizes: Vec<(f64, f64)> = []
     for i in 0..doc.page_count() { sizes.push(doc.page_size(data, i)?) }
     // The document's own title, when it has one, says more than the file's name. Some programs write this one

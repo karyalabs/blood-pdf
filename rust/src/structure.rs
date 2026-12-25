@@ -102,13 +102,19 @@ pub struct Structure {
 impl Structure {
     /// The text in `range` as it should be copied or read out: the lines of a paragraph run on, words that a line end splits are
     /// whole again, table cells have tabs between them and paragraphs an empty line.
-    pub fn copied(&self, range: Range<usize>) -> String {
+    pub fn copied(&self, range: Range<usize>) -> String { self.copied_with(range, &[]).0 }
+
+    /// Like [`Structure::copied`], and tells where in it the places `marks` of the text came to lie. `marks` have to be in order.
+    pub fn copied_with(&self, range: Range<usize>, marks: &[usize]) -> (String, Vec<usize>) {
         let mut out = String::with_capacity(range.len());
+        let mut found = Vec::with_capacity(marks.len());
         let mut chars = self.text.char_indices().zip(&self.breaks).peekable();
         let (mut before, mut last) = (' ', ' ');
         while let Some(((at, c), &kind)) = chars.next() {
+            if at >= range.end { break; }
+            while marks.get(found.len()).is_some_and(|&m| m <= at) { found.push(out.len()); }
             let next = chars.peek().map(|&((_, c), &kind)| (c, kind));
-            if (range.start..range.end).contains(&at) {
+            if at >= range.start {
                 match kind {
                     // A hyphen in front of a joint goes, and so do soft ones.
                     Break::None if c == '\u{ad}' || next.is_some_and(|n| n.1 == Break::Join && at + c.len_utf8() < range.end) => {}
@@ -123,7 +129,8 @@ impl Structure {
             }
             (before, last) = (last, c);
         }
-        out
+        found.resize(marks.len(), out.len());
+        (out, found)
     }
 }
 

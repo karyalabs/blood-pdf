@@ -260,6 +260,11 @@ also the old Triple DES and RC2 forms that a Mac's keychain writes. `render/sign
 gap; `sign/make.blood` fills the gap with a PAdES baseline (B-B) signature, after it has checked that signature itself. Signing is refused with a certificate that ran out or
 does not fit the key, and for a document that was certified as final. It puts no timestamp in, because that takes the network.
 
+The viewer checks once the first pages are drawn, and shows the result under its toolbar with every check behind "Details"
+(`viewer/signed.blood`). The document's line is that of its worst signature. The C interface for it is a package of its own, `signlib/`. Its name begins with that of the
+other part, so `blood build pdfrender.cabi --emit staticlib` puts both in one library, and `blood build pdfrender` has none of it. The Rust
+crate does the first with its feature `signatures`; a caller of C says whom it trusts and what time it is.
+
 `tools/check_signatures.py` makes throwaway certificates and compares both directions with pyHanko and pdfsig: 28 files that pyHanko
 signed, changed and tampered with, and 20 that blood-pdf signed, among them encrypted, turned, compressed and already signed ones. Poppler 24.02 cannot check
 Ed25519, and pyHanko calls a note added later a forbidden change where we say "unsure".
@@ -320,7 +325,19 @@ list. A file's own wish for a layout and a first page is followed, but not its z
 `unlock` and `notice`. `set_time_limit` gives up a file that keeps a thread busy for too long: a thread cannot be stopped, so the view leaves it
 behind and drops the document, unless something was filled in. Memory has no such limit. Escape and Find go on to the host when the view has no use for them.
 
-Left out for now: reaching links without a pointer, screen readers, and what the Blood viewer leaves out of forms.
+`stops.rs` reaches links with the keyboard: Tab goes to the next link or field on any page, Enter follows a link, Escape leaves it, and past
+the last one the keyboard goes on to what follows the view. In a field, Tab stays with the fields.
+
+`reading.rs` shows the text without its pages, in one column that fits the view (`PdfView::set_reading`, Ctrl or Cmd with `8`): headings, lists,
+tables, code, links, and figures drawn from the page. Zooming changes the size of the text, search marks its hits, and the reader stays on the
+page they were on. Not there yet: selecting text, scrolling to a hit within its page, a scroll bar, and paragraphs that go on past the end of a page.
+
+`access.rs` lays a node over each part of the pages around the view for screen readers: headings with their level, paragraphs, lists, tables
+with rows and columns, figures with their description, links and fields. They come from `Document::structure`, off the main thread, and only
+once something has asked the window for them. Page numbers and other decoration are left out. The tree is tested; it has not been tried with
+VoiceOver, NVDA or Orca.
+
+Left out for now: what the Blood viewer leaves out of forms.
 
 ## Structure and reading order
 

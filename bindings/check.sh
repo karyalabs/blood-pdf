@@ -19,6 +19,7 @@ fi
 if command -v swift >/dev/null && [ "$(uname)" = Darwin ]; then
     (cd "$here/swift" && swift build -q -c release -Xlinker "-L$lib") && run+=("$here/swift/.build/release/example")
 fi
+[ ${#run[@]} -gt 0 ] || { echo "no language to compare with Python" >&2; exit 1; }
 echo "Python against: ${run[*]}"
 same=0 differ=0
 for file in "$@"; do

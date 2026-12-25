@@ -35,6 +35,12 @@ func main() {
 		at = slices.IndexFunc(saved, func(f bloodpdf.Field) bool { return f.Name == name })
 		fmt.Printf("saved with '%s' in %s\n", saved[at].Value, name)
 	}
+	markdown, layers := must(doc.Export(0, 1, bloodpdf.Markdown)), must(doc.Layers())
+	if err := doc.TurnView(1); err != nil {
+		log.Fatal(err)
+	}
+	turned := must(doc.PagePixels(0, 1))
+	fmt.Printf("%d bytes of Markdown on page 1, %d layers, turned (%d, %d)\n", len(markdown), len(layers), turned.Dx(), turned.Dy())
 	if len(os.Args) > 2 {
 		out := must(os.Create(os.Args[2]))
 		defer out.Close()

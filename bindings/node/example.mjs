@@ -15,6 +15,10 @@ if (field) {
   const saved = pdf.open(doc.save());
   console.log(`saved with '${saved.fields(0).find((f) => f.name === field.name).value}' in ${field.name}`);
 }
+const markdown = doc.export({ last: 1 }), layers = doc.layers();
+doc.turnView(1);
+const turned = doc.pagePixels(0);
+console.log(`${Buffer.byteLength(markdown)} bytes of Markdown on page 1, ${layers.length} layers, turned (${turned.width}, ${turned.height})`);
 if (out) {
   const rgb = Buffer.alloc(page.width * page.height * 3);
   for (let i = 0; i < rgb.length / 3; i++) for (let c = 0; c < 3; c++) rgb[i * 3 + c] = page.data[i * 4 + c];

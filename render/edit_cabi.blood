@@ -1,7 +1,7 @@
 /// C interface for putting new files together, over `NewFile`. `pdfr_edit_new` gives a handle; the calls that say what the new file
 /// is like come first, then `pdfr_edit_take` for each document, then `pdfr_edit_finish` and `pdfr_edit_copy`. Each returns 0 or more, or
 /// a negative code as in `cabi.blood`.
-namespace pdfrender.edit_cabi
+namespace pdfrender.cabi.edit
 
 priv const UNREADABLE: i64 = -1
 priv const NO_SUCH_PAGE: i64 = -2

@@ -130,7 +130,7 @@ fn text_is_selected_and_copied(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     cx.simulate_keystrokes(command!("c"));
     cx.run_until_parked();
-    assert_eq!(copied(cx), "Hello big\nWorld");
+    assert_eq!(copied(cx), "Hello big World");
     // Two clicks take a word.
     let big = on_page(&view, cx, 0, 70.0, 45.0);
     cx.simulate_event(gpui::MouseDownEvent { position: big, click_count: 2, ..Default::default() });
@@ -141,7 +141,7 @@ fn text_is_selected_and_copied(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(command!("a"));
     cx.simulate_keystrokes(command!("c"));
     cx.run_until_parked();
-    assert_eq!(copied(cx), "Hello big\nWorld\nSecond\nhello again");
+    assert_eq!(copied(cx), "Hello big World\nSecond\nhello again");
     cx.simulate_keystrokes("escape");
     assert!(!view.read_with(cx, |v, _| v.has_selection()));
 }
@@ -508,6 +508,88 @@ fn the_sidebar_leads_around(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn links_are_reached_with_the_keyboard(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    view.update(cx, |v, _| {
+        let opened = opened.clone();
+        v.on_open_address(move |address, _, _| opened.borrow_mut().push(address.to_string()));
+    });
+    let press = |cx: &mut VisualTestContext, keys: &str| { cx.simulate_keystrokes(keys); cx.run_until_parked(); };
+    press(cx, "tab");
+    assert_eq!(view.read_with(cx, |v, _| v.stop_hint()).unwrap(), "Page 2");
+    press(cx, "tab");
+    assert_eq!(view.read_with(cx, |v, _| v.stop_hint()).unwrap(), "https://a.b");
+    press(cx, "enter");
+    assert_eq!(*opened.borrow(), ["https://a.b"]);
+    // The other keys still work at a link, and Escape leaves it.
+    press(cx, "escape");
+    assert!(view.read_with(cx, |v, _| v.stops.at.is_none()));
+    press(cx, "tab tab shift-tab");
+    press(cx, "enter");
+    assert_eq!(view.read_with(cx, |v, _| (v.current_page(), v.stops.at.is_none(), v.can_go_back())), (2, true, true));
+    // Nothing comes after that page, so the keyboard goes on; the view is the only place here.
+    press(cx, "tab");
+    assert!(view.read_with(cx, |v, _| v.stops.at.is_none()));
+    assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)));
+    press(cx, "home");
+    assert_eq!(view.read_with(cx, |v, _| v.current_page()), 0);
+}
+
+/// A page with a heading, a paragraph over two lines whose second holds a link, a list, a table and a figure, all tagged.
+fn tagged() -> Vec<u8> {
+    let content = "/H1 <</MCID 0>> BDC BT /F 20 Tf 10 170 Td (Title) Tj ET EMC \
+        /P <</MCID 1>> BDC BT /F 10 Tf 10 150 Td (A para-) Tj 0 -12 Td (graph with a link.) Tj ET EMC \
+        /TH <</MCID 2>> BDC BT /F 10 Tf 10 100 Td (Name) Tj ET EMC /TD <</MCID 3>> BDC BT /F 10 Tf 100 100 Td (Value) Tj ET EMC \
+        /Figure <</MCID 4>> BDC 10 10 50 50 re f EMC";
+    // The page is object 3, its content object 4.
+    pdf_of(
+        &[(content, "<</Subtype/Link/Rect[66 134 83 148]/A<</S/URI/URI(https://a.b)>>>>")],
+        "/MarkInfo<</Marked true>>/Lang(en-GB)/StructTreeRoot 5 0 R",
+        &[
+            "<</Type/StructTreeRoot/K 6 0 R>>",
+            "<</S/Document/P 5 0 R/K[7 0 R 8 0 R 9 0 R 13 0 R]>>",
+            "<</S/H1/P 6 0 R/Pg 3 0 R/K 0>>",
+            "<</S/P/P 6 0 R/Pg 3 0 R/K 1/Lang(de)>>",
+            "<</S/Table/P 6 0 R/K 10 0 R>>",
+            "<</S/TR/P 9 0 R/K[11 0 R 12 0 R]>>",
+            "<</S/TH/P 10 0 R/Pg 3 0 R/K 2>>",
+            "<</S/TD/P 10 0 R/Pg 3 0 R/K 3>>",
+            "<</S/Figure/P 6 0 R/Pg 3 0 R/K 4/Alt(A black square)>>",
+        ],
+        "",
+    )
+}
+
+#[gpui::test]
+fn a_paragraph_is_copied_whole(cx: &mut TestAppContext) {
+    let (_, _, cx) = show(tagged(), cx);
+    cx.simulate_keystrokes(command!("a"));
+    cx.simulate_keystrokes(command!("c"));
+    cx.run_until_parked();
+    assert_eq!(copied(cx).trim_end(), "Title\n\nA paragraph with a link.\n\nName\tValue");
+}
+
+#[gpui::test]
+fn a_screen_reader_finds_the_parts_of_a_page(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(tagged(), cx);
+    // Nobody asked yet.
+    assert!(view.read_with(cx, |v, _| v.pages[&0].said.is_none()));
+    cx.simulate_accessibility_activation();
+    for _ in 0..3 { view.update(cx, |_, cx| cx.notify()); cx.run_until_parked(); }
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    for part in ["Heading", "Title", "Paragraph", "A paragraph with", "Link", "Table", "ColumnHeader", "Cell", "Image", "A black square", "Document"] {
+        assert!(tree.contains(part), "{part} is not in {tree}");
+    }
+    view.read_with(cx, |v, _| {
+        let said = v.pages[&0].said.clone().unwrap();
+        let link = said.iter().find(|s| matches!(s.what, crate::access::What::Link(0))).unwrap();
+        assert_eq!((link.text.as_str(), link.depth), ("link", 1));
+        assert!(said.iter().any(|s| s.lang == "de"));
+    });
+}
+
+#[gpui::test]
 fn printing_checks_the_pages_first(cx: &mut TestAppContext) {
     let (view, _, cx) = show(sample(), cx);
     cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" });
@@ -524,6 +606,46 @@ fn printing_checks_the_pages_first(cx: &mut TestAppContext) {
     let copy = cx.update(|window, cx| view.update(cx, |v, cx| v.print_copy(window, cx)));
     cx.run_until_parked();
     assert_eq!(cx.foreground_executor().block_test(copy).unwrap(), sample());
+}
+
+#[gpui::test]
+fn the_text_is_read_without_its_pages(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(sample(), cx);
+    cx.simulate_keystrokes(command!("8"));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.is_reading()));
+    cx.simulate_accessibility_activation();
+    let tree = |cx: &mut VisualTestContext| {
+        for _ in 0..3 { view.update(cx, |_, cx| cx.notify()); cx.run_until_parked(); }
+        cx.update(|window, _| window.debug_a11y_tree_json()).unwrap()
+    };
+    let shown = tree(cx);
+    for text in ["Hello big World", "Second", "hello again"] { assert!(shown.contains(text), "{text} is not in {shown}"); }
+    // Zooming makes the text larger and leaves the pages alone.
+    let zoom = view.read_with(cx, |v, _| v.zoom());
+    cx.simulate_keystrokes(command!("="));
+    assert_eq!(view.read_with(cx, |v, _| v.zoom()), zoom);
+    // The first link leads to the third page.
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert!(tree(cx).contains("Page 2"));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.can_go_back()) && events.borrow().contains(&PdfEvent::PageChanged(2)));
+    cx.simulate_keystrokes(command!("8"));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| !v.is_reading() && v.drawing.is_empty()));
+}
+
+#[gpui::test]
+fn tables_and_figures_are_read_too(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(tagged(), cx);
+    view.update(cx, |v, cx| v.set_reading(true, cx));
+    cx.run_until_parked();
+    cx.simulate_accessibility_activation();
+    for _ in 0..3 { view.update(cx, |_, cx| cx.notify()); cx.run_until_parked(); }
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    for part in ["Title", "Heading", "A paragraph with a link.", "ColumnHeader", "Value", "A black square"] { assert!(tree.contains(part), "{part} is not in {tree}"); }
 }
 
 #[gpui::test]
