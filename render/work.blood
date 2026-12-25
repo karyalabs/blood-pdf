@@ -27,6 +27,7 @@ priv fn work_new(data: [u8], mut doc: pdf.Doc, form: Form, pages: u64) -> Work {
     w.ready = true
     w.world.now = form.now
     w.world.page_count = pages
+    w.world.library = (try library_scripts(data, mut doc)).ok() ?? []
     let numbers: Map<str, u64> = Map.new()
     if form.widgets is .Some(all) {
         for k in 0..all.len() {
@@ -57,7 +58,7 @@ priv fn item_new(data: [u8], mut doc: pdf.Doc, form: Form, w: Widget) -> script.
         .Some(.Text) => .Text, .Some(.Check) => .Check, .Some(.Radio) => .Radio, .Some(.List) => .List, .Some(.Combo) => .Combo, .Some(.Button) => .Button, _ => .Signature,
     }
     let item = script.Item {
-        name: w.name.clone(), kind, read_only: flags & READ_ONLY != 0, required: flags & REQUIRED != 0, page: w.page, multiline: kind is .Text && flags & MULTILINE != 0,
+        name: w.name.clone(), kind, read_only: form.locks.get_cloned(w.id) ?? (flags & READ_ONLY != 0), required: flags & REQUIRED != 0, page: w.page, multiline: kind is .Text && flags & MULTILINE != 0,
         limit: std.num.max<f64>(inherited_number(data, mut doc, w.id, "MaxLen")? ?? 0.0, 0.0).to_u64(),
         display: display_of((number_at(data, mut doc, w.id, "F")? ?? 0.0).to_i64()),
     }
@@ -243,6 +244,11 @@ priv fn carry_out(data: [u8], mut doc: pdf.Doc, mut form: Form, mut w: Work, run
             if form.widgets is .Some(all) { for k in 0..all.len() { if w.item_of[k] == i { form.displays.insert(all[k].id, d) } } }
             if !w.changed.contains(i) { w.changed.push(i) }
         }
+        if w.world.items[i].locked {
+            w.world.items[i].locked = false
+            let on = w.world.items[i].read_only
+            if form.widgets is .Some(all) { for k in 0..all.len() { if w.item_of[k] == i { form.locks.insert(all[k].id, on) } } }
+        }
     }
 }
 
@@ -256,7 +262,17 @@ priv fn calculate_all(data: [u8], mut doc: pdf.Doc, mut form: Form, mut w: Work,
         if js.is_empty() || !run(mut w.world, js) { continue }
         let (good, value) = (w.world.event.ok, w.world.event.value.clone())
         carry_out(data, mut doc, mut form, mut w, run)
-        if good && value != had { put_item(data, mut doc, mut form, mut w, i, value, run) }
+        if !good || value == had { continue }
+        // The check of a field sees what is worked out for it too; many forms show and hide their totals there.
+        let check = if form.widgets is .Some(all) { (try field_script(data, mut doc, all[w.first[i]].id, "V")).ok() ?? "" } else { "" }
+        w.world.event = script.Event { name: "Validate", target: .Some(i), source, value: value.clone() }
+        if !check.is_empty() && run(mut w.world, check) {
+            value = w.world.event.value.clone()
+            let refused = !w.world.event.ok
+            carry_out(data, mut doc, mut form, mut w, run)
+            if refused { continue }
+        }
+        put_item(data, mut doc, mut form, mut w, i, value, run)
     }
 }
 
@@ -279,12 +295,14 @@ priv fn fill_field(data: [u8], mut doc: pdf.Doc, mut form: Form, mut w: Work, id
     let .Some(k) = answer.places.get_cloned(0) else { fail refused() }
     let i = w.item_of[k]
     let a = if form.widgets is .Some(all) { all[k].id } else { fail refused() }
+    visit(data, mut doc, mut form, mut w, a, i, "Fo", run)
     if w.world.items[i].kind is .Text | .Combo {
         let old = w.world.items[i].value.clone()
         let row = if answer.holds is .Rows(rows) { rows.get_cloned(0) } else { Option<u64>.None }
         let text = if row is .Some(r) && r < w.world.items[i].options.len() { w.world.items[i].options[r].0.clone() } else if answer.holds is .Text(s) { scalars_str(s.view_of()) } else { "" }
         if text != old {
-            w.world.event = script.Event { name: "Keystroke", target: .Some(i), source: .Some(i), value: text.clone() }
+            let better = if w.world.items[i].kind is .Text { typed(data, mut doc, mut w, a, i, text, run)? } else { text.clone() }
+            w.world.event = script.Event { name: "Keystroke", target: .Some(i), source: .Some(i), value: move better }
             check_event(data, mut doc, mut w, a, "K", run)?
             w.world.event.name = "Validate"
             check_event(data, mut doc, mut w, a, "V", run)?
@@ -296,6 +314,7 @@ priv fn fill_field(data: [u8], mut doc: pdf.Doc, mut form: Form, mut w: Work, id
     place_answer(mut form, move answer)
     settle(data, mut doc, mut form, mut w, i, run)
     calculate_all(data, mut doc, mut form, mut w, .Some(i), run)
+    visit(data, mut doc, mut form, mut w, a, i, "Bl", run)
 }
 
 /// The fields that `T` or `Fields` of an action names: names or fields, one or several.
@@ -373,12 +392,7 @@ priv fn run_actions(data: [u8], mut doc: pdf.Doc, mut form: Form, mut w: Work, p
             "JavaScript" => {
                 let js = action_script(data, mut doc, action)?
                 w.world.event = script.Event { name: event.clone(), target: item, value: if item is .Some(i) { w.world.items[i].value.clone() } else { "" } }
-                if run(mut w.world, js) {
-                    let had = w.changed.len()
-                    carry_out(data, mut doc, mut form, mut w, run)
-                    serve(data, mut doc, mut form, mut w, run)
-                    if w.changed.len() > had { calculate_all(data, mut doc, mut form, mut w, item, run) }
-                }
+                if run(mut w.world, js) { after_script(data, mut doc, mut form, mut w, item, run) }
             },
             "ResetForm" => {
                 let flags = (number_at(data, mut doc, action, "Flags")? ?? 0.0).to_i64()
@@ -438,19 +452,25 @@ pub fn Document.press(mut d: Document, data: [u8], id: u64) fails { pdf.Error } 
 pub fn Document.press_with(mut d: Document, data: [u8], id: u64, run: fn(mut script.World, str) -> bool) fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     need_work(mut d.form, bytes, mut d.doc, mut d.pages)
-    if d.places.is_none() { d.places = .Some(places_new(bytes, mut d.doc, mut d.pages)) }
     let found: Option<u64> = .None
     if d.form.widgets is .Some(all) { for k in 0..all.len() { if id != 0 && all[k].num.to_u64() == id { found = .Some(k); break } } }
     let .Some(k) = found else { fail refused() }
     let a = if d.form.widgets is .Some(all) { all[k].id } else { fail refused() }
-    let actions: Vec<pdf.ObjId> = []
-    if dict_find(bytes, mut d.doc, a, "A")? is .Some(one) { actions.push(one) }
-    for trigger in ["D", "U"] { if trigger_action(bytes, mut d.doc, a, trigger)? is .Some(one) { actions.push(one) } }
     let w = std.mem.replace(mut d.form.work, work_blank())
-    let item = w.item_of[k]
-    for one in actions { if d.places is .Some(p) { let _ = try run_actions(bytes, mut d.doc, mut d.form, mut w, p, mut d.pages, one, "Mouse Up", .Some(item), run) } }
+    click(bytes, mut d, mut w, a, w.item_of[k], true, run)
+    click(bytes, mut d, mut w, a, w.item_of[k], false, run)
     d.form.work = move w
     d.loaded = .None
+}
+
+/// Runs what annotation `a` has for the mouse going down, or for letting go of it.
+priv fn click(bytes: [u8], mut d: Document, mut w: Work, a: pdf.ObjId, item: u64, down: bool, run: fn(mut script.World, str) -> bool) {
+    let actions: Vec<pdf.ObjId> = []
+    if !down { if ((try dict_find(bytes, mut d.doc, a, "A")).ok() ?? .None) is .Some(one) { actions.push(one) } }
+    if ((try trigger_action(bytes, mut d.doc, a, if down { "D" } else { "U" })).ok() ?? .None) is .Some(one) { actions.push(one) }
+    if actions.is_empty() { return }
+    if d.places.is_none() { d.places = .Some(places_new(bytes, mut d.doc, mut d.pages)) }
+    for one in actions { if d.places is .Some(p) { let _ = try run_actions(bytes, mut d.doc, mut d.form, mut w, p, mut d.pages, one, if down { "Mouse Down" } else { "Mouse Up" }, .Some(item), run) } }
 }
 
 /// Puts every field back to what the form started with.
@@ -466,6 +486,9 @@ pub fn Document.reset_with(mut d: Document, data: [u8], run: fn(mut script.World
     d.form.work = move w
     d.loaded = .None
 }
+
+/// What the form's scripts printed, and what went wrong in them, since the last call. For whoever writes the form.
+pub fn Document.take_messages(mut d: Document) -> Vec<str> { std.mem.take(mut d.form.work.world.messages) }
 
 /// What the form asked for since the last call. The host decides, and asks the reader before anything is sent or opened.
 pub fn Document.take_requests(mut d: Document) -> Vec<script.Request> { std.mem.take(mut d.form.work.world.requests) }

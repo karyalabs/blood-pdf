@@ -33,6 +33,8 @@ priv struct Form {
     priv formats: Map<pdf.ObjId, (Vec<u32>, bool)>,
     /// Whether fields show, where a button changed that.
     priv displays: Map<pdf.ObjId, u64>,
+    /// Whether readers may change a field, where a script said so.
+    priv locks: Map<pdf.ObjId, bool>,
 }
 
 priv fn form_new(data: [u8], mut doc: pdf.Doc) -> Form {
@@ -44,7 +46,7 @@ priv fn form_new(data: [u8], mut doc: pdf.Doc) -> Form {
 }
 
 priv fn form_blank() -> Form {
-    Form { ready: false, resources: .None, fonts: .None, da: "", quad: 0, rewrite: false, answers: [], answered: Map.new(), widgets: .None, work: work_blank(), formats: Map.new(), displays: Map.new() }
+    Form { ready: false, resources: .None, fonts: .None, da: "", quad: 0, rewrite: false, answers: [], answered: Map.new(), widgets: .None, work: work_blank(), formats: Map.new(), displays: Map.new(), locks: Map.new() }
 }
 
 priv fn read_form(data: [u8], mut doc: pdf.Doc, mut out: Form) fails { pdf.Error } {

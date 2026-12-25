@@ -2,7 +2,7 @@
 
 mod about;
 mod host;
-mod look;
+pub(crate) mod look;
 mod pages;
 mod print;
 mod tool;
@@ -35,6 +35,7 @@ use crate::{
     input::{Input, InputEvent},
     layout::{Across, Fit, Flow, Layout, Mark, Spot, TileKey, TILE},
     paint::pages,
+    reading::Prose,
     stops::Stops,
     words::{may_open, nearest, page_named, pick, Unit},
     workers::Workers,
@@ -48,8 +49,8 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, Print, TextTool, HandTool, ZoomTool, PictureTool, Properties, EndPresentation, NextPaper, MatchCase, WholeWords, DeletePages, UndoPages, RedoPages,
-            ChooseAllPages,
+            Present, Print, TextTool, HandTool, ZoomTool, PictureTool, Properties, EndPresentation, NextPaper, MatchCase, WholeWords, Reflow,
+            DeletePages, UndoPages, RedoPages, ChooseAllPages,
         ]
     );
 }
@@ -79,6 +80,7 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("p"), Print, view),
         KeyBinding::new(command!("d"), Properties, view),
         KeyBinding::new("f5", Present, view),
+        KeyBinding::new(command!("8"), Reflow, view),
         KeyBinding::new("pagedown", ScreenDown, view),
         KeyBinding::new("pageup", ScreenUp, view),
         KeyBinding::new("delete", DeletePages, side),
@@ -333,7 +335,7 @@ pub struct PdfView {
     state: State,
     bytes: Arc<[u8]>,
     /// Counts up whenever what was drawn or read no longer holds.
-    epoch: u64,
+    pub(crate) epoch: u64,
     /// Counts the documents opened.
     pub(crate) opened: u64,
     pub(crate) layout: Layout,
@@ -373,7 +375,7 @@ pub struct PdfView {
     plain: Vec<Option<Arc<str>>>,
     searching: bool,
     /// Images that are to leave the window's memory.
-    trash: Vec<Arc<RenderImage>>,
+    pub(crate) trash: Vec<Arc<RenderImage>>,
     /// Until when to wait for a zoom gesture to go on.
     resting: Option<Instant>,
     selection: Option<Selection>,
@@ -398,6 +400,8 @@ pub struct PdfView {
     pub(crate) stops: Stops,
     /// A screen reader or the like has asked for what is in the window.
     heard: bool,
+    /// The text without its pages, while the reader wants that.
+    pub(crate) prose: Option<Prose>,
     /// The search for the next field.
     pub(crate) hopping: Task<()>,
     opening: Task<()>,
@@ -450,7 +454,7 @@ impl PdfView {
                 InputEvent::Moved { .. } | InputEvent::Cancelled => {}
             }),
             cx.on_release_in(window, |view, window, _| {
-                for image in view.trash.drain(..).chain(view.tiles.drain().map(|t| t.1.image)).chain(view.thumbs.drain().map(|t| t.1.image)) { let _ = window.drop_image(image); }
+                for image in view.trash.drain(..).chain(view.tiles.drain().map(|t| t.1.image)).chain(view.thumbs.drain().map(|t| t.1.image)).chain(view.prose.take().into_iter().flat_map(|p| p.images())) { let _ = window.drop_image(image); }
             }),
         ];
         Self {
@@ -514,6 +518,7 @@ impl PdfView {
             form: Form::default(),
             stops: Stops { at: None, focus: cx.focus_handle() },
             heard: false,
+            prose: None,
             hopping: Task::ready(()),
             opening: Task::ready(()),
             copying: Task::ready(()),
@@ -575,6 +580,7 @@ impl PdfView {
         self.clear();
         self.plain = vec![None; o.sizes.len()];
         self.layout = Layout::new(o.sizes);
+        if self.prose.is_some() { self.restart_reading(self.layout.page_count()); }
         self.rights = o.rights;
         (self.labels, self.outline, self.info, self.layers, self.asked) = (o.labels, o.outline, o.info, o.layers, o.asked);
         self.attachments = o.attachments;
@@ -590,6 +596,7 @@ impl PdfView {
         self.stops.at = None;
         self.hopping = Task::ready(());
         self.trash.extend(self.tiles.drain().map(|t| t.1.image));
+        if self.prose.is_some() { self.restart_reading(0); }
         self.trash.extend(self.thumbs.drain().map(|t| t.1.image));
         self.thumb_drawing = None;
         self.turning = false;
@@ -680,6 +687,7 @@ impl PdfView {
 
     pub fn go_to_page(&mut self, page: usize, cx: &mut Context<Self>) {
         self.layout.go_to(page);
+        self.read_from(page);
         self.moved(cx);
     }
 
@@ -696,9 +704,9 @@ impl PdfView {
         self.moved(cx);
     }
 
-    pub fn zoom_in(&mut self, cx: &mut Context<Self>) { self.set_zoom(self.layout.step(true), cx); }
+    pub fn zoom_in(&mut self, cx: &mut Context<Self>) { if !self.resize_text(Some(1.1), cx) { self.set_zoom(self.layout.step(true), cx); } }
 
-    pub fn zoom_out(&mut self, cx: &mut Context<Self>) { self.set_zoom(self.layout.step(false), cx); }
+    pub fn zoom_out(&mut self, cx: &mut Context<Self>) { if !self.resize_text(Some(1.0 / 1.1), cx) { self.set_zoom(self.layout.step(false), cx); } }
 
     pub fn fit_width(&mut self, cx: &mut Context<Self>) {
         self.layout.fit_width();
@@ -718,6 +726,7 @@ impl PdfView {
                 if self.back.len() >= MAX_BACK { self.back.remove(0); }
                 self.back.push(self.layout.mark_at(0.0, 0.0));
                 self.layout.follow(*to);
+                self.read_from(to.page);
                 self.moved(cx);
             }
             Target::Uri(address) => if may_open(address) { (self.open_address)(address, window, cx); },
@@ -731,6 +740,7 @@ impl PdfView {
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         let Some(m) = self.back.pop() else { return };
         self.layout.go_to_mark(m);
+        self.read_from(m.page);
         self.moved(cx);
     }
 
@@ -866,7 +876,7 @@ impl PdfView {
 
     // Work for other threads. Whatever comes back for an older epoch is dropped.
 
-    fn answer<T: Send + 'static>(
+    pub(crate) fn answer<T: Send + 'static>(
         &mut self, cx: &mut Context<Self>, job: impl FnOnce(&Document) -> T + Send + 'static,
         then: impl FnOnce(&mut Self, Option<T>, &mut Context<Self>) + 'static,
     ) {
@@ -899,13 +909,13 @@ impl PdfView {
             let visible = self.layout.visible_pages();
             // At a tiny zoom more pages show than are kept, and nobody selects text there.
             let visible = visible.start..visible.end.min(visible.start + MAX_PAGES / 2);
-            if let Some(k) = self.layout.tiles(0.0).into_iter().find(|k| rested && self.missing(k)) {
+            if let Some(k) = self.layout.tiles(0.0).into_iter().find(|k| rested && self.prose.is_none() && self.missing(k)) {
                 self.draw_tile(k, cx);
             } else if let Some(page) = visible.chain(self.wanted_page()).chain(self.spoken_pages().filter(|_| self.heard)).find(|&p| self.unread(p)) {
                 self.read_page(page, cx);
             } else if let Some(page) = self.wanted_thumb().filter(|_| self.thumb_drawing.is_none()) {
                 self.draw_thumb(page, cx);
-            } else if let Some(k) = self.layout.tiles(self.layout.vh * 0.75).into_iter().find(|k| rested && self.missing(k)) {
+            } else if let Some(k) = self.layout.tiles(self.layout.vh * 0.75).into_iter().find(|k| rested && self.prose.is_none() && self.missing(k)) {
                 self.draw_tile(k, cx);
             } else if self.finding && self.finder.busy() && !self.searching {
                 self.search_on(cx);
@@ -1027,6 +1037,15 @@ impl PdfView {
         self.pump(cx);
         self.make_room();
         for image in self.trash.drain(..) { let _ = window.drop_image(image); }
+    }
+
+    /// What is searched for, while it is.
+    pub(crate) fn searched(&self) -> Option<(&str, FindOptions)> { Some((self.finder.query.as_str(), self.finder.options)).filter(|q| self.finding && !q.0.is_empty()) }
+
+    /// The page of a hit the reader just asked for.
+    pub(crate) fn found_page(&mut self) -> Option<usize> {
+        if !std::mem::take(&mut self.reveal) { return None; }
+        self.finder.current().map(|h| h.page)
     }
 
     /// The tiles to paint, each with its place. Tiles of another size stand in until the right ones are there.
@@ -1337,7 +1356,7 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &FindPrevious, _, cx| v.previous_hit(cx)))
             .on_action(cx.listener(|v, _: &ZoomIn, _, cx| v.zoom_in(cx)))
             .on_action(cx.listener(|v, _: &ZoomOut, _, cx| v.zoom_out(cx)))
-            .on_action(cx.listener(|v, _: &ActualSize, _, cx| v.set_zoom(1.0, cx)))
+            .on_action(cx.listener(|v, _: &ActualSize, _, cx| if !v.resize_text(None, cx) { v.set_zoom(1.0, cx) }))
             .on_action(cx.listener(|v, _: &FitWidth, _, cx| v.fit_width(cx)))
             .on_action(cx.listener(|v, _: &FitPage, _, cx| v.fit_page(cx)))
             .on_action(cx.listener(|v, _: &NextPage, _, cx| v.next_page(cx)))
@@ -1364,6 +1383,7 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &OneAtATime, _, cx| v.set_flow(Flow { paged: !v.flow().paged, ..v.flow() }, cx)))
             .on_action(cx.listener(|v, _: &TurnRight, _, cx| v.turn(1, cx)))
             .on_action(cx.listener(|v, _: &TurnLeft, _, cx| v.turn(-1, cx)))
+            .on_action(cx.listener(|v, _: &Reflow, _, cx| v.set_reading(!v.is_reading(), cx)))
             .on_action(cx.listener(|v, _: &NextPaper, _, cx| {
                 let next = match v.paper() { Paper::White => Paper::Night, Paper::Night => Paper::Sepia, _ => Paper::White };
                 v.set_paper(next, cx);
@@ -1395,9 +1415,10 @@ impl Render for PdfView {
                             .overflow_hidden()
                             .key_context("PdfPages")
                             .track_focus(&self.focus)
-                            .child(pages(cx.entity()))
-                            .when(self.heard, |d| d.children(self.spoken(cx)))
-                            .children(self.stop_ring()),
+                            .map(|d| match self.reading_list(window, cx) {
+                                Some(text) => d.child(text),
+                                None => d.child(pages(cx.entity())).when(self.heard, |d| d.children(self.spoken(cx))).children(self.stop_ring()),
+                            }),
                     )
                     .children(self.field_box(cx))
                     .children(self.notice_box(cx))

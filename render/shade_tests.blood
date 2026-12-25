@@ -82,3 +82,23 @@ test "a drawn glyph says how far it reaches" {
     assert stencil_reach(std.bytes.of_str("52 0 0 0 0 0 d1")) == 0.0
     assert stencil_reach(std.bytes.of_str("52 0 2 26 43")) == 0.0
 }
+
+test "a large picture is scaled once and then copied" {
+    let src: Vec<u8> = []
+    for i in 0..(300u64 * 300) { src.push((i * 7 % 251).to_u8()) }
+    let t = placed_new()
+    let u = Upright { x0: 3.0, x1: 23.0, y0: 40.0, y1: 5.0, turned: false }
+    let at = Px { x0: 3, y0: 5, x1: 23, y1: 40 }
+    place_again(mut t, 1, 0, src.view_of(), 300, 300, 1, u, at, false, true)
+    let first = t.cover.view_of().to_vec()
+    // The same picture further down the page.
+    let lower = Px { x0: 13, y0: 105, x1: 33, y1: 140 }
+    place_again(mut t, 1, 0, src.view_of(), 300, 300, 1, Upright { x0: 13.0, x1: 33.0, y0: 140.0, y1: 105.0, turned: false }, lower, false, true)
+    assert t.kept.len() == 1 && std.bytes.eq(t.cover.view_of(), first.view_of())
+    // Another picture, and the same one the other way up.
+    place_again(mut t, 2, 0, src.view_of(), 300, 300, 1, u, at, false, true)
+    place_again(mut t, 1, 0, src.view_of(), 300, 300, 1, Upright { x0: 3.0, x1: 23.0, y0: 5.0, y1: 40.0, turned: false }, at, false, true)
+    assert t.kept.len() == 3 && !std.bytes.eq(t.cover.view_of(), first.view_of())
+    for i in 3..40u64 { place_again(mut t, i, 0, src.view_of(), 300, 300, 1, u, at, false, true) }
+    assert t.kept.len() == SCALED_COPIES
+}

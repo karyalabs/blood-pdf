@@ -66,3 +66,10 @@ priv fn draw_question(a: App, asked: Asking, mut v: ui.View<Msg>, width: f32) {
         }
     }
 }
+
+/// Milliseconds since 1970 on this computer's clock and in its time zone, for the scripts of a form.
+priv fn local_now() -> f64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    let zone = std.sys.Clock.zone_offset(t) catch { std.sys.IoError { .. } => 0 }
+    (t.ns / 1_000_000 + zone * 1000).to_f64()
+}
