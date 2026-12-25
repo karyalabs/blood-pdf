@@ -65,6 +65,13 @@ one folder for each target as in `bindings/lib`. The crate's example ran on x86-
 macOS on both chips (Intel under Rosetta), the iOS simulator and an Android emulator. For Windows the crate was compiled but no Rust program was linked,
 for lack of Microsoft's libraries. For Android set `ANDROID_NDK_HOME`, and give Cargo the NDK's `aarch64-linux-android28-clang` as linker.
 
+### Rust crates without the compiler
+
+Each version of the crates is published as one archive, `blood-pdf-rust-VERSION.tar.xz` under [Releases](https://github.com/karyalabs/blood-pdf/releases),
+with the libraries for Linux (x86-64, ARM), macOS (both chips, from 13 on) and Windows x86-64 beside the source. Unpack it and depend on `rust` or `rust/gpui` by
+path: `build.rs` finds the folder `lib` and never calls Blood or Clang. The x86-64 libraries run on any such processor, so they draw more slowly than
+your own build with AVX2. GitHub builds them: raise the version in `rust/Cargo.toml`, and `.github/workflows/rust-package.yml` does the rest.
+
 Blood keeps compiled objects and knows a Clang only by the script it was given, so it can reuse objects that another Clang made. Before a release,
 start with an empty `.blood` folder and point `BLOOD_OBJ_CACHE` at a new one.
 
