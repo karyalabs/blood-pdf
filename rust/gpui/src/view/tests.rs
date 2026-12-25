@@ -608,6 +608,89 @@ fn printing_checks_the_pages_first(cx: &mut TestAppContext) {
     assert_eq!(cx.foreground_executor().block_test(copy).unwrap(), sample());
 }
 
+fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+    cx.simulate_mouse_move(from, None, Modifiers::none());
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn marks(view: &Entity<PdfView>, cx: &mut VisualTestContext, page: usize) -> Vec<blood_pdf::Annotation> {
+    view.read_with(cx, |v, _| v.document().unwrap().annotations(page).unwrap())
+}
+
+#[gpui::test]
+fn text_is_marked_by_dragging_over_it(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(sample(), cx);
+    cx.simulate_keystrokes(command!("e"));
+    assert!(view.read_with(cx, |v, _| v.annotating()));
+    // Without the bar, which would move the pages down.
+    cx.simulate_keystrokes(command!("e"));
+    view.update_in(cx, |v, window, cx| v.set_mark_tool(MarkTool::Highlight, window, cx));
+    cx.run_until_parked();
+    let (from, to) = (on_page(&view, cx, 0, 9.0, 45.0), on_page(&view, cx, 0, 150.0, 75.0));
+    drag(cx, from, to);
+    let made = marks(&view, cx, 0);
+    assert_eq!((made.len(), made[0].kind, made[0].points.len()), (1, blood_pdf::AnnotationKind::Highlight, 2));
+    assert!(events.borrow().contains(&PdfEvent::Edited));
+    view.read_with(cx, |v, _| assert!(v.is_edited() && !v.has_selection() && v.can_undo() == (true, false)));
+    // A click picks it, and the key deletes it. Then that is undone.
+    cx.simulate_keystrokes("escape");
+    let on_it = on_page(&view, cx, 0, 30.0, 45.0);
+    click(cx, on_it);
+    assert!(view.read_with(cx, |v, _| v.picked_annotation().is_some()));
+    cx.simulate_keystrokes("delete");
+    cx.run_until_parked();
+    assert_eq!(marks(&view, cx, 0), vec![]);
+    cx.simulate_keystrokes(command!("z"));
+    cx.run_until_parked();
+    assert_eq!(marks(&view, cx, 0).len(), 1);
+}
+
+#[gpui::test]
+fn shapes_are_drawn_moved_and_resized(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    view.update_in(cx, |v, window, cx| { v.set_mark_tool(MarkTool::Rectangle, window, cx); v.set_mark_color(0xff, cx); });
+    let at = |cx: &mut VisualTestContext, x, y| on_page(&view, cx, 0, x, y);
+    let (a, b) = (at(cx, 100.0, 20.0), at(cx, 140.0, 50.0));
+    drag(cx, a, b);
+    let near = |r: Rect, want: [f32; 4]| assert!([r.x0, r.y0, r.x1, r.y1].iter().zip(want).all(|(a, b)| (a - b).abs() < 1.0), "{r:?}");
+    let made = marks(&view, cx, 0);
+    assert_eq!((made.len(), made[0].color), (1, Some(0xff)));
+    near(made[0].area, [100.0, 20.0, 140.0, 50.0]);
+    cx.simulate_keystrokes("escape");
+    let (from, to) = (at(cx, 120.0, 30.0), at(cx, 130.0, 40.0));
+    drag(cx, from, to);
+    near(marks(&view, cx, 0)[0].area, [110.0, 30.0, 150.0, 60.0]);
+    let (from, to) = (at(cx, 150.0, 60.0), at(cx, 160.0, 80.0));
+    drag(cx, from, to);
+    near(marks(&view, cx, 0)[0].area, [110.0, 30.0, 160.0, 80.0]);
+}
+
+#[gpui::test]
+fn notes_are_written_answered_and_listed(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    view.update_in(cx, |v, window, cx| { v.set_author("Ada"); v.set_mark_tool(MarkTool::Note, window, cx); });
+    cx.run_until_parked();
+    let at = on_page(&view, cx, 0, 150.0, 30.0);
+    click(cx, at);
+    // Keys that do something on the pages type here.
+    cx.simulate_input("Is it so");
+    cx.simulate_keystrokes("space backspace enter");
+    cx.run_until_parked();
+    view.update_in(cx, |v, window, cx| v.write_in_picked(true, window, cx));
+    cx.simulate_input("Yes");
+    // Saving takes in what is still being written.
+    let file = view.update_in(cx, |v, window, cx| v.save(window, cx));
+    cx.run_until_parked();
+    let saved = Document::open(cx.foreground_executor().block_test(file).unwrap()).unwrap().annotations(0).unwrap();
+    assert_eq!(saved.iter().map(|a| (a.text.as_str(), a.author.as_str(), a.reply_to.is_some())).collect::<Vec<_>>(), vec![("Is it so", "Ada", false), ("Yes", "Ada", true)]);
+    let side = cx.update(|_, cx| cx.new(|cx| crate::PdfSidebar::new(view.clone(), cx)));
+    assert!(side.read_with(cx, |s, cx| s.panels(cx)).contains(&crate::Panel::Comments));
+    view.read_with(cx, |v, _| assert_eq!(v.comments().iter().map(|c| (c.0, c.1.text.as_str(), c.2)).collect::<Vec<_>>(), vec![(0, "Is it so", 0), (0, "Yes", 1)]));
+}
+
 #[gpui::test]
 fn the_text_is_read_without_its_pages(cx: &mut TestAppContext) {
     let (view, events, cx) = show(sample(), cx);
@@ -729,4 +812,129 @@ fn properties_name_what_there_is(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |v, _| v.about));
     cx.simulate_keystrokes("escape");
     assert!(!view.read_with(cx, |v, _| v.about));
+}
+
+fn widths(view: &Entity<PdfView>, cx: &mut VisualTestContext) -> Vec<f64> {
+    view.read_with(cx, |v, _| (0..v.page_count()).map(|i| v.layout.size_of(i).0).collect())
+}
+
+/// Four pages, 100, 110, 120 and 130 points wide.
+fn steps() -> Vec<u8> {
+    let doc = Document::open(sample()).unwrap();
+    let mut file = blood_pdf::NewFile::new();
+    for i in 0..4 { file = file.blank(100.0 + 10.0 * i as f64, 150.0); }
+    // A document has to give the rest, and its own page goes again.
+    let bytes = file.all(&doc).attach("notes.txt", "text/plain", "", *b"words").save().unwrap();
+    let doc = Document::open(bytes).unwrap();
+    blood_pdf::NewFile::new().pages(&doc, 0..4).save().unwrap()
+}
+
+#[gpui::test]
+fn pages_are_changed_and_changed_back(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(steps(), cx);
+    assert_eq!(widths(&view, cx), [100.0, 110.0, 120.0, 130.0]);
+    let act = |cx: &mut VisualTestContext, act: fn(&mut PdfView, &mut Window, &mut Context<PdfView>)| {
+        cx.update(|window, cx| view.update(cx, |v, cx| act(v, window, cx)));
+        cx.run_until_parked();
+    };
+    act(cx, |v, _, cx| v.set_zoom(1.5, cx));
+    act(cx, |v, window, cx| v.move_pages(&[0, 1], 4, window, cx));
+    assert_eq!(widths(&view, cx), [120.0, 130.0, 100.0, 110.0]);
+    view.read_with(cx, |v, _| assert!(v.chosen_pages() == [2, 3] && v.is_edited() && v.zoom() == 1.5 && v.current_page() == 2));
+    act(cx, |v, window, cx| v.delete_pages(&[1], window, cx));
+    act(cx, |v, window, cx| v.turn_pages(&[0], -1, window, cx));
+    assert_eq!(widths(&view, cx), [150.0, 100.0, 110.0]);
+    act(cx, |v, window, cx| v.insert_blank_page(3, window, cx));
+    assert_eq!(widths(&view, cx), [150.0, 100.0, 110.0, 110.0]);
+    for _ in 0..4 { act(cx, |v, _, cx| v.undo_pages(cx)); }
+    assert_eq!(widths(&view, cx), [100.0, 110.0, 120.0, 130.0]);
+    assert!(view.read_with(cx, |v, _| !v.can_undo_pages() && v.can_redo_pages()));
+    act(cx, |v, _, cx| v.redo_pages(cx));
+    assert_eq!(widths(&view, cx), [120.0, 130.0, 100.0, 110.0]);
+    // Nothing deletes every page.
+    act(cx, |v, window, cx| v.delete_pages(&[0, 1, 2, 3], window, cx));
+    assert_eq!(view.read_with(cx, |v, _| v.page_count()), 4);
+    let events = events.borrow();
+    // Hosts take that for another file.
+    assert!(!events.contains(&PdfEvent::Opened));
+    assert_eq!(events.iter().filter(|e| **e == PdfEvent::PagesChanged).count(), 9);
+}
+
+#[gpui::test]
+fn what_was_filled_in_or_turned_stays_when_pages_change(cx: &mut TestAppContext) {
+    let field = "<</Subtype/Widget/FT/Tx/T(a)/Rect[10 100 110 120]/DA(/F 10 Tf 0 g)>>";
+    let file = pdf_of(&[("", "7 0 R"), ("", "")], "/AcroForm<</Fields[7 0 R]>>", &[field], "");
+    let (view, _, cx) = show(file, cx);
+    let doc = view.read_with(cx, |v, _| v.document().unwrap().clone());
+    let id = doc.fields(0).unwrap()[0].id.unwrap();
+    doc.set_field(id, blood_pdf::FieldValue::Text("kept".into())).unwrap();
+    view.update(cx, |v, cx| v.turn(1, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| view.update(cx, |v, cx| v.move_pages(&[0], 2, window, cx)));
+    cx.run_until_parked();
+    let doc = view.read_with(cx, |v, _| v.document().unwrap().clone());
+    let field = &doc.fields(1).unwrap()[0];
+    // Still turned: what was wide is high now.
+    assert!(field.value == "kept" && field.area.y1 - field.area.y0 > 90.0);
+}
+
+#[gpui::test]
+fn pages_are_dragged_and_deleted_in_the_sidebar(cx: &mut TestAppContext) {
+    use crate::PdfSidebar;
+    let (view, events, cx) = show(steps(), cx);
+    let (_, cx) = cx.add_window_view(|_, cx| PdfSidebar::new(view.clone(), cx));
+    cx.simulate_resize(size(px(200.0), px(900.0)));
+    cx.run_until_parked();
+    // The list begins below the tabs and the buttons, and a page takes 186 points.
+    let row = |i: usize| point(px(100.0), px(60.0 + 186.0 * i as f32 + 90.0));
+    click(cx, row(1));
+    assert_eq!(view.read_with(cx, |v, _| (v.chosen_pages(), v.current_page())), (vec![1], 1));
+    cx.simulate_click(row(2), Modifiers::shift());
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.chosen_pages()), [1, 2]);
+    // Both go along when one of them is dragged.
+    cx.simulate_mouse_down(row(2), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(row(1), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(row(0), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(row(0), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(widths(&view, cx), [110.0, 120.0, 100.0, 130.0]);
+    cx.simulate_keystrokes("delete");
+    cx.run_until_parked();
+    assert_eq!(widths(&view, cx), [100.0, 130.0]);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
+    cx.run_until_parked();
+    assert_eq!(widths(&view, cx), [110.0, 120.0, 100.0, 130.0]);
+    cx.update(|window, cx| view.update(cx, |v, cx| { v.choose_page(3, Choose::Only, cx); v.take_pages(window, cx); }));
+    cx.run_until_parked();
+    let taken = events.borrow().iter().find_map(|e| if let PdfEvent::PagesTaken(b) = e { Some(b.clone()) } else { None }).unwrap();
+    let taken = Document::open(taken).unwrap();
+    assert_eq!((taken.page_count(), taken.page_size(0).unwrap().0), (1, 130.0));
+}
+
+#[gpui::test]
+fn attached_files_are_listed_and_handed_over(cx: &mut TestAppContext) {
+    use crate::{Panel, PdfSidebar};
+    let (view, events, cx) = show(steps(), cx);
+    let (side, cx) = cx.add_window_view(|_, cx| PdfSidebar::new(view.clone(), cx));
+    assert!(side.read_with(cx, |s, cx| s.panels(cx)).contains(&Panel::Files));
+    view.update(cx, |v, cx| v.take_attachment(0, cx));
+    cx.run_until_parked();
+    assert!(events.borrow().contains(&PdfEvent::AttachmentTaken { name: "notes.txt".into(), bytes: Arc::from(*b"words") }));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.remove_attachment(0, window, cx)));
+    cx.run_until_parked();
+    assert!(!side.read_with(cx, |s, cx| s.panels(cx)).contains(&Panel::Files));
+}
+
+#[gpui::test]
+fn annotations_stay_when_pages_change(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(steps(), cx);
+    let doc = view.read_with(cx, |v, _| v.document().unwrap().clone());
+    let note = blood_pdf::Annotation::new(blood_pdf::AnnotationKind::Rectangle, Rect { x0: 10.0, y0: 10.0, x1: 40.0, y1: 40.0 });
+    doc.add_annotation(0, &note).unwrap();
+    cx.update(|window, cx| view.update(cx, |v, cx| v.move_pages(&[0], 4, window, cx)));
+    cx.run_until_parked();
+    let doc = view.read_with(cx, |v, _| v.document().unwrap().clone());
+    assert_eq!(doc.annotations(3).unwrap().iter().map(|a| a.kind).collect::<Vec<_>>(), [blood_pdf::AnnotationKind::Rectangle]);
+    assert!(doc.annotations(0).unwrap().is_empty());
 }

@@ -41,6 +41,13 @@ pub struct PdfWords {
     pub outline: SharedString,
     pub layers: SharedString,
     pub results: SharedString,
+    pub attachments: SharedString,
+    /// What a screen reader calls the buttons over the list of pages.
+    pub turn_pages: SharedString,
+    pub delete_pages: SharedString,
+    pub take_pages: SharedString,
+    pub undo: SharedString,
+    pub redo: SharedString,
     /// Where a link or a search result leads: `{page}`.
     pub to_page: SharedString,
     /// A link to an `{address}` that the view does not follow.
@@ -48,6 +55,7 @@ pub struct PdfWords {
     /// A link into another file: `{path}`.
     pub other_file: SharedString,
     pub print: PrintWords,
+    pub marks: MarkWords,
     pub about: AboutWords,
 }
 
@@ -81,10 +89,17 @@ impl Default for PdfWords {
             outline: "Outline".into(),
             layers: "Layers".into(),
             results: "Results".into(),
+            attachments: "Files".into(),
+            turn_pages: "Turn".into(),
+            delete_pages: "Delete".into(),
+            take_pages: "Extract".into(),
+            undo: "Undo".into(),
+            redo: "Redo".into(),
             to_page: "Page {page}".into(),
             not_opened: "Not opened from here: {address}".into(),
             other_file: "In another file: {path}".into(),
             print: PrintWords::default(),
+            marks: MarkWords::default(),
             about: AboutWords::default(),
         }
     }
@@ -187,7 +202,7 @@ impl PdfView {
 
     /// Drops a document that has kept a thread for longer than `limit`. Returns whether it did.
     pub(super) fn give_up(&mut self, limit: Duration, cx: &mut Context<Self>) -> bool {
-        if self.is_edited() || self.in_field() || self.workers.longest().is_none_or(|t| t <= limit) { return false; }
+        if self.is_edited() || self.in_field() || self.writing() || self.workers.longest().is_none_or(|t| t <= limit) { return false; }
         self.workers = Workers::new(threads());
         self.opening = Task::ready(());
         self.clear();
