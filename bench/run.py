@@ -69,6 +69,11 @@ LEVELS = 32     # of 255; a block is off when a channel's mean differs by more
 CORRECT = 0.05  # the most blocks, of those with ink, that may be off between two pictures that agree
 
 
+# Every engine starts with the same few settings, whatever the shell that runs this has: a long environment costs some of them time.
+PLAIN = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR") if k in os.environ}
+PLAIN["LANG"] = "en_US.UTF-8"
+
+
 def sh(cmd, **kw):
     subprocess.run([str(c) for c in cmd], check=True, **kw)
 
@@ -254,7 +259,7 @@ class PdfJs:
 def drive(args, engine, *words):
     cmd = [str(args.work / "bin" / engine), *map(str, words)]
     try:
-        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=args.timeout)
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=args.timeout, env=PLAIN)
     except subprocess.TimeoutExpired:
         return {"ok": False, "why": "timeout"}
     try:

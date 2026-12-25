@@ -19,7 +19,7 @@ pub struct Doc {
 impl Doc {
     fn open(bytes: &'static [u8]) -> Option<Doc> {
         // The cache borrows the document, so both live as long as the process.
-        let pdf = Box::leak(Box::new(Pdf::new(bytes.to_vec()).ok()?));
+        let pdf = Box::leak(Box::new(Pdf::new(std::sync::Arc::new(bytes)).ok()?));
         Some(Doc { pdf, cache: RenderCache::new(), settings: InterpreterSettings::default(), last: None })
     }
     fn pages(&mut self) -> usize { self.pdf.pages().len() }

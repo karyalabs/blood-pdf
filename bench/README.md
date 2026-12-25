@@ -37,6 +37,9 @@ commercial engines (Foxit, Apryse, Adobe), whose licenses or builds we can't put
   compute coverage in 8 bits, Poppler's Splash takes 4x4 samples. Nobody's is turned down.
 - **Clock.** `engines/driver.c` times all native engines with the same code. The file is in memory before the clock starts.
 - **Start.** Every sample is a new process, so nothing is left from an earlier file, not even a decoded font. pdf.js gets a new tab.
+- **Surroundings.** Every native engine starts with the same four environment variables. Blood's runtime reads the whole environment when it starts; on
+  a machine with 21 KB of it that took us 0.25 ms more to open a file, and with these four it does not. So this setting helps us, a little, on such machines.
+- **Bytes.** An engine that can borrow the file does. pdfboss and Apple's PDFKit may copy it, because their interfaces ask for bytes of their own.
 - **Threads.** One, for everything but "all workers". There each worker takes the next page of the document; workers are processes for every
   engine, because PDFium allows nothing else, and threads for Apple's frameworks. The processor time is in `results.json`, so you can see who used more than one core.
 - **Order.** Every round goes over all files, and the engines take turns in a random order for each file. The middle round counts.
