@@ -1,7 +1,9 @@
-/// Where pages sit in the scrolling column, in device pixels so that tiles land on the pixel grid.
+/// Where pages sit in the window: in rows of one or two, one below the other or one at a time, in device pixels so that tiles land on the pixel grid.
 namespace viewer.layout
 
 priv const GAP_PT: f64 = 12.0
+/// Between two pages side by side.
+priv const SEAM_PT: f64 = 4.0
 priv const MIN_ZOOM: f64 = 0.1
 priv const MAX_ZOOM: f64 = 16.0
 priv const ZOOM_STEPS: [f64; 17] = [
@@ -11,9 +13,37 @@ pub const TILE: u64 = 512
 
 @derive(Copy)
 priv struct PageAt {
+    /// From the left of its row.
+    priv x: f64,
     priv y: f64,
     priv w: f64,
     priv h: f64,
+}
+
+@derive(Copy)
+priv struct Row {
+    /// Its first page, and one past its last.
+    priv first: u64,
+    priv end: u64,
+    priv y: f64,
+    priv w: f64,
+    priv h: f64,
+    /// The part of the column that shows with it, when rows show one at a time.
+    priv from: f64,
+    priv to: f64,
+}
+
+/// How many pages lie side by side. In a book, odd pages are on the right, so the cover is alone.
+@derive(Copy, Eq)
+pub enum Across { One, Two, Book }
+
+/// How the pages follow each other.
+@derive(Copy, Eq)
+pub struct Flow {
+    pub across: Across = .One,
+    /// Shows one row at a time.
+    pub paged: bool = false,
+    pub right_to_left: bool = false,
 }
 
 /// One tile of a page at one scale.
@@ -56,6 +86,12 @@ pub struct Layout {
     /// Page sizes in points.
     priv sizes: Vec<(f64, f64)>,
     priv pages: Vec<PageAt>,
+    priv rows: Vec<Row>,
+    priv flow: Flow,
+    /// The row that shows, when they do one at a time.
+    priv row: u64,
+    /// No room around the pages, for showing them on a whole screen.
+    pub bare: bool,
     pub zoom: f64,
     pub fit: Fit,
     /// Device pixels per screen point.
@@ -70,7 +106,7 @@ pub struct Layout {
 }
 
 pub fn Layout.new(move sizes: Vec<(f64, f64)>) -> Layout {
-    Layout { sizes: move sizes, pages: [], zoom: 1.0, fit: .Width, backing: 1.0, x: 0.0, y: 0.0, vw: 0.0, vh: 0.0, w: 0.0, h: 0.0 }
+    Layout { sizes: move sizes, pages: [], rows: [], flow: Flow {}, row: 0, bare: false, zoom: 1.0, fit: .Width, backing: 1.0, x: 0.0, y: 0.0, vw: 0.0, vh: 0.0, w: 0.0, h: 0.0 }
 }
 
 pub fn Layout.scale(l: Layout) -> f64 { l.zoom * l.backing }
@@ -79,66 +115,135 @@ priv fn px(points: f64, scale: f64) -> f64 { (pdfrender.pixels_for(points, scale
 
 priv fn between(v: f64, lo: f64, hi: f64) -> f64 { if !(v > lo) { lo } else if v > hi { hi } else { v } }
 
-priv fn gap(l: Layout) -> f64 { std.f64.round(GAP_PT * l.backing) }
+priv fn gap(l: Layout) -> f64 { if l.bare { 0.0 } else { std.f64.round(GAP_PT * l.backing) } }
+
+priv fn seam(l: Layout) -> f64 { if l.flow.across is .One { 0.0 } else { std.f64.round(SEAM_PT * l.backing) } }
+
+/// Rows with their pages, and nothing else yet.
+priv fn rows_of(count: u64, across: Across) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let first: u64 = 0
+    while first < count {
+        let wide: u64 = if across is .One || (across is .Book && first == 0) { 1 } else { 2 }
+        let end = std.num.min<u64>(first + wide, count)
+        out.push(Row { first, end, y: 0.0, w: 0.0, h: 0.0, from: 0.0, to: 0.0 })
+        first = end
+    }
+    out
+}
 
 priv fn place(mut l: Layout) {
+    let rows = rows_of(l.sizes.len(), l.flow.across)
+    let two = !(l.flow.across is .One)
     if !(l.fit is .Free) {
         let widest: f64 = 1.0
         let tallest: f64 = 1.0
-        for s in l.sizes { widest = std.num.max<f64>(widest, s.0); tallest = std.num.max<f64>(tallest, s.1) }
-        let zoom = (l.vw - 2.0 * gap(l)) / l.backing / widest
+        for r in rows {
+            // A page without another leaves room for one.
+            let wide = l.sizes[r.first].0 + (if two { l.sizes[r.end - 1].0 } else { 0.0 })
+            widest = std.num.max<f64>(widest, wide)
+            for i in r.first..r.end { tallest = std.num.max<f64>(tallest, l.sizes[i].1) }
+        }
+        let zoom = (l.vw - 2.0 * gap(l) - seam(l)) / l.backing / widest
         if l.fit is .Page { zoom = std.num.min<f64>(zoom, (l.vh - 2.0 * gap(l)) / l.backing / tallest) }
         l.zoom = between(zoom, MIN_ZOOM, MAX_ZOOM)
     }
     let scale = l.scale()
     let g = gap(l)
-    let y = g
+    let y = if l.flow.paged { 0.0 } else { g }
     let widest: f64 = 0.0
     l.pages.clear()
-    for s in l.sizes {
-        let at = PageAt { y, w: px(s.0, scale), h: px(s.1, scale) }
-        l.pages.push(at)
-        y += at.h + g
-        widest = std.num.max<f64>(widest, at.w)
+    for r in 0..rows.len() {
+        let row = rows[r]
+        let aw = px(l.sizes[row.first].0, scale)
+        let ah = px(l.sizes[row.first].1, scale)
+        let bw = if two { px(l.sizes[row.end - 1].0, scale) } else { 0.0 }
+        let bh = if two { px(l.sizes[row.end - 1].1, scale) } else { 0.0 }
+        row.w = aw + seam(l) + bw
+        row.h = std.num.max<f64>(ah, bh)
+        row.from = y
+        if l.flow.paged { y += std.num.max<f64>(g, std.f64.floor((l.vh - row.h) / 2.0)) }
+        row.y = y
+        // The cover keeps to the right, and the last page to the left.
+        let cover = l.flow.across is .Book && row.first == 0
+        let ax = if cover { bw + seam(l) } else { 0.0 }
+        let bx = aw + seam(l)
+        if l.flow.right_to_left { ax = row.w - ax - aw; bx = row.w - bx - bw }
+        l.pages.push(PageAt { x: ax, y: y + std.f64.floor((row.h - ah) / 2.0), w: aw, h: ah })
+        if row.end > row.first + 1 { l.pages.push(PageAt { x: bx, y: y + std.f64.floor((row.h - bh) / 2.0), w: bw, h: bh }) }
+        y += row.h + g
+        if l.flow.paged { y = std.num.max<f64>(y, row.from + l.vh) }
+        row.to = y
+        widest = std.num.max<f64>(widest, row.w)
+        rows[r] = row
     }
+    l.rows = move rows
     l.w = widest + 2.0 * g
     l.h = y
 }
 
 priv fn settle(mut l: Layout) {
+    let from: f64 = 0.0
+    let to = l.h
+    if l.flow.paged && l.row < l.rows.len() { from = l.rows[l.row].from; to = l.rows[l.row].to }
     l.x = std.f64.round(between(l.x, 0.0, std.num.max<f64>(l.w - l.vw, 0.0)))
-    l.y = std.f64.round(between(l.y, 0.0, std.num.max<f64>(l.h - l.vh, 0.0)))
+    l.y = std.f64.round(between(l.y, from, std.num.max<f64>(to - l.vh, from)))
 }
 
-/// The page at height `y` of the column: the first whose bottom edge is below it.
-priv fn page_at(l: Layout, y: f64) -> u64 {
+/// The row at height `y` of the column: the first whose bottom edge is below it.
+priv fn row_at(l: Layout, y: f64) -> u64 {
+    if l.flow.paged { return l.row }
     let lo: u64 = 0
-    let hi = l.pages.len()
+    let hi = l.rows.len()
     while lo < hi {
         let mid = (lo + hi) / 2
-        if l.pages[mid].y + l.pages[mid].h > y { hi = mid } else { lo = mid + 1 }
+        if l.rows[mid].y + l.rows[mid].h > y { hi = mid } else { lo = mid + 1 }
     }
-    if lo < l.pages.len() { lo } else { l.pages.len().saturating_sub(1) }
+    if lo < l.rows.len() { lo } else { l.rows.len().saturating_sub(1) }
+}
+
+priv fn row_of(l: Layout, page: u64) -> u64 {
+    match l.flow.across {
+        .One => page,
+        .Two => page / 2,
+        .Book => (page + 1) / 2,
+    }
+}
+
+/// Where page `i` begins from the left of the column.
+priv fn left_of(l: Layout, i: u64) -> f64 { std.f64.floor((std.num.max<f64>(l.w, l.vw) - l.rows[row_of(l, i)].w) / 2.0) + l.pages[i].x }
+
+/// The page nearest to a point of the column.
+priv fn page_near(l: Layout, x: f64, y: f64) -> u64 {
+    if l.rows.is_empty() { return 0 }
+    let row = l.rows[row_at(l, y)]
+    let best = row.first
+    let far = std.f64.INFINITY
+    for i in row.first..row.end {
+        let left = left_of(l, i)
+        let off = std.num.max<f64>(std.num.max<f64>(left - x, x - left - l.pages[i].w), 0.0)
+        if off < far { far = off; best = i }
+    }
+    best
 }
 
 /// Where page `i` appears in the window.
 pub fn Layout.page_spot(l: Layout, i: u64) -> Spot {
     let p = l.pages[i]
-    let room = std.num.max<f64>(l.w, l.vw)
-    Spot { x: std.f64.floor((room - p.w) / 2.0) - l.x, y: p.y - l.y, w: p.w, h: p.h }
+    Spot { x: left_of(l, i) - l.x, y: p.y - l.y, w: p.w, h: p.h }
 }
 
 /// Lays the column out again around the same spot of the same page, held at `ax`, `ay` in the window.
 priv fn replace_about(mut l: Layout, ax: f64, ay: f64) {
     if l.pages.len() == 0 { place(mut l); settle(mut l); return }
-    let i = page_at(l, l.y + ay)
+    let i = page_near(l, l.x + ax, l.y + ay)
     let s = l.page_spot(i)
     let fx = (ax - s.x) / s.w
     let fy = between((ay - s.y) / s.h, 0.0, 1.0)
     place(mut l)
     let p = l.pages[i]
     l.y = p.y + fy * p.h - ay
-    l.x = (std.num.max<f64>(l.w, l.vw) - p.w) / 2.0 + fx * p.w - ax
+    l.x = left_of(l, i) + fx * p.w - ax
     settle(mut l)
 }
 
@@ -152,6 +257,52 @@ pub fn Layout.resize(mut l: Layout, vw: f64, vh: f64, backing: f64) -> bool {
     replace_about(mut l, vw / 2.0, 0.0)
     if top { l.y = 0.0 }
     true
+}
+
+pub fn Layout.flow(l: Layout) -> Flow { l.flow }
+
+/// Shows the pages in another way, from the same page on.
+pub fn Layout.set_flow(mut l: Layout, flow: Flow) {
+    let page = l.current()
+    l.flow = flow
+    place(mut l)
+    l.go_to(page)
+}
+
+/// Takes the pages' sizes again, once they are turned.
+pub fn Layout.set_sizes(mut l: Layout, move sizes: Vec<(f64, f64)>) {
+    let page = l.current()
+    l.sizes = move sizes
+    place(mut l)
+    l.go_to(page)
+}
+
+/// Page `i` in points.
+pub fn Layout.size_of(l: Layout, i: u64) -> (f64, f64) { l.sizes[i] }
+
+/// Whether page `i` is in the row the reader is on.
+pub fn Layout.is_current(l: Layout, i: u64) -> bool { !l.rows.is_empty() && row_of(l, i) == row_of(l, l.current()) }
+
+/// Moves on to the next row, or back to the one before. False at either end.
+pub fn Layout.step_row(mut l: Layout, forward: bool) -> bool {
+    if l.rows.is_empty() { return false }
+    let row = row_of(l, l.current())
+    if if forward { row + 1 >= l.rows.len() } else { row == 0 } { return false }
+    l.go_to(l.rows[if forward { row + 1 } else { row - 1 }].first)
+    true
+}
+
+/// Scrolls up or down. Where rows show one at a time, going on from the end of one leads to the next.
+pub fn Layout.scroll_on(mut l: Layout, dy: f64) {
+    if l.flow.paged && l.row < l.rows.len() {
+        let r = l.rows[l.row]
+        if dy > 0.0 && l.y + l.vh >= r.to { let _ = l.step_row(true); return }
+        if dy < 0.0 && l.y <= r.from {
+            if l.step_row(false) { l.y = l.rows[l.row].to; settle(mut l) }
+            return
+        }
+    }
+    l.scroll(0.0, dy)
 }
 
 pub fn Layout.scroll(mut l: Layout, dx: f64, dy: f64) {
@@ -191,19 +342,24 @@ pub fn Layout.step(l: Layout, up: bool) -> f64 {
 
 pub fn Layout.page_count(l: Layout) -> u64 { l.pages.len() }
 
-/// The page the reader is on: the one a third of the way down the window.
-pub fn Layout.current(l: Layout) -> u64 { page_at(l, l.y + l.vh / 3.0) }
+/// The page the reader is on: the first of the row a third of the way down the window.
+pub fn Layout.current(l: Layout) -> u64 { if l.rows.is_empty() { 0 } else { l.rows[row_at(l, l.y + l.vh / 3.0)].first } }
 
 pub fn Layout.go_to(mut l: Layout, i: u64) {
     if i >= l.pages.len() { return }
-    l.y = l.pages[i].y - gap(l)
+    l.row = row_of(l, i)
+    let r = l.rows[l.row]
+    l.y = if l.flow.paged { r.from } else { r.y - gap(l) }
+    // Of a row wider than the window, the page asked for.
+    let left = left_of(l, i)
+    if left < l.x || left + l.pages[i].w > l.x + l.vw { l.x = left - gap(l) }
     settle(mut l)
 }
 
 /// The page nearest to a point of the window, and where on it that is. The point may be off the page.
 pub fn Layout.mark_at(l: Layout, x: f64, y: f64) -> Mark {
     if l.pages.len() == 0 { return Mark { page: 0, x: 0.0, y: 0.0 } }
-    let page = page_at(l, l.y + y)
+    let page = page_near(l, l.x + x, l.y + y)
     let s = l.page_spot(page)
     Mark { page, x: (x - s.x) / l.scale(), y: (y - s.y) / l.scale() }
 }
@@ -218,6 +374,7 @@ pub fn Layout.area_spot(l: Layout, page: u64, a: Area) -> Spot {
 /// Scrolls until a box on a page is well inside the window; stays put when it already is.
 pub fn Layout.reveal(mut l: Layout, page: u64, a: Area) {
     if page >= l.pages.len() { return }
+    if l.flow.paged && l.row != row_of(l, page) { l.go_to(page) }
     let s = l.area_spot(page, a)
     if s.y < l.vh * 0.1 || s.y + s.h > l.vh * 0.9 { l.y += s.y - l.vh * 0.35 }
     if s.x < 0.0 || s.x + s.w > l.vw { l.x += s.x - std.num.max<f64>((l.vw - s.w) / 2.0, 0.0) }
@@ -227,10 +384,10 @@ pub fn Layout.reveal(mut l: Layout, page: u64, a: Area) {
 /// First and one past the last page in the window.
 pub fn Layout.visible_pages(l: Layout) -> (u64, u64) {
     if l.pages.len() == 0 { return (0, 0) }
-    let first = page_at(l, l.y)
-    let end = first
-    while end < l.pages.len() && l.pages[end].y < l.y + l.vh { end += 1 }
-    (first, end)
+    let row = row_at(l, l.y)
+    let end = row
+    while end < l.rows.len() && l.rows[end].y < l.y + l.vh { end += 1 }
+    (l.rows[row].first, if end > row { l.rows[end - 1].end } else { l.rows[row].first })
 }
 
 /// Where a tile appears in the window. A tile drawn at another scale is stretched into place.
