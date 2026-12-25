@@ -43,6 +43,8 @@ pub struct Tint {
     priv canvas: svg.Canvas,
     /// How many times in a row it was made for the same pattern.
     priv remade: u64 = 0,
+    /// Its layer in the recording, if one is made.
+    priv record: u32 = 0,
 }
 
 /// Times to make a tint of kept tiles for one shape only. After that all that can show is drawn.

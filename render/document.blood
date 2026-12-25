@@ -238,7 +238,7 @@ priv fn blends_alone(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo) -> bool fail
 }
 
 /// Decodes page `index`, unless it is the one drawn last.
-priv fn Document.load(mut d: Document, data: [u8], index: u64) fails { pdf.Error } {
+pub fn Document.load(mut d: Document, data: [u8], index: u64) fails { pdf.Error } {
     let ready = if d.loaded is .Some(l) { l.index == index } else { false }
     if !ready {
         if !d.mended && page_damaged(if d.fixed is .Some(f) { f.view_of() } else { data }, mut d.doc, d.pages[index]) { d.repair(data) }
@@ -279,7 +279,7 @@ pub fn Document.font_wanted(d: Document) -> Option<u64> { d.r.fonts.wanted }
 /// needs it is then left out.
 pub fn Document.add_font(mut d: Document, slot: u64, move bytes: Vec<u8>) { add_standin(mut d.r.fonts, slot, move bytes) }
 
-priv fn Document.run_loaded(mut d: Document, data: [u8], shift: svg.Transform, scale: f64, mut canvas: svg.Canvas) {
+pub fn Document.run_loaded(mut d: Document, data: [u8], shift: svg.Transform, scale: f64, mut canvas: svg.Canvas) {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     if d.loaded is .Some(l) {
         run_page(mut d.r, bytes, mut d.doc, l.content.view_of(), l.resources, l.annots, d.form, svg.tf_mul(shift, l.view.transform(scale)), mut canvas)

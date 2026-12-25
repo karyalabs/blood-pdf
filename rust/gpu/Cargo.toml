@@ -1,0 +1,13 @@
+[package]
+name = "blood-pdf-gpu"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.100"
+description = "Draws the pages of blood-pdf on the graphics card."
+license = "MIT"
+
+[dependencies]
+blood-pdf = { path = ".." }
+bytemuck = "1"
+pollster = "0.4"
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }

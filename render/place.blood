@@ -434,6 +434,7 @@ priv fn square_shows(p: Painter, clip: u64, m: svg.Transform) -> bool {
 /// Draws `pic` on the unit square of `m`. A stencil is painted in the color or tint of `ink`, and slivers of one are
 /// thickened when `thick` is set.
 priv fn paint_picture(mut p: Painter, mut canvas: svg.Canvas, clip: u64, pic: Picture, m: svg.Transform, ink: Ink, thick: bool) {
+    if p.record.on { return record_picture(mut p, clip, pic, m, ink, thick) }
     let color = ink.color
     let tinted = pic.stencil && ink.tinted
     if pic.stencil && color == 0 && !tinted || ink.alpha == 0 { return }

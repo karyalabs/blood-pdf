@@ -60,6 +60,7 @@ priv struct Aside {
     priv knockout: bool,
     priv tint: Tint,
     priv waits: bool,
+    priv records: bool,
 }
 
 priv fn set_aside(mut r: Renderer) -> Aside {
@@ -76,7 +77,9 @@ priv fn set_aside(mut r: Renderer) -> Aside {
         knockout: r.paint.mix.knockout,
         tint: std.mem.replace(mut r.paint.tint, tint_new()),
         waits: r.paint.waiting.open,
+        records: r.paint.record.on,
     }
+    r.paint.record.on = false
     r.paint.waiting.open = false
     r.pending_clip = .None
     r.paint.mix.knockout = false
@@ -96,6 +99,7 @@ priv fn bring_back(mut r: Renderer, move a: Aside) {
     r.paint.mix.knockout = a.knockout
     r.paint.tint = std.mem.replace(mut a.tint, tint_new())
     r.paint.waiting.open = a.waits
+    r.paint.record.on = a.records
 }
 
 pub fn Px.area(p: Px) -> u64 { if p.is_empty() { 0 } else { (p.x1 - p.x0) * (p.y1 - p.y0) } }
@@ -118,6 +122,14 @@ priv fn run_group(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
     let at = r.paint.bounds(inner.clip)
     if at.is_empty() { return }
     let ink = Ink { color: 0xffff_ffffu32, alpha: outer.fill_alpha, mode: outer.mode, mask: outer.mask }
+    if r.paint.record.on {
+        let within = inner
+        within.fill_alpha = 255
+        within.stroke_alpha = 255
+        within.mode = .Normal
+        within.mask = 0
+        return record_group(mut r, data, mut doc, mut canvas, n, g, ink, outer, within, f)
+    }
     r.paint.settle(mut canvas)
     let waits = r.paint.waiting.open
     r.paint.waiting.open = false

@@ -21,6 +21,8 @@ mod ffi {
             handle: u64, p: *const u8, n: usize, index: u64, scale: f64,
             x: u32, y: u32, w: u32, h: u32, out: *mut u8, out_len: usize,
         ) -> i64;
+        #[allow(clippy::too_many_arguments)]
+        pub fn pdfr_record(handle: u64, p: *const u8, n: usize, index: u64, scale: f64, x: u32, y: u32, w: u32, h: u32) -> i64;
         pub fn pdfr_font_wanted(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_font_files(slot: u64, out: *mut u8, out_len: usize) -> i64;
         pub fn pdfr_add_font(handle: u64, p: *const u8, n: usize, slot: u64, font: *const u8, font_len: usize) -> i64;
@@ -303,6 +305,15 @@ impl Document {
             )
         })?;
         Ok(())
+    }
+
+    /// The shapes of `tile` in place of its pixels, for the `blood-pdf-gpu` crate to draw. `None` when the page has something only
+    /// [`Document::render_tile`] can draw.
+    pub fn record_tile(&self, page: usize, scale: f64, tile: Tile) -> Result<Option<Vec<u32>>, Error> {
+        let Tile { x, y, width, height } = tile;
+        // SAFETY: as in `links`.
+        let bytes = self.record(|h, p, n| unsafe { ffi::pdfr_record(h, p, n, page as u64, scale, x, y, width, height) })?;
+        Ok((!bytes.is_empty()).then(|| bytes.as_chunks().0.iter().map(|&word| u32::from_le_bytes(word)).collect()))
     }
 
     /// The text of `page`, with a box for each character.
