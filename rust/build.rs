@@ -1,9 +1,8 @@
-<<<<<<< HEAD
 //! Links the Blood `pdfrender` package, and builds it first unless `BLOOD_PDF_LIB_DIR` names a folder that has it ready. That folder holds
 //! the library itself or, like `bindings/lib`, one folder for each target by Blood's name for it.
 //! Building needs `blood` on PATH (or BLOOD set to its path) and Clang 16+. `docs/platforms.md` has what each target needs.
 use std::{
-    env,
+    env, fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -35,7 +34,8 @@ fn link(dir: &Path, target: &str) {
     }
 }
 
-fn build(out: &Path, root: &Path, target: &str) {
+/// Builds the engine from `source`, the workspace or a copy of it, for `target`. The scripts are in `root`.
+fn build(out: &Path, root: &Path, source: &Path, target: &str) {
     let name = blood_target(target);
     let mut blood = Command::new(env::var("BLOOD").unwrap_or_else(|_| "blood".into()));
     // Blood makes only shared libraries for these. A script puts the objects in an archive instead, but it can't run on Windows, where an
@@ -53,13 +53,15 @@ fn build(out: &Path, root: &Path, target: &str) {
         _ => "libpdfrender.a",
     };
     let status = blood
-        .current_dir(root)
+        .current_dir(source)
         .args(["build", "pdfrender", "--target", name, "--emit", if shared_only { "cdylib" } else { "staticlib" }, "-o"])
         .arg(out.join(file))
-=======
-//! Builds the Blood `pdfrender` package as a static library and links it.
-//! Needs `blood` on PATH (or BLOOD set to its path) and Clang 16+.
-use std::{env, fs, path::{Path, PathBuf}, process::Command};
+        // Leaves out where in the source each check stands: only a trap's message uses it, and it takes a quarter of a megabyte.
+        .args((env::var("PROFILE").unwrap() == "release").then_some("--strip-blame"))
+        .status()
+        .expect("could not run `blood`; install it from https://github.com/anomalyco/blood, or set BLOOD_PDF_LIB_DIR to a folder with the library");
+    assert!(status.success(), "blood build pdfrender failed");
+}
 
 /// The folders of the packages that go into the engine: `pdfrender` and what it depends on in this repository.
 fn packages(root: &Path) -> Vec<String> {
@@ -119,32 +121,6 @@ fn copy_without(root: &Path, to: &Path, packages: &[String], left_out: &[&str]) 
 }
 
 fn main() {
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
-    let blood = env::var("BLOOD").unwrap_or_else(|_| "blood".into());
-    let packages = packages(&root);
-    let left_out: Vec<&str> = PARTS.iter().filter(|(feature, _)| env::var_os(format!("CARGO_FEATURE_{feature}")).is_none()).map(|(_, part)| *part).collect();
-    let source = if left_out.is_empty() { root.clone() } else { out.join("source") };
-    if !left_out.is_empty() {
-        copy_without(&root, &source, &packages, &left_out);
-        let locked = Command::new(&blood).current_dir(&source).args(["pkg", "lock"]).status().expect("could not run `blood`");
-        assert!(locked.success(), "blood pkg lock failed");
-    }
-    let lib = out.join("libpdfrender.a");
-    let status = Command::new(&blood)
-        .current_dir(&source)
-        .args(["build", "pdfrender", "--emit", "staticlib", "-o"])
-        .arg(&lib)
->>>>>>> origin/main
-        // Leaves out where in the source each check stands: only a trap's message uses it, and it takes a quarter of a megabyte.
-        .args((env::var("PROFILE").unwrap() == "release").then_some("--strip-blame"))
-        .status()
-        .expect("could not run `blood`; install it from https://github.com/anomalyco/blood, or set BLOOD_PDF_LIB_DIR to a folder with the library");
-    assert!(status.success(), "blood build pdfrender failed");
-<<<<<<< HEAD
-}
-
-fn main() {
     let target = env::var("TARGET").unwrap();
     for name in ["BLOOD_PDF_LIB_DIR", "BLOOD", "BLOOD_CC", "BLOOD_CPU", "MACOSX_DEPLOYMENT_TARGET"] { println!("cargo:rerun-if-env-changed={name}"); }
     if let Some(dir) = env::var_os("BLOOD_PDF_LIB_DIR") {
@@ -156,14 +132,15 @@ fn main() {
     }
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
-    build(&out, &root, &target);
-    link(&out, &target);
-    for dir in ["render", "font", "pdf", "script"] {
-=======
-    println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=static=pdfrender");
-    for dir in &packages {
->>>>>>> origin/main
-        println!("cargo:rerun-if-changed={}", root.join(dir).display());
+    let packages = packages(&root);
+    let left_out: Vec<&str> = PARTS.iter().filter(|(feature, _)| env::var_os(format!("CARGO_FEATURE_{feature}")).is_none()).map(|(_, part)| *part).collect();
+    let source = if left_out.is_empty() { root.clone() } else { out.join("source") };
+    if !left_out.is_empty() {
+        copy_without(&root, &source, &packages, &left_out);
+        let locked = Command::new(env::var("BLOOD").unwrap_or_else(|_| "blood".into())).current_dir(&source).args(["pkg", "lock"]).status().expect("could not run `blood`");
+        assert!(locked.success(), "blood pkg lock failed");
     }
+    build(&out, &root, &source, &target);
+    link(&out, &target);
+    for dir in &packages { println!("cargo:rerun-if-changed={}", root.join(dir).display()); }
 }

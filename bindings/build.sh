@@ -48,11 +48,7 @@ if [ "${2:-}" = static ]; then
     case $target in windows-*) rm -f "$out/$file" "$out/pdfrender.lib"; file=pdfrender.lib ;; *) file=libpdfrender.a ;; esac
 fi
 cd "$root"
-<<<<<<< HEAD
-"$blood" build pdfrender --release --strip-blame --target "$target" --emit "$kind" --emit-header "$out/pdfr.h" -o "$out/$file"
-=======
 "$blood" build pdfrender --release --target "$target" --emit "$kind" --strip-blame --emit-header "$out/pdfr.h" -o "$out/$file"
->>>>>>> origin/main
 python3 bindings/generate.py "$out/pdfr.h"
 [ "$target" != wasm32 ] || cp "$out/$file" bindings/node/
 ls -l "$out/$file"
