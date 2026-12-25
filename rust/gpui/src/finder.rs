@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use crate::view::PdfWords;
+
 /// The search stops once it has this many.
 const MAX_HITS: usize = 10_000;
 
@@ -84,14 +86,14 @@ impl Finder {
     }
 
     /// What to tell the reader.
-    pub fn summary(&self) -> String {
+    pub fn summary(&self, words: &PdfWords) -> String {
         let n = self.count();
         let more = if self.busy() || self.full { "+" } else { "" };
         match self.at {
             _ if self.query.trim().is_empty() => String::new(),
-            Some(i) => format!("{} of {n}{more}", i + 1),
-            None if self.busy() => "Searching".into(),
-            None => "No matches".into(),
+            Some(i) => words.matches.replace("{at}", &(i + 1).to_string()).replace("{count}", &format!("{n}{more}")),
+            None if self.busy() => words.searching.to_string(),
+            None => words.no_matches.to_string(),
         }
     }
 }
@@ -104,19 +106,19 @@ mod tests {
     fn a_search_starts_at_the_reader_and_wraps() {
         let mut f = Finder::default();
         f.start("x", 2, 4);
-        assert_eq!((f.wants(9), f.summary().as_str()), (vec![2, 3, 0, 1], "Searching"));
+        assert_eq!((f.wants(9), f.summary(&PdfWords::default()).as_str()), (vec![2, 3, 0, 1], "Searching"));
         assert!(!f.found(vec![]));
         assert!(f.found(vec![5..6, 8..9]));
         assert_eq!(f.current(), Some(&Hit { page: 3, range: 5..6 }));
         assert!(!f.found(vec![1..2]));
-        assert_eq!((f.current().unwrap().page, f.summary().as_str()), (3, "2 of 3+"));
+        assert_eq!((f.current().unwrap().page, f.summary(&PdfWords::default()).as_str()), (3, "2 of 3+"));
         assert!(!f.found(vec![1..2, 3..4]));
-        assert_eq!((f.current().unwrap().range.clone(), f.summary().as_str()), (5..6, "4 of 5"));
+        assert_eq!((f.current().unwrap().range.clone(), f.summary(&PdfWords::default()).as_str()), (5..6, "4 of 5"));
         f.step(true);
         f.step(true);
         assert_eq!(f.current(), Some(&Hit { page: 0, range: 1..2 }));
         f.step(false);
-        assert_eq!(f.summary(), "5 of 5");
+        assert_eq!(f.summary(&PdfWords::default()), "5 of 5");
         assert_eq!((f.on_page(1).len(), f.on_page(3).len(), f.on_page(2).len()), (2, 2, 0));
     }
 
@@ -131,8 +133,8 @@ mod tests {
         assert_eq!(f.current().unwrap().range, 5..7);
         f.start("abc", 0, 1);
         f.found(vec![]);
-        assert_eq!((f.summary().as_str(), f.busy()), ("No matches", false));
+        assert_eq!((f.summary(&PdfWords::default()).as_str(), f.busy()), ("No matches", false));
         f.start(" ", 0, 1);
-        assert_eq!((f.summary().as_str(), f.wants(4).len()), ("", 0));
+        assert_eq!((f.summary(&PdfWords::default()).as_str(), f.wants(4).len()), ("", 0));
     }
 }
