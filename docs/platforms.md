@@ -3,7 +3,8 @@
 What Blood 0.0.22 can build `pdfrender` for, and how far each target was tested on 2026-12-25. `bindings/build.sh TARGET` builds one.
 
 "Same pixels" means that page after page has the same hash as on x86-64 Linux or, for the targets built on a Mac, as on macOS arm64: up to 8
-pages of every pdf.js and PDFBox test file at 1x, text included. That was 1,705 pages against Linux, and 1,676 against macOS. The two groups
+pages of every pdf.js and PDFBox test file at 1x, text included. That was 1,705 pages against Linux, and 1,676 against macOS. ARM Linux, Windows and WebAssembly were compared again
+later that day, with the features added by then, and still matched on all 1,705. The two groups
 were not compared with each other, because the Mac's runs used its own fonts. Files that are refused are refused everywhere.
 
 | Target | Library | Tested | Needs |
