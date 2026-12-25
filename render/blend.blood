@@ -130,6 +130,7 @@ priv fn blend_row(mut dst: [u8], src: [u8], cov: [u8]) {
         let share = std.bytes.load_u64_le(cov, i)
         if share == 0 { i += 8; continue }
         let s = std.simd.u32x8.load(src, i * 4)
+        if std.simd.boolx8.all(s == std.simd.u32x8.splat(0)) { i += 8; continue }
         if share != 0xffff_ffff_ffff_ffff { s = scale_px_8(s, lanes_of(cov, i)) }
         else if std.simd.boolx8.all((s >> 24u32) == full) { std.simd.u32x8.store(s, mut dst, i * 4); i += 8; continue }
         std.simd.u32x8.store(s + scale_px_8(std.simd.u32x8.load(dst, i * 4), full - (s >> 24u32)), mut dst, i * 4)
@@ -156,6 +157,20 @@ priv fn over_row(mut dst: [u8], src: [u8]) {
         i += 32
     }
     while i < dst.len { std.bytes.store_u32_le_slice(mut dst, i, over_px(std.bytes.load_u32_le(src, i), std.bytes.load_u32_le(dst, i))); i += 4 }
+}
+
+/// Puts `below` behind the pixels of `dst`.
+@overflow(wrap)
+priv fn under_row(mut dst: [u8], below: [u8]) {
+    if dst.len != below.len { return }
+    let full = std.simd.u32x8.splat(255)
+    let i: u64 = 0
+    while dst.len - i >= 32 {
+        let d = std.simd.u32x8.load(dst, i)
+        std.simd.u32x8.store(d + scale_px_8(std.simd.u32x8.load(below, i), full - (d >> 24u32)), mut dst, i)
+        i += 32
+    }
+    while i < dst.len { std.bytes.store_u32_le_slice(mut dst, i, over_px(std.bytes.load_u32_le(dst, i), std.bytes.load_u32_le(below, i))); i += 4 }
 }
 
 /// `blend_row` for a group that knocks out: `src` takes its whole share of what was there, and `dim` makes only `src` fainter.
@@ -206,7 +221,7 @@ priv fn lay_row(mut m: Mixer, mut canvas: svg.Canvas, y: u64, x0: u64, x1: u64, 
             mul_row(mut m.cov.slice_mut(0, w), m.dim.view_of())
         } else if ink.alpha != 255 { dim_all(mut m.cov.slice_mut(0, w), ink.alpha) }
         if ink.mode == .Normal { blend_row(mut dst, src, m.cov.view_of()); return }
-        if is_even(ink.mode) && w >= 8 {
+        if w >= 8 {
             let done = w / 8 * 8
             mix_row(ink.mode, mut dst, m.under.view_of()[(if m.under.is_empty() { 0 } else { from })..(if m.under.is_empty() { 0 } else { from + w * 4 })], src, m.cov.view_of(), done)
             first = done
@@ -240,12 +255,12 @@ priv fn is_even(b: Blend) -> bool {
     b == .Multiply || b == .Screen || b == .Overlay || b == .Darken || b == .Lighten || b == .HardLight || b == .Difference || b == .Exclusion
 }
 
-/// Blends the first `n` pixels of `src` into `dst`, where `cov` lets them show. `n` is a multiple of 8, and `mode` one that
-/// `is_even`. `under` is what lies behind `dst`, if anything.
+/// Blends the first `n` pixels of `src` into `dst`, where `cov` lets them show. `n` is a multiple of 8. `under` is what lies behind `dst`, if anything.
 @overflow(wrap)
 priv fn mix_row(mode: Blend, mut dst: [u8], under: [u8], src: [u8], cov: [u8], n: u64) {
     if dst.len < n * 4 || src.len < n * 4 || cov.len < n || !under.is_empty() && under.len < n * 4 { return }
     let full = std.simd.u32x8.splat(255)
+    let even = is_even(mode)
     let i: u64 = 0
     while i < n {
         let at = i * 4
@@ -261,6 +276,12 @@ priv fn mix_row(mode: Blend, mut dst: [u8], under: [u8], src: [u8], cov: [u8], n
         let rest = full - sa
         let alpha = sa + part_255((d >> 24u32) * rest)
         let out = alpha << 24u32
+        if !even {
+            let v = mix_fine(mode, s, b, d)
+            for k in 0..3u32 { out = out | (std.simd.u32x8.min(v[k.to_u64()], alpha) << (k * 8)) }
+            std.simd.u32x8.store(out, mut dst, at)
+            continue
+        }
         for k in 0..3u32 {
             let sc = (s >> (k * 8)) & full
             let bc = (b >> (k * 8)) & full
@@ -270,6 +291,117 @@ priv fn mix_row(mode: Blend, mut dst: [u8], under: [u8], src: [u8], cov: [u8], n
         std.simd.u32x8.store(out, mut dst, at)
     }
 }
+
+/// The colors, times the alpha that comes out, of `s` blended with the backdrop `b` and laid on `d`, in the modes that are not
+/// `is_even`.
+@inline(always)
+@overflow(wrap)
+priv fn mix_fine(mode: Blend, s: simd<u32, 8>, b: simd<u32, 8>, d: simd<u32, 8>) -> [simd<u32, 8>; 3] {
+    let one = std.simd.f32x8.splat(1.0f32)
+    let sa = floats_8(s >> 24u32)
+    let ba = floats_8(b >> 24u32)
+    // Without the alpha, 0 to 1.
+    let per_s = one / std.simd.f32x8.max(sa, one)
+    let per_b = one / std.simd.f32x8.max(ba, one)
+    let sp = [channel_8(s, 0), channel_8(s, 8), channel_8(s, 16)]
+    let cs = [sp[0] * per_s, sp[1] * per_s, sp[2] * per_s]
+    let cb = [channel_8(b, 0) * per_b, channel_8(b, 8) * per_b, channel_8(b, 16) * per_b]
+    let mixed = match mode {
+        .Hue => to_lum(to_sat(cs, sat_8(cb)), lum_8(cb)),
+        .Saturation => to_lum(to_sat(cb, sat_8(cs)), lum_8(cb)),
+        .Color => to_lum(cs, lum_8(cb)),
+        .Luminosity => to_lum(cb, lum_8(cs)),
+        _ => [fine_part(mode, cb[0], cs[0]), fine_part(mode, cb[1], cs[1]), fine_part(mode, cb[2], cs[2])],
+    }
+    let share = std.simd.f32x8.splat(1.0f32 / 255.0f32)
+    let both = sa * ba * share
+    let rest_b = one - ba * share
+    let rest_s = one - sa * share
+    [
+        lanes_u32(fp_round_8(sp[0] * rest_b + both * mixed[0] + channel_8(d, 0) * rest_s)),
+        lanes_u32(fp_round_8(sp[1] * rest_b + both * mixed[1] + channel_8(d, 8) * rest_s)),
+        lanes_u32(fp_round_8(sp[2] * rest_b + both * mixed[2] + channel_8(d, 16) * rest_s)),
+    ]
+}
+
+/// Whole numbers below 2^22 as floats.
+@inline(always)
+@overflow(wrap)
+priv fn floats_8(v: simd<u32, 8>) -> simd<f32, 8> {
+    let bits: [u8; 32] = [0; 32]
+    std.simd.u32x8.store(v + std.simd.u32x8.splat(0x4b00_0000), mut bits, 0)
+    std.simd.f32x8.load(bits, 0) - std.simd.f32x8.splat(8_388_608.0f32)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn channel_8(v: simd<u32, 8>, shift: u32) -> simd<f32, 8> { floats_8((v >> shift) & std.simd.u32x8.splat(255)) }
+
+/// `blend_part` from 0 to 1, for the modes that divide or take a root.
+@inline(always)
+priv fn fine_part(mode: Blend, b: simd<f32, 8>, s: simd<f32, 8>) -> simd<f32, 8> {
+    let zero = std.simd.f32x8.splat(0.0f32)
+    let one = std.simd.f32x8.splat(1.0f32)
+    // Less than half a step of a byte.
+    let tiny = std.simd.f32x8.splat(0.001f32)
+    match mode {
+        .ColorDodge => {
+            let v = b / std.simd.f32x8.max(one - s, tiny)
+            std.simd.f32x8.select(b < tiny, zero, std.simd.f32x8.min(v, one))
+        },
+        .ColorBurn => {
+            let v = one - (one - b) / std.simd.f32x8.max(s, tiny)
+            std.simd.f32x8.select(one - b < tiny, one, std.simd.f32x8.max(v, zero))
+        },
+        .SoftLight => {
+            let twice = s + s - one
+            let low = b + twice * b * (one - b)
+            let near_black = ((std.simd.f32x8.splat(16.0f32) * b - std.simd.f32x8.splat(12.0f32)) * b + std.simd.f32x8.splat(4.0f32)) * b
+            let up = std.simd.f32x8.select(b <= std.simd.f32x8.splat(0.25f32), near_black, std.simd.f32x8.sqrt(b))
+            std.simd.f32x8.select(s <= std.simd.f32x8.splat(0.5f32), low, b + twice * (up - b))
+        },
+        _ => s,
+    }
+}
+
+@inline(always)
+priv fn lum_8(c: [simd<f32, 8>; 3]) -> simd<f32, 8> { c[0] * std.simd.f32x8.splat(77.0f32 / 256.0f32) + c[1] * std.simd.f32x8.splat(151.0f32 / 256.0f32) + c[2] * std.simd.f32x8.splat(28.0f32 / 256.0f32) }
+
+@inline(always)
+priv fn high_8(c: [simd<f32, 8>; 3]) -> simd<f32, 8> { std.simd.f32x8.max(c[0], std.simd.f32x8.max(c[1], c[2])) }
+
+@inline(always)
+priv fn low_8(c: [simd<f32, 8>; 3]) -> simd<f32, 8> { std.simd.f32x8.min(c[0], std.simd.f32x8.min(c[1], c[2])) }
+
+@inline(always)
+priv fn sat_8(c: [simd<f32, 8>; 3]) -> simd<f32, 8> { high_8(c) - low_8(c) }
+
+/// `with_sat` for 8.
+@inline(always)
+priv fn to_sat(c: [simd<f32, 8>; 3], sat: simd<f32, 8>) -> [simd<f32, 8>; 3] {
+    let low = low_8(c)
+    let span = high_8(c) - low
+    let tiny = std.simd.f32x8.splat(0.001f32)
+    let k = std.simd.f32x8.select(span < tiny, std.simd.f32x8.splat(0.0f32), sat / std.simd.f32x8.max(span, tiny))
+    [(c[0] - low) * k, (c[1] - low) * k, (c[2] - low) * k]
+}
+
+/// `with_lum` for 8.
+@inline(always)
+priv fn to_lum(c: [simd<f32, 8>; 3], lum: simd<f32, 8>) -> [simd<f32, 8>; 3] {
+    let zero = std.simd.f32x8.splat(0.0f32)
+    let one = std.simd.f32x8.splat(1.0f32)
+    let tiny = std.simd.f32x8.splat(0.00001f32)
+    // How far the color may go from gray before a channel leaves the range.
+    let l = lum_8(c)
+    let down = l - low_8(c)
+    let up = high_8(c) - l
+    let k = std.simd.f32x8.min(std.simd.f32x8.min(lum / std.simd.f32x8.max(down, tiny), (one - lum) / std.simd.f32x8.max(up, tiny)), one)
+    [hold_8(lum + (c[0] - l) * k, zero, one), hold_8(lum + (c[1] - l) * k, zero, one), hold_8(lum + (c[2] - l) * k, zero, one)]
+}
+
+@inline(always)
+priv fn hold_8(v: simd<f32, 8>, lo: simd<f32, 8>, hi: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.min(std.simd.f32x8.max(v, lo), hi) }
 
 /// `v / 255`, rounded.
 @inline(always)
