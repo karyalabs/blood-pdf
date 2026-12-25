@@ -1,10 +1,10 @@
 //! Times drawing a page: `time FILE PAGE SCALE [THREADS]`, in milliseconds, best of 5 once everything is decoded.
-use blood_pdf::{Document, Tile};
+use blood_pdf::{Document, Source, Tile};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [file, page, scale, rest @ ..] = &args[..] else { panic!("time FILE PAGE SCALE [THREADS]") };
-    let doc = Document::open(std::fs::read(file).unwrap()).unwrap();
+    let doc = Document::open(Source::file(file).unwrap()).unwrap();
     let (page, scale) = (page.parse::<usize>().unwrap() - 1, scale.parse::<f64>().unwrap());
     let threads = rest.first().map_or(1, |n| n.parse().unwrap());
     let (width, height) = doc.page_pixels(page, scale).unwrap();

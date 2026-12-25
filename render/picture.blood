@@ -29,6 +29,8 @@ priv struct Picture {
     /// `ends` has the colors of zeros and ones.
     priv packed: bool = false,
     priv ends: [u32; 2] = [0, 0],
+    /// Pixels are single bytes instead, tones between the colors in `ends`.
+    priv gray: bool = false,
     priv alpha: Option<Plane>,
     /// `alpha` is a soft mask.
     priv soft: bool,
@@ -38,6 +40,13 @@ priv struct Picture {
     priv smooth: bool,
     /// Eighths of full size it was decoded at.
     priv eighths: u32,
+    /// `px` starts with line `top`. If `part` is given, that part is all it has.
+    priv top: u64 = 0,
+    priv part: Option<PictureSlice> = .None,
+    /// How often parts of this picture were decoded.
+    priv parts: u32 = 0,
+    /// Tells it from every other picture the page had, those since dropped too.
+    priv mark: u64 = 0,
 }
 
 /// An image stream's object, or where an inline image sits: its content stream's number and offset.
@@ -51,6 +60,7 @@ priv struct Pictures {
     priv all: Vec<Picture>,
     priv by_key: Map<PictureKey, u64>,
     priv bytes: u64,
+    priv marks: u64 = 0,
 }
 
 priv fn pictures_new() -> Pictures { Pictures { all: [], by_key: Map.new(), bytes: 0 } }
@@ -66,6 +76,8 @@ priv fn Picture.size(p: Picture) -> u64 { p.px.len() + (if p.alpha is .Some(a) {
 /// Keeps `p`, or that there is nothing to draw for `key`. A sharper picture takes the place of the one before.
 priv fn keep_picture(mut st: Pictures, key: PictureKey, move p: Option<Picture>) -> Option<u64> {
     let .Some(new) = move p else { st.by_key.insert(key, std.u64.MAX); return .None }
+    st.marks += 1
+    new.mark = st.marks
     if st.bytes + new.size() > MAX_KEPT { forget_pictures(mut st) }
     st.bytes += new.size()
     if st.by_key.get_cloned(key) is .Some(n) && n < st.all.len() {
@@ -105,6 +117,9 @@ priv struct Samples {
     priv bits: u64,
     priv row: u64,
     priv bytes: Vec<u8>,
+    /// The line of the picture the bytes start with, and how many it has in all, unless this is all of it.
+    priv top: u64 = 0,
+    priv full: Option<u64> = .None,
 }
 
 priv fn flag_at(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> bool fails { pdf.Error } {
@@ -145,14 +160,20 @@ priv fn fit_fax(mut i: ImageInfo) {
 
 /// The picture for image stream `id`, decoded on first use. `need` is how many eighths of its size it will be
 /// drawn at, so that a large photo shown small is not decoded in full.
-priv fn picture_number(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, need: u32, f: Frame) -> Option<u64> {
+priv fn picture_number(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, need: u32, show: PictureSlice, f: Frame) -> Option<u64> {
     let key = PictureKey.Object(id)
+    let parts: u32 = 1
     if r.pictures.by_key.get_cloned(key) is .Some(n) {
         if n >= r.pictures.all.len() { return .None }
-        if r.pictures.all[n].eighths >= need { return .Some(n) }
+        let old = r.pictures.all[n].part ?? PictureSlice {}
+        if r.pictures.all[n].eighths >= need && old.from <= show.from && old.to >= show.to { return .Some(n) }
+        parts = r.pictures.all[n].parts + 1
     }
-    let p = (try load_picture(mut r.spaces, data, mut doc, id, need, f.resources)).ok() ?? .None
-    keep_picture(mut r.pictures, key, move p)
+    // Whoever comes back for a third part gets all of it.
+    let p = (try load_picture(mut r.spaces, data, mut doc, id, need, if parts > 2 { PictureSlice {} } else { show }, f.resources)).ok() ?? .None
+    let n = keep_picture(mut r.pictures, key, move p)
+    if n is .Some(k) { r.pictures.all[k].parts = parts }
+    n
 }
 
 /// The samples of image stream `id`, still encoded if they are a JPEG or JPEG 2000.
@@ -166,6 +187,7 @@ priv fn image_bytes(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, i: ImageInfo) -
     if i.stages[n - 1].shared is .Some(g) && pdf.arena_get(doc.arena, g) is .Stream { dict, data_src: .Main, data_start, data_len, .. } {
         shared = decode_stream(data, mut doc, dict, data[data_start..(data_start + data_len)])?
     }
+    if !has_jbig2() { fail .Unsupported { what: "JBIG2" } }
     jbig2_decode(raw.view_of(), shared.view_of(), i.w, i.h)?
 }
 
@@ -175,7 +197,7 @@ priv fn before_image(stages: [Stage], raw: [u8]) -> Vec<u8> fails { pdf.Error } 
     run_stages(stages[0..(if n > 0 && (stages[n - 1].filter == .Jpeg || stages[n - 1].filter == .Jbig2 || stages[n - 1].filter == .Jpx) { n - 1 } else { n })], raw, MAX_SAMPLES)?
 }
 
-priv fn load_picture(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, need: u32, resources: Option<pdf.ObjId>) -> Option<Picture> fails { pdf.Error } {
+priv fn load_picture(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, need: u32, show: PictureSlice, resources: Option<pdf.ObjId>) -> Option<Picture> fails { pdf.Error } {
     let info = image_info(mut st, data, mut doc, id, resources)?
     let soft = dict_find(data, mut doc, id, "SMask")?
     // Some producers write `/SMask /None`, as in a graphics state.
@@ -183,7 +205,8 @@ priv fn load_picture(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId
     let hard = dict_find(data, mut doc, id, "Mask")?
     if soft is .None && hard is .Some(m) && pdf.arena_get(doc.arena, m) is .Array { .. } { info.key = numbers_at(data, mut doc, id, "Mask")? }
     let bytes = image_bytes(data, mut doc, id, info)?
-    let .Some(p) = make_picture(st, info, move bytes, need)? else { return .None }
+    let simple = soft is .None && hard is .None && info.key.is_empty() && info.inner == 0
+    let .Some(p) = make_picture(st, info, move bytes, need, if simple { show } else { PictureSlice {} })? else { return .None }
     if p.stencil { return .Some(move p) }
     if soft is .Some(m) {
         // An image whose mask cannot be read is left out: drawn whole it could cover the page.
@@ -209,7 +232,7 @@ priv fn load_soft_mask(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.Obj
     info.stencil = false
     info.space = .Some(GRAY)
     let bytes = image_bytes(data, mut doc, id, info)?
-    let (s, _) = samples_of(info, 1, move bytes, need)?
+    let (s, _) = samples_of(info, 1, move bytes, need, PictureSlice {})?
     let tones = tone_table(info.decode.view_of(), s.bits)
     tones_of(move s, tones)
 }
@@ -217,7 +240,7 @@ priv fn load_soft_mask(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.Obj
 priv fn load_stencil(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Plane fails { pdf.Error } {
     let info = image_info(mut st, data, mut doc, id, .None)?
     let bytes = image_bytes(data, mut doc, id, info)?
-    let .Some(p) = make_picture(st, info, move bytes, 8)? else { fail .Unsupported { what: "image mask" } }
+    let .Some(p) = make_picture(st, info, move bytes, 8, PictureSlice {})? else { fail .Unsupported { what: "image mask" } }
     Plane { w: p.w, h: p.h, px: std.mem.take(mut p.px), packed: p.packed }
 }
 
@@ -288,12 +311,13 @@ priv fn bad_image() -> pdf.Error { .Unsupported { what: "image format" } }
 
 /// The samples of an image, `n` for each pixel unless it is a JPEG, and the eighths of full size they are at. Lines the file cuts short are padded with
 /// ones, which is white for most images.
-priv fn samples_of(i: ImageInfo, n: u64, move bytes: Vec<u8>, need: u32) -> (Samples, u32) fails { pdf.Error } {
+priv fn samples_of(i: ImageInfo, n: u64, move bytes: Vec<u8>, need: u32, show: PictureSlice) -> (Samples, u32) fails { pdf.Error } {
     if !i.stages.is_empty() && i.stages[i.stages.len() - 1].filter == .Jpeg {
-        return jpeg_samples(bytes.view_of(), i.stages[i.stages.len() - 1].transform, need)?
+        return jpeg_samples(bytes.view_of(), i.stages[i.stages.len() - 1].transform, need, show)?
     }
     if !i.stages.is_empty() && i.stages[i.stages.len() - 1].filter == .Jpx {
-        let j = jpx_decode(bytes.view_of(), need, false)?
+        if !has_jpeg2000() { fail .Unsupported { what: "JPEG 2000" } }
+        let j = jpx_decode(bytes.view_of(), need, false, PictureSlice {})?
         return (Samples { w: j.w, h: j.h, n: 1, step: j.step, bits: 8, row: j.w * j.step, bytes: std.mem.take(mut j.px) }, j.eighths)
     }
     let bits = if i.stencil { 1 } else if i.bits == 0 { 8 } else { i.bits }
@@ -306,11 +330,11 @@ priv fn samples_of(i: ImageInfo, n: u64, move bytes: Vec<u8>, need: u32) -> (Sam
     (Samples { w: i.w, h: i.h, n, step: n, bits, row, bytes: move bytes }, 8)
 }
 
-priv fn make_picture(st: Spaces, i: ImageInfo, move bytes: Vec<u8>, need: u32) -> Option<Picture> fails { pdf.Error } {
+priv fn make_picture(st: Spaces, i: ImageInfo, move bytes: Vec<u8>, need: u32, show: PictureSlice) -> Option<Picture> fails { pdf.Error } {
     let given: Option<u64> = if i.stencil { .Some(GRAY) } else { i.space }
-    if !i.stages.is_empty() && i.stages[i.stages.len() - 1].filter == .Jpx && !i.stencil { return .Some(jpx_picture(st, i, bytes.view_of(), need)?) }
-    let (s, eighths) = samples_of(i, if given is .Some(g) { space_count(st, g) } else { 0 }, move bytes, need)?
-    let p = Picture { w: s.w, h: s.h, stencil: i.stencil, px: [], alpha: .None, soft: false, matte: .None, smooth: i.smooth, eighths }
+    if !i.stages.is_empty() && i.stages[i.stages.len() - 1].filter == .Jpx && !i.stencil { return .Some(jpx_picture(st, i, bytes.view_of(), need, show)?) }
+    let (s, eighths) = samples_of(i, if given is .Some(g) { space_count(st, g) } else { 0 }, move bytes, need, if i.stencil { PictureSlice {} } else { show })?
+    let p = Picture { w: s.w, h: s.full ?? s.h, stencil: i.stencil, px: [], alpha: .None, soft: false, matte: .None, smooth: i.smooth, eighths, top: s.top, part: if s.full is .Some(_) { .Some(show) } else { .None } }
     if i.stencil {
         // Zeros paint.
         let table = tone_table(i.decode.view_of(), s.bits)
@@ -334,18 +358,54 @@ priv fn make_picture(st: Spaces, i: ImageInfo, move bytes: Vec<u8>, need: u32) -
         p.px = std.mem.take(mut s.bytes)
         return .Some(move p)
     }
-    if s.w * s.h > image.MAX_RASTER_PIXELS { fail bad_image() }
+    if s.w * s.h > image.MAX_RASTER_PIXELS {
+        if s.bits != 8 || s.full.is_some() { fail bad_image() }
+        s = shrunk_samples(s, !(st.all[space] is .Indexed { .. }) && i.key.is_empty())
+        p.w = s.w
+        p.h = s.h
+    }
     color_pixels(st, space, i, move s, mut p)
     .Some(move p)
 }
 
+/// `s`, one byte to a sample, small enough to be drawn: each square of pixels becomes one, their average if they may `mix` and
+/// otherwise the first of them.
+priv fn shrunk_samples(s: Samples, mix: bool) -> Samples {
+    let by: u64 = 2
+    while (s.w / by + 1) * (s.h / by + 1) > image.MAX_RASTER_PIXELS { by += 1 }
+    let w = (s.w + by - 1) / by
+    let h = (s.h + by - 1) / by
+    let side = if mix { by } else { 1 }
+    let out = Vec.filled<u8>(w * h * s.step, 255)
+    let sums = Vec.filled<u32>(w * s.n, 0)
+    for row in 0..h {
+        for k in 0..sums.len() { sums[k] = 0 }
+        let end = std.num.min<u64>(row * by + side, s.h)
+        for y in (row * by)..end {
+            let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
+            for x in 0..w {
+                for from in (x * by)..std.num.min<u64>(x * by + side, s.w) {
+                    for k in 0..s.n { sums[x * s.n + k] += line[from * s.step + k].to_u32() }
+                }
+            }
+        }
+        let to = out.slice_mut(row * w * s.step, (row + 1) * w * s.step)
+        for x in 0..w {
+            let area = ((std.num.min<u64>(x * by + side, s.w) - x * by) * (end - row * by)).to_u32()
+            for k in 0..s.n { to[x * s.step + k] = ((sums[x * s.n + k] + area / 2) / area).to_u8() }
+        }
+    }
+    Samples { w, h, n: s.n, step: s.step, bits: 8, row: w * s.step, bytes: move out }
+}
+
 /// A JPEG 2000 image has its size, and unless the PDF says otherwise its colors, in itself.
-priv fn jpx_picture(st: Spaces, i: ImageInfo, raw: [u8], need: u32) -> Picture fails { pdf.Error } {
+priv fn jpx_picture(st: Spaces, i: ImageInfo, raw: [u8], need: u32, show: PictureSlice) -> Picture fails { pdf.Error } {
     let palette = i.space is .Some(g) && st.all[g] is .Indexed { .. }
     // Numbers of palette entries cannot be averaged, as smaller sizes are.
-    let j = jpx_decode(raw, if palette { 8 } else { need }, palette)?
+    if !has_jpeg2000() { fail .Unsupported { what: "JPEG 2000" } }
+    let j = jpx_decode(raw, if palette { 8 } else { need }, palette, show)?
     if j.w * j.h > image.MAX_RASTER_PIXELS { fail bad_image() }
-    let p = Picture { w: j.w, h: j.h, stencil: false, px: [], alpha: .None, soft: false, matte: .None, smooth: i.smooth, eighths: j.eighths }
+    let p = Picture { w: j.w, h: j.h, stencil: false, px: [], alpha: .None, soft: false, matte: .None, smooth: i.smooth, eighths: j.eighths, top: j.top, part: if j.lines < j.h { .Some(show) } else { .None } }
     let colors = match j.channels { 1 | 2 => 1, 3 => 3, 4 => if j.alpha.is_some() || i.inner > 0 { 3 } else { 4 }, _ => if j.alpha.is_some() || i.inner > 0 { j.channels - 1 } else { 4 } }
     let space = i.space ?? GRAY
     if i.space is .None || space_count(st, space) == 0 || space_count(st, space) > j.channels { space = space_by_count(colors) ?? GRAY }
@@ -361,7 +421,7 @@ priv fn jpx_picture(st: Spaces, i: ImageInfo, raw: [u8], need: u32) -> Picture f
     let row = j.w * j.step
     let kept = p.alpha.is_some()
     let alpha = std.mem.take(mut p.alpha)
-    color_pixels(st, space, i, Samples { w: j.w, h: j.h, n, step: j.step, bits: 8, row, bytes: std.mem.take(mut j.px) }, mut p)
+    color_pixels(st, space, i, Samples { w: j.w, h: j.lines, n, step: j.step, bits: 8, row, bytes: std.mem.take(mut j.px) }, mut p)
     if kept { p.alpha = move alpha }
     p
 }
@@ -394,6 +454,32 @@ priv fn color_pixels(st: Spaces, space: u64, i: ImageInfo, move s: Samples, mut 
         }
         return
     }
+    if space == RGB && plain && !keyed && s.bits == 16 && s.step == 3 {
+        p.px = Vec.filled<u8>(s.w * s.h * 4, 255)
+        for y in 0..s.h {
+            let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
+            let to = p.px.slice_mut(y * s.w * 4, (y + 1) * s.w * 4)
+            for x in 0..s.w { to[x * 4] = line[x * 6]; to[x * 4 + 1] = line[x * 6 + 2]; to[x * 4 + 2] = line[x * 6 + 4] }
+        }
+        return
+    }
+    if n == 1 && !keyed && (s.bits == 8 || s.bits == 16) && gray_ends(st, space, low[0], gain[0]) is .Some(ends) {
+        p.gray = true
+        p.ends = ends
+        if s.bits == 8 && s.step == 1 && s.row == s.w {
+            p.px = std.mem.take(mut s.bytes)
+            p.px.truncate(s.w * s.h)
+            return
+        }
+        let apart = s.step * s.bits / 8
+        p.px = Vec.filled<u8>(s.w * s.h, 0)
+        for y in 0..s.h {
+            let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
+            let to = p.px.slice_mut(y * s.w, (y + 1) * s.w)
+            if apart == 1 { std.slice.copy_bytes(mut to, line[0..s.w]) } else { for x in 0..s.w { to[x] = line[x * apart] } }
+        }
+        return
+    }
     p.px = Vec.filled<u8>(s.w * s.h * 4, 0)
     if !keyed && s.bits == 8 && n == 4 && st.all[space] is .Cmyk {
         for y in 0..s.h {
@@ -410,6 +496,14 @@ priv fn color_pixels(st: Spaces, space: u64, i: ImageInfo, move s: Samples, mut 
     let colors = Vec.filled<u32>(4096, 0)
     if n == 1 {
         for k in 0..256u64 { v[0] = low[0] + std.num.min<f64>(k.to_f64(), top) * gain[0]; colors[k] = space_color(st, space, v.view_of()) }
+    }
+    if n == 1 && !keyed && s.bits == 8 {
+        for y in 0..s.h {
+            let line = s.bytes.view_of()[(y * s.row)..((y + 1) * s.row)]
+            let to = p.px.slice_mut(y * s.w * 4, (y + 1) * s.w * 4)
+            for x in 0..s.w { std.bytes.store_u32_le_slice(mut to, x * 4, colors[line[x * s.step].to_u64()]) }
+        }
+        return
     }
     let raw = Vec.filled<u8>(n, 0)
     for y in 0..s.h {
@@ -432,6 +526,22 @@ priv fn color_pixels(st: Spaces, space: u64, i: ImageInfo, move s: Samples, mut 
         }
     }
     if keyed { p.alpha = .Some(Plane { w: s.w, h: s.h, px: move mask }) }
+}
+
+/// The colors of the lowest and the highest sample, when all others lie evenly between them, as those of a gray image do.
+priv fn gray_ends(st: Spaces, space: u64, low: f64, gain: f64) -> Option<[u32; 2]> {
+    let ends = [space_color(st, space, [low]) & 0xff_ffff, space_color(st, space, [low + 255.0 * gain]) & 0xff_ffff]
+    let table = tone_colors(ends)
+    for k in 0..256u64 { if space_color(st, space, [low + k.to_f64() * gain]) & 0xff_ffff != table[k] { return .None } }
+    .Some(ends)
+}
+
+/// Gives a picture of gray tones a color for each pixel.
+priv fn color_picture(mut p: Picture) {
+    if !p.gray { return }
+    let tones = std.mem.take(mut p.px)
+    color_tones(tones.view_of(), p.ends, mut p.px)
+    p.gray = false
 }
 
 priv fn in_key(raw: [u8], key: [f64], bits: u64) -> bool {

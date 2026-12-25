@@ -3,20 +3,21 @@
 What Blood 0.0.22 can build `pdfrender` for, and how far each target was tested on 2026-12-25. `bindings/build.sh TARGET` builds one.
 
 "Same pixels" means that page after page has the same hash as on x86-64 Linux or, for the targets built on a Mac, as on macOS arm64: up to 8
-pages of every pdf.js and PDFBox test file at 1x, text included. That was 1,705 pages against Linux, and 1,676 against macOS. The two groups
+pages of every pdf.js and PDFBox test file at 1x, text included. That was 1,705 pages against Linux, and 1,676 against macOS. ARM Linux, Windows and WebAssembly were compared again
+later that day, with the features added by then, and still matched on all 1,705. The two groups
 were not compared with each other, because the Mac's runs used its own fonts. Files that are refused are refused everywhere.
 
 | Target | Library | Tested | Needs |
 | --- | --- | --- | --- |
 | `linux-x64` | shared, static | **Run**; the reference | Clang 16+ |
 | `linux-arm64` | shared, static | **Run** under QEMU, same pixels; not on real hardware | `gcc-aarch64-linux-gnu`, `lld` |
-| `windows-x64` | DLL only | **Run** under Wine 9, same pixels; not on real Windows | Visual Studio's libraries, or mingw-w64 elsewhere |
+| `windows-x64` | DLL, and static through a script | **Run** under Wine 9, same pixels; not on real Windows | Visual Studio's libraries, or mingw-w64 elsewhere |
 | `wasm32` | one module, no imports | **Run** in Node 22, same pixels; one file checked in Chromium 159 | `wasm-ld` |
 | `macos-arm64` | shared, static | **Run** on an M4 Max | a Mac |
-| `macos-x64` | shared only | **Run** under Rosetta, same pixels; not on an Intel Mac | a Mac, and `tools/platforms/macos-x64-cc.sh` |
+| `macos-x64` | shared, and static through a script | **Run** under Rosetta, same pixels; not on an Intel Mac | a Mac, and `tools/platforms/macos-x64-cc.sh` |
 | `maccatalyst-arm64` | static only | **Run** on an M4 Max, same pixels | a Mac with Xcode |
 | `ios-sim-arm64` | static only | **Run** in the iOS 27.2 simulator, same pixels | a Mac with Xcode |
-| `android-arm64` | shared only | **Run** in an Android 17 emulator, same pixels; not on a phone | Android NDK, API 28+ |
+| `android-arm64` | shared, and static through a script | **Run** in an Android 17 emulator, same pixels; not on a phone | Android NDK, API 28+ |
 | `ios-arm64` | static only | Compiled and linked only | a Mac with Xcode |
 | `tvos-`, `visionos-`, `watchos-arm64` and their simulators | static only | Compiled and linked only | a Mac with Xcode |
 | `windows-arm64` | DLL only | Compiled only, never linked | Visual Studio's ARM64 libraries |
@@ -49,7 +50,23 @@ AVX-512 gains nothing, so there is no reason to build for it. ARM was measured o
   subtraction expression"). The script gives each object its own name instead, so trap messages there don't say which function failed.
 - **Windows from Linux or a Mac:** `tools/platforms/windows-libs.sh` stands in for Visual Studio's libraries with mingw-w64's import libraries and
   `windows_start.c`. The DLL imports only `kernel32`, the synchronization API and the Universal C Runtime, all part of Windows 10.
-- **macOS:** the default minimum is macOS 15. `MACOSX_DEPLOYMENT_TARGET=13.0` lowers it.
+- **macOS:** the default minimum is macOS 15. `MACOSX_DEPLOYMENT_TARGET=13.0` lowers it. For an Intel Mac add `BLOOD_CPU=generic`. Leave that
+  out for Apple silicon: the default already is the M1, and with both set Apple's linker crashes ("Cannot select: AArch64ISD::PMULL").
+
+## Static libraries, and the Rust crate
+
+Blood makes no static library for Windows, Android and Intel Macs. `bindings/build.sh TARGET static` does: `tools/platforms/archive-cc.sh` compiles as
+Blood asks and, where Blood would link, puts the objects in an archive. A program linked with the Windows archive drew the test pages under Wine
+like the DLL. An app that links it needs `synchronization.lib` and `bcrypt.lib` beside the C runtime.
+
+`rust/build.rs` builds the library for Cargo's target by itself, static everywhere but on a Windows host, where the scripts can't run and the app has to
+come with `pdfrender.dll`. With `BLOOD_PDF_LIB_DIR` set it links a ready library instead and never calls Blood: the folder holds the library, or
+one folder for each target as in `bindings/lib`. The crate's example ran on x86-64 Linux, ARM Linux under QEMU,
+macOS on both chips (Intel under Rosetta), the iOS simulator and an Android emulator. For Windows the crate was compiled but no Rust program was linked,
+for lack of Microsoft's libraries. For Android set `ANDROID_NDK_HOME`, and give Cargo the NDK's `aarch64-linux-android28-clang` as linker.
+
+Blood keeps compiled objects and knows a Clang only by the script it was given, so it can reuse objects that another Clang made. Before a release,
+start with an empty `.blood` folder and point `BLOOD_OBJ_CACHE` at a new one.
 
 ## Testing a target
 

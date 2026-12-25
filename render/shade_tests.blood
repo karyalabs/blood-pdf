@@ -63,3 +63,63 @@ test "every blend mode gives 8 pixels what it gives one" {
         }
     }
 }
+
+test "a shading's box cuts each row where it should" {
+    for (v, step) in [(-3.2f64, 1.0f64), (12.4, -1.0), (0.0, 0.25), (5.0, 0.0), (90.0, 1.0), (4.0, 1.0)] {
+        let (a, z) = run_within(v, step, 1.0, 6.5, 20)
+        for i in 0..20u64 {
+            let at = v + i.to_f64() * step
+            assert (at >= 1.0 && at <= 6.5) == (i >= a && i < z)
+        }
+    }
+}
+
+test "a drawn glyph says how far it reaches" {
+    assert stencil_reach(std.bytes.of_str("  52 0 2 26 43 38 d1\n0 0 1 1 re f")) == 43.0
+    assert stencil_reach(std.bytes.of_str("52 0 -90 26 43 38 d1")) == 90.0
+    // One with colors, one without a box, and one cut short.
+    assert stencil_reach(std.bytes.of_str("52 0 d0 1 0 0 rg")) == 0.0
+    assert stencil_reach(std.bytes.of_str("52 0 0 0 0 0 d1")) == 0.0
+    assert stencil_reach(std.bytes.of_str("52 0 2 26 43")) == 0.0
+}
+
+test "a large picture is scaled once and then copied" {
+    let src: Vec<u8> = []
+    for i in 0..(300u64 * 300) { src.push((i * 7 % 251).to_u8()) }
+    let t = placed_new()
+    let u = Upright { x0: 3.0, x1: 23.0, y0: 40.0, y1: 5.0, turned: false }
+    let at = Px { x0: 3, y0: 5, x1: 23, y1: 40 }
+    place_again(mut t, 1, 0, src.view_of(), 300, 300, 1, u, at, false, true)
+    let first = t.cover.view_of().to_vec()
+    // The same picture further down the page.
+    let lower = Px { x0: 13, y0: 105, x1: 33, y1: 140 }
+    place_again(mut t, 1, 0, src.view_of(), 300, 300, 1, Upright { x0: 13.0, x1: 33.0, y0: 140.0, y1: 105.0, turned: false }, lower, false, true)
+    assert t.kept.len() == 1 && t.cover.view_of().eq(first.view_of())
+    // Another picture, and the same one the other way up.
+    place_again(mut t, 2, 0, src.view_of(), 300, 300, 1, u, at, false, true)
+    place_again(mut t, 1, 0, src.view_of(), 300, 300, 1, Upright { x0: 3.0, x1: 23.0, y0: 5.0, y1: 40.0, turned: false }, at, false, true)
+    assert t.kept.len() == 3 && !t.cover.view_of().eq(first.view_of())
+    for i in 3..40u64 { place_again(mut t, i, 0, src.view_of(), 300, 300, 1, u, at, false, true) }
+    assert t.kept.len() == SCALED_COPIES
+}
+
+test "a picture as large as the page is kept from the second time on, within the room there is" {
+    let src: Vec<u8> = []
+    for i in 0..(400u64 * 400) { src.push((i * 7 % 251).to_u8()) }
+    let t = placed_new()
+    let u = Upright { x0: 0.0, x1: 900.0, y0: 900.0, y1: 0.0, turned: false }
+    let at = Px { x0: 0, y0: 0, x1: 900, y1: 900 }
+    place_again(mut t, 1, 0, src.view_of(), 400, 400, 1, u, at, false, true)
+    let first = t.cover.view_of().to_vec()
+    assert t.kept.len() == 0
+    for _ in 0..3u64 {
+        place_again(mut t, 1, 0, src.view_of(), 400, 400, 1, u, at, false, true)
+        assert t.kept.len() == 1 && std.bytes.eq(t.cover.view_of(), first.view_of())
+    }
+    for i in 2..14u64 {
+        for _ in 0..2u64 { place_again(mut t, i, 0, src.view_of(), 400, 400, 1, u, at, false, true) }
+        let bytes: u64 = 0
+        for k in t.kept { bytes += k.px.len() }
+        assert bytes <= SCALED_TOTAL && t.kept.len() <= SCALED_COPIES && t.kept[t.kept.len() - 1].key.mark == i
+    }
+}

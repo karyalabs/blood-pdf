@@ -1,0 +1,57 @@
+namespace pdfrender
+
+priv const SCRIPT_ROOT: str = "/AcroForm<</DA(/F 10 Tf 1 0 0 rg)/CO[7 0 R]>>/OpenAction<</S/JavaScript/JS(getField\\('note'\\).value = greeting;)>>/Names<</JavaScript<</Names[(one)<</S/JavaScript/JS(var greeting = 'AB'; function twice\\(x\\) { return 2 * x; })>>]>>>>"
+
+priv fn scripted() -> Vec<u8> {
+    form_file(SCRIPT_ROOT, [
+        worked(160, "a", "", "/K${js("event.change = event.change.toUpperCase\\(\\);")}/Fo${js("this.before = event.target.value;")}/Bl${js("getField\\('note'\\).value = this.before + '-' + event.target.value;")}"),
+        worked(120, "note", "", ""),
+        worked(80, "total", "/F 2/Ff 1", "/C${js("event.value = getField\\('a'\\).value == '' ? '' : twice\\(getField\\('a'\\).value.length\\);")}/V${js("event.target.hidden = event.value == '';")}"),
+        box_at(0, "/FT/Btn/T(box)/AP<</N<</Yes 3 0 R/Off 3 0 R>>>>/AS/Off/A${js("if \\(this.was == 'Yes'\\) getField\\('note'\\).value = 'was on';")}/AA<</D${js("this.was = event.target.value;")}>>"),
+        box_at(0, "/FT/Btn/Ff 65536/T(loop)/A${js("getField\\('note'\\).value = 'lost'; while \\(true\\);")}"),
+        box_at(0, "/FT/Btn/Ff 65536/T(lock)/A${js("getField\\('a'\\).readonly = true;")}"),
+    ])
+}
+
+test "scripts of the document serve the fields, and what is worked out can show a hidden field" {
+    let file = scripted()
+    let data = file.view_of()
+    let d = Document.open(data)?
+    d.start_with(data, script.run_all)
+    assert text_in(mut d, data, "note")? == "AB" && text_in(mut d, data, "total")? == "no such field"
+    d.set_field_with(data, 5, .Text("ba"), script.run_all)?
+    assert text_in(mut d, data, "a")? == "BA" && text_in(mut d, data, "total")? == "4" && text_in(mut d, data, "note")? == "-BA"
+    assert d.take_messages().is_empty() && d.take_requests().is_empty()
+    d.press_with(data, 10, script.run_all)?
+    for f in d.fields(data, 0)? { if f.name == "a" { assert f.read_only } }
+    assert (try d.set_field_with(data, 5, .Text("AAA"), script.run_all)).is_err()
+}
+
+test "a box knows its value from before the click" {
+    let file = scripted()
+    let data = file.view_of()
+    let d = Document.open(data)?
+    d.set_field_with(data, 8, .On(true), script.run_all)?
+    assert text_in(mut d, data, "note")? == ""
+    d.set_field_with(data, 8, .On(false), script.run_all)?
+    assert text_in(mut d, data, "note")? == "was on"
+}
+
+test "without the interpreter only the standard functions run" {
+    let file = scripted()
+    let data = file.view_of()
+    let d = Document.open(data)?
+    d.start_with(data, script.run_plain)
+    d.set_field(data, 5, .Text("ba"))?
+    assert text_in(mut d, data, "a")? == "ba" && text_in(mut d, data, "note")? == "" && text_in(mut d, data, "total")? == "no such field"
+}
+
+test "a script that does not end is stopped, and the form goes on" {
+    let file = scripted()
+    let data = file.view_of()
+    let d = Document.open(data)?
+    d.press_with(data, 9, script.run_all)?
+    assert d.take_messages().len() == 1
+    d.set_field_with(data, 5, .Text("a"), script.run_all)?
+    assert text_in(mut d, data, "total")? == "2"
+}

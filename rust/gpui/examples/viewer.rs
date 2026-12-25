@@ -1,10 +1,10 @@
 //! cargo run --release --example viewer -- FILE.pdf
 //!
-//! A window with a toolbar and a sidebar around a `PdfView`. A filled-in form is saved next to the file, as "FILE (filled).pdf".
+//! A window with a toolbar and a sidebar around a `PdfView`. What was changed is saved next to the file, as "FILE (edited).pdf".
 
 use std::path::PathBuf;
 
-use blood_pdf_gpui::{actions, Across, Flow, Paper, PdfEvent, PdfSidebar, PdfTheme, PdfView};
+use blood_pdf_gpui::{blood_pdf::Source, actions, Across, Flow, Paper, PdfEvent, PdfSidebar, PdfTheme, PdfView, Tool};
 use gpui::{
     div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyBinding, SharedString, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -15,6 +15,8 @@ gpui::actions!(viewer, [Quit, Save]);
 struct Viewer {
     pdf: Entity<PdfView>,
     sidebar: Entity<PdfSidebar>,
+    #[cfg(feature = "signatures")]
+    signatures: Entity<blood_pdf_gpui::PdfSignatures>,
     path: PathBuf,
     file: SharedString,
     /// How saving went.
@@ -26,7 +28,7 @@ struct Viewer {
 }
 
 impl Viewer {
-    fn new(bytes: Vec<u8>, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(bytes: Source, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pdf = cx.new(|cx| PdfView::new(bytes, window, cx));
         window.focus(&pdf.focus_handle(cx), cx);
         let events = cx.subscribe_in(&pdf, window, |viewer, pdf, event, window, cx| {
@@ -37,7 +39,19 @@ impl Viewer {
                     if !title.is_empty() && !title.eq_ignore_ascii_case("untitled") { window.set_window_title(&title); }
                     viewer.beside = pdf.read(cx).outline().iter().any(|i| i.depth > 0);
                 }
+                PdfEvent::PictureCopied => viewer.note = "Copied as a picture".into(),
+                PdfEvent::Printed => viewer.note = "Sent to the printer".into(),
+                PdfEvent::PagesTaken(bytes) => viewer.keep(" (pages).pdf", bytes),
+                PdfEvent::AttachmentTaken { name, bytes } => {
+                    // Only the last part of the name, so that a document cannot choose the folder.
+                    let last = name.rsplit(['/', '\\']).next().unwrap_or_default().replace(|c: char| c.is_control() || c == ':', "_");
+                    viewer.keep(&format!(" - {}", if last.is_empty() { "attachment" } else { &last }), bytes);
+                }
+                PdfEvent::PagesNotChanged(e) => viewer.note = format!("The pages did not change: {e}").into(),
+                PdfEvent::AttachmentNotTaken(e) => viewer.note = format!("The attached file cannot be read: {e}").into(),
+                PdfEvent::PagesChanged => viewer.note = "".into(),
                 PdfEvent::Edited => viewer.note = "".into(),
+                PdfEvent::NotAnnotated(e) => viewer.note = format!("The annotation did not change: {e}").into(),
                 PdfEvent::NotFilled(e) => viewer.note = format!("The field did not take that: {e}").into(),
                 PdfEvent::Failed(e) => eprintln!("{}: {e}", viewer.file),
                 PdfEvent::FileLink { path, .. } => eprintln!("a link leads to another file: {path}"),
@@ -48,13 +62,46 @@ impl Viewer {
         });
         let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned().into();
         let sidebar = cx.new(|cx| PdfSidebar::new(pdf.clone(), cx));
-        Self { pdf, sidebar, path, file, note: "".into(), beside: false, dark: true, _events: events }
+        #[cfg(feature = "signatures")]
+        let signatures = {
+            // More to trust than this computer does: a certificate in DER.
+            let more = std::env::var_os("BLOOD_PDF_TRUST").and_then(|path| std::fs::read(path).ok());
+            cx.new(|cx| match more {
+                Some(der) => {
+                    let mut trust = blood_pdf_gpui::blood_pdf::Trust::system();
+                    trust.add(&der);
+                    blood_pdf_gpui::PdfSignatures::with_trust(pdf.clone(), trust, cx)
+                }
+                None => blood_pdf_gpui::PdfSignatures::new(pdf.clone(), cx),
+            })
+        };
+        Self {
+            #[cfg(feature = "signatures")]
+            signatures,
+            pdf, sidebar, path, file, note: "".into(), beside: false, dark: true, _events: events,
+        }
+    }
+
+    /// What the signatures are worth, above the pages.
+    fn signature_line(&self, presenting: bool) -> Option<gpui::AnyElement> {
+        #[cfg(feature = "signatures")]
+        if !presenting { return Some(self.signatures.clone().into_any_element()); }
+        let _ = presenting;
+        None
+    }
+
+    /// Stores a file next to the document, under its name with `end`, and never over one that is there.
+    fn keep(&mut self, end: &str, bytes: &[u8]) {
+        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let names = (1..).map(|n| if n == 1 { format!("{stem}{end}") } else { format!("{stem} {n}{end}") });
+        let Some((name, path)) = names.map(|n| (n.clone(), self.path.with_file_name(n))).find(|n| !n.1.exists()) else { return };
+        self.note = match std::fs::write(path, bytes) { Ok(()) => format!("Saved as {name}").into(), Err(e) => format!("Not saved: {e}").into() };
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let file = self.pdf.update(cx, |pdf, cx| pdf.save(window, cx));
         let stem = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let names = (1..).map(|n| if n == 1 { format!("{stem} (filled).pdf") } else { format!("{stem} (filled {n}).pdf") });
+        let names = (1..).map(|n| if n == 1 { format!("{stem} (edited).pdf") } else { format!("{stem} (edited {n}).pdf") });
         // Never over a file that is there.
         let Some((name, path)) = names.map(|n| (n.clone(), self.path.with_file_name(n))).find(|n| !n.1.exists()) else { return };
         cx.spawn(async move |viewer, cx| {
@@ -95,6 +142,7 @@ impl Render for Viewer {
         let pdf = self.pdf.read(cx);
         let (pages, edited, presenting) = (pdf.page_count(), pdf.is_edited(), pdf.presenting());
         let place = if pages == 0 { self.file.clone() } else { format!("Page {} ({} of {pages})", pdf.page_name(pdf.current_page()), pdf.current_page() + 1).into() };
+        let tool = match pdf.tool() { Tool::Text => "Select", Tool::Hand => "Hand", Tool::Zoom => "Zoom to", Tool::Picture => "Picture", Tool::Measure => "Measure" };
         let zoom = format!("{:.0}%", pdf.zoom() * 100.0);
         div()
             .size_full()
@@ -108,6 +156,7 @@ impl Render for Viewer {
                 div()
                     .flex()
                     .flex_none()
+                    .flex_wrap()
                     .items_center()
                     .gap_1()
                     .p_1()
@@ -136,7 +185,17 @@ impl Render for Viewer {
                             p.set_paper(next, cx);
                         });
                     }))
+                    .child(self.button("text", "Text only", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.set_reading(!p.is_reading(), cx))))
                     .child(self.button("present", "Present", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.present(window, cx))))
+                    .child(self.button("tool", tool, cx, |v, _, cx| {
+                        v.pdf.update(cx, |p, cx| {
+                            let next = match p.tool() { Tool::Text => Tool::Hand, Tool::Hand => Tool::Zoom, Tool::Zoom => Tool::Picture, Tool::Picture => Tool::Measure, Tool::Measure => Tool::Text };
+                            p.set_tool(next, cx);
+                        });
+                    }))
+                    .child(self.button("about", "About", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.show_properties(true, cx))))
+                    .child(self.button("print", "Print", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_print(window, cx))))
+                    .child(self.button("annotate", "Annotate", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.set_annotating(!p.annotating(), window, cx))))
                     .child(self.button("find", "Find", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.show_search(window, cx))))
                     .child(self.button("theme", "Light or dark", cx, |v, _, cx| {
                         v.dark = !v.dark;
@@ -145,6 +204,7 @@ impl Render for Viewer {
                         cx.notify();
                     })),
             ))
+            .children(self.signature_line(presenting))
             .child(
                 div()
                     .flex()
@@ -163,7 +223,7 @@ fn main() {
         eprintln!("usage: viewer FILE.pdf");
         std::process::exit(2);
     };
-    let bytes = match std::fs::read(&path) {
+    let bytes = match Source::file(&path) {
         Ok(bytes) => bytes,
         Err(e) => {
             eprintln!("{path}: {e}");
@@ -178,7 +238,7 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(80.0), px(80.0)), size: size(px(1000.0), px(800.0)) })),
+            window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(80.0), px(80.0)), size: size(px(1200.0), px(800.0)) })),
             titlebar: Some(TitlebarOptions { title: Some(file.into()), ..Default::default() }),
             ..Default::default()
         };

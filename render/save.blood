@@ -21,6 +21,12 @@ priv struct Tail {
     priv next: u64,
 }
 
+priv fn tail_new(doc: pdf.Doc, original: [u8]) -> Tail {
+    let t = Tail { out: std.bytes.Bytes.new(), base: original.len(), table: [], next: std.num.max<u64>(std.num.max<u64>(doc.declared_size, doc.count()), 1) }
+    t.out.push_str("\n")
+    t
+}
+
 priv fn begin_object(mut t: Tail, num: u64, gen: u64) {
     t.table.push((num, gen, t.base + t.out.len()))
     t.out.push_str("$num $gen obj\n")
@@ -70,7 +76,7 @@ pub fn Document.save(mut d: Document, data: [u8]) -> Vec<u8> fails { pdf.Error }
     d.r.fonts.wanted = .None
     if !d.is_changed() { return original.to_vec() }
     need_form(mut d.form, bytes, mut d.doc)
-    let end = saved_end(mut d.r, bytes, mut d.doc, d.form, d.marks, d.pages, d.lock, original)?
+    let end = saved_end(mut d.r, bytes, mut d.doc, d.form, d.marks, mut d.pages, d.lock, original)?
     if d.r.fonts.wanted.is_some() { return [] }
     let out = Vec.with_capacity<u8>(original.len() + end.len())
     out.push_bytes(original)
@@ -78,15 +84,14 @@ pub fn Document.save(mut d: Document, data: [u8]) -> Vec<u8> fails { pdf.Error }
     out
 }
 
-priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, marks: Marks, pages: Vec<pdf.PageInfo>, lock: Option<Lock>, original: [u8]) -> Vec<u8> fails { pdf.Error } {
+priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, marks: Marks, mut pages: pdf.Pages, lock: Option<Lock>, original: [u8]) -> Vec<u8> fails { pdf.Error } {
     let root = catalog(data, mut doc)?
     let seal = no_lock(root)
     if lock is .Some(l) { seal = Lock { key: l.key.clone(), strings: l.strings, streams: l.streams, dict: root, sealing: true } }
-    let t = Tail { out: std.bytes.Bytes.new(), base: original.len(), table: [], next: std.num.max<u64>(doc.declared_size, 1) }
-    t.out.push_str("\n")
+    let t = tail_new(doc, original)
     let all: Vec<Rewrite> = []
     let redraw = false
-    save_marks(mut t, mut all, mut r, data, mut doc, form, seal, marks, pages)?
+    save_marks(mut t, mut all, mut r, data, mut doc, form, seal, marks, mut pages)?
     if r.fonts.wanted.is_some() { return [] }
     let widgets = form.widgets ?? []
     for answer in form.answers {

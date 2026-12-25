@@ -36,6 +36,11 @@ public struct Info: Sendable {
     public let creator: String, producer: String, created: String, modified: String
 }
 
+public struct Layer: Sendable {
+    public let shown: Bool
+    public let name: String
+}
+
 public struct Field: Sendable {
     public enum Kind: UInt8, Sendable { case text, check, radio, button, list, combo, signature }
 

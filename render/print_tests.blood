@@ -1,0 +1,25 @@
+namespace pdfrender
+
+test "the password decides what a reader may do" {
+    let files = sealed_pages()
+    // -12 and -1028 leave out changing pages, and putting them together.
+    let without = [MAY_CHANGE, MAY_ASSEMBLE, MAY_ASSEMBLE, MAY_ASSEMBLE]
+    for i in 0..files.len() {
+        let user = Document.open_with(files[i].view_of(), hex("75").view_of())?.permissions()
+        assert user & without[i] == 0
+        assert user & MAY_PRINT != 0 && user & MAY_PRINT_WELL != 0 && user & MAY_FILL_IN != 0
+        assert Document.open_with(files[i].view_of(), hex("6f").view_of())?.permissions() == MAY_ALL
+    }
+    let plain = form_file("", [])
+    assert Document.open(plain.view_of())?.permissions() == MAY_ALL
+}
+
+test "the copy for a printer opens without a password" {
+    for file in sealed_pages() {
+        let d = Document.open_with(file.view_of(), hex("75").view_of())?
+        let copy = d.print_copy(file.view_of())?
+        let again = Document.open(copy.view_of())?
+        assert !again.locked
+        assert dot(again.render(copy.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?, 10, 10) == 0xff0000
+    }
+}

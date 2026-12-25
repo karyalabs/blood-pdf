@@ -1,0 +1,21 @@
+namespace script
+
+priv fn found(source: str, flags: str, text: str) -> str {
+    let .Some(p) = compile_pattern(source, flags) else { return "bad pattern" }
+    let s = scalars_of(text)
+    let steps: u64 = 200_000
+    let .Some(m) = find_match(p, s.view_of(), 0, mut steps) else { return if steps == 0 { "too long" } else { "no" } }
+    let out = ""
+    for g in 0..(m.len() / 2) { if g > 0 { out.push("|") }; if m[g * 2] >= 0 { out.push(scalars_text(s.view_of()[m[g * 2].to_u64()..m[g * 2 + 1].to_u64()])) } else { out.push("-") } }
+    out
+}
+
+test "patterns match as JavaScript has them" {
+    let all: Vec<(str, str, str, str)> = [
+        ("a|ab", "", "ab", "a"), ("(\\d{3})-(\\d+)", "", "x 555-1234", "555-1234|555|1234"), ("^[a-z\\s-]+$", "i", "Ab c-D", "Ab c-D"), ("^\\d*\\.?\\d*$", "", "12.5", "12.5"),
+        ("a+?b*", "", "aaab", "a"), ("(a*)*b", "", "aab", "aab|aa"), ("(a*)*$", "", "b", "|-"), ("(.)\\1", "", "abccd", "cc|c"), ("foo(?=bar)", "", "food foobar", "foo"), ("x(?!y)", "", "xyxz", "x"),
+        ("\\bcat\\b", "", "concat cat", "cat"), ("[^0-9,.]", "", "1,2.x", "x"), ("a{2,3}", "", "aaaa", "aaa"), ("a{2}?", "", "aaaa", "aa"), ("(?:ab)+", "", "xababa", "abab"), ("^b", "m", "a\nb", "b"),
+        ("\\u00e9", "i", "\u{c9}", "\u{c9}"), ("(z)?a", "", "a", "a|-"), ("[", "", "", "bad pattern"), ("[\\w.]+@[\\w.]+", "", "to a.b@c.org!", "a.b@c.org"), ("{", "", "{", "{"), ("(a+)+$", "", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", "too long"),
+    ]
+    for (source, flags, text, want) in all { assert found(source, flags, text) == want }
+}

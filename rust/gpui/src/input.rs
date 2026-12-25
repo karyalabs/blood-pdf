@@ -5,7 +5,7 @@ use std::ops::Range;
 use gpui::{
     actions, div, fill, point, prelude::*, px, relative, size, App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, InspectorElementId,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ShapedLine, SharedString, Style, TextAlign, TextRun,
+    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ShapedLine, Role, SharedString, Style, TextAlign, TextRun,
     UTF16Selection, UnderlineStyle, Window,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -105,6 +105,11 @@ impl Input {
             origin: px(0.0),
             selecting: false,
         }
+    }
+
+    pub fn set_placeholder(&mut self, placeholder: SharedString, cx: &mut Context<Self>) {
+        self.placeholder = placeholder;
+        cx.notify();
     }
 
     pub fn text(&self) -> &str { &self.text }
@@ -281,6 +286,10 @@ impl EntityInputHandler for Input {
 impl Render for Input {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("input")
+            .role(if self.secret { Role::PasswordInput } else { Role::TextInput })
+            .aria_label(self.placeholder.clone())
+            .when(!self.secret, |d| d.aria_value(self.text.clone()))
             .flex()
             .items_center()
             .size_full()

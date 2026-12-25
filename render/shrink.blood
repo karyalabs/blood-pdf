@@ -1,0 +1,107 @@
+/// Makes the streams of a new file smaller: plain and outdated encodings are replaced by Flate, and when asked for everything is
+/// compressed again and images finer than needed are brought down.
+namespace pdfrender
+
+/// Shorter streams are not worth a filter.
+priv const MIN_PACKED: u64 = 48
+/// An image is left alone unless it has this many times the pixels it needs on a side.
+priv const SPARE_DOTS: f64 = 1.25
+
+/// Another way to write a stream: the entries that go, those that come, and the bytes.
+priv struct Repacked {
+    priv drop: Vec<str>,
+    priv entries: str,
+    priv body: Vec<u8>,
+}
+
+/// Compresses everything in the new file as far as it goes, and leaves out thumbnails and the private data of the programs that made the
+/// document. When `dots` is above 0, color images finer than that many pixels per inch are brought down to it, as JPEGs of
+/// `quality` 1 to 100; that loses detail. Call this before `take`.
+pub fn NewFile.make_smaller(mut n: NewFile, dots: f64, quality: u32) { n.smaller = true; n.dots = dots; n.quality = std.num.clamp<u32>(quality, 1, 100) }
+
+priv fn repacked(mut n: NewFile, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, dict: pdf.ObjId, raw: [u8]) -> Option<Repacked> {
+    // The bytes of a few streams are in another file.
+    if raw_entry(data, doc, dict, "F").is_some() { return .None }
+    if n.smaller && n.dots > 0.0 && move ((try shrunk_image(n, data, mut doc, id, dict, raw.len())).ok() ?? .None) is .Some(made) { return .Some(move made) }
+    let stages = (try stages_of(data, mut doc, dict)).ok()?
+    let sealed = has_crypt(data, mut doc, dict)
+    // Programs that know nothing of PDF look for this one.
+    if stages.is_empty() && !sealed && (try name_at(data, mut doc, dict, "Type")).ok() == .Some("Metadata") { return .None }
+    let all: Vec<str> = ["Length", "Filter", "DecodeParms"]
+    if stages.len() == 1 && stages[0].filter == .Flate && !sealed {
+        if !n.smaller { return .None }
+        let body = deflated(mut n, (try flate_decode(raw, pdf.MAX_STREAM_DECODE, 0)).ok()?.view_of())
+        return if body.len() < raw.len() { .Some(Repacked { drop: ["Length"], entries: "", body: move body }) } else { .None }
+    }
+    let plain = true
+    for s in stages { if s.filter == .Fax || s.filter == .Jpeg || s.filter == .Jbig2 || s.filter == .Jpx || s.filter == .Brotli { plain = false } }
+    if plain {
+        if raw.len() < MIN_PACKED && !sealed { return .None }
+        let bare = (try run_stages(stages.view_of(), raw, pdf.MAX_STREAM_DECODE)).ok()?
+        let body = deflated(mut n, bare.view_of())
+        if body.len() < raw.len() { return .Some(Repacked { drop: move all, entries: "/Filter/FlateDecode", body: move body }) }
+        return if sealed { .Some(Repacked { drop: move all, entries: "", body: move bare }) } else { .None }
+    }
+    // An image format wrapped in letters and digits.
+    let last = stages[stages.len() - 1].filter
+    if (stages.len() < 2 && !sealed) || raw_entry(data, doc, dict, "DecodeParms").is_some() { return .None }
+    let name = if last == .Jpeg { "DCTDecode" } else if last == .Jpx { "JPXDecode" } else { return .None }
+    .Some(Repacked { drop: move all, entries: "/Filter/$name", body: (try before_image(stages.view_of(), raw)).ok()? })
+}
+
+/// Whether the stream names a cipher of its own, which `unlock` has undone.
+priv fn has_crypt(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> bool {
+    let .Some(f) = (try dict_find(data, mut doc, dict, "Filter")).ok() ?? .None else { return false }
+    let first = if pdf.arena_get(doc.arena, f) is .Array { .. } { ((try array_item(data, mut doc, f, 0)).ok() ?? .None) ?? f } else { f }
+    name_text(data, doc, first) == "Crypt"
+}
+
+/// How large each image shows on pages `picks` at most, in points.
+priv fn measure_images(mut d: Document, data: [u8], picks: [Pick]) -> Map<pdf.ObjId, (f64, f64)> {
+    d.r.measuring = true
+    let nothing = svg.Canvas { width: 0, height: 0, pixels: [] }
+    for p in picks {
+        measure_page(mut d, data, p.page, mut nothing)
+    }
+    d.r.measuring = false
+    d.loaded = .None
+    std.mem.replace(mut d.r.measured, Map.new())
+}
+
+/// Notes the size of image `id`, drawn as the square that `m` makes of it.
+priv fn note_size(mut r: Renderer, id: pdf.ObjId, m: svg.Transform) {
+    let w = std.f64.hypot(m.a, m.b)
+    let h = std.f64.hypot(m.c, m.d)
+    if r.measured.get_cloned(id) is .Some((w0, h0)) { w = std.num.max<f64>(w, w0); h = std.num.max<f64>(h, h0) }
+    r.measured.insert(id, (w, h))
+}
+
+priv fn shrunk_image(n: NewFile, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, dict: pdf.ObjId, size: u64) -> Option<Repacked> fails { pdf.Error } {
+    let .Some((wide, high)) = n.sizes.get_cloned(id) else { return .None }
+    if name_at(data, mut doc, dict, "Subtype")? != "Image" || flag_at(data, mut doc, dict, "ImageMask")? { return .None }
+    let w = count_at(data, mut doc, dict, "Width")?
+    let h = count_at(data, mut doc, dict, "Height")?
+    let over = std.num.min<f64>(w.to_f64() / std.num.max<f64>(wide / 72.0 * n.dots, 1.0), h.to_f64() / std.num.max<f64>(high / 72.0 * n.dots, 1.0))
+    // Tiny images are icons, and images of single bits are text: both suffer more than they save.
+    if over < SPARE_DOTS || w * h < 4096 { return .None }
+    // What makes parts clear by their color would no longer find it.
+    if dict_find(data, mut doc, dict, "Mask")? is .Some(m) && pdf.arena_get(doc.arena, m) is .Array { .. } { return .None }
+    if dict_find(data, mut doc, dict, "SMaskInData")?.is_some() { return .None }
+    if dict_find(data, mut doc, dict, "SMask")? is .Some(m) && dict_find(data, mut doc, m, "Matte")?.is_some() { return .None }
+    let spaces = spaces_new()
+    let .Some(p) = load_picture(mut spaces, data, mut doc, id, 8, PictureSlice {}, .None)? else { return .None }
+    color_picture(mut p)
+    if p.packed || p.stencil || p.px.len() != p.w * p.h * 4 { return .None }
+    let nw = std.num.max<u64>((p.w.to_f64() / over + 0.5).to_u64(), 1)
+    let nh = std.num.max<u64>((p.h.to_f64() / over + 0.5).to_u64(), 1)
+    // Colors under the clear parts must not run into the others.
+    for i in 0..(p.w * p.h) { p.px[i * 4 + 3] = 255 }
+    let whole = image.Image { w: p.w.to_u32(), h: p.h.to_u32(), pixels: std.mem.take(mut p.px) }
+    let small = image.resize_with_cap(whole, nw.to_u32(), nh.to_u32(), image.MAX_RASTER_PIXELS) catch { _ => fail bad_image() }
+    let body = image.jpeg_encode_420(small, n.quality) catch { _ => fail bad_image() }
+    if body.len() >= size { return .None }
+    .Some(Repacked {
+        drop: ["Length", "Filter", "DecodeParms", "ColorSpace", "BitsPerComponent", "Width", "Height", "Decode"],
+        entries: "/Width $nw/Height $nh/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode", body: move body,
+    })
+}

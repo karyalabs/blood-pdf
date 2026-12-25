@@ -1,9 +1,10 @@
-import math, random, sys
+import math, os, random, sys
 from reportlab import rl_config
 rl_config.useA85 = 0
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import A4
 out = sys.argv[1]
+os.makedirs(out, exist_ok=True)
 W,H = A4
 # 1. vector page: many filled/stroked shapes and curves
 c = canvas.Canvas(f"{out}/vector.pdf", pagesize=A4, pageCompression=1)

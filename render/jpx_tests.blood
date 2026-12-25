@@ -6,13 +6,13 @@ priv const JPX_GRAY: str = "ff4fff51002900000000000d0000000b00000000000000000000
 priv const JPX_COLOR: str = "ff4fff51002f00000000000d0000000b0000000000000000000000080000000800000000000000000003070101070101070101ff52000c00020001000204040000ff5c0011425f5250055005504757d357d35762ff90000a0000000000620001ff93c7e60e08f7141a71665fc7e60c0666d051917fc7e60c01c6d4528cddc3ed04000d01f000a1f682800b3c66d77fc1f501800e0a7bc0f9c400221a01e1962770dfa07ce1c0037f6690c7931ac07c8140216dff70cbff90000a00010000004c0001ff93c7e60c0cd4b6eeba8fc7e60c0666d051917fc3f006028b7ef2008f80a1f682800b3c66d77f80c03e10c013f2a3a07ce1c0037a03dab89c5fc01d0c11429fff90000a00020000004a0001ff93c7e60805b7415fc7e6080245437fc7e60801630c7fc3ed03000b948fa1f681800264efc1f501000c4fc0f9c30015859ea0f84f80c07c8100168e534fff90000a0003000000360001ff93c7e6060a9e43c7e6080245437fc3f0030442a980a1f681800264ef80c03e1080016980c01d08081fffd9"
 
 test "JPEG 2000 without loss" {
-    let p = jpx_decode(hex(JPX_GRAY).view_of(), 8, false)?
+    let p = jpx_decode(hex(JPX_GRAY).view_of(), 8, false, PictureSlice {})?
     assert p.w == 13 && p.h == 11 && p.channels == 1
     for y in 0..11u64 { for x in 0..13u64 { assert p.px[y * 13 + x].to_u64() == (x * x * 7 + y * 29 + x * y * 3) % 256 } }
 }
 
 test "JPEG 2000 with loss, in tiles and color" {
-    let p = jpx_decode(hex(JPX_COLOR).view_of(), 8, false)?
+    let p = jpx_decode(hex(JPX_COLOR).view_of(), 8, false, PictureSlice {})?
     assert p.w == 13 && p.h == 11 && p.channels == 3
     for y in 0..11u64 { for x in 0..13u64 {
         let want = [x * 20, y * 23, 255 - x * 10]
@@ -24,12 +24,12 @@ test "JPEG 2000 with loss, in tiles and color" {
 }
 
 test "JPEG 2000 at half and at a quarter of its size" {
-    let half = jpx_decode(hex(JPX_COLOR).view_of(), 4, false)?
+    let half = jpx_decode(hex(JPX_COLOR).view_of(), 4, false, PictureSlice {})?
     assert half.w == 7 && half.h == 6 && half.eighths == 4
     let red = half.px[3 * half.step].to_i64()
     assert red > 100 && red < 140
     // The file has no smaller size than this.
-    let quarter = jpx_decode(hex(JPX_COLOR).view_of(), 1, false)?
+    let quarter = jpx_decode(hex(JPX_COLOR).view_of(), 1, false, PictureSlice {})?
     assert quarter.w == 4 && quarter.h == 3 && quarter.eighths == 2
 }
 
@@ -45,10 +45,22 @@ test "damaged JPEG 2000 never stops the program" {
             for v in [0u8, 1, 127, 255] {
                 let bad = s.clone()
                 bad[i] = v
-                let r = try jpx_decode(bad.view_of(), 8, false)
+                let r = try jpx_decode(bad.view_of(), 8, false, PictureSlice {})
                 assert r is .Err(_) || r is .Ok(p) && p.px.len() == p.w * p.h * p.step
             }
-            assert (try jpx_decode(s.view_of()[0..i], 8, false)) is .Err(_) || i > 80
+            assert (try jpx_decode(s.view_of()[0..i], 8, false, PictureSlice {})) is .Err(_) || i > 80
         }
+    }
+}
+
+test "a slice of a JPEG 2000 image has the lines of the whole" {
+    let file = hex(JPX_COLOR)
+    let whole = jpx_decode(file.view_of(), 8, false, PictureSlice {})?
+    assert whole.top == 0 && whole.lines == whole.h
+    let row = whole.w * whole.step
+    for k in 0..9u64 {
+        let part = jpx_decode(file.view_of(), 8, false, PictureSlice { from: k.to_f64() / 10.0, to: (k + 2).to_f64() / 10.0 })?
+        assert part.h == whole.h && part.lines > 0
+        assert part.px.view_of().eq(whole.px.view_of()[(part.top * row)..((part.top + part.lines) * row)])
     }
 }

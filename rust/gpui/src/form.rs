@@ -2,7 +2,7 @@
 
 use std::{collections::VecDeque, sync::{Arc, Mutex, MutexGuard, PoisonError}};
 
-use blood_pdf::{Document, Error, Field, FieldId, FieldKind, FieldValue, Rect};
+use blood_pdf::{AnnotationId, Document, Error, Field, FieldId, FieldKind, FieldValue, Rect};
 use gpui::{div, prelude::*, px, AnyElement, Context, Entity, Focusable, Subscription, Task, Window};
 
 use crate::{
@@ -16,11 +16,19 @@ pub(crate) fn can_fill(f: &Field) -> bool {
 }
 
 /// Text of several lines as one, with a sign where each line ends, and back.
-fn one_line(text: &str) -> String { text.replace('\n', "↵") }
+pub(crate) fn one_line(text: &str) -> String { text.replace('\n', "↵") }
 
-fn many_lines(text: &str) -> String { text.replace('↵', "\n") }
+pub(crate) fn many_lines(text: &str) -> String { text.replace('↵', "\n") }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(PoisonError::into_inner) }
+
+/// Pages whose annotations changed, with the number of one that is new.
+pub(crate) type Touched = Vec<(usize, Option<AnnotationId>)>;
+
+enum Edit {
+    Field(FieldId, FieldValue),
+    Marks(Box<dyn FnOnce(&Document) -> Result<Touched, Error> + Send>),
+}
 
 /// Edits on their way to the document. Whichever job runs first puts in all of them, in order, so nothing that is
 /// asked of the document later misses one.
@@ -29,19 +37,26 @@ pub(crate) struct Edits(Arc<EditsInner>);
 
 #[derive(Default)]
 struct EditsInner {
-    waiting: Mutex<VecDeque<(FieldId, FieldValue)>>,
+    waiting: Mutex<VecDeque<Edit>>,
     turn: Mutex<()>,
+    /// What came of edits to annotations, whichever job put them in.
+    touched: Mutex<Touched>,
 }
 
 impl Edits {
-    fn push(&self, id: FieldId, value: FieldValue) { lock(&self.0.waiting).push_back((id, value)); }
+    fn push(&self, edit: Edit) { lock(&self.0.waiting).push_back(edit); }
 
-    fn put(&self, doc: &Document) -> Result<(), Error> {
+    pub fn touched(&self) -> Touched { std::mem::take(&mut lock(&self.0.touched)) }
+
+    pub fn put(&self, doc: &Document) -> Result<(), Error> {
         let _turn = lock(&self.0.turn);
         let mut out = Ok(());
         loop {
-            let Some((id, value)) = lock(&self.0.waiting).pop_front() else { return out };
-            out = out.and(doc.set_field(id, value));
+            let Some(edit) = lock(&self.0.waiting).pop_front() else { return out };
+            out = out.and(match edit {
+                Edit::Field(id, value) => doc.set_field(id, value),
+                Edit::Marks(change) => change(doc).map(|touched| lock(&self.0.touched).extend(touched)),
+            });
         }
     }
 }
@@ -61,8 +76,17 @@ pub(crate) struct Form {
     edited: bool,
 }
 
+impl Form {
+    pub fn push_marks(&self, change: Box<dyn FnOnce(&Document) -> Result<Touched, Error> + Send>) -> Edits {
+        self.edits.push(Edit::Marks(change));
+        self.edits.clone()
+    }
+
+    pub fn set_edited(&mut self) { self.edited = true; }
+}
+
 impl PdfView {
-    /// Whether something was filled in since the document was opened or [`PdfView::mark_saved`] was called.
+    /// Whether something was filled in or annotated since the document was opened or [`PdfView::mark_saved`] was called.
     pub fn is_edited(&self) -> bool { self.form.edited }
 
     /// Tells the view that the host has stored what [`PdfView::save`] gave it.
@@ -71,15 +95,23 @@ impl PdfView {
         cx.notify();
     }
 
-    /// The file with what was filled in, the field the reader is in included. It is written on another thread.
+    /// The file with what was filled in and annotated, the field the reader is in included. It is written on another thread.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Result<Vec<u8>, Error>> {
+        self.write_file(Document::save, window, cx)
+    }
+
+    /// Runs `write` on another thread, once everything typed is in the document.
+    pub(crate) fn write_file(
+        &mut self, write: impl FnOnce(&Document) -> Result<Vec<u8>, Error> + Send + 'static, window: &mut Window, cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<u8>, Error>> {
         self.leave_field(window, cx);
+        self.end_writing(true, window, cx);
         let Some(doc) = self.document().cloned() else { return Task::ready(Err(Error::Unreadable)) };
         let edits = self.form.edits.clone();
-        let file = self.workers.run(move || {
+        let file = self.workers.run_untimed(move || {
             // An edit that did not take has been told of already.
             let _ = edits.put(&doc);
-            doc.save()
+            write(&doc)
         });
         cx.foreground_executor().spawn(async move { file.await.unwrap_or(Err(Error::Internal)) })
     }
@@ -130,10 +162,10 @@ impl PdfView {
 
     fn fill(&mut self, field: &Field, value: FieldValue, cx: &mut Context<Self>) {
         let (Some(id), Some(doc)) = (field.id, self.document().cloned()) else { return };
-        self.form.edits.push(id, value);
+        self.form.edits.push(Edit::Field(id, value));
         self.form.edited = true;
         let (edits, document) = (self.form.edits.clone(), self.opened);
-        let done = self.workers.run(move || edits.put(&doc));
+        let done = self.workers.run_untimed(move || edits.put(&doc));
         cx.spawn(async move |view, cx| {
             let done = done.await.unwrap_or(Err(Error::Internal));
             let _ = view.update(cx, |view, cx| {
@@ -153,7 +185,7 @@ impl PdfView {
         self.leave_field(window, cx);
         let Some(doc) = self.document().cloned() else { return };
         let (edits, document) = (self.form.edits.clone(), self.opened);
-        let next = self.workers.run(move || {
+        let next = self.workers.run_untimed(move || {
             let _ = edits.put(&doc);
             let pages: Vec<usize> = if forward { (from..doc.page_count()).collect() } else { (0..=from).rev().collect() };
             pages.into_iter().find_map(|page| {

@@ -234,11 +234,24 @@ priv fn copy_cells(mut canvas: svg.Canvas, at: Px, one: svg.Canvas, find: svg.Tr
     let step_x = cell_place(find.a, w)
     let step_y = cell_place(find.b, h)
     let half = if smooth { 0.5 } else { 0.0 }
+    let straight = !smooth && step_x == 1u64 << 32 && step_y == 0
     for y in at.y0..at.y1 {
         let row = canvas.pixels.slice_mut((y - at.y0) * canvas.width * 4, (y - at.y0 + 1) * canvas.width * 4)
         let q = find.apply(at.x0.to_f64() + 0.5, y.to_f64() + 0.5)
         let u = cell_place(q.x - half, w)
         let v = cell_place(q.y - half, h)
+        if straight {
+            let line = cells[((v >> 32) * w * 4)..(((v >> 32) + 1) * w * 4)]
+            let from = (u >> 32) * 4
+            let to: u64 = 0
+            while to < row.len {
+                let n = std.num.min<u64>(line.len - from, row.len - to)
+                let _ = std.slice.copy_bytes(mut row[to..(to + n)], line[from..(from + n)])
+                to += n
+                from = 0
+            }
+            continue
+        }
         for x in 0..(at.x1 - at.x0) {
             let ix = u >> 32
             let line = (v >> 32) * w

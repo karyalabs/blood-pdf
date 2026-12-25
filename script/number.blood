@@ -72,6 +72,25 @@ pub fn fixed_text(v: f64, places: u64) -> str {
     "${whole[0..(whole.len() - k)]}.${whole[(whole.len() - k)..whole.len()]}"
 }
 
+/// Like `fixed_text`, but rounded by the value as it is stored, as `toFixed` does.
+priv fn exact_text(v: f64, places: u64) -> str {
+    let size = std.f64.abs(v)
+    let up = fixed_text(size, places)
+    let k = std.num.min<u64>(places, 20)
+    let unit = std.f64.pow(10.0, k.to_f64())
+    let p = size * unit
+    if p >= 1.0e15 { return up }
+    let tie = p.floor() + 0.5
+    // What the product lost, by splitting both factors (Dekker).
+    let (a, b) = (size * 134217729.0, unit * 134217729.0)
+    let (ah, bh) = (a - (a - size), b - (b - unit))
+    let (al, bl) = (size - ah, unit - bh)
+    let lost = al * bl - (((p - ah * bh) - al * bh) - ah * bl)
+    // The nearest double to a value just off a tie can be the tie itself, or its neighbor.
+    let over = (p - tie) + lost
+    fixed_text((p.floor() + (if over >= 0.0 { 1.0 } else { 0.0 })) / unit, places)
+}
+
 /// How styles 0 to 4 of the standard functions part thousands and decimals.
 priv fn marks(style: u64) -> (str, str) {
     match style { 0 => (",", "."), 1 => ("", "."), 2 => (".", ","), 3 => ("", ","), _ => ("'", ".") }

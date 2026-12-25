@@ -1,0 +1,33 @@
+/// Where each file was last left: lines of a fingerprint of the file, a page and a height on it in points, the newest first.
+/// No names or paths are kept.
+namespace viewer.layout
+
+priv const MAX_LAST: u64 = 500
+
+/// The place kept for a file. Lines that make no sense are passed over.
+pub fn last_place(kept: str, key: str, pages: u64) -> Option<Mark> {
+    for l in kept.split("\n") {
+        let parts = l.trim().split(" ")
+        if parts.len() != 3 || parts[0] != key { continue }
+        let page = page_number(parts[1], pages)
+        if page == 0 { return .None }
+        return .Some(Mark { page: page - 1, x: 0.0, y: page_number(parts[2], 1_000_000).to_f64() })
+    }
+    .None
+}
+
+/// The lines with `at` as the newest one. A file left at its very start needs none.
+pub fn with_place(kept: str, key: str, at: Mark) -> str {
+    let y = std.num.clamp<f64>(at.y, 0.0, 1_000_000.0).to_u64()
+    let out = if at.page == 0 && y == 0 { "" } else { "$key ${at.page + 1} $y\n" }
+    let n: u64 = 1
+    for l in kept.split("\n") {
+        let line = l.trim()
+        if line == "" || line.split(" ")[0] == key { continue }
+        if n == MAX_LAST { break }
+        out.push(line)
+        out.push("\n")
+        n += 1
+    }
+    out
+}

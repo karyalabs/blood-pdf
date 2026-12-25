@@ -1,0 +1,12 @@
+namespace pdfrender
+
+test "drawings say what their lengths mean" {
+    let file = std.bytes.of_str("%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 200]/VP[4 0 R<</BBox[0 0 9 9]>><</BBox[0 0 9 9]/Measure<</Subtype/GEO>>>><</BBox[0 0 9 9]/Measure<</X[<</U(m)/C 0>>]>>>><</BBox[0 0 9 9]/Measure<</X[<</U(m)/C 2>>]>>>>]>>endobj\n4 0 obj<</Type/Viewport/BBox[10 20 60 120]/Measure<</Subtype/RL/R(1 in = 6 ft)/X[<</U(in)/C 1>>]/D[<</U(ft)/C .0833333>><</U(in)/C 12>>]/A[<</U(sq ft)/C .00694444>>]>>>>endobj\n")
+    let d = Document.open(file)?
+    let all = d.scales(file, 0)?
+    assert all.len() == 2
+    assert all[0].area == Area { x0: 10.0, y0: 80.0, x1: 60.0, y1: 180.0 }
+    assert all[0].name == "1 in = 6 ft" && all[0].length_unit == "ft" && all[0].surface_unit == "sq ft"
+    assert abs_of(all[0].length - 0.0833333) < 1e-9 && abs_of(all[0].surface - 0.00694444) < 1e-9
+    assert all[1].length == 2.0 && all[1].length_unit == "m" && all[1].surface == 4.0 && all[1].surface_unit == "sq m"
+}

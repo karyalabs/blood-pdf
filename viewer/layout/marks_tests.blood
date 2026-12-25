@@ -1,0 +1,48 @@
+namespace viewer.layout
+
+priv fn made(kind: pdfrender.AnnotationKind, id: u64, reply_to: u64) -> pdfrender.Annotation {
+    let a = pdfrender.Annotation.new(kind, pdfrender.Area { x0: 10.0, y0: 10.0, x1: 110.0, y1: 60.0 })
+    a.id = id
+    a.reply_to = reply_to
+    a
+}
+
+test "clicks hit a line near it and a box anywhere" {
+    let .Some(line) = drawn(.Line, 0.0, 0.0, 100.0, 100.0, []) else { assert(false); return }
+    assert(on_mark(line, 50.0, 52.0, 3.0))
+    assert(!on_mark(line, 80.0, 20.0, 3.0))
+    assert(on_mark(made(.Rectangle, 1, 0), 50.0, 30.0, 3.0))
+    assert(!on_mark(made(.Note, 1, 7), 50.0, 30.0, 3.0))
+}
+
+test "a click makes a note but no shape" {
+    assert(drawn(.Rectangle, 5.0, 5.0, 6.0, 6.0, []).is_none())
+    assert(drawn(.Note, 5.0, 5.0, 5.0, 5.0, []).is_some())
+    assert(drawn(.Stamp, 5.0, 5.0, 5.0, 5.0, []).is_some())
+}
+
+test "marked text has four corners for each line" {
+    let .Some(m) = text_mark(.Highlight, [Area { x0: 10.0, y0: 10.0, x1: 50.0, y1: 20.0 }, Area { x0: 5.0, y0: 22.0, x1: 30.0, y1: 32.0 }]) else { assert(false); return }
+    assert(m.points.len() == 2)
+    assert(m.area.x0 == 5.0)
+    assert(m.area.y1 == 32.0)
+    assert(on_mark(m, 45.0, 15.0, 3.0))
+    assert(!on_mark(m, 45.0, 27.0, 3.0))
+}
+
+test "answers follow what they answer" {
+    let got = threads([made(.Note, 1, 0), made(.Note, 2, 0), made(.Note, 3, 1), made(.Note, 4, 3), made(.Note, 5, 99)])
+    assert(got.len() == 5)
+    assert(got[1].0 == 2)
+    assert(got[2].0 == 3)
+    assert(got[2].1 == 2)
+    assert(got[3].0 == 1)
+    assert(got[4].1 == 0)
+}
+
+test "dots keep their distance across corners" {
+    let got = dots([0.0, 0.0, 3.0, 0.0, 3.0, 3.0], 2.0, 100)
+    assert(got.len() == 3)
+    assert(got[2].1 == 1.0)
+    assert(dots([0.0, 0.0, 1000.0, 0.0], 1.0, 10).len() == 10)
+}

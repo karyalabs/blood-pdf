@@ -48,7 +48,10 @@ priv fn next_line(mut r: Renderer, x: f64, y: f64) {
 
 /// Moves the pen by `d` in unscaled text space, along the line.
 priv fn move_pen(mut r: Renderer, t: TextState, vertical: bool, d: f64) {
-    r.pen = svg.tf_mul(r.pen, if vertical { svg.tf_translate(0.0, d) } else { svg.tf_translate(d * t.stretch, 0.0) })
+    let x = if vertical { 0.0 } else { d * t.stretch }
+    let y = if vertical { d } else { 0.0 }
+    r.pen.e = r.pen.a * x + r.pen.c * y + r.pen.e
+    r.pen.f = r.pen.b * x + r.pen.d * y + r.pen.f
 }
 
 /// Runs a text operator, `op` being its name.
@@ -96,7 +99,7 @@ priv fn font_named(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame) -> u
 
 /// Shows the operands of a text-showing operator.
 priv fn show_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame) {
-    if gs.text.font == 0 { return }
+    if gs.text.font == 0 || r.measuring { return }
     let vertical = r.fonts.fonts[gs.text.font - 1].kind is .Composite && r.fonts.fonts[gs.text.font - 1].codes.vertical
     // A Type 3 glyph runs content of its own, which reuses these buffers.
     let items = std.mem.take(mut r.items)
@@ -126,8 +129,7 @@ priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
         // From ems to user space.
         let place = svg.tf_mul(r.pen, if vertical { svg.tf_mul(sized, svg.tf_translate(0.0 - down.x, 0.0 - down.y)) } else { sized })
         if r.collect && !r.hidden {
-            r.scalars.clear()
-            if !code_text(r.fonts.fonts[fi], c, mut r.scalars) { r.scalars.push(0xfffd) }
+            glyph_text(mut r.fonts.fonts[fi], g, c, mut r.scalars)
             let space = GlyphSpace {
                 tf: svg.tf_mul(gs.ctm, place),
                 x1: width,
@@ -135,7 +137,9 @@ priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
                 y1: if vertical { down.y } else { r.fonts.fonts[fi].ascent },
                 vertical,
             }
-            text_add(mut r.sink, r.scalars.view_of(), space)
+            let style = font_style(mut r, fi)
+            let said = r.fonts.fonts[fi].glyphs[g]
+            text_add(mut r.sink, r.fonts.fonts[fi].said.view_of()[said.said.to_u64()..(said.said + said.said_len).to_u64()], space, style)
         }
         if canvas.width > 0 && !r.hidden {
             if r.fonts.fonts[fi].kind is .Type3 {
@@ -185,13 +189,86 @@ priv fn show_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
     let .Some(name) = code_name(r.fonts.fonts[fi], c.value) else { return }
     let .Some(id) = (try dict_find(data, mut doc, procs, name)).ok() ?? .None else { return }
     let .Some(n) = content_number(mut r, data, mut doc, id) else { return }
-    let inner = gs
-    inner.ctm = svg.tf_mul(gs.ctm, svg.tf_mul(place, r.fonts.fonts[fi].matrix))
-    inner.text = TextState {}
+    let em = svg.tf_mul(gs.ctm, place)
     let resources = if r.fonts.fonts[fi].resources.is_some() { r.fonts.fonts[fi].resources } else { f.resources }
+    let within = Frame { resources, floor: 0, depth: f.depth + 1, content: 0, base: f.base }
     let pen = r.pen
     let line_start = r.line_start
-    run_nested(mut r, data, mut doc, mut canvas, n, gs, inner, Frame { resources, floor: 0, depth: f.depth + 1, content: 0, base: f.base })
+    if !(em.is_finite() && lay_type3(mut r, data, mut doc, mut canvas, gs, fi, n, em, within)) && r.fonts.wanted.is_none() {
+        let inner = gs
+        inner.ctm = svg.tf_mul(em, r.fonts.fonts[fi].matrix)
+        inner.text = TextState {}
+        run_nested(mut r, data, mut doc, mut canvas, n, gs, inner, within)
+    }
     r.pen = pen
     r.line_start = line_start
+}
+
+/// Pixels along each side of the area a Type 3 glyph is drawn aside on, at most.
+priv const MAX_ASIDE: f64 = 256.0
+
+/// Shows a Type 3 glyph that has no colors of its own like any other letter: drawn once, and kept. False when it has to be
+/// run, or when it needs a font first.
+priv fn lay_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, fi: u64, n: u64, em: svg.Transform, f: Frame) -> bool {
+    // Glyphs may take these over from the text around them.
+    if gs.dash != 0 || gs.lw != 1.0 || gs.cap != .Butt || gs.join != .Miter || gs.miter != 10.0 { return false }
+    let tf = letter_place(em)
+    // Lines often sit on a whole pixel, give or take a rounding error, which must not make their letters jump.
+    tf.f = std.f64.floor(em.f + 0.002)
+    if std.f64.abs(tf.e) > 1.0e6 || std.f64.abs(tf.f) > 1.0e6 { return false }
+    let left = std.f64.floor(tf.e)
+    let k = n * 4 + ((tf.e - left) * LETTER_STEPS).to_u64()
+    let size = letter_size(mut r.paint.letters, fi, tf)
+    while r.paint.letters.sizes[size].ids.len() <= k { r.paint.letters.sizes[size].ids.push(0); r.paint.letters.ids += 1 }
+    let id = r.paint.letters.sizes[size].ids[k]
+    let all = svg.tf_mul(em, r.fonts.fonts[fi].matrix)
+    let units = if id == NO_LETTER || id != 0 && gs.fill.pattern == 0 { 0.0 } else { stencil_reach(r.contents[n].body.view_of()) }
+    // How far from its start the glyph can reach: an em, or further when it says so.
+    let reach = std.num.max<f64>(units * std.num.max<f64>(std.f64.abs(all.a) + std.f64.abs(all.c), std.f64.abs(all.b) + std.f64.abs(all.d)), std.num.max<f64>(std.f64.abs(em.a) + std.f64.abs(em.c), std.f64.abs(em.b) + std.f64.abs(em.d)))
+    if id == 0 {
+        id = NO_LETTER
+        let side = std.f64.ceil(reach * 1.5) * 2.0 + 16.0
+        if side <= MAX_ASIDE && units > 0.0 {
+            let at = Px { x0: 0, y0: 0, x1: side.to_u64(), y1: side.to_u64() }
+            let drawn = clear_canvas(at)
+            let kept = set_aside(mut r)
+            r.paint.start(at.x1, at.y1)
+            let inner = gs_new(svg.tf_mul(svg.Transform { a: tf.a, b: tf.b, c: tf.c, d: tf.d, e: tf.e - left + side * 0.5, f: side * 0.5 }, r.fonts.fonts[fi].matrix))
+            let holder = gs
+            holder.clip = 0
+            run_nested(mut r, data, mut doc, mut drawn, n, holder, inner, f)
+            bring_back(mut r, move kept)
+            if r.fonts.wanted.is_some() { return false }
+            id = keep_drawn(mut r.paint.letters, drawn, 0 - (side * 0.5).to_i64(), 0 - (side * 0.5).to_i64())
+        }
+        // What the glyph shows may have been letters, and those may have thrown out all sizes.
+        size = letter_size(mut r.paint.letters, fi, tf)
+        while r.paint.letters.sizes[size].ids.len() <= k { r.paint.letters.sizes[size].ids.push(0); r.paint.letters.ids += 1 }
+        r.paint.letters.sizes[size].ids[k] = id
+    }
+    if id == NO_LETTER { return false }
+    if gs.fill.pattern > 0 {
+        let b = PageBox { x0: tf.e - reach * 1.5, y0: tf.f - reach * 1.5, x1: tf.e + reach * 1.5, y1: tf.f + reach * 1.5 }
+        if !ready_tint(mut r, data, mut doc, gs, gs.fill, .Some(b), 8.0, f) { return r.fonts.wanted.is_none() }
+    }
+    let ink = fill_ink(r, gs)
+    if (ink.color != 0 || ink.tinted) && ink.alpha != 0 { lay_kept(mut r.paint, mut canvas, gs.clip, id, left, tf.f, ink) }
+    true
+}
+
+/// How far from its start, in its own units, the glyph that `body` draws says it reaches. 0 when it does not leave its color to
+/// the text, for which its first operator must be `d1`, or gives an empty box.
+priv fn stencil_reach(body: [u8]) -> f64 {
+    let v: [f64; 6] = [0.0; 6]
+    let i: u64 = 0
+    for k in 0..6u64 {
+        while i < body.len && is_ws(body[i]) { i += 1 }
+        if i >= body.len || !(body[i] >= '0' && body[i] <= '9' || body[i] == '.' || body[i] == '-' || body[i] == '+') { return 0.0 }
+        let (x, next) = read_num(body, i)
+        v[k] = x
+        i = next
+    }
+    while i < body.len && is_ws(body[i]) { i += 1 }
+    if body.len - i < 2 || body[i] != 'd' || body[i + 1] != '1' || !(v[4] > v[2]) || !(v[5] > v[3]) { return 0.0 }
+    std.num.max<f64>(std.num.max<f64>(std.f64.abs(v[2]), std.f64.abs(v[3])), std.num.max<f64>(std.f64.abs(v[4]), std.f64.abs(v[5])))
 }

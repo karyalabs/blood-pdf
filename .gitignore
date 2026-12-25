@@ -5,6 +5,8 @@ target/
 __pycache__/
 corpus/
 /blood-pdf
+bench/work/
+node_modules/
 /bindings/lib/
 /bindings/node/pdfrender.wasm
 /bindings/swift/.build/

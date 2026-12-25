@@ -1,0 +1,208 @@
+namespace pdfrender
+
+/// A document with `count` pages, each a square of its own height, and `root` in its catalog.
+priv fn steps_file(root: str, count: u64, page: str, objects: [str]) -> Vec<u8> {
+    let pages: Vec<str> = []
+    for i in 0..count { pages.push("/MediaBox[0 0 100 ${100 + i}]$page") }
+    nav_file(root, pages.view_of(), objects)
+}
+
+priv fn edited(file: [u8], picks: [Pick]) -> Vec<u8> fails { pdf.Error } {
+    let n = NewFile.new()
+    let d = Document.open(file)?
+    let first = n.take(mut d, file, picks)?
+    let order: Vec<u64> = []
+    for i in 0..picks.len() { order.push(first + i) }
+    n.finish(order.view_of())?
+}
+
+/// The heights of the pages, which tell which ones they are.
+priv fn heights(file: [u8]) -> str fails { pdf.Error } {
+    let d = Document.open(file)?
+    let all: Vec<str> = []
+    for i in 0..d.page_count() { let (w, h) = d.page_size(file, i)?; all.push(if w == 100.0 { "${h.to_u64()}" } else { "w${w.to_u64()}" }) }
+    std.text.join(all, " ")
+}
+
+priv fn has_text(file: [u8], s: str) -> bool { find_text(file, 0, s) < file.len() }
+
+test "pages are reordered, dropped, turned and doubled" {
+    let file = steps_file("/PageLabels<</Nums[0<</S/r>>2<</S/D/P(A-)>>]>>", 4, "", [])
+    let data = file.view_of()
+    let out = edited(data, [Pick { page: 3 }, Pick { page: 0, turns: 1 }, Pick { page: 2 }, Pick { page: 3 }])?
+    assert heights(out.view_of())? == "103 100 102 103"
+    let d = Document.open(out.view_of())?
+    assert std.text.join(d.page_labels(out.view_of())?, " ") == "A-2 i A-1 A-2"
+    assert (try edited(data, [Pick { page: 4 }])).is_err()
+    assert (try edited(data, [])).is_err()
+}
+
+test "what belonged to a deleted page is gone from the file" {
+    let file = nav_file("/Outlines<</First 7 0 R>>/AcroForm<</Fields[5 0 R 6 0 R]>>/OpenAction[4 0 R/Fit]", ["/Annots[5 0 R 9 0 R]", "/Annots[6 0 R]"], [
+        "<</Subtype/Widget/FT/Tx/T(kept)/V(one)/Rect[0 0 9 9]>>", "<</Subtype/Widget/FT/Tx/T(secret)/V(two)/Rect[0 0 9 9]>>",
+        "<</Title(First)/Dest[3 0 R/Fit]/Next 8 0 R>>", "<</Title(Second)/Dest[4 0 R/Fit]>>", "<</Subtype/Link/Rect[0 0 9 9]/Dest[4 0 R/Fit]>>",
+    ])
+    let out = edited(file.view_of(), [Pick { page: 0 }])?
+    let data = out.view_of()
+    let d = Document.open(data)?
+    let f = d.fields(data, 0)?
+    assert f.len() == 1 && f[0].name == "kept" && f[0].value == "one"
+    let o = d.outline(data)?
+    assert o.len() == 1 && o[0].title == "First"
+    assert d.links(data, 0)?.is_empty()
+    // The objects are packed, so look at them unpacked.
+    let plain = mend(data)?
+    assert !has_text(plain.view_of(), "secret") && !has_text(plain.view_of(), "OpenAction")
+}
+
+test "documents are merged with their outlines, places, fields and layers" {
+    let one = nav_file("/Outlines<</First<</Title(A)/Dest[3 0 R/Fit]>>>>/AcroForm<</Fields[4 0 R]>>", ["/Annots[4 0 R]"], ["<</Subtype/Widget/FT/Tx/T(name)/V(1)/Rect[0 0 9 9]>>"])
+    let two = nav_file("/Names<</Dests<</Names[(spot)[3 0 R/XYZ 0 150 null]]>>>>/Outlines<</First<</Title(B)/Dest(spot)>>>>/AcroForm<</Fields[4 0 R]>>/OCProperties<</OCGs[5 0 R]/D<</OFF[5 0 R]>>>>",
+        ["/Annots[4 0 R<</Subtype/Link/Rect[0 0 9 9]/A<</S/GoTo/D(spot)>>>>]"], ["<</Subtype/Widget/FT/Tx/T(name)/V(2)/Rect[0 0 9 9]>>", "<</Type/OCG/Name(L)>>"])
+    let n = NewFile.new()
+    let a = Document.open(one.view_of())?
+    let b = Document.open(two.view_of())?
+    let _ = n.take(mut a, one.view_of(), [Pick { page: 0 }])?
+    let _ = n.take(mut b, two.view_of(), [Pick { page: 0 }])?
+    let blank = n.blank(300.0, 100.0)?
+    let out = n.finish([0, blank, 1])?
+    let data = out.view_of()
+    let d = Document.open(data)?
+    assert d.page_count() == 3 && d.page_size(data, 1)? == (300.0, 100.0)
+    let o = d.outline(data)?
+    assert o.len() == 2 && o[1].title == "B" && o[1].target == .Page(Destination { page: 2, fit: .Keep, x: .Some(0.0), y: .Some(50.0) })
+    assert d.links(data, 2)?.view_of()[0].target == o[1].target
+    assert d.fields(data, 0)?.view_of()[0].name == "name" && d.fields(data, 2)?.view_of()[0].name == "name 2"
+    assert d.layers().len() == 1 && !d.layers().view_of()[0].shown
+}
+
+test "files are attached, listed, read and left out" {
+    let file = steps_file("", 1, "", [])
+    let n = NewFile.new()
+    n.attach("n\u{17c}.txt", "text/plain", "Notes", b"some notes")
+    n.attach("n\u{17c}.txt", "", "", b"")
+    let d = Document.open(file.view_of())?
+    let _ = n.take(mut d, file.view_of(), [Pick { page: 0 }])?
+    let out = n.finish([0])?
+    let again = Document.open(out.view_of())?
+    let all = again.attachments(out.view_of())?
+    assert all.len() == 2
+    assert all[0].name == "n\u{17c}.txt" && all[0].mime == "text/plain" && all[0].description == "Notes" && all[0].size == 10 && all[0].page.is_none()
+    assert std.bytes.eq(again.attachment(out.view_of(), 0)?.view_of(), b"some notes")
+    assert (try again.attachment(out.view_of(), 2)).is_err()
+    let m = NewFile.new()
+    m.leave_out(0)
+    let _ = m.take(mut again, out.view_of(), [Pick { page: 0 }])?
+    let last = m.finish([0])?
+    let left = Document.open(last.view_of())?
+    assert left.attachments(last.view_of())?.len() == 1
+}
+
+test "details and the outline are changed" {
+    let file = steps_file("", 3, "/Rotate 90", [])
+    let n = NewFile.new()
+    n.set_detail("Title", "\u{17b}\u{f3}\u{142}w (1)")?
+    n.set_detail("CreationDate", "2024-05-31T09:30:00+02:00")?
+    assert (try n.set_detail("ModDate", "today")).is_err() && (try n.set_detail("Color", "red")).is_err()
+    let d = Document.open(file.view_of())?
+    let _ = n.take(mut d, file.view_of(), [Pick { page: 0 }, Pick { page: 1 }, Pick { page: 2, turns: 1 }])?
+    let items: Vec<OutlineItem> = []
+    let spot = Destination { page: 1, fit: .Zoom(2.0), x: .Some(10.0), y: .Some(20.0) }
+    for (title, depth, target) in [("One", 0u64, Target.Page(spot)), ("Two", 1, Target.Uri("https://a.b")), ("Three", 1, Target.Page(Destination { page: 2, fit: .Page, x: .None, y: .None })), ("Four", 0, Target.Nothing)] {
+        items.push(OutlineItem { title: title.clone(), depth, open: depth == 0, bold: depth == 1, italic: false, color: 0xff0000, target: target.clone() })
+    }
+    n.set_outline(items, [0, 1, 2])?
+    let out = n.finish([0, 1, 2])?
+    let data = out.view_of()
+    let again = Document.open(data)?
+    let i = again.info(data)?
+    assert i.title == "\u{17b}\u{f3}\u{142}w (1)" && i.created == "2024-05-31T09:30:00+02:00"
+    let o = again.outline(data)?
+    assert o.len() == 4 && o[0].open && !o[1].open && o[1].bold && o[1].color == 0xff0000
+    for k in 0..4u64 { assert o[k].title == items[k].title && o[k].depth == items[k].depth && o[k].target == items[k].target }
+}
+
+test "a password is set, kept, changed and taken away" {
+    let file = nav_file("", ["/Annots[<</Subtype/Link/Rect[0 0 9 9]/A<</S/URI/URI(https://a.b)>>>>]"], [])
+    let random: Vec<u8> = []
+    for i in 0..RANDOM_BYTES { random.push((i * 37 % 251).to_u8()) }
+    let n = NewFile.new()
+    assert (try n.lock_with(b"u", b"o", MAY_PRINT, [])).is_err()
+    n.lock_with(b"u", b"o", MAY_PRINT, random.view_of())?
+    let d = Document.open(file.view_of())?
+    n.attach("a", "", "", b"hidden words")
+    let _ = n.take(mut d, file.view_of(), [Pick { page: 0 }])?
+    let out = n.finish([0])?
+    let data = out.view_of()
+    assert !has_text(data, "hidden words")
+    assert if (try Document.open(data)).err() is .Some(e) { needs_password(e) } else { false }
+    for pw in ["u", "o"] {
+        let again = Document.open_with(data, std.bytes.of_str(pw).view_of())?
+        assert again.links(data, 0)?.view_of()[0].target == .Uri("https://a.b")
+        assert std.bytes.eq(again.attachment(data, 0)?.view_of(), b"hidden words")
+        // Kept unless told otherwise, and then gone.
+        for open in [false, true] {
+            let m = NewFile.new()
+            if open { m.unlock() }
+            let _ = m.take(mut again, data, [Pick { page: 0 }])?
+            let last = m.finish([0])?
+            assert (try Document.open(last.view_of())).is_ok() == open
+            let opened = Document.open_with(last.view_of(), b"u")?
+            assert opened.links(last.view_of(), 0)?.view_of()[0].target == .Uri("https://a.b")
+        }
+    }
+}
+
+test "streams are packed, compared and shrunk" {
+    let long = ""
+    for _ in 0..200 { long.push("0 0 9 9 re f ") }
+    let pages: [str] = ["/Contents 5 0 R", "/Contents 6 0 R"]
+    let file = nav_file("", pages, [stream("", long), stream("", long)])
+    let out = edited(file.view_of(), [Pick { page: 0 }, Pick { page: 1 }])?
+    assert out.len() < file.len() / 3
+    // Both pages use one stream now.
+    let plain = mend(out.view_of())?
+    let first = find_text(plain.view_of(), 0, "/Contents")
+    let second = find_text(plain.view_of(), first + 9, "/Contents")
+    assert std.bytes.eq(plain.view_of()[first..(first + 14)], plain.view_of()[second..(second + 14)])
+}
+
+test "an image finer than asked for is brought down" {
+    let dots = ""
+    for y in 0..200u64 { for x in 0..200u64 { dots.push("${x % 10}${(x / 20) % 10}${y / 20 % 10}") } }
+    let file = nav_file("", ["/Contents 4 0 R/Resources<</XObject<</I 5 0 R>>>>"], [
+        stream("", "50 0 0 50 0 0 cm /I Do"), stream("/Type/XObject/Subtype/Image/Width 200/Height 200/BitsPerComponent 8/ColorSpace/DeviceRGB", dots),
+    ])
+    let n = NewFile.new()
+    n.make_smaller(72.0, 75)
+    let d = Document.open(file.view_of())?
+    let _ = n.take(mut d, file.view_of(), [Pick { page: 0 }])?
+    let out = n.finish([0])?
+    assert has_text(out.view_of(), "/Width 50/Height 50") && has_text(out.view_of(), "DCTDecode")
+}
+
+test "an encryption dictionary is kept with its parts in place" {
+    let file = nav_file("", ["/CF 4 0 R/R 6"], ["<</StdCF 5 0 R>>", "<</CFM/AESV3>>"])
+    let d = Document.open(file.view_of())?
+    let page = pdf.get_obj(file.view_of(), mut d.doc, 3)?
+    let out = std.bytes.Bytes.new()
+    let part = dict_find(file.view_of(), mut d.doc, page, "CF")? ?? page
+    write_whole(mut out, file.view_of(), mut d.doc, part, 0)
+    assert std.bytes.eq(out.view_of(), b"<</StdCF <</CFM /AESV3>>>>")
+}
+
+test "a fraction of a thousand digits is cut" {
+    let nines = ""
+    for _ in 0..1000 { nines.push("9") }
+    let file = nav_file("", ["/Pi 3.$nines"], [])
+    let out = edited(file.view_of(), [Pick { page: 0 }])?
+    let plain = mend(out.view_of())?
+    assert out.len() < 1000 && has_text(plain.view_of(), "/Pi 3.${nines[0..38]}") && !has_text(plain.view_of(), nines[0..39])
+}
+
+test "an object past the declared size is mended too" {
+    let file = nav_file("", ["/Resources<</Font<</F 4 0 R>>>>"], ["<</Type/Font/Subtype/Type1/BaseFont/Arial,Unicode MS/FirstChar 0>>"])
+    file[find_text(file.view_of(), 0, "/Size ") + 6] = '2'
+    let out = edited(file.view_of(), [Pick { page: 0 }])?
+    assert has_text(mend(out.view_of())?.view_of(), "/Arial,Unicode")
+}

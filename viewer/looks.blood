@@ -1,0 +1,339 @@
+/// The ways to look at a document: pages side by side or one at a time, turned, on dark paper, with layers off, and as a presentation.
+/// Also the list beside the pages, with small pictures of them.
+namespace viewer
+
+priv const VIEW_PT: f32 = 38.0
+priv const TABS_PT: f32 = 36.0
+/// The room for one page in the list, and for its picture.
+priv const THUMB_ROW: f32 = 196.0
+priv const THUMB_W: f64 = 180.0
+priv const THUMB_H: f64 = 160.0
+/// Small pictures kept. With the tiles, they stay under what the host can hold.
+priv const MAX_THUMBS: u64 = 40
+/// How far a wheel goes on past the end of a page, in points, before the next one shows.
+priv const PUSH_PT: f64 = 90.0
+
+@derive(Copy, Eq)
+pub enum Paper { White, Night, Sepia }
+
+/// What the list beside the pages holds.
+@derive(Copy, Eq)
+pub enum Panel { Contents, Pages, Layers }
+
+pub enum LookMsg {
+    /// Shows or hides the row of buttons.
+    Open
+    Side { panel: Panel }
+    Across { to: viewer.layout.Across }
+    /// One row at a time, or all in a column.
+    Paged
+    /// Turns the pages by quarters, clockwise.
+    Turn { by: i64 }
+    Paper { to: Paper }
+    Layer { i: u64 }
+    ScrollList { dy: f32 }
+    Go { page: u64 }
+    Present
+}
+
+/// A change for the document. `update` has none at hand.
+@derive(Copy)
+priv enum LookJob {
+    Turn { by: i64 }
+    Layer { i: u64, shown: bool }
+    /// The same pages in other colors.
+    Repaint
+}
+
+@derive(Copy)
+priv struct Thumb {
+    priv page: u64,
+    priv image: ui.ImageId,
+    priv w: f32,
+    priv h: f32,
+    priv used: u64,
+}
+
+/// What a presentation puts back when it ends.
+@derive(Copy)
+priv struct Before {
+    priv flow: viewer.layout.Flow,
+    priv fit: viewer.layout.Fit,
+    priv zoom: f64,
+    priv side: bool,
+}
+
+pub struct Looks {
+    pub open: bool = false,
+    pub panel: Panel = .Pages,
+    priv paper: Paper = .White,
+    priv layers: Vec<pdfrender.LayerInfo> = [],
+    priv jobs: Vec<LookJob> = [],
+    priv thumbs: Vec<Thumb> = [],
+    priv list_y: f32 = 0.0,
+    /// The page the list last scrolled to.
+    priv followed: Option<u64> = .None,
+    priv push: f64 = 0.0,
+    priv before: Option<Before> = .None,
+}
+
+pub fn App.presenting(a: App) -> bool { a.looks.before.is_some() }
+
+/// The toolbars' height, in points.
+pub fn App.bars_height(a: App) -> f32 {
+    if a.presenting() { return 0.0 }
+    BAR_PT * (if a.finding { 2.0 } else { 1.0 }) + (if a.marking.open { TOOLS_PT } else { 0.0 }) + (if a.looks.open { VIEW_PT } else { 0.0 }) + (if a.printing.open { PRINT_PT } else { 0.0 }) + a.details_height() + a.signed_height()
+}
+
+/// The height the list beside the pages has under its tabs, in points.
+pub fn App.panel_height(a: App) -> f32 { std.num.max<f32>(a.side_height() - TABS_PT, 1.0) }
+
+/// Follows what the document asks for when it opens.
+pub fn App.begin(mut a: App, o: pdfrender.Opening) {
+    let flow: viewer.layout.Flow = match o.layout {
+        .Any | .Column => viewer.layout.Flow {},
+        .OnePage => viewer.layout.Flow { paged: true },
+        .TwoColumns => viewer.layout.Flow { across: .Two },
+        .BookColumns => viewer.layout.Flow { across: .Book },
+        .TwoPages => viewer.layout.Flow { across: .Two, paged: true },
+        .BookPages => viewer.layout.Flow { across: .Book, paged: true },
+    }
+    flow.right_to_left = o.right_to_left
+    a.layout.set_flow(flow)
+    a.looks.panel = if a.items.len() > 0 { .Contents } else { .Pages }
+    match o.panel {
+        .Outline => a.outline_open = a.items.len() > 0,
+        .Thumbnails => { a.outline_open = true; a.looks.panel = .Pages },
+        .Layers => if a.looks.layers.len() > 0 { a.outline_open = true; a.looks.panel = .Layers },
+        _ => {},
+    }
+}
+
+/// Scrolls as a wheel does. Where pages show one at a time, going on for a while past the end turns to the next.
+pub fn App.wheel(mut a: App, dx: f64, dy: f64) {
+    let from = a.layout.y
+    a.layout.scroll(dx, dy)
+    if !a.layout.flow().paged || dy == 0.0 || a.layout.y != from { a.looks.push = 0.0; return }
+    if a.looks.push * dy < 0.0 { a.looks.push = 0.0 }
+    a.looks.push += dy
+    if std.f64.abs(a.looks.push) >= PUSH_PT * a.layout.backing { a.looks.push = 0.0; a.layout.scroll_on(dy) }
+}
+
+pub fn App.toggle_present(mut a: App) {
+    if a.looks.before is .Some(b) {
+        a.looks.before = .None
+        a.layout.bare = false
+        a.outline_open = b.side
+        a.layout.fit = b.fit
+        a.layout.zoom = b.zoom
+        a.layout.set_flow(b.flow)
+        return
+    }
+    a.leave_field()
+    a.finding = false
+    a.prose.on = false
+    a.selection = .None
+    a.looks.before = .Some(Before { flow: a.layout.flow(), fit: a.layout.fit, zoom: a.layout.zoom, side: a.outline_open })
+    a.outline_open = false
+    a.marking.listed = false
+    a.layout.bare = true
+    a.layout.fit = .Page
+    a.layout.set_flow(viewer.layout.Flow { paged: true, ..a.layout.flow() })
+}
+
+priv fn update_looks(mut a: App, msg: LookMsg) {
+    match msg {
+        .Open => a.looks.open = !a.looks.open,
+        .Side { panel } => { a.looks.panel = panel; a.looks.followed = .None; a.looks.list_y = 0.0 },
+        .Across { to } => a.layout.set_flow(viewer.layout.Flow { across: to, ..a.layout.flow() }),
+        .Paged => a.layout.set_flow(viewer.layout.Flow { paged: !a.layout.flow().paged, ..a.layout.flow() }),
+        .Turn { by } => { a.leave_field(); a.end_remark(true); a.looks.jobs.push(.Turn { by }) },
+        .Paper { to } => if to != a.looks.paper { a.looks.paper = to; a.looks.jobs.push(.Repaint) },
+        .Layer { i } => if i < a.looks.layers.len() {
+            let shown = !a.looks.layers[i].shown
+            a.looks.layers[i].shown = shown
+            a.looks.jobs.push(.Layer { i, shown })
+        },
+        .ScrollList { dy } => a.scroll_list(dy),
+        .Go { page } => { a.looks.followed = .Some(page); a.layout.go_to(page) },
+        .Present => a.toggle_present(),
+    }
+}
+
+priv fn App.scroll_list(mut a: App, dy: f32) {
+    let all = if a.looks.panel is .Layers { a.looks.layers.len().to_f32() * ROW_PT } else { a.layout.page_count().to_f32() * THUMB_ROW }
+    a.looks.list_y = std.num.clamp<f32>(a.looks.list_y + dy, 0.0, std.num.max<f32>(all + 8.0 - a.panel_height(), 0.0))
+}
+
+/// Puts the waiting changes in the document. What was drawn or read no longer holds then.
+priv fn change_looks(mut a: App, mut doc: pdfrender.Document, data: [u8], mut sh: ui.Window) needs { ui.WindowHost } {
+    let moved = false
+    for job in std.mem.take(mut a.looks.jobs) {
+        match job {
+            .Turn { by } => { doc.turn_view(by); moved = true },
+            .Layer { i, shown } => doc.show_layer(i, shown),
+            .Repaint => {},
+        }
+    }
+    if moved {
+        let sizes: Vec<(f64, f64)> = []
+        for i in 0..doc.page_count() { sizes.push((try doc.page_size(data, i)).ok() ?? (612.0, 792.0)) }
+        a.layout.set_sizes(move sizes)
+        a.words.clear()
+        a.marking.pages.clear()
+        a.marking.picked = 0
+        a.selection = .None
+        a.over = .Nothing
+    }
+    drop_prose(mut a, mut sh)
+    for t in std.mem.take(mut a.tiles) { sh.release_image(t.image) }
+    for t in std.mem.take(mut a.looks.thumbs) { sh.release_image(t.image) }
+    a.failed.clear()
+}
+
+/// The paper and the ink, when they are not the page's own.
+priv fn paper_colors(p: Paper) -> Option<(u32, u32)> {
+    match p {
+        .White => .None,
+        .Night => .Some((0x2b2d31, 0xe3e4e8)),
+        .Sepia => .Some((0xf6eedb, 0x4a3b2c)),
+    }
+}
+
+/// Draws one small picture that the list needs. Returns whether there was one.
+priv fn load_thumb(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    if !a.outline_open || !(a.looks.panel is .Pages) { return false }
+    let first = (a.looks.list_y / THUMB_ROW).to_u64()
+    let end = std.num.min<u64>(first + (a.panel_height() / THUMB_ROW).to_u64() + 2, a.layout.page_count())
+    let want: Option<u64> = .None
+    for page in first..end {
+        let have = for i in 0..a.looks.thumbs.len() { if a.looks.thumbs[i].page == page { a.looks.thumbs[i].used = turn; break true } } else { false }
+        if !have && want is .None { want = .Some(page) }
+    }
+    let .Some(page) = want else { return false }
+    if a.looks.thumbs.len() >= MAX_THUMBS {
+        let oldest: u64 = 0
+        for i in 0..a.looks.thumbs.len() { if a.looks.thumbs[i].used < a.looks.thumbs[oldest].used { oldest = i } }
+        sh.release_image(a.looks.thumbs[oldest].image)
+        let _ = try a.looks.thumbs.remove(oldest)
+    }
+    let size = a.layout.size_of(page)
+    let k = a.layout.backing
+    let scale = std.num.min<f64>(THUMB_W / size.0, THUMB_H / size.1) * k
+    let w = pdfrender.pixels_for(size.0, scale) ?? 1
+    let h = pdfrender.pixels_for(size.1, scale) ?? 1
+    let tile = pdfrender.Tile { x: 0, y: 0, w, h }
+    // A page that cannot be drawn keeps its place, and stays empty.
+    let image = try {
+        let canvas = doc.render(data, page, scale, tile)?
+        while fonts.supply(mut doc) { canvas = doc.render(data, page, scale, tile)? }
+        if paper_colors(a.looks.paper) is .Some(c) { let n = canvas.pixels.len(); pdfrender.recolor(mut canvas.pixels[0..n], c.0, c.1) }
+        sh.upload_image(canvas.pixels.view_of(), w, h)
+    } catch { _ => ui.ImageId.none() }
+    a.looks.thumbs.push(Thumb { page, image, w: (w.to_f64() / k).to_f32(), h: (h.to_f64() / k).to_f32(), used: turn })
+    true
+}
+
+/// Keeps the page the reader is on in the list.
+pub fn App.follow_page(mut a: App) -> bool {
+    if !a.outline_open || !(a.looks.panel is .Pages) { return false }
+    let page = a.layout.current()
+    if a.looks.followed == .Some(page) { return false }
+    a.looks.followed = .Some(page)
+    let top = page.to_f32() * THUMB_ROW
+    let height = a.panel_height()
+    if top < a.looks.list_y { a.looks.list_y = top } else if top + THUMB_ROW > a.looks.list_y + height { a.looks.list_y = top + THUMB_ROW - height }
+    a.scroll_list(0.0)
+    true
+}
+
+priv fn draw_look_bar(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let bar = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(12.0, 0.0) })
+    let on = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x2563eb, 1.0)), color: .Some(ui.Color.from_rgb(0xffffff, 1.0)), pad: ui.Insets.xy(7.0, 3.0), radius: 5.0, font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let off = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.08)), color: .Some(t.text), pad: ui.Insets.xy(7.0, 3.0), radius: 5.0, font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let flow = a.layout.flow()
+    let layouts: [(viewer.layout.Across, str); 3] = [(.One, "One page"), (.Two, "Two pages"), (.Book, "Two with a cover")]
+    let papers: [(Paper, str); 3] = [(.White, "White"), (.Night, "Dark"), (.Sepia, "Sepia")]
+    v.row("view", ui.Box { h: .Fixed { pt: VIEW_PT }, align: .Center, gap: 5.0, style: bar }) { mut v =>
+        for l in layouts { v.button_box(l.1, l.1, .Hug, .Fixed { pt: 26.0 }, if flow.across == l.0 { on } else { off }, .Looks { msg: .Across { to: l.0 } }) }
+        v.button_box("paged", "One at a time", .Hug, .Fixed { pt: 26.0 }, if flow.paged { on } else { off }, .Looks { msg: .Paged })
+        v.spacer("gap", .Fixed { pt: 10.0 }, .Hug)
+        v.button_box("left", "Turn left", .Hug, .Fixed { pt: 26.0 }, off, .Looks { msg: .Turn { by: -1 } })
+        v.button_box("right", "Turn right", .Hug, .Fixed { pt: 26.0 }, off, .Looks { msg: .Turn { by: 1 } })
+        v.spacer("space", .Fixed { pt: 10.0 }, .Hug)
+        for p in papers { v.button_box(p.1, p.1, .Hug, .Fixed { pt: 26.0 }, if a.looks.paper == p.0 { on } else { off }, .Looks { msg: .Paper { to: p.0 } }) }
+        v.spacer("push", .Fill, .Hug)
+        v.button_box("prose", "Text only", .Hug, .Fixed { pt: 26.0 }, if a.prose.on { on } else { off }, .ToggleProse)
+        v.button_box("present", "Present", .Hug, .Fixed { pt: 26.0 }, off, .Looks { msg: .Present })
+    }
+}
+
+/// The list beside the pages, under the names of the lists there are.
+priv fn draw_side(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let tabs: Vec<(Panel, str)> = [(.Pages, "Pages")]
+    if a.items.len() > 0 { tabs.push((.Contents, "Contents")) }
+    if a.looks.layers.len() > 0 { tabs.push((.Layers, "Layers")) }
+    let quiet = ui.Style { bg: .Some(t.surface), color: .Some(t.text), pad: ui.Insets.xy(8.0, 3.0), radius: 5.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR) }
+    let on = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.14)), ..quiet })
+    let off = v.style(quiet)
+    v.col("beside", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: a.side_height() } }) { mut v =>
+        v.row("tabs", ui.Box { h: .Fixed { pt: TABS_PT }, align: .Center, gap: 4.0, style: v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
+            for tab in tabs { v.button_box(tab.1, tab.1, .Hug, .Fixed { pt: 26.0 }, if a.looks.panel == tab.0 { on } else { off }, .Looks { msg: .Side { panel: tab.0 } }) }
+        }
+        match a.looks.panel {
+            .Contents => draw_outline(a, mut v),
+            .Pages => draw_thumbs(a, mut v),
+            .Layers => draw_layers(a, mut v),
+        }
+    }
+}
+
+priv fn draw_thumbs(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let height = a.panel_height()
+    let first = (a.looks.list_y / THUMB_ROW).to_u64()
+    let end = std.num.min<u64>(first + (height / THUMB_ROW).to_u64() + 2, a.layout.page_count())
+    let cut = a.looks.list_y - first.to_f32() * THUMB_ROW
+    v.stack("list", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height }, style: v.style(ui.Style { bg: .Some(t.surface), clip_children: true }) }) { mut v =>
+        v.col("frame", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height }, justify: .End }) { mut v =>
+            v.col("rows", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height + cut } }) { mut v =>
+                for page in first..end {
+                    let here = a.layout.is_current(page)
+                    let bg = if here { ui.Color.over_srgb(t.surface, t.text, 0.12) } else { t.surface }
+                    let row = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.08)) })
+                    v.col_ix(page, ui.Box { w: .Fill, h: .Fixed { pt: THUMB_ROW }, align: .Center, justify: .Center, gap: 6.0, style: row }) { mut v =>
+                        v.on_click(.Looks { msg: .Go { page } })
+                        for p in a.looks.thumbs {
+                            if p.page == page && !p.image.is_none() { v.image("small", ui.Size { w: p.w, h: p.h }, p.image) }
+                        }
+                        v.text("name", a.page_name(page), v.style(ui.Style { color: .Some(if here { t.text } else { t.muted }), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+                    }
+                }
+            }
+        }
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { ui.Reply.Send(Msg.Looks { msg: .ScrollList { dy } }) } else { .Pass } }
+}
+
+priv fn draw_layers(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let height = a.panel_height()
+    let first = (a.looks.list_y / ROW_PT).to_u64()
+    let end = std.num.min<u64>(first + (height / ROW_PT).to_u64() + 1, a.looks.layers.len())
+    v.stack("list", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height }, style: v.style(ui.Style { bg: .Some(t.surface), clip_children: true }) }) { mut v =>
+        v.col("rows", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height } }) { mut v =>
+            for i in first..end {
+                let row = v.style(ui.Style { bg: .Some(t.surface), hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.08)) })
+                let shown = a.looks.layers[i].shown
+                v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_PT }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: row }) { mut v =>
+                    v.on_click(.Looks { msg: .Layer { i } })
+                    v.text("mark", if shown { "●" } else { "○" }, v.style(ui.Style { color: .Some(t.text) }))
+                    v.text_box("name", a.looks.layers[i].name.to_str() ?? "", .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(if shown { t.text } else { t.muted }), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+                }
+            }
+        }
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { ui.Reply.Send(Msg.Looks { msg: .ScrollList { dy } }) } else { .Pass } }
+}

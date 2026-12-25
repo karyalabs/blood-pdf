@@ -3,14 +3,17 @@ Package {
     name: "viewer"
     version: "0.0.1"
     entry: "viewer.main"
-    caps: [.Fs, .Env, .Stdio, .Process]
+    caps: [.Fs, .Env, .Stdio, .Process, .Clock]
     deps: [
-        Dep { name: "pdf", source: .Blood }
+        Dep { name: "pdf" }
         Dep { name: "svg", source: .Blood }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "pdfrender" }
+        Dep { name: "script" }
         Dep { name: "hostfonts", caps: [.Fs, .Env] }
+        Dep { name: "pdfsign", caps: [.Fs] }
+        Dep { name: "hosttrust", caps: [.Fs, .Env, .Clock] }
         Dep { name: "viewer.layout" }
     ]
 }

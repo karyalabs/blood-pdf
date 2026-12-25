@@ -14,7 +14,7 @@ test "one pass gives the pixels pkg/image gives" {
         for halved in [false, true] {
             let file = busy(w, h, halved)?
             for need in [1u32, 2, 4, 8] {
-                let .Some(mine) = scan_samples(file.view_of(), need) else { assert false; return }
+                let .Some(mine) = scan_samples(file.view_of(), need, PictureSlice {}, false) else { assert false; return }
                 let theirs = jpeg_pixels(file.view_of(), need)?
                 assert mine.w == theirs.w.to_u64() && mine.h == theirs.h.to_u64()
                 assert mine.bytes.view_of().eq(theirs.pixels.view_of())
@@ -48,10 +48,10 @@ test "CMYK comes out as its four inks, whatever the transform" {
     let plain = four_channels([40, -50, 33, -63], .None)
     let coded = four_channels([40, -50, 33, -63], .Some(2))
     for need in [1u32, 2, 4, 8] {
-        let .Some(a) = scan_samples(plain.view_of(), need) else { assert false; return }
+        let .Some(a) = scan_samples(plain.view_of(), need, PictureSlice {}, false) else { assert false; return }
         assert a.w == 4 * need.to_u64() && a.h == 2 * need.to_u64() && a.n == 4
         for i in 0..(a.w * a.h) { assert a.bytes.view_of()[(i * 4)..(i * 4 + 4)].eq([168u8, 78, 161, 65]) }
-        let .Some(b) = scan_samples(coded.view_of(), need) else { assert false; return }
+        let .Some(b) = scan_samples(coded.view_of(), need, PictureSlice {}, false) else { assert false; return }
         // The color is 214, 162, 79; black is not coded.
         assert b.bytes.view_of()[0..4].eq([41u8, 93, 176, 65])
     }
@@ -59,12 +59,12 @@ test "CMYK comes out as its four inks, whatever the transform" {
 
 test "damaged scans are turned down, and no wrong byte traps" {
     let file = busy(40, 40, true)?
-    assert scan_samples(file.view_of()[0..(file.len() / 2)], 8).is_none()
+    assert scan_samples(file.view_of()[0..(file.len() / 2)], 8, PictureSlice {}, false).is_none()
     for i in 2..file.len() {
         for v in [0u8, 0xff, 0x11, 0x84] {
             let bad = file.clone()
             bad[i] = v
-            let _ = scan_samples(bad.view_of(), [1u32, 2, 4, 8][i & 3])
+            let _ = scan_samples(bad.view_of(), [1u32, 2, 4, 8][i & 3], PictureSlice {}, false)
         }
     }
 }
@@ -78,5 +78,21 @@ test "a line of inks has the colors its pixels have" {
         let want = cmyk_rgb(line[i * 4].to_f64() / 255.0, line[i * 4 + 1].to_f64() / 255.0, line[i * 4 + 2].to_f64() / 255.0, 1.0 - line[i * 4 + 3].to_f64() / 255.0)
         let got = std.bytes.load_u32_le(out.view_of(), i * 4)
         for shift in [0u32, 8, 16] { assert (((want >> shift) & 255).to_i32() - ((got >> shift) & 255).to_i32()).abs() <= 1 }
+    }
+}
+
+test "a slice of a JPEG has the lines of the whole" {
+    for halved in [false, true] {
+        let file = busy(61, 200, halved)?
+        for need in [1u32, 2, 4, 8] {
+            let .Some(whole) = scan_samples(file.view_of(), need, PictureSlice {}, false) else { assert false; return }
+            for k in 0..9u64 {
+                let show = PictureSlice { from: k.to_f64() / 10.0, to: (k + 2).to_f64() / 10.0 }
+                let .Some(part) = scan_samples(file.view_of(), need, show, false) else { assert false; return }
+                let (from, to) = slice_lines(show, whole.h)
+                assert part.top <= from && part.top + part.h >= to && part.w == whole.w
+                assert part.bytes.view_of()[0..(part.h * part.row)].eq(whole.bytes.view_of()[(part.top * whole.row)..((part.top + part.h) * whole.row)])
+            }
+        }
     }
 }

@@ -187,7 +187,7 @@ pub fn App.drop_field(mut a: App) {
 }
 
 /// Gives the keyboard to the open field, or to the pages.
-pub fn App.focus_field(a: App, mut cmds: ui.Cmds<Msg>) { cmds.focus(if a.form.is_open() && a.form.has_entry() { entry_id() } else { ui.Id.none() }) }
+pub fn App.focus_field(a: App, mut cmds: ui.Cmds<Msg>) { cmds.focus(if a.marking.writing.is_some() { remark_id() } else if a.form.is_open() && a.form.has_entry() { entry_id() } else { ui.Id.none() }) }
 
 pub fn App.next_field(mut a: App, forward: bool) {
     let open = a.form.is_open()
@@ -295,9 +295,8 @@ priv fn fill_in(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: 
     let names: Vec<str> = []
     for w in std.mem.take(mut a.form.answers) {
         try {
-            if !w.press { doc.set_field(data, w.id, w.value)? }
-            // A box may have more to do on a click than change.
-            if w.press || w.value is .On(_) { doc.press(data, w.id)? }
+            if !w.press { doc.set_field_with(data, w.id, w.value, script.run_all)? }
+            if w.press { doc.press_with(data, w.id, script.run_all)? }
         } catch {
             pdf.Error.Unsupported { what } => { a.form.note = if what.ends_with("this field") { "This field can't be changed: $what" } else { what }; names.push(w.name.clone()); continue },
             e => { a.form.note = "This field can't be changed: ${pdf.format_pdf_error(e)}"; continue },
@@ -322,11 +321,16 @@ priv fn fill_in(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: 
         a.plain[page] = .None
     }
     for page in 0..a.plain.len() { if a.find_words(page) is .None { a.plain[page] = .None } }
+    draw_again(mut a, mut doc, data, mut fonts, mut sh, turn, areas.view_of(), true)
+}
+
+/// Draws the tiles again that lie under `areas` of their pages, and with `unread` those of pages whose fields are not known.
+priv fn draw_again(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts, mut sh: ui.Window, turn: u64, areas: [(u64, viewer.layout.Area)], unread: bool) needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let shown = a.layout.tiles()
     let kept: Vec<Loaded> = []
     for t in std.mem.take(mut a.tiles) {
         let s = a.layout.tile_spot(t.key)
-        let hit = a.find_words(t.key.page) is .None
+        let hit = unread && a.find_words(t.key.page) is .None
         for r in areas {
             if r.0 != t.key.page { continue }
             // A thick border can stick out of its box a little.
@@ -346,7 +350,7 @@ priv fn fill_in(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: 
 /// Writes the filled-in document next to the file it came from, under a name that nothing has yet. Saving again from the same
 /// window replaces that copy.
 priv fn save_copy(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts) needs { std.sys.Fs, std.sys.Env } {
-    if !doc.is_changed() { a.form.note = "Nothing is filled in yet, so there is nothing to save."; return }
+    if !doc.is_changed() { a.form.note = "Nothing has changed yet, so there is nothing to save."; return }
     try {
         let bytes = doc.save(data)?
         while fonts.supply(mut doc) { bytes = doc.save(data)? }

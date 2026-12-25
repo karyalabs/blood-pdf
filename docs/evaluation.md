@@ -2,7 +2,7 @@
 
 Blood 0.0.22 can carry a small, fast-to-open PDF backend that Rust and GPUI call through a
 static library. A 430-line spike parsed all 9 test files and drew vector pages that match
-Poppler. Full write-up: https://claude.ai/artifact/AWEuN6GMwEbnXLcC1rsJwj
+Poppler.
 
 ## What Blood ships
 
@@ -177,8 +177,15 @@ takes 41 and 86 ms.
 | 12-megapixel JPEG (`perf_images_jpeg_large`) | 32 ms | 17 ms | 10 ms |
 | `tracemonkey.pdf`, page 1 | 3.1 ms | 3.2 ms | 2.6 ms |
 
-The first time, every thread opens the file and decodes the page's images for itself, so a page with a large JPEG gains
-nothing then.
+The first time, every thread opens the file and decodes the page's fonts and images for itself, but of a large JPEG or JPEG 2000
+image only the lines its strip shows. First drawing with 4 threads at 2.7 pixels per point, on the 4-core VM, median of 3:
+
+| Page | Before | After |
+| --- | --- | --- |
+| `issue5481` (JPEG 2000) | 166 ms | 71 ms |
+| `issue5567` (JPEG 2000) | 421 ms | 220 ms |
+| `perf_codecs_jpx` | 186 ms | 70 ms |
+| `perf_images_jpeg_large` | 78 ms | 46 ms |
 
 The tiles of patterns are now kept once drawn, and a pattern that comes back is laid only where a shape needs it. On one
 thread at 2x, with hayro on the same VM, and the mean difference from Poppler at 1x:
@@ -224,6 +231,68 @@ Corpus against Poppler 26.10 with the Mac's own fonts: 1,233 drawn, 4 refused, 5
 ways, 1,233 of them with no color channel more than 2 of 255 levels apart, 13 left to the processor and 23 that neither can draw. The other five differ
 by up to 65 levels in at most 0.3% of their pixels.
 
+Apple M4 Max, 2026-12-25, commit 6b72a58, median ms as the range over two runs, at 2x unless noted. Other builds kept 5 to 12 of the 16 cores
+busy, so small differences mean nothing. The processor draws on 8 threads. The first draw on the card includes reading the page and copying
+the pixels back. A zoom frame there reuses the page already read and leaves the pixels on the card.
+
+| Page | First draw, processor | First draw, card | Zoom frame, processor | Zoom frame, card |
+| --- | --- | --- | --- | --- |
+| A page full of text | 0.7–0.8 | 3.7 | 1.0–1.1 | 2.1–2.3 |
+| `tracemonkey.pdf`, page 1 | 0.7–0.8 | 4.4–4.8 | 2.5–3.3 | 2.4–3.3 |
+| Dense vector A4 page | 6.2–7.3 | 6.8–6.9 | 7.1–8.1 | 4.5–5.7 |
+| Dense vector A4 page, 4x | 10.7–11.5 | 9.4–10.9 | 10.4–10.8 | 5.4–5.8 |
+| `perf_paths_curves` | 25–32 | 38–42 | 30–35 | 13–14 |
+| `perf_transparency_blend_modes` | 7.6–7.8 | 14 | 7.3–8.1 | 4.5–5.7 |
+| `perf_patterns_tiling_images` | 16–17 | 22–23 | 20 | 2.1–2.6 |
+
+The last page is not the same work: the card stretches a finished picture there. The card is slower for text and for most first draws, and
+faster only for zooming through complex pages. That does not pay for keeping the blending twice, so this is not on main.
+
+## Opening large files
+
+Milliseconds to open the file and then to draw the page at 1x for the first time, on the 4-core VM (2026-12-25), one thread. `tools/make_big_pdfs.py`
+writes the files; only the pages of the last one are real.
+
+| File | Ours | PDFium | MuPDF | hayro |
+| --- | --- | --- | --- | --- |
+| 5,000 pages of text, 24 MB, page 1 | 0.24 + 1.7 | 3.5 + 5.2 | 16.1 + 6.1 | 14.4 + 8.9 |
+| the same, page 4,990 | 0.26 + 2.4 | 4.1 + 28.5 | 17.8 + 7.4 | 9.7 + 7.3 |
+| the same in object streams, page 1 | 0.58 + 1.9 | 2.7 + 4.2 | 19.3 + 6.5 | 15.5 + 8.2 |
+| the same, page 4,990 | 0.67 + 2.5 | 4.1 + 21.6 | 18.4 + 7.0 | 15.2 + 8.4 |
+| 50,000 short pages, 11 MB, page 1 | 2.1 + 0.74 | 30.6 + 1.1 | 10.9 + 72.7 | 57.4 + 0.98 |
+| the same, page 49,990 | 1.7 + 0.72 | 31.1 + 97.0 | 12.2 + 92.5 | 71.2 + 1.3 |
+| 1,500 scans, 710 MB, page 1 | 0.13 + 10.7 | 0.92 + 26.7 | 0.78 + 22.0 | 2.5 + 12.6 |
+| the same, page 1,490 | 0.13 + 10.2 | 0.69 + 26.0 | 0.76 + 21.0 | 2.9 + 13.0 |
+| 2,272 real pages, 96 MB, page 1 | 0.72 + 2.2 | 3.5 + 0.78 | 4.5 + 71.4 | 12.5 + 1.5 |
+| the same, page 2,000 | 0.60 + 36.3 | 3.5 + 231 | 4.8 + 167 | 13.7 + 65.7 |
+
+| Peak memory, page 1 | Ours | PDFium | MuPDF | hayro |
+| --- | --- | --- | --- | --- |
+| 5,000 pages of text, 24 MB | 15 MB | 26 MB | 62 MB | 44 MB |
+| the same in object streams | 17 MB | 26 MB | 63 MB | 45 MB |
+| 50,000 short pages, 11 MB | 21 MB | 33 MB | 74 MB | 84 MB |
+| 1,500 scans, 710 MB | 18 MB | 34 MB | 59 MB | 696 MB |
+| 2,272 real pages, 96 MB | 18 MB | 26 MB | 81 MB | 111 MB |
+
+How this was measured, and what to be careful about:
+
+- Each number is the best of 5 runs in one process (3 for hayro), and that process ran twice. Files were in the system's cache, so no disk is in it.
+- Ours is `blood-pdf FILE PAGE 1 time 5`, and opening includes mapping the file. PDFium (pypdfium2 5.15.2) and MuPDF (PyMuPDF 2.3) open the path
+  themselves and are called through their Python packages, PDFium by its C functions. The Python process is part of their memory. hayro 0.10 is a Rust
+  program that reads the whole file first, which is not in the time (4 ms for the first file, 250 for the scans) but is in the memory.
+- MuPDF's cache is emptied between runs.
+- PDFium draws page 1 of the mixed file faster than we do (0.8 ms against 2.2). The usual small file opens faster in all of them, see `bench/README.md`.
+- A mapped file must not be cut short while it is open.
+
+About 0.3 ms of the first call in a process is Blood's runtime starting. Most of that is reading the environment, which is 21 KB on this VM; with an empty one
+it is under 0.1 ms.
+
+All text of the 5,000 pages, one thread: ours 3.4 s, MuPDF 11.5 s, PDFium 13.9 s, `pdftotext` 24.02 13.9 s. Ours and `pdftotext` also put the text in reading
+order; the others were asked for plain text. `Document::search` in Rust looks through those pages, opening included, in 3.5 to 4.0 s on one thread and 0.9 s on
+four (`rust/examples/search.rs`).
+
+Encrypted files are still decrypted as a whole when they are opened: 1 to 4 ms for small ones, more for large ones.
+
 ## Size
 
 `python3 tools/size.py` measures what the engine adds to a stripped Rust program that uses all of it, on Linux x86-64. No fonts are in it:
@@ -234,6 +303,46 @@ the engine asks its host for those a PDF does not carry.
 | 25 December, before | 2.52 MB | 2.48 MB |
 | Without source positions in the messages of traps (`--strip-blame`) | 2.26 MB | 2.22 MB |
 | Glyph names by hash (78 to 26 KB), East Asian characters packed (77 to 46 KB), a small SHA-2 (60 to 2 KB) | 2.12 MB | 2.07 MB |
+| Work on forms, page views and JPEG 2000 that landed meanwhile | 2.31 MB | 2.27 MB |
+| A small Brotli reader of our own with a packed dictionary (190 to 75 KB) | 2.20 MB | 2.15 MB |
+| Without the optional parts (README, "Leaving parts out") | 1.92 MB | |
+| Editing annotations and a lazy file reader landed (without the optional parts: 2.20 MB) | 2.48 MB | 2.47 MB |
+| Tags, export, form scripts, page editing and more landed | 2.91 MB | 3.10 MB |
+| Rarely run functions built for size (without the optional parts: 2.44 MB) | 2.71 MB | not done |
 
 Page 1 of all 1,274 corpus files draws the same pixels and reads the same text as before each step. Built for size throughout (`--opt s`)
 the engine would be another 0.42 MB smaller, but draws up to 26% slower.
+
+So on x86-64 Linux the Rust crate takes 434 functions that hardly ever run from a build for size, and the rest from one for speed.
+`tools/cold.py` finds them by counting how often each block of code runs over the corpus. Compared with everything built for speed, page 1 of
+all 1,274 files gives the same pixels at 1x and 2x, the same text, and the same file after filling in its form. Times for the 1,252 files that
+open, one after the other, best of two runs:
+
+| | All for speed | Mixed | Typical file |
+| --- | --- | --- | --- |
+| Open | 175 ms | 176 ms | 2.2% slower |
+| Draw the first time | 7,248 ms | 7,238 ms | 0.1% slower |
+| Draw again | 3,863 ms | 3,862 ms | 0.4% faster |
+| Read the text | 210 ms | 211 ms | 2.3% slower |
+
+The command line tool, the shared library and other systems do not have this yet.
+
+The Brotli reader gives the same bytes as Blood's `pkg/brotli` on 3,990 streams of many settings. On 159,600 broken copies the two
+agree on all but 889, which `pkg/brotli` refuses and ours reads. It is about five times slower on small streams, 0.2 ms each, most of it for
+unpacking the dictionary.
+
+## Reading order
+
+2026-12-25, page 1 of the corpus, `tools/compare_text.py`. 419 of 1,274 files have at least 5 words in two or more of the four readers and
+open in all of them. No reader is the truth here. "Words" is the share of the words two of the other readers agree on; "order" is
+how alike the sequence of words is to each of the others', on average.
+
+| Reader | Words | Order | Files with 99% of the words | Files with order above 95% |
+| --- | --- | --- | --- | --- |
+| MuPDF | 95.6% | 82.7% | 351 | 204 |
+| Blood PDF | 94.5% | 82.1% | 360 | 202 |
+| pdftotext | 91.1% | 78.9% | 301 | 187 |
+| PDFium | 86.0% | 78.5% | 279 | 200 |
+
+Read with care: the files are test cases for odd fonts and damage, not a sample of real documents; in some, the two readers that agree share the same wrong text; one paper is there several times over; PDFium's text comes through
+`get_text_bounded` of pypdfium2, and separators differ between readers. All four export formats were run on every page of every file without a crash.

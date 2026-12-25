@@ -1,5 +1,8 @@
 # Third-party notice
 
+`brotli_data.blood` holds the dictionary and word endings of Brotli (RFC 7932), copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors,
+from https://github.com/google/brotli, under the MIT License as printed below.
+
 `raster.blood` takes how edges are built and turned into area, and `stroke.blood` how strokes are outlined, from `pkg/svg` of Blood
 (https://github.com/anomalyco/blood), under this license:
 

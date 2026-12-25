@@ -16,6 +16,17 @@ priv fn keys(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: '0' }, cmd, .ActualSize)
     v.key(.Char { ch: '9' }, cmd, .FitWidth)
     v.key(.Char { ch: '8' }, cmd, .FitPage)
+    v.key(.Char { ch: '4' }, cmd, .Looks { msg: .Across { to: .One } })
+    v.key(.Char { ch: '5' }, cmd, .Looks { msg: .Across { to: .Two } })
+    v.key(.Char { ch: '6' }, cmd, .Looks { msg: .Across { to: .Book } })
+    v.key(.Char { ch: '7' }, cmd, .Looks { msg: .Paged })
+    v.key(.Char { ch: 't' }, cmd, .ToggleProse)
+    v.key(.Char { ch: 'r' }, cmd, .Looks { msg: .Turn { by: 1 } })
+    v.key(.Char { ch: 'r' }, ui.Mods { cmd: true, shift: true }, .Looks { msg: .Turn { by: -1 } })
+    v.key(.Char { ch: 'd' }, ui.Mods { cmd: true, shift: true }, .Looks { msg: .Paper { to: if a.looks.paper is .White { .Night } else if a.looks.paper is .Night { .Sepia } else { .White } } })
+    v.key(.F { n: 5 }, plain, .Looks { msg: .Present })
+    v.key(.Char { ch: 'p' }, cmd, .Print { msg: .Open })
+    v.key(.Char { ch: 'i' }, cmd, .ToggleDetails)
     v.key(.Char { ch: 'w' }, cmd, .Close)
     v.key(.Char { ch: 'q' }, cmd, .Close)
     v.key(.Char { ch: 'f' }, cmd, .Find)
@@ -31,8 +42,22 @@ priv fn keys(a: App, mut v: ui.View<Msg>) {
         v.key(.F { n: 3 }, plain, .NextHit { forward: true })
         v.key(.F { n: 3 }, shift, .NextHit { forward: false })
     }
+    if a.typing is .Nothing {
+        v.key(.Char { ch: 'z' }, cmd, .Marks { msg: .Undo { redo: false } })
+        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Marks { msg: .Undo { redo: true } })
+        if a.marking.picked != 0 {
+            v.key(.Delete, plain, .Marks { msg: .Delete })
+            v.key(.Backspace, plain, .Marks { msg: .Delete })
+        }
+    }
+    v.key(.Char { ch: 'e' }, cmd, .Marks { msg: .Open })
     let on_page = a.typing is .Nothing | .Form
-    if on_page && (a.form.is_open() || a.has_fields()) {
+    if on_page && !a.form.is_open() && !a.prose.on {
+        // With nothing to go to, or going back from the pages themselves, Tab is left to the toolbar.
+        if a.stop.is_some() || a.has_links() || a.has_fields() { v.key(.Tab, plain, .NextStop { forward: true }) }
+        if a.stop.is_some() { v.key(.Tab, shift, .NextStop { forward: false }); v.key(.Enter, plain, .FollowStop) }
+    }
+    if on_page && a.form.is_open() {
         v.key(.Tab, plain, .NextField { forward: true })
         v.key(.Tab, shift, .NextField { forward: false })
     }
@@ -51,7 +76,12 @@ priv fn keys(a: App, mut v: ui.View<Msg>) {
             v.key(.Enter, shift, .NextHit { forward: false })
         },
         .Page => v.key(.Enter, plain, .GoToTyped),
+        .Print => v.key(.Enter, plain, .Print { msg: .Send }),
         .Form => {},
+        .Remark => {
+            v.key(.Enter, plain, .Marks { msg: .Done })
+            v.key(.Enter, shift, .Marks { msg: .LineEnd })
+        },
         // These would take keys from a text field.
         .Nothing => {
             v.key(.Char { ch: 'c' }, cmd, .Copy)
@@ -115,13 +145,15 @@ priv fn draw_highlights(a: App, mut v: ui.View<Msg>) {
         }
         shade(a, mut v, at, a.selected(page), ui.Color.from_rgb(0x3b82f6, 0.35))
     }
+    draw_stop(a, mut v)
 }
 
 priv fn draw_pages(a: App, mut v: ui.View<Msg>) {
     let l = a.layout
     let k = l.backing
-    let paper = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)) })
+    let paper = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if paper_colors(a.looks.paper) is .Some(c) { c.0 } else { 0xffffff }, 1.0)) })
     let note = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x52525b, 1.0)), pad: ui.Insets.all(24.0) })
+    if has_listener() { draw_said(a, mut v) }
     let n: u64 = 0
     let (first, end) = l.visible_pages()
     for i in first..end {
@@ -161,9 +193,10 @@ priv fn draw_pages(a: App, mut v: ui.View<Msg>) {
         }
     }
     v.col("marks", at_spot(pane, k)) { mut v =>
-        v.stack("over", ui.Box { w: .Fixed { pt: z.w }, h: .Fixed { pt: z.h } }) { mut v => draw_highlights(a, mut v) }
+        v.stack("over", ui.Box { w: .Fixed { pt: z.w }, h: .Fixed { pt: z.h } }) { mut v => draw_highlights(a, mut v); draw_marking(a, mut v) }
     }
     draw_field(a, mut v)
+    draw_remark(a, mut v)
 }
 
 priv fn draw_bar(a: App, mut v: ui.View<Msg>) {
@@ -175,7 +208,7 @@ priv fn draw_bar(a: App, mut v: ui.View<Msg>) {
     let top = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets { left, top: 0.0, right: 12.0, bottom: 0.0 } })
     let muted = v.style(ui.Style { color: .Some(t.muted) })
     v.row("bar", ui.Box { h: .Fixed { pt: BAR_PT }, align: .Center, gap: 8.0, style: top }) { mut v =>
-        if a.items.len() > 0 { v.button("contents", "Contents", .ToggleOutline) }
+        v.button("contents", "Sidebar", .ToggleOutline)
         if a.back.len() > 0 { v.button("return", "Back", .Back) }
         v.text_box("title", a.title, .Fill, .Hug, v.style(ui.Style { color: .Some(t.text) }))
         v.button("back", "‹", .PreviousPage)
@@ -188,14 +221,26 @@ priv fn draw_bar(a: App, mut v: ui.View<Msg>) {
         v.button("in", "+", .Zoom { up: true })
         v.button("width", "Fit width", .FitWidth)
         v.button("whole", "Fit page", .FitPage)
+        v.button("looks", "View", .Looks { msg: .Open })
         v.button("search", "Find", .Find)
+        v.button("printing", "Print", .Print { msg: .Open })
+        v.button("about", "Info", .ToggleDetails)
+        v.button("annotate", "Annotate", .Marks { msg: .Open })
         if a.form.unsaved { v.button("save", "Save", .Save) }
     }
+    if a.marking.open { draw_tools(a, mut v) }
+    if a.looks.open { draw_look_bar(a, mut v) }
+    if a.printing.open { draw_print(a, mut v) }
+    if a.details.open { draw_details(a, mut v) }
     if !a.finding { return }
+    let on = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x2563eb, 1.0)), color: .Some(ui.Color.from_rgb(0xffffff, 1.0)), pad: ui.Insets.xy(8.0, 3.0), radius: 5.0, font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let off = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.08)), color: .Some(t.text), pad: ui.Insets.xy(8.0, 3.0), radius: 5.0, font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     v.row("find", ui.Box { h: .Fixed { pt: BAR_PT }, align: .Center, gap: 8.0, style: bar }) { mut v =>
         v.text_field("query", "Find in document", a.query, ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 28.0 }, style: v.style(field_style()) }) { move change => Msg.EditQuery { change } }
         v.button("previous", "‹", .NextHit { forward: false })
         v.button("next", "›", .NextHit { forward: true })
+        v.button_box("exact", "Match case", .Hug, .Fixed { pt: 26.0 }, if a.matching.exact { on } else { off }, .Match { how: viewer.layout.Matching { exact: !a.matching.exact, ..a.matching } })
+        v.button_box("whole", "Whole words", .Hug, .Fixed { pt: 26.0 }, if a.matching.whole { on } else { off }, .Match { how: viewer.layout.Matching { whole: !a.matching.whole, ..a.matching } })
         v.text("count", a.finder.summary(), muted)
         v.spacer("push", .Fill, .Hug)
         v.button("done", "Done", .Escape)
@@ -220,7 +265,7 @@ priv fn on_pane(a: App, e: ui.InputEvent) -> ui.Reply<Msg> {
 
 priv fn draw_outline(a: App, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
-    let height = a.side_height()
+    let height = a.panel_height()
     let rows = a.outline.rows()
     let here = a.outline.current(rows.view_of(), a.layout.current())
     let first = (a.outline_y / ROW_PT).to_u64()
@@ -257,18 +302,20 @@ priv fn draw(a: App, mut v: ui.View<Msg>) {
     keys(a, mut v)
     let vw = (a.layout.vw / a.layout.backing).to_f32()
     let vh = (a.layout.vh / a.layout.backing).to_f32()
-    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(t.bg) }) }) { mut v =>
-        draw_bar(a, mut v)
+    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(if a.presenting() { ui.Color.from_rgb(0, 1.0) } else { t.bg }) }) }) { mut v =>
+        if !a.presenting() { draw_bar(a, mut v) }
+        if !a.presenting() { draw_signed(a, mut v) }
         v.row("body", ui.Box { h: .Fixed { pt: vh } }) { mut v =>
-            if a.outline_open { draw_outline(a, mut v) }
-            v.stack("pane", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            if a.outline_open { draw_side(a, mut v) }
+            if a.prose.on { draw_prose(a, mut v, vw, vh) } else { v.stack("pane", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                 v.col("across", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, align: .End }) { mut v =>
                     v.row("down", ui.Box { w: .Fixed { pt: vw + SHEET }, h: .Fixed { pt: vh }, align: .End }) { mut v =>
                         v.stack("sheet", ui.Box { w: .Fixed { pt: vw + SHEET }, h: .Fixed { pt: vh + SHEET } }) { mut v => draw_pages(a, mut v) }
                     }
                 }
             }
-            v.on_input { move e => on_pane(a, e) }
+            v.on_input { move e => on_pane(a, e) } }
+            if a.marking.listed { draw_remarks(a, mut v) }
         }
     }
 }

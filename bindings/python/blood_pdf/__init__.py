@@ -14,7 +14,7 @@ from typing import Callable, NamedTuple, Optional, Union
 
 from ._native import Native
 
-__all__ = ["open", "Document", "Error", "PasswordNeeded", "Bitmap", "Rect", "Char", "PageText", "Destination", "Link", "OutlineItem", "Info", "Field"]
+__all__ = ["open", "Document", "Error", "PasswordNeeded", "Bitmap", "Rect", "Char", "PageText", "Destination", "Link", "OutlineItem", "Info", "Field", "Layer", "Attachment", "NewFile"]
 
 _FONT_WANTED, _PASSWORD_NEEDED = -8, -9
 _REASONS = {
@@ -60,6 +60,11 @@ class Bitmap:
     width: int
     height: int
     rgba: bytearray
+
+    def recolor(self, paper, ink):
+        """Puts the page on paper of another color, with `ink` for black, both 0xRRGGBB."""
+        _native().lib.blood_thread_enter()
+        Document._check(_native().recolor((ctypes.c_uint8 * len(self.rgba)).from_buffer(self.rgba), paper, ink))
 
     def to_pil(self):
         from PIL import Image
@@ -109,6 +114,22 @@ class Info(NamedTuple):
     producer: str
     created: str
     modified: str
+
+
+class Layer(NamedTuple):
+    shown: bool
+    name: str
+
+
+class Attachment(NamedTuple):
+    """A file that the document carries. `page` is the page it is pinned to, or None."""
+    name: str
+    description: str
+    type: str
+    created: str
+    modified: str
+    size: int
+    page: Optional[int]
 
 
 class Field(NamedTuple):
@@ -305,6 +326,25 @@ class Document:
         raw, starts = bytes(text), [*starts, size[0]]
         return PageText(raw.decode(), [Char(raw[starts[i]:starts[i + 1]].decode(), Rect(*boxes[i * 4:i * 4 + 4])) for i in range(size[1])])
 
+    def export(self, first=0, last=None, format="markdown"):
+        """Pages `first` up to `last`, which is left out, as "text", "markdown" or "html"."""
+        last = self.page_count if last is None else last
+        return self._kept(self._native.export, first, last, ("text", "markdown", "html").index(format)).decode()
+
+    def layers(self):
+        reader = _Reader(self._kept(self._native.layers))
+        return reader.list(lambda: Layer(reader.take("?")[0], reader.string()))
+
+    def show_layer(self, index, shown):
+        """Shows or hides the layer at that place in `layers`, from now on."""
+        with self._lock:
+            self._call(self._native.show_layer, index, shown)
+
+    def turn_view(self, quarters):
+        """Turns every page clockwise by quarter turns, on top of those before. Sizes, text, links and fields turn along."""
+        with self._lock:
+            self._call(self._native.turn_view, quarters)
+
     def links(self, page):
         reader = _Reader(self._kept(self._native.links, page))
         return reader.list(reader.link)
@@ -326,6 +366,18 @@ class Document:
         reader = _Reader(self._kept(self._native.fields, page))
         return reader.list(reader.field)
 
+    def attachments(self):
+        reader = _Reader(self._kept(self._native.attachments))
+
+        def attachment():
+            *texts, (size, page) = *(reader.string() for _ in range(5)), reader.take("QI")
+            return Attachment(*texts, size, None if page == 0xffffffff else page)
+        return reader.list(attachment)
+
+    def attachment(self, index):
+        """The bytes of the attachment at that place in `attachments`."""
+        return self._kept(self._native.attachment, index)
+
     def set_field(self, field, value):
         """Fills in a field that `fields` answered: text, True or False for a box or radio button, or a list of rows for a list."""
         with self._lock:
@@ -339,3 +391,65 @@ class Document:
     def save(self):
         """The bytes of the file with what was filled in."""
         return self._kept(self._native.save)
+
+
+class NewFile:
+    """Puts a new file together from pages of others: merges, splits, reorders and turns them.
+
+        new = blood_pdf.NewFile()
+        new.add(first)
+        new.add(second, pages=[2, 0], turn=1)
+        pathlib.Path("out.pdf").write_bytes(new.save())
+
+    Whatever holds for the whole file, such as its title or `make_smaller`, comes before the first `add`. A file can be saved once.
+    """
+    _DETAILS = ("title", "author", "subject", "keywords", "creator", "producer", "created", "modified")
+
+    def __init__(self):
+        self._native, self._handle, self._order = _native(), ctypes.c_uint64(), []
+        self._run(self._native.edit_new, ctypes.byref(self._handle))
+
+    def __del__(self):
+        if getattr(self, "_handle", None):
+            self._run(self._native.edit_close, self._handle)
+
+    def _run(self, function, *args):
+        self._native.lib.blood_thread_enter()
+        return Document._check(function(*args))
+
+    def add(self, document, pages=None, turn=0):
+        """Adds the pages with these numbers, or all, turned clockwise by quarter turns. Add each document once, with every page you want of
+        it. Fails when fields were filled in: add what `Document.save` answers instead."""
+        pages = list(range(document.page_count) if pages is None else pages)
+        picks = [n for page in pages for n in (page, turn % 4)]
+        with document._lock:
+            if not document._handle:
+                raise Error(-7)
+            first = self._run(self._native.edit_take, self._handle, document._handle, document._data, (ctypes.c_uint32 * len(picks))(*picks))
+        self._order += range(first, first + len(pages))
+
+    def add_blank(self, width=595, height=842):
+        """Adds an empty page of that size in points."""
+        self._order.append(self._run(self._native.edit_blank, self._handle, width, height))
+
+    def attach(self, name, body, type="", description=""):
+        self._run(self._native.edit_attach, self._handle, name.encode(), type.encode(), description.encode(), body)
+
+    def set_detail(self, name, text):
+        """Sets "title", "author", "subject", "keywords", "creator", "producer", "created" or "modified". Empty text takes it away. Dates are
+        like "2024-05-31T09:30:00+02:00". Call this before `add`."""
+        self._run(self._native.edit_detail, self._handle, self._DETAILS.index(name), text.encode())
+
+    def unlock(self):
+        """Writes the file without encryption. Else it is protected as the first document added is. Call this before `add`."""
+        self._run(self._native.edit_unlock, self._handle)
+
+    def make_smaller(self, dots_per_inch=150, quality=75):
+        """Compresses everything again, and brings images down to that many pixels per inch unless it is 0. Call this before `add`."""
+        self._run(self._native.edit_smaller, self._handle, dots_per_inch, quality)
+
+    def save(self):
+        self._run(self._native.edit_order, self._handle, (ctypes.c_uint32 * len(self._order))(*self._order))
+        out = (ctypes.c_uint8 * self._run(self._native.edit_finish, self._handle))()
+        self._run(self._native.edit_copy, self._handle, out)
+        return bytes(out)

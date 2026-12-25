@@ -27,6 +27,19 @@ by Poppler as reference, pixel difference and text match per file.
    page at 2x at or under hayro on the same machine: met with two threads, and about level with one (36 ms
    against 36 on the Linux VM; not yet timed again on a Mac). See "Speed" in `docs/evaluation.md`.
 
+## Opening files
+
+`pdf/` is a changed copy of the reading half of Blood's `pkg/pdf`. A part of the cross-reference table with 1,024 rows or more stays
+where it is, and a row is read when its object is asked for (`pdf/xref.blood`). In a file with 4,096 objects or more, a page is found through the
+`/Count`s of the tree, which are checked at the top when the file is opened; when they turn out wrong the whole tree is walked
+(`pdf/pages.blood`). So a file with damage in a page nobody looks at opens, and the damage is mended when that page is asked for.
+Links, the outline and form fields still walk the whole tree the first time.
+
+The command line tool and `Source::file` in Rust map the file, so only what a page needs is read from the disk. Files may be larger than 512 MB; copies made to mend or
+decrypt one may not. Once 64 MB of objects are held, the next page starts over with an empty store (`Document.slim`).
+
+`tools/make_big_pdfs.py` writes the large files that the numbers in `docs/evaluation.md` come from.
+
 ## Text
 
 `render/pdffont.blood` finds the glyph, width and text of each character code. Glyphs are paths,
@@ -77,8 +90,13 @@ ICC profiles, CalRGB and CalGray into sRGB: relative to the white of the paper, 
 levels of sRGB counts as sRGB. Profiles without color tables for the channels they name are left out, and the number of
 channels then picks gray, RGB or CMYK. DefaultGray, DefaultRGB and DefaultCMYK are followed. CMYK without a profile blends the
 16 full mixes of ink, measured from Poppler's output. `render/jpeg_scan.blood` reads baseline
-JPEGs in one pass, at any of the four sizes and with all their channels; `pkg/image` gets the progressive and the odd ones.
-It returns CMYK with the black already mixed in, so it has to decode those twice to get the four inks apart.
+JPEGs in one pass, at any of the four sizes and with all their channels, and turns each row of blocks into colors while it is
+still in the cache. `jpeg_parts.blood` does the same for progressive files and those with a scan for each channel, whose coefficients it
+has to keep. `jpeg_block.blood` has the transform and the colors, 8 and 16 values at a time. `pkg/image` gets the odd and the damaged
+ones. It returns CMYK with the black already mixed in, so it has to decode those twice to get the four inks apart.
+
+When most of a large JPEG or JPEG 2000 image is outside the tile, only the lines that show are decoded (`PictureSlice`). Whoever
+comes back for a third slice gets the whole. With one strip of the page for each thread, that spreads the work on one image over them.
 
 An image that cannot be decoded is left out, and `Stats.skipped_images` counts it.
 
@@ -170,6 +188,18 @@ requests (`take_requests`): the host asks the reader first. `take_changed` names
 `render/submit.blood` makes the data of a form as HTML, FDF, XFDF or the whole PDF, for a host to send. The Blood viewer has no network: after
 a yes from the reader it opens the address with short HTML data in the browser, and keeps anything else in a file next to the original.
 
+Other scripts need the interpreter in `script/js*.blood`: a lexer, a parser and an evaluator over plain vectors, with its own patterns
+(`js_regex.blood`) and the parts of Acrobat's objects that forms use (`js_acrobat.blood`). A host asks for it by handing `script.run_all`
+instead of `script.run_plain` to `set_field_with`, `press_with` and `start_with`; a program that never names it does not link it, and it adds
+about 0.3 MB to one that does. Scripts of the document run first, once. Fields run their scripts for typing, checking, entering and leaving;
+boxes run theirs for the mouse going down before they change. What is worked out for a field passes its check too, since many forms show and
+hide their totals there.
+
+Scripts are untrusted. They see a copy of the fields and can only ask the host for anything else. Each may take 3 million steps, 48 MB and 240
+levels, which fits in a stack of 512 KB, and after three that had to be stopped none run any more. `js_tests.blood` compares some 300
+expressions with what Node gives. Left out: classes, spread, destructuring, generators, promises, getters, and characters outside the
+basic plane count as one, not two. Of Acrobat's side: colors and pictures set by scripts, timers, templates, sounds and databases.
+
 A typed number may have the marks and the currency its field shows, which Acrobat refuses. An empty field counts as 0 in a sum or an average.
 
 Left out for now: rich text styles, cloudy borders, icons on push buttons, signing, and saving a file that was both damaged and encrypted.
@@ -188,7 +218,35 @@ page as we do. Its copies of the pdf.js and PDFBox test files open in qpdf and P
 
 Handles number what is added in order, so the Rust crate brings each thread's handle up to date by making the same changes again.
 
+In the viewer, `viewer/marking.blood` has the tools, the picked annotation, the box for its text and the list of comments, and
+`viewer/layout/marks.blood` the geometry, tested without a window. A drag only draws an outline; the document changes once, when the button
+comes up, and the tiles under what changed are drawn again. Marking uses the text selection, so it follows words and lines. No author is
+written, since the viewer does not ask for a name.
+
+In the GPUI view, `rust/gpui/src/view/marks.rs` does the same, with a bar of tools that a host can replace by calling the view's methods.
+Edits wait in one queue with those to form fields, and the job that puts them in also reads the changed pages' annotations again, so
+saving never misses one. The sidebar lists the comments, and reads the pages a slice at a time once it does. The host sets the author.
+
 Left out for now: attaching files, pictures as stamps, rich text, callouts, and cloudy borders.
+
+## Changing pages
+
+`render/newfile.blood` writes a new file from pages of others, for reordering, deleting, turning, inserting, extracting, splitting and merging.
+Unlike `Document.save`, which adds to the original, it starts from nothing: `assemble.blood` copies only what the taken pages reach, so a deleted
+page is gone from the file. The first document gives the details, layers and settings; later ones add their outline, fields and attachments.
+Fields of the same name get a new one. Streams that are the same are stored once, and small objects are packed together. Neither original changes.
+
+`attach.blood` lists, reads, adds and leaves out attachments, `details.blood` sets the document's details and outline, and `relock.blood` its password
+(AES, 256 bits). A file keeps the password it had unless told otherwise. `shrink.blood` makes a smaller copy by compressing again, and on request
+brings color images down to a resolution, as JPEGs, but only when that is smaller. C has these as `pdfr_edit_*` (`edit_cabi.blood`), Rust as `NewFile`, and the command
+line as `edit`. The random bytes a password needs come from the caller, since `render/` has no way to ask the system.
+
+A signature can't hold in a file that is written anew, so its value is left out and the field stays. So is the XML copy of a form.
+What was filled in or annotated has to be saved first; `NewFile` in Rust does that by itself.
+
+`tools/check_edits.py` puts files through eight edits, compares pages with the original as PDFium and MuPDF draw them, and has Poppler read the result.
+
+The Blood viewer has no controls for this yet. Left out for now: files both damaged and encrypted keep no password, and fonts are not cut down to the letters used.
 
 ## Encryption
 
@@ -218,18 +276,49 @@ asked over the network. RSA is in `sign/rsa.blood`, because Blood's `pkg/tls` ha
 vectors that `tools/wycheproof.py` runs. The elliptic curves P-256 and P-384 are Blood's own, and so are Ed25519 and the digests. None of
 this has been audited.
 
+Signing adds to the file, so signatures it already has stay valid. `sign/keys.blood` reads a key with its certificates from `.p12` or PEM,
+also the old Triple DES and RC2 forms that a Mac's keychain writes. `render/sign_place.blood` writes the field, what it shows, and a
+gap; `sign/make.blood` fills the gap with a PAdES baseline (B-B) signature, after it has checked that signature itself. Signing is refused with a certificate that ran out or
+does not fit the key, and for a document that was certified as final. It puts no timestamp in, because that takes the network.
+
+The viewer checks once the first pages are drawn, and shows the result under its toolbar with every check behind "Details"
+(`viewer/signed.blood`). The document's line is that of its worst signature. The C interface for it is a package of its own, `signlib/`. Its name begins with that of the
+other part, so `blood build pdfrender.cabi --emit staticlib` puts both in one library, and `blood build pdfrender` has none of it. The Rust
+crate does the first with its feature `signatures`; a caller of C says whom it trusts and what time it is.
+In the GPUI view it is an element of its own, `PdfSignatures`, which the host puts above the pages.
+
+`tools/check_signatures.py` makes throwaway certificates and compares both directions with pyHanko and pdfsig: 28 files that pyHanko
+signed, changed and tampered with, and 20 that blood-pdf signed, among them encrypted, turned, compressed and already signed ones. Poppler 24.02 cannot check
+Ed25519, and pyHanko calls a note added later a forbidden change where we say "unsure".
+
+6,000 randomly altered copies of signed files and key files crashed nothing, and no signature whose signed part had changed came out as
+valid. Those still valid had changes only after the signed part, or in parts of the signature that nobody signs; pyHanko accepts these too
+where it can read the file.
+
 Left out: other curves such as P-521 and Brainpool, limits on names in certificates, changes to encrypted files after signing (reported
 as not known), and several signers in one signature.
 
 ## Viewer
 
 `viewer/window.blood` holds the state and the loop, `draw.blood` what the window shows, `password.blood` the
-prompt for encrypted files, `form.blood` filling in forms. `viewer/layout` has everything that needs no window, with its tests: where pages
+prompt for encrypted files, `form.blood` filling in forms, `looks.blood` the layouts and the side list. `viewer/layout` has everything that needs no window, with its tests: where pages
 sit, what a click takes, highlight boxes, and the search.
 
 Each turn of the loop does one piece of work: a missing tile first, then the text of the pages in the window,
 then one more page of the search. The search starts at the reader's page, stops at 10,000 matches, and
 keeps each page's text so that the next one is quicker.
+
+`looks.blood` has the ways to look at a document: one or two pages across, one row at a time, turned, dark or sepia paper, layers off, a
+presentation, and the list beside the pages with small pictures of them. `viewer/layout` puts pages in rows for that. A file's own wish
+for layout and side panel is followed when it opens. A presentation takes the whole screen. Changed colors, layers or turns drop every tile and draw them again.
+
+`print.blood` is the print panel. It finds printers with `lpstat` and hands `Document.print_copy` to `lp`, each choice an argument of its own
+(`viewer/layout/printing.blood`, the same rules as `printer.rs` in the GPUI view). A document that does not allow printing gets no button for
+it, and one that asks to be printed only opens the panel. `details.blood` lists the document's properties. A search can match case and take
+whole words only.
+
+`last.blood` opens a file where it was last left. It keeps a fingerprint of the file, a page and a height for the last 500 files, never a
+name, in the folder each system has for such things (`~/.local/state/blood-pdf-viewer` on Linux). It is written when the window closes.
 
 A link in a file can name any program's address, so only `http`, `https` and `mailto` ones open. The address goes
 to the system's opener as one argument, never through a shell.
@@ -240,7 +329,13 @@ Lists open a list of rows. A value goes into the document when the reader leaves
 fields of that name are drawn again. Tab follows the order the fields have in the file. The copy goes next to the original under
 a name that is free, because `ui` has no save dialog on Linux.
 
-Left out for now: signing, links to other files, and reaching links without a pointer.
+Tab goes to the next link or field on any page and Enter follows a link (`access.blood`). Copied text runs on within a paragraph. For screen
+readers the parts of the pages in the window lie under them as unseen text, in reading order. `ui` has no roles for headings, table cells
+or links on a page, so what a part is follows its text as a value, and a link is not told apart. `ui` passes this on on a Mac but not
+on Linux, where it is left out; nobody has listened to it yet.
+
+Left out for now: signing and links to other files. The text without its pages (`prose.blood`, Ctrl or Cmd with `T`) shows one page's
+text at a time, with figures drawn from the page; its links, bold and italic words, and the marks of a search are still to come.
 
 ## Graphics card
 
@@ -261,7 +356,9 @@ card only as a `CVPixelBuffer` on macOS and iOS, so elsewhere the pixels would c
 
 `rust/gpui` is a crate of its own, `blood-pdf-gpui`, so that `blood-pdf` stays free of GPUI. `PdfView` is a GPUI view that fills the
 element it is put in: scrolling, zoom, selection and copy, search, links, Back, the password box, and filling in forms. `PdfSidebar` is a second view,
-for beside it: small pictures of the pages, the outline, the layers, and what a search found (`sidebar.rs`). The toolbar is up to the host; `examples/viewer.rs` has both. It uses GPUI 0.3 from crates.io and needs Rust 1.100.
+for beside it: small pictures of the pages, the outline, the layers, the attached files, and what a search found (`sidebar.rs`). Pages are chosen in the list, also with Shift and Command or Control, and
+then deleted, turned, dragged to another place or taken out as a file, with undo (`view/pages.rs`). Each change writes a new file in memory that takes the place of the one shown; the host
+stores it with `save`, as it does a filled-in form. The toolbar is up to the host; `examples/viewer.rs` has both. It uses GPUI 0.3 from crates.io and needs Rust 1.100.
 
 The design follows the Blood viewer: `layout.rs`, `finder.rs` and `words.rs` need no window and have their tests, `view.rs` holds the state,
 `paint.rs` paints and listens to the pointer. Pages are drawn and read on up to three threads of the view's own, with 8 MB of stack, since macOS
@@ -279,7 +376,49 @@ its own, at least as high as the view, so the same code scrolls, draws and hits 
 `view/look.rs` has what changes the looks and not the file: rows, turned pages, paper colors, layers, presentation, and small pictures of pages for a
 list. A file's own wish for a layout and a first page is followed, but not its zoom.
 
-Left out for now: reaching links without a pointer, screen readers, and what the Blood viewer leaves out of forms.
+`view/host.rs` has what a host such as Matty sets or takes over. `set_words` puts the view's texts in another language. With
+`set_host_controls` the host draws the search and password boxes with its own controls and feeds them through `search_for`, `search_summary`,
+`unlock` and `notice`. `set_time_limit` gives up a file that keeps a thread busy for too long: a thread cannot be stopped, so the view leaves it
+behind and drops the document, unless something was filled in. Memory has no such limit. Escape and Find go on to the host when the view has no use for them.
+
+`stops.rs` reaches links with the keyboard: Tab goes to the next link or field on any page, Enter follows a link, Escape leaves it, and past
+the last one the keyboard goes on to what follows the view. In a field, Tab stays with the fields.
+
+`reading.rs` shows the text without its pages, in one column that fits the view (`PdfView::set_reading`, Ctrl or Cmd with `8`): headings, lists,
+tables, code, links, and figures drawn from the page. Zooming changes the size of the text, search marks its hits, and the reader stays on the
+page they were on. Not there yet: selecting text, scrolling to a hit within its page, a scroll bar, and paragraphs that go on past the end of a page.
+
+`access.rs` lays a node over each part of the pages around the view for screen readers: headings with their level, paragraphs, lists, tables
+with rows and columns, figures with their description, links and fields. They come from `Document::structure`, off the main thread, and only
+once something has asked the window for them. Page numbers and other decoration are left out. The tree is tested; it has not been tried with
+VoiceOver, NVDA or Orca.
+
+`view/tool.rs` and `view/measure.rs` have what the pointer does besides selecting text: moving pages, zooming to a box, copying a box as a picture,
+and measuring from click to click. `render/measure.blood` reads the scales a drawing states for parts of its pages (`Document.scales`); a page
+without one is measured in millimeters of paper, and a host can set a scale of its own. Maps with coordinates are not read.
+`view/motion.rs` scrolls the pages by themselves and times the slides of a presentation.
+
+Left out for now: what the Blood viewer leaves out of forms.
+
+## Structure and reading order
+
+`Document.page_text` gives a page in reading order and says what its parts are (`PageText.nodes`): headings, paragraphs, lists,
+tables with rows and cells, figures with their description, code, and decoration such as page numbers. `PageText.breaks` says how
+each space and line end splits the text, so that `copied` can put paragraphs and hyphenated words together again.
+
+In a tagged document `render/tags.blood` reads the structure once and `render/arrange.blood` puts each piece of marked content
+where the structure has it. When the tags cover less than 70% of a page's characters they are not believed. Without
+tags, `render/order.blood` looks for columns: bands of the page that share a gutter and have running text on both sides of it are
+read one column after the other. `render/blocks.blood` then tells headings by size and weight, lists by their bullets and numbers,
+tables by pieces that stand under each other, and paragraphs by spacing, indents and short last lines.
+
+`Document.export` writes pages as plain text, Markdown or HTML, also from C (`pdfr_export`), Rust (`Document::export`) and the command line
+(`blood-pdf FILE 0 markdown`). Links keep only web, mail and phone addresses.
+
+Left out for now: tables told by their ruling lines, headings that keep one level through a whole document without tags, images in
+the exported files, and the header cells that a cell of a tagged table names.
+
+`tools/compare_text.py` compares the words and their order with PDFium, MuPDF and pdftotext.
 
 ## Damaged files
 
@@ -297,12 +436,24 @@ read the document goes over to a clean copy, once.
 annotations of the ones that are off, in the text layer too. Membership dictionaries and visibility expressions work.
 `Document.layers` lists the layers and `Document.show_layer` switches one, by the same names in Rust.
 
+## Benchmark
+
+`bench/` compares speed, memory and size with the other engines. `bench/run.py` does all of it with one command. `bench/engines/driver.c`
+times every native engine with the same code, in a new process for each sample, and keeps opening, the first draw, redraws and whole
+documents apart. No engine is the reference for pictures: a page counts as right when two unrelated engines agree with it. Files are
+drawn from pinned test suites by the hash of their path. Numbers from it, and from nowhere else, may be used in public, and only from a real machine.
+
 ## Ways to look at a document
 
 `render/look.blood` holds what changes how pages look but not the file. `Document.turn_view` turns all pages by quarter turns; sizes,
 text, links, fields and destinations follow, so a viewer only asks again and drops its tiles. `recolor` puts drawn pixels on paper
 of another color; with dark paper, light and dark trade places and hues stay. `Document.opening` says how the file asks to be opened:
 layout, side panel, full screen, reading direction, and where to start. In Rust these are `turn_view`, `Bitmap::recolor` and `opening`.
+
+`render/print.blood` holds what printing needs. `Document.permissions` is what the author allows: everything once the owner's password
+opened the file. `Document.print_copy` is the file as it is now without its encryption, since CUPS opens no encrypted PDF. In the GPUI view,
+`printer.rs` hands that copy to `lp`, with each choice as an argument of its own and never through a shell. Windows has no `lp`, so printing
+there is still to do. A file that allows printing only for drafts prints like any other.
 
 What other viewers can do and we can't yet is listed in `docs/features.md`.
 

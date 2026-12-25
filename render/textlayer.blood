@@ -18,6 +18,20 @@ pub struct TextChar {
 pub struct PageText {
     pub text: std.bytes.Bytes,
     pub chars: Vec<TextChar>,
+    /// What `text` is made of, outermost first, each followed by what is in it. See `flow.blood`.
+    pub nodes: Vec<Node>,
+    /// For each character, how it splits the text: one of `BREAK_NONE` to `BREAK_BLOCK`.
+    pub breaks: Vec<u8>,
+    priv looks: Vec<Look>,
+    /// The look of the glyph being added.
+    priv look: Look,
+    /// Marked content; number 0 stands for none. `now` is the innermost one open, `open` those around it.
+    priv marks: Vec<Mark>,
+    priv open: Vec<u64>,
+    priv now: u64,
+    /// `Look.style` of each font, 255 where it is not known yet.
+    priv styles: Vec<u8>,
+    priv images: Vec<PlacedImage>,
     priv scalars: Vec<u32>,
     /// Which glyph each character came from; a ligature's share theirs.
     priv glyphs: Vec<u32>,
@@ -55,16 +69,27 @@ priv struct GlyphSpace {
 
 priv fn page_text_new(w: f64, h: f64) -> PageText {
     PageText {
-        text: std.bytes.Bytes.new(), chars: [], scalars: [], glyphs: [], glyph: 0, begin: svg.Pt { x: 0.0, y: 0.0 }, w, h,
+        text: std.bytes.Bytes.new(), chars: [], nodes: [], breaks: [], looks: [], look: look_new(), marks: [Mark {}], open: [], now: 0, styles: [], images: [], scalars: [], glyphs: [], glyph: 0, begin: svg.Pt { x: 0.0, y: 0.0 }, w, h,
         end: svg.Pt { x: 0.0, y: 0.0 }, dir: svg.Pt { x: 1.0, y: 0.0 }, em: 0.0, blank: true,
     }
+}
+
+/// Makes room for `n` characters.
+pub fn PageText.reserve(mut t: PageText, n: u64) {
+    t.text.reserve(n)
+    t.chars.reserve(n)
+    t.looks.reserve(n)
+    t.scalars.reserve(n)
+    t.glyphs.reserve(n)
 }
 
 priv fn push_char(mut t: PageText, scalar: u32, b: svg.BBox) {
     let offset = t.text.len().to_u32()
     t.scalars.push(scalar)
     t.glyphs.push(t.glyph)
-    let len = t.text.push_scalar(scalar).to_u32()
+    t.looks.push(t.look)
+    let len: u32 = 1
+    if scalar < 0x80 { t.text.push_byte(scalar.to_u8()) } else { len = t.text.push_scalar(scalar).to_u32() }
     t.chars.push(TextChar { offset, len, x0: b.min_x.to_f32(), y0: b.min_y.to_f32(), x1: b.max_x.to_f32(), y1: b.max_y.to_f32() })
 }
 
@@ -72,6 +97,13 @@ priv fn is_blank(c: u32) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\
 
 /// The box of `x0..x1` by `y0..y1` after `tf`.
 priv fn turned_box(tf: svg.Transform, x0: f64, y0: f64, x1: f64, y1: f64) -> svg.BBox {
+    if tf.b == 0.0 && tf.c == 0.0 {
+        let p = tf.apply(x0, y0)
+        let q = tf.apply(x1, y1)
+        if p.x.is_finite() && p.y.is_finite() && q.x.is_finite() && q.y.is_finite() {
+            return svg.BBox { valid: true, min_x: if q.x < p.x { q.x } else { p.x }, min_y: if q.y < p.y { q.y } else { p.y }, max_x: if q.x > p.x { q.x } else { p.x }, max_y: if q.y > p.y { q.y } else { p.y } }
+        }
+    }
     let b = svg.bbox_empty()
     for p in [tf.apply(x0, y0), tf.apply(x1, y0), tf.apply(x0, y1), tf.apply(x1, y1)] { svg.bbox_include(mut b, p.x, p.y) }
     b
@@ -90,22 +122,24 @@ priv fn drawn_before(t: PageText, scalar: u32, b: svg.BBox, near: f64) -> bool {
     false
 }
 
-/// Adds the text of one glyph.
-priv fn text_add(mut t: PageText, shown: [u32], g: GlyphSpace) {
-    if shown.len() == 0 { return }
-    let scalars: Vec<u32> = []
-    for c in shown { push_plain(c, mut scalars) }
+/// How long `v` is. Most lines run straight across or down.
+priv fn length_of(v: svg.Pt) -> f64 { if v.y == 0.0 { std.f64.abs(v.x) } else if v.x == 0.0 { std.f64.abs(v.y) } else { std.f64.hypot(v.x, v.y) } }
+
+/// Adds the text of one glyph, `scalars`.
+priv fn text_add(mut t: PageText, scalars: [u32], g: GlyphSpace, style: u8) {
+    if scalars.len() == 0 { return }
     let rtl = is_rtl(scalars[0])
     let start = if g.vertical { g.tf.apply(g.x1 / 2.0, g.y1) } else { g.tf.apply(0.0, 0.0) }
     let end = if g.vertical { g.tf.apply(g.x1 / 2.0, g.y0) } else { g.tf.apply(g.x1, 0.0) }
     let whole = turned_box(g.tf, 0.0, g.y0, g.x1, g.y1)
     if !whole.valid || whole.max_x < 0.0 || whole.max_y < 0.0 || whole.min_x > t.w || whole.min_y > t.h { return }
-    let em = if g.vertical { std.f64.hypot(g.tf.a, g.tf.b) } else { std.f64.hypot(g.tf.c, g.tf.d) }
+    let em = if g.vertical { length_of(svg.Pt { x: g.tf.a, y: g.tf.b }) } else { length_of(svg.Pt { x: g.tf.c, y: g.tf.d }) }
     let along = if g.vertical { svg.Pt { x: 0.0 - g.tf.c, y: 0.0 - g.tf.d } } else { svg.Pt { x: g.tf.a, y: g.tf.b } }
-    let reach = std.f64.hypot(along.x, along.y)
+    let reach = length_of(along)
     if !(em > 0.0) || !(reach > 0.0) { return }
     let dir = svg.Pt { x: along.x / reach, y: along.y / reach }
     let blank = scalars.len() == 1 && is_blank(scalars[0])
+    t.look = Look { em: em.to_f32(), base: start.y.to_f32(), style, flat: !g.vertical && std.f64.abs(dir.y) < 0.02, mark: t.now.to_u32() }
     if t.chars.len() > 0 {
         let size = std.num.max<f64>(em, t.em)
         let dx = start.x - t.end.x
@@ -113,6 +147,12 @@ priv fn text_add(mut t: PageText, shown: [u32], g: GlyphSpace) {
         let ahead = (dx * dir.x + dy * dir.y) / size
         let aside = std.f64.abs(dx * dir.y - dy * dir.x) / size
         if (ahead < -0.02 || aside > 0.02) && drawn_before(t, scalars[0], whole, em * 0.1) { return }
+        // An accent and its letter are drawn over each other.
+        if ahead < -0.1 && scalars.len() == 1 && !g.vertical && join_accent(mut t, scalars[0], whole) {
+            let onto = (end.x - t.end.x) * dir.x + (end.y - t.end.y) * dir.y
+            if onto > 0.0 { t.end = end }
+            return
+        }
         let turned = dir.x * t.dir.x + dir.y * t.dir.y < 0.9
         let gap = svg.BBox { valid: true, min_x: t.end.x, min_y: t.end.y, max_x: t.end.x, max_y: t.end.y }
         // Arabic and Hebrew drawn in reading order go back by the width of each glyph.
@@ -133,7 +173,7 @@ priv fn text_add(mut t: PageText, shown: [u32], g: GlyphSpace) {
         let c = scalars[i]
         let ok = c >= 32 && c <= 0x10_ffff && !(c >= 0xd800 && c < 0xe000)
         let k = (if rtl { scalars.len() - 1 - i } else { i }).to_f64()
-        let b = if g.vertical { turned_box(g.tf, 0.0, g.y1 + (g.y0 - g.y1) * k / n, g.x1, g.y1 + (g.y0 - g.y1) * (k + 1.0) / n) }
+        let b = if n == 1.0 && !g.vertical { whole } else if g.vertical { turned_box(g.tf, 0.0, g.y1 + (g.y0 - g.y1) * k / n, g.x1, g.y1 + (g.y0 - g.y1) * (k + 1.0) / n) }
             else { turned_box(g.tf, g.x1 * k / n, g.y0, g.x1 * (k + 1.0) / n, g.y1) }
         push_char(mut t, if ok { c } else if c < 32 { ' ' } else { 0xfffd }, b)
     }

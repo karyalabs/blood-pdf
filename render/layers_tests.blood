@@ -54,3 +54,9 @@ test "a layer whose use for viewing is off starts hidden without being asked for
     assert still_red("", "", "/OC /B BDC $COVER EMC")?
     assert !still_red("", "", "/OC /A BDC $COVER EMC")?
 }
+
+test "a mask set up inside a hidden layer does not show what follows it" {
+    let file = std.bytes.of_str("%PDF-1.5\n1 0 obj<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[7 0 R]/D<</OFF[7 0 R]>>>>>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 20 20]/Contents 4 0 R/Resources<</Properties<</A 7 0 R>>/ExtGState<</G<</SMask<</S/Alpha/G 5 0 R>>>>>>>>>>endobj\n4 0 obj<<>>stream\n/OC /A BDC /G gs $COVER EMC\nendstream endobj\n5 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 20 20]/Group<</S/Transparency>>>>stream\n$COVER\nendstream endobj\n7 0 obj<</Type/OCG/Name(First)>>endobj\n")
+    let d = Document.open(file.view_of())?
+    assert at(d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?, 10, 10) == 0xffffff
+}
