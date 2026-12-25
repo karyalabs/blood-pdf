@@ -29,8 +29,8 @@ by Poppler as reference, pixel difference and text match per file.
 
 ## Opening files
 
-`pdf/` is a changed copy of the reading half of Blood's `pkg/pdf`. A part of the cross-reference table with 1,024 rows or more stays
-where it is, and a row is read when its object is asked for (`pdf/xref.blood`). In a file with 4,096 objects or more, a page is found through the
+`pdf/` is a changed copy of the reading half of Blood's `pkg/pdf`. A part of the cross-reference table with 64 rows or more stays
+where it is, and a row is read when its object is asked for (`pdf/xref.blood`). In a file with 64 objects or more, a page is found through the
 `/Count`s of the tree, which are checked at the top when the file is opened; when they turn out wrong the whole tree is walked
 (`pdf/pages.blood`). So a file with damage in a page nobody looks at opens, and the damage is mended when that page is asked for.
 Links, the outline and form fields still walk the whole tree the first time.
