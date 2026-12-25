@@ -215,7 +215,15 @@ priv fn fill_cells(st: Spaces, space: u64, fs: Vec<Function>, area: PageBox, cel
     let v: [f64; 32] = [0.0; 32]
     let given = std.num.min<u64>(out.len() / LANES, 32)
     if parts > 32 { return cells.len() }
-    for j in 0..cells.len() {
+    let done: u64 = 0
+    if st.all[space] is .Cmyk && given == 4 {
+        while done + 4 <= cells.len() {
+            let four = cmyk_four(out.view_of(), done, LANES)
+            for i in 0..4u64 { plane[cells[done + i]] = four[i] }
+            done += 4
+        }
+    }
+    for j in done..cells.len() {
         for k in 0..given { v[k] = out[k * LANES + j] }
         plane[cells[j]] = space_color(st, space, v[0..std.num.max<u64>(parts, given)])
     }

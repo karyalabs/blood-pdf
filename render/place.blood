@@ -878,8 +878,32 @@ priv fn place_again(mut t: Placed, mark: u64, part: u8, src: [u8], w: u64, h: u6
 priv fn turn(mut out: Vec<u8>, mut spare: Vec<u8>, w: u64, h: u64, ch: u64) {
     std.mem.swap(mut out, mut spare)
     out.clear()
-    out.reserve(w * h * ch)
-    for y in 0..h { for x in 0..w { for c in 0..ch { out.push(spare[(x * h + y) * ch + c]) } } }
+    let n = w * h * ch
+    out.resize_u8(n, 0)
+    if spare.len() < n || ch != 1 && ch != 4 { return }
+    let from = spare.view_of()
+    let to = out.slice_mut(0, n)
+    // Squares small enough that all lines they touch stay at hand.
+    let top: u64 = 0
+    while top < h {
+        let end = std.num.min<u64>(top + TURNED, h)
+        let left: u64 = 0
+        while left < w {
+            let right = std.num.min<u64>(left + TURNED, w)
+            if ch == 4 { for x in left..right { turn_pixels(from[(x * h * 4)..((x + 1) * h * 4)], mut to, w, x, top, end) } }
+            else { for x in left..right { let line = from[(x * h)..((x + 1) * h)]; for y in top..end { to[y * w + x] = line[y] } } }
+            left = right
+        }
+        top = end
+    }
+}
+
+priv const TURNED: u64 = 32
+
+/// Puts pixels `top..end` of `line` into column `x` of `to`, whose lines have `w` pixels.
+@inline(always)
+priv fn turn_pixels(line: [u8], mut to: [u8], w: u64, x: u64, top: u64, end: u64) {
+    for y in top..end { std.bytes.store_u32_le_slice(mut to, (y * w + x) * 4, std.bytes.load_u32_le(line, y * 4)) }
 }
 
 /// Scales `src` into the page pixels of `at` for an upright picture.
@@ -1064,11 +1088,20 @@ priv fn paint_picture(mut p: Painter, mut canvas: [u8], canvas_w: u64, clip: u64
                 line[x * 4 + 3] = a
             }
         } else {
-            for x in 0..w { line[x * 4 + 3] = 255 }
+            fill_alpha(mut line)
             if covered { mul_row(mut p.mix.cov.slice_mut(0, w), p.placed.cover.view_of()[from..(from + w)]) }
         }
         lay_row(mut p.mix, mut canvas, canvas_w, y, at.x0, at.x1, line, ink)
     }
+}
+
+/// Makes the pixels of `line` opaque.
+@overflow(wrap)
+priv fn fill_alpha(mut line: [u8]) {
+    let i: u64 = 0
+    let full = std.simd.u32x8.splat(0xff00_0000)
+    while i + 32 <= line.len { std.simd.u32x8.store(std.simd.u32x8.load(line, i) | full, mut line, i); i += 32 }
+    while i + 4 <= line.len { line[i + 3] = 255; i += 4 }
 }
 
 /// Which part of a picture's height is wanted, from 0 at its first line to 1.
