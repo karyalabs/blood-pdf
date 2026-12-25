@@ -1,0 +1,132 @@
+namespace pdfrender
+
+/// One page of 100 by 200 with `annots`, and object 4.
+priv fn marked_file(page: str, object: str) -> Vec<u8> { nav_file("", [page.clone()], [object.clone()]) }
+
+priv fn drawn_whole(mut d: Document, file: [u8]) -> svg.Canvas fails { pdf.Error } {
+    let whole = Tile { x: 0, y: 0, w: 100, h: 200 }
+    let c = d.render(file, 0, 1.0, whole)?
+    while d.font_wanted() is .Some(slot) { d.add_font(slot, []); c = d.render(file, 0, 1.0, whole)? }
+    c
+}
+
+priv fn saved_whole(mut d: Document, file: [u8]) -> Vec<u8> fails { pdf.Error } {
+    let out = d.save(file)?
+    while d.font_wanted() is .Some(slot) { d.add_font(slot, []); out = d.save(file)? }
+    out
+}
+
+priv fn area(x0: f64, y0: f64, x1: f64, y1: f64) -> Area { Area { x0, y0, x1, y1 } }
+
+priv fn red_mark(kind: AnnotationKind, a: Area, points: Vec<Vec<f64>>) -> Annotation {
+    let m = Annotation.new(kind, a)
+    m.color = .Some(0xff0000)
+    m.width = 4.0
+    m.points = points.clone()
+    m.modified = "2026-12-25T06:39:00+05:30"
+    m
+}
+
+test "added annotations show at once, and the same from the saved file" {
+    let file = marked_file("", "null")
+    let d = Document.open(file.view_of())?
+    let _ = d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })?
+    let box = red_mark(.Rectangle, area(10.0, 10.0, 50.0, 50.0), [])
+    box.fill = .Some(0x00ff00)
+    box.author = "Zoë"
+    let note = d.add_annotation(file.view_of(), 0, box)?
+    let _ = d.add_annotation(file.view_of(), 0, red_mark(.Highlight, area(0.0, 0.0, 0.0, 0.0), [[10.0, 100.0, 60.0, 100.0, 10.0, 120.0, 60.0, 120.0]]))?
+    let line = red_mark(.Line, area(0.0, 0.0, 0.0, 0.0), [[10.0, 150.0, 90.0, 150.0]])
+    line.end = .ClosedArrow
+    line.opacity = 0.5
+    let _ = d.add_annotation(file.view_of(), 0, line)?
+    let _ = d.add_annotation(file.view_of(), 0, red_mark(.Ink, area(0.0, 0.0, 0.0, 0.0), [[10.0, 180.0, 90.0, 180.0], [20.0, 170.0, 20.0, 190.0]]))?
+    let answer = Annotation.new(.Note, area(10.0, 10.0, 30.0, 30.0))
+    answer.reply_to = note
+    answer.hidden = true
+    answer.text = "Yes\nहाँ"
+    let _ = d.add_annotation(file.view_of(), 0, answer)?
+    let c = drawn_whole(mut d, file.view_of())?
+    assert at(c, 12, 30) == 0xff0000 && at(c, 30, 30) == 0x00ff00 && at(c, 55, 30) == 0xffffff
+    assert at(c, 30, 110) == 0xff0000 && at(c, 30, 130) == 0xffffff
+    assert is_near(c, 40, 150, 0xff8080) && at(c, 50, 180) == 0xff0000 && at(c, 20, 172) == 0xff0000
+    let copy = saved_whole(mut d, file.view_of())?
+    assert std.bytes.eq(copy.view_of()[0..file.len()], file.view_of())
+    let again = Document.open(copy.view_of())?
+    assert again.render(copy.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })?.pixels == c.pixels
+    let all = again.annotations(copy.view_of(), 0)?
+    assert all.len() == 5
+    assert all[0].kind == .Rectangle && all[0].author == "Zoë" && all[0].color == .Some(0xff0000) && all[0].fill == .Some(0x00ff00) && same_area(all[0].area, box.area)
+    assert all[0].modified == "2026-12-25T06:39:00+05:30"
+    assert all[2].end == .ClosedArrow && is_close(all[2].opacity, 0.5) && same_points(all[2].points.view_of(), line.points.view_of())
+    assert all[3].points.len() == 2
+    assert all[4].reply_to == all[0].id && all[4].text == "Yes\nहाँ" && all[4].hidden
+}
+
+priv fn is_close(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.01 }
+
+test "a moved annotation keeps its own drawing, and one that changes color gets a new one" {
+    let file = marked_file("/Annots[<</Subtype/Square/Rect[10 150 50 190]/C[1 0 0]/AP<</N 4 0 R>>>>]", stream("/BBox[0 0 10 10]", "0 0 1 rg 0 0 10 10 re f"))
+    let d = Document.open(file.view_of())?
+    let a = d.annotations(file.view_of(), 0)?[0].clone()
+    a.area = area(50.0, 110.0, 90.0, 150.0)
+    d.change_annotation(file.view_of(), a)?
+    let c = drawn_whole(mut d, file.view_of())?
+    assert at(c, 30, 30) == 0xffffff && at(c, 70, 130) == 0x0000ff && at(c, 52, 112) == 0x0000ff
+    a.color = .Some(0x00ff00)
+    a.width = 4.0
+    d.change_annotation(file.view_of(), a)?
+    assert at(drawn_whole(mut d, file.view_of())?, 52, 130) == 0x00ff00 && at(drawn_whole(mut d, file.view_of())?, 70, 130) == 0xffffff
+    let copy = saved_whole(mut d, file.view_of())?
+    let again = Document.open(copy.view_of())?
+    assert at(drawn_whole(mut again, copy.view_of())?, 52, 130) == 0x00ff00
+    assert d.undo_annotation(file.view_of(), false) == .Some(0) && at(drawn_whole(mut d, file.view_of())?, 70, 130) == 0x0000ff
+    assert d.undo_annotation(file.view_of(), false) == .Some(0) && at(drawn_whole(mut d, file.view_of())?, 30, 30) == 0x0000ff
+    assert !d.is_changed() && d.save(file.view_of())? == file
+    assert d.undo_annotation(file.view_of(), false).is_none()
+    assert d.undo_annotation(file.view_of(), true) == .Some(0) && at(drawn_whole(mut d, file.view_of())?, 70, 130) == 0x0000ff
+}
+
+test "deleting takes the answers and the window along, and leaves links alone" {
+    let file = nav_file("", ["/Annots[4 0 R 5 0 R 6 0 R ${link("/Dest[3 0 R/Fit]")} 7 0 R]"], [
+        "<</Subtype/Text/Rect[10 20 30 40]/Contents(one)/Popup 6 0 R>>", "<</Subtype/Text/Rect[10 20 30 40]/IRT 4 0 R/Contents(two)>>",
+        "<</Subtype/Popup/Rect[10 20 30 40]/Parent 4 0 R>>", "<</Subtype/Text/Rect[50 20 70 40]/Contents(three)>>",
+    ])
+    let d = Document.open(file.view_of())?
+    let all = d.annotations(file.view_of(), 0)?
+    assert all.len() == 3 && all[1].reply_to == 4
+    d.delete_annotation(file.view_of(), 4)?
+    let copy = saved_whole(mut d, file.view_of())?
+    let again = Document.open(copy.view_of())?
+    let left = again.annotations(copy.view_of(), 0)?
+    assert left.len() == 1 && left[0].text == "three" && again.links(copy.view_of(), 0)?.len() == 1
+    let doc = pdf.parse_doc(copy.view_of())?
+    let page = pdf.get_obj(copy.view_of(), mut doc, 3)?
+    let list = dict_find(copy.view_of(), mut doc, page, "Annots")?
+    assert (if list is .Some(l) { array_len(doc, l) } else { 0 }) == 2
+}
+
+test "places hold on a page that is turned and cut" {
+    for turn in [0u64, 90, 180, 270] {
+        let file = marked_file("/Rotate $turn/CropBox[10 20 90 180]", "null")
+        let d = Document.open(file.view_of())?
+        let one = red_mark(.Polygon, area(0.0, 0.0, 0.0, 0.0), [[10.0, 10.0, 40.0, 10.0, 40.0, 30.0]])
+        let id = d.add_annotation(file.view_of(), 0, one)?
+        let got = d.annotations(file.view_of(), 0)?[0].clone()
+        assert got.id == id && same_points(got.points.view_of(), one.points.view_of())
+        // Stretched to twice the size from the same corner.
+        got.area.x1 += got.area.x1 - got.area.x0
+        got.area.y1 += got.area.y1 - got.area.y0
+        d.change_annotation(file.view_of(), got)?
+        let big = d.annotations(file.view_of(), 0)?[0].clone()
+        assert same_area(big.area, got.area) && is_close(big.points[0][2] - big.points[0][0], 60.0) && is_close(big.points[0][5] - big.points[0][3], 40.0)
+    }
+}
+
+test "what cannot be done is refused" {
+    let file = marked_file("/Annots[${link("/Dest[3 0 R/Fit]")}]", "null")
+    let d = Document.open(file.view_of())?
+    assert (try d.add_annotation(file.view_of(), 0, red_mark(.Line, area(1.0, 1.0, 2.0, 2.0), []))).is_err()
+    assert (try d.add_annotation(file.view_of(), 0, red_mark(.Rectangle, area(1.0, 1.0, 1.0, 1.0), []))).is_err()
+    assert (try d.delete_annotation(file.view_of(), 99)).is_err() && !d.is_changed()
+}

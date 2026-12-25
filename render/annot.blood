@@ -18,12 +18,10 @@ priv struct Appearance {
 }
 
 /// The appearances page `p` shows, in drawing order. Damaged annotations are left out.
-priv fn page_appearances(data: [u8], mut doc: pdf.Doc, form: Form, p: pdf.PageInfo, layers: Layers) -> Vec<Appearance> {
+priv fn page_appearances(data: [u8], mut doc: pdf.Doc, form: Form, marks: Marks, p: pdf.PageInfo, layers: Layers) -> Vec<Appearance> {
     let out: Vec<Appearance> = []
-    let .Some(page) = (try pdf.get_obj(data, mut doc, p.obj_num)).ok() else { return out }
-    let .Some(list) = (try dict_find(data, mut doc, page, "Annots")).ok() ?? .None else { return out }
-    for i in 0..array_len(doc, list) {
-        let .Some(a) = (try array_item(data, mut doc, list, i)).ok() ?? .None else { continue }
+    for e in marks_on(data, mut doc, marks, p) {
+        let a = e.id
         if switched_off(layers, data, mut doc, a) { continue }
         let shown = (try appearance_of(data, mut doc, form, a)).ok() ?? .None
         if shown is .Some(found) { out.push(found) }

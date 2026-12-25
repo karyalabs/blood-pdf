@@ -255,8 +255,8 @@ pub fn Document.set_field(mut d: Document, data: [u8], id: u64, value: FieldValu
     d.loaded = .None
 }
 
-/// Whether anything was filled in since the file was opened.
-pub fn Document.is_changed(d: Document) -> bool { !d.form.answers.is_empty() }
+/// Whether anything was filled in, or an annotation changed, since the file was opened.
+pub fn Document.is_changed(d: Document) -> bool { !d.form.answers.is_empty() || !d.marks.done.is_empty() }
 
 priv fn refused() -> pdf.Error { .Unsupported { what: "this value for this field" } }
 
