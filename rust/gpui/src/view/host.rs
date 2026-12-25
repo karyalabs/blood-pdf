@@ -48,6 +48,7 @@ pub struct PdfWords {
     /// A link into another file: `{path}`.
     pub other_file: SharedString,
     pub print: PrintWords,
+    pub about: AboutWords,
 }
 
 impl Default for PdfWords {
@@ -84,6 +85,7 @@ impl Default for PdfWords {
             not_opened: "Not opened from here: {address}".into(),
             other_file: "In another file: {path}".into(),
             print: PrintWords::default(),
+            about: AboutWords::default(),
         }
     }
 }

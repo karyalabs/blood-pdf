@@ -1,0 +1,134 @@
+/// C interface for putting new files together, over `NewFile`. `pdfr_edit_new` gives a handle; the calls that say what the new file
+/// is like come first, then `pdfr_edit_take` for each document, then `pdfr_edit_finish` and `pdfr_edit_copy`. Each returns 0 or more, or
+/// a negative code as in `cabi.blood`.
+namespace pdfrender.edit_cabi
+
+priv const UNREADABLE: i64 = -1
+priv const NO_SUCH_PAGE: i64 = -2
+priv const OUT_TOO_SMALL: i64 = -3
+priv const UNSUPPORTED: i64 = -4
+priv const LIMIT: i64 = -5
+priv const BUSY: i64 = -6
+priv const BAD_HANDLE: i64 = -7
+
+/// A new file, and its bytes once it is finished.
+pub struct Editing {
+    priv file: pdfrender.NewFile,
+    priv order: Vec<u64>,
+    priv done: Vec<u8>,
+}
+
+priv fn code_of(e: pdf.Error) -> i64 {
+    match e {
+        .Unsupported { .. } => UNSUPPORTED,
+        .LimitExceeded { .. } => LIMIT,
+        .InvalidPageRange { .. } => NO_SUCH_PAGE,
+        _ => UNREADABLE,
+    }
+}
+
+priv fn with_edit(handle: u64, f: (mut Editing) -> i64) -> i64 {
+    match std.hot.try_box_claim<Editing>(handle) {
+        .Claimed(e) => { let r = f(mut e); std.hot.box_put(handle, move e); r },
+        .Busy => BUSY,
+        .Invalid => BAD_HANDLE,
+    }
+}
+
+priv fn words(s: [u8]) -> Option<str> { (try std.text.from_utf8_slice(s)).ok() }
+
+/// Starts a new file and stores its handle in `handle`.
+@export("pdfr_edit_new")
+pub fn c_edit_new(mut handle: u64) -> i64 {
+    handle = 0
+    match std.hot.try_box_new_shared(Editing { file: pdfrender.NewFile.new(), order: [], done: [] }) {
+        .Ok(h) => { handle = h; 0 },
+        .Err(_) => LIMIT,
+    }
+}
+
+/// Frees a handle.
+@export("pdfr_edit_close")
+pub fn c_edit_close(handle: u64) -> i64 { if std.hot.try_box_drop<Editing>(handle) { 0 } else { BAD_HANDLE } }
+
+/// Writes the new file without encryption. Else it is protected as the first document is.
+@export("pdfr_edit_unlock")
+pub fn c_edit_unlock(handle: u64) -> i64 { with_edit(handle) { mut e => e.file.unlock(); 0 } }
+
+/// Encrypts the new file, as `NewFile.lock_with` says. `random` holds at least 68 random bytes.
+@export("pdfr_edit_lock")
+pub fn c_edit_lock(handle: u64, user: [u8], owner: [u8], rights: u32, random: [u8]) -> i64 {
+    with_edit(handle) { mut e => try { e.file.lock_with(user, owner, rights, random)?; 0 } catch { x => code_of(x) } }
+}
+
+/// Compresses everything again, and brings images down to `dots` pixels per inch unless that is 0.
+@export("pdfr_edit_smaller")
+pub fn c_edit_smaller(handle: u64, dots: f64, quality: u32) -> i64 { with_edit(handle) { mut e => e.file.make_smaller(dots, quality); 0 } }
+
+/// Sets detail `which`: 0 title, 1 author, 2 subject, 3 keywords, 4 creator, 5 producer, 6 created, 7 modified. Empty text takes it away.
+@export("pdfr_edit_detail")
+pub fn c_edit_detail(handle: u64, which: u32, text: [u8]) -> i64 {
+    if which >= 8 { return UNSUPPORTED }
+    let .Some(s) = words(text) else { return UNSUPPORTED }
+    with_edit(handle) { mut e => try { e.file.set_detail(pdfrender.DETAILS[which.to_u64()], s)?; 0 } catch { x => code_of(x) } }
+}
+
+/// Leaves attachment `index` out of the document that is taken next.
+@export("pdfr_edit_leave_out")
+pub fn c_edit_leave_out(handle: u64, index: u64) -> i64 { with_edit(handle) { mut e => e.file.leave_out(index); 0 } }
+
+/// Takes pages of the document behind `doc`, opened from `data`. `picks` has two numbers for each: the page, and quarter turns
+/// clockwise. Returns the number of the first in the new file; the others follow.
+@export("pdfr_edit_take")
+pub fn c_edit_take(handle: u64, doc: u64, data: [u8], picks: [u32]) -> i64 {
+    let list: Vec<pdfrender.Pick> = []
+    for i in 0..(picks.len() / 2) { list.push(pdfrender.Pick { page: picks[i * 2].to_u64(), turns: (picks[i * 2 + 1] % 4).to_u64() }) }
+    match std.hot.try_box_claim<pdfrender.Document>(doc) {
+        .Claimed(d) => {
+            let r = if d.matches(data) { with_edit(handle) { mut e => try { e.file.take(mut d, data, list.view_of())?.to_i64() } catch { x => code_of(x) } } } else { BAD_HANDLE }
+            std.hot.box_put(doc, move d)
+            r
+        },
+        .Busy => BUSY,
+        .Invalid => BAD_HANDLE,
+    }
+}
+
+/// Adds an empty page and returns its number.
+@export("pdfr_edit_blank")
+pub fn c_edit_blank(handle: u64, width: f64, height: f64) -> i64 { with_edit(handle) { mut e => try { e.file.blank(width, height)?.to_i64() } catch { x => code_of(x) } } }
+
+/// Attaches a file. `mime` and `description` may be empty.
+@export("pdfr_edit_attach")
+pub fn c_edit_attach(handle: u64, name: [u8], mime: [u8], description: [u8], body: [u8]) -> i64 {
+    let .Some(a) = words(name) else { return UNSUPPORTED }
+    let .Some(b) = words(mime) else { return UNSUPPORTED }
+    let .Some(c) = words(description) else { return UNSUPPORTED }
+    with_edit(handle) { mut e => e.file.attach(a, b, c, body); 0 }
+}
+
+/// Puts the pages in order: the numbers that `pdfr_edit_take` and `pdfr_edit_blank` gave out.
+@export("pdfr_edit_order")
+pub fn c_edit_order(handle: u64, order: [u32]) -> i64 {
+    with_edit(handle) { mut e => e.order.clear(); for i in order { e.order.push(i.to_u64()) }; 0 }
+}
+
+/// Gives the new file another outline, laid out as `outline_record` in `records.blood` describes. Comes after `pdfr_edit_order`, whose
+/// order its pages count in.
+@export("pdfr_edit_outline")
+pub fn c_edit_outline(handle: u64, record: [u8]) -> i64 {
+    let .Some(items) = pdfrender.read_outline(record) else { return UNSUPPORTED }
+    with_edit(handle) { mut e => try { e.file.set_outline(items, e.order.view_of())?; 0 } catch { x => code_of(x) } }
+}
+
+/// Finishes the file and returns its length. After this the handle is only good for `pdfr_edit_copy` and `pdfr_edit_close`.
+@export("pdfr_edit_finish")
+pub fn c_edit_finish(handle: u64) -> i64 {
+    with_edit(handle) { mut e => try { e.done = e.file.finish(e.order.view_of())?; e.done.len().to_i64() } catch { x => code_of(x) } }
+}
+
+/// Copies out the finished file. Returns -3 when `out` is too short.
+@export("pdfr_edit_copy")
+pub fn c_edit_copy(handle: u64, mut out: [u8]) -> i64 {
+    with_edit(handle) { mut e => if out.len() < e.done.len() { OUT_TOO_SMALL } else { let _ = std.slice.copy_bytes(mut out, e.done.view_of()); 0 } }
+}

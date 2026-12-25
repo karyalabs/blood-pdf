@@ -29,13 +29,13 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Full screen presentation | (A) X F O J | n/a | no | yes | 1 |
 | Open the way the file asks (layout, page, panel) | (A X F O J) | yes | no | yes | 1 |
 | Print | A X F (O) J | yes | no | yes, not on Windows | 1 |
-| Document properties | A X F (O J) | yes | part | part | 2 |
+| Document properties | A X F (O J) | yes | part | yes, not its fonts | 2 |
 | Find with match case, whole word, accents | (A X F J) | part | no | part | 2 |
 | List of all hits | (A) X F | yes | no | yes | 2 |
-| Zoom to a box (marquee), magnifier | X F (A O) | n/a | no | no | 2 |
-| Hand tool | (A X) F (O) J | n/a | no | no | 2 |
-| Copy part of a page as an image | X F (A O) | yes | no | no | 2 |
-| Remember the last page of a file | (A X F O J) | n/a | no | no | 2 |
+| Zoom to a box (marquee), magnifier | X F (A O) | n/a | no | the box | 2 |
+| Hand tool | (A X) F (O) J | n/a | no | yes | 2 |
+| Copy part of a page as an image | X F (A O) | yes | no | yes | 2 |
+| Remember the last page of a file | (A X F O J) | n/a | no | the host keeps it | 2 |
 | Page transitions, timed advance | X F (O) | no | no | no | 3 |
 | Automatic scrolling | X F (A O) | n/a | no | no | 3 |
 | Split window, several files in tabs | X F (A O) | n/a | no | no | 3 |
@@ -52,11 +52,11 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Feature | Who has it | Ours | Order |
 | --- | --- | --- | --- |
 | Show every kind of annotation, also without its own drawing | A X F O J P M | yes | |
-| Highlight, underline, strike out | (A) X (F) O J P M | engine, not in the windows yet | 1 |
-| Notes, text on the page, ink | (A) X (F) O J P M | engine, not in the windows yet | 1 |
-| Shapes, lines, arrows, stamps, callouts | (A) X (F O) P M | engine, not in the windows yet; callouts show only | 1 |
-| Move, restyle, delete, undo | (A) X (F) O J | engine, not in the windows yet | 1 |
-| List of comments, replies | (A) X (F) J | engine, not in the windows yet | 2 |
+| Highlight, underline, strike out | (A) X (F) O J P M | engine and Blood viewer, GPUI view next | 1 |
+| Notes, text on the page, ink | (A) X (F) O J P M | engine and Blood viewer, GPUI view next | 1 |
+| Shapes, lines, arrows, stamps, callouts | (A) X (F O) P M | engine and Blood viewer, GPUI view next; callouts show only | 1 |
+| Move, restyle, delete, undo | (A) X (F) O J | engine and Blood viewer, GPUI view next | 1 |
+| List of comments, replies | (A) X (F) J | engine and Blood viewer, GPUI view next | 2 |
 | Bring in and write out comments (FDF, XFDF) | X F (A) | no | 3 |
 | Compare two documents | X | no | 4 |
 

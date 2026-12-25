@@ -647,3 +647,86 @@ fn tables_and_figures_are_read_too(cx: &mut TestAppContext) {
     let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
     for part in ["Title", "Heading", "A paragraph with a link.", "ColumnHeader", "Value", "A black square"] { assert!(tree.contains(part), "{part} is not in {tree}"); }
 }
+
+#[gpui::test]
+fn tools_move_zoom_and_take_pictures(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(sample(), cx);
+    let drag = |cx: &mut VisualTestContext, button, from, to| {
+        cx.simulate_mouse_down(from, button, Modifiers::none());
+        cx.simulate_mouse_move(to, button, Modifiers::none());
+        cx.simulate_mouse_up(to, button, Modifiers::none());
+        cx.run_until_parked();
+    };
+    let at = |x: f32, y: f32| point(px(x), px(y));
+    let state = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| (v.layout.y / v.layout.backing, v.has_selection(), v.dragging()));
+    let top = state(cx).0;
+    view.update(cx, |v, cx| v.set_tool(Tool::Hand, cx));
+    drag(cx, MouseButton::Left, at(100.0, 250.0), at(100.0, 150.0));
+    assert_eq!(state(cx), (top + 100.0, false, false));
+    // The middle button moves the pages with any tool.
+    view.update(cx, |v, cx| v.set_tool(Tool::Text, cx));
+    drag(cx, MouseButton::Middle, at(100.0, 150.0), at(100.0, 250.0));
+    assert_eq!(state(cx), (top, false, false));
+
+    // The box fills the view, and its middle stays the middle.
+    let before = view.read_with(cx, |v, _| (v.zoom(), v.layout.mark_at(v.layout.vw / 2.0, v.layout.vh / 2.0)));
+    view.update(cx, |v, cx| v.set_tool(Tool::Zoom, cx));
+    drag(cx, MouseButton::Left, at(150.0, 112.5), at(250.0, 187.5));
+    let after = view.read_with(cx, |v, _| (v.zoom(), v.layout.mark_at(v.layout.vw / 2.0, v.layout.vh / 2.0)));
+    assert!((after.0 / before.0 - 4.0).abs() < 1e-6, "{before:?} {after:?}");
+    assert!((after.1.x - before.1.x).abs() < 0.5 && (after.1.y - before.1.y).abs() < 0.5, "{before:?} {after:?}");
+    cx.simulate_mouse_down(at(200.0, 150.0), MouseButton::Left, Modifiers::shift());
+    cx.simulate_mouse_up(at(200.0, 150.0), MouseButton::Left, Modifiers::shift());
+    assert!(view.read_with(cx, |v, _| v.zoom()) < after.0);
+
+    view.update(cx, |v, cx| { v.fit_width(cx); v.go_to_page(0, cx); v.set_tool(Tool::Picture, cx) });
+    let (from, to) = (on_page(&view, cx, 0, 0.0, 20.0), on_page(&view, cx, 0, 100.0, 60.0));
+    drag(cx, MouseButton::Left, from, to);
+    assert!(events.borrow().contains(&PdfEvent::PictureCopied));
+    let item = cx.read_from_clipboard().unwrap();
+    let Some(gpui::ClipboardEntry::Image(picture)) = item.entries().first() else { panic!("no picture") };
+    let picture = image::load_from_memory(&picture.bytes).unwrap().to_rgb8();
+    let (w, h) = (picture.width() as i32, picture.height() as i32);
+    assert!((w - 417).abs() < 6 && (h - 167).abs() < 6, "{w} by {h}");
+    assert!(picture.pixels().any(|p| p.0[0] < 40) && picture.pixels().any(|p| p.0 == [255; 3]));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(view.read_with(cx, |v, _| v.tool()), Tool::Text);
+}
+
+#[gpui::test]
+fn a_reader_comes_back_to_the_same_place(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    view.update(cx, |v, cx| {
+        v.set_flow(Flow { across: Across::Two, ..v.flow() }, cx);
+        v.set_zoom(3.0, cx);
+        v.go_to_page(1, cx);
+        v.wheel(0.0, -40.0, cx);
+    });
+    cx.run_until_parked();
+    let place = view.read_with(cx, |v, _| v.place()).unwrap();
+    view.update(cx, |v, cx| v.open(sample(), cx));
+    cx.run_until_parked();
+    assert_ne!(view.read_with(cx, |v, _| v.place()), Some(place));
+    view.update(cx, |v, cx| v.go_to_place(place, cx));
+    cx.run_until_parked();
+    let back = view.read_with(cx, |v, _| v.place()).unwrap();
+    assert_eq!((back.page, back.zoom, back.flow), (place.page, place.zoom, place.flow));
+    assert!((back.y - place.y).abs() < 0.6 && (back.x - place.x).abs() < 0.6, "{place:?} {back:?}");
+    // One from another file does no harm.
+    view.update(cx, |v, cx| v.go_to_place(PdfPlace { page: 99, y: f32::NAN, ..place }, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.page_count()), 3);
+}
+
+#[gpui::test]
+fn properties_name_what_there_is(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    cx.simulate_keystrokes(command!("d"));
+    cx.run_until_parked();
+    let all = view.read_with(cx, |v, _| v.properties());
+    assert_eq!(all[0], ("Pages".into(), "3".into()));
+    assert_eq!(all[1].1, "71 × 71 mm");
+    assert!(view.read_with(cx, |v, _| v.about));
+    cx.simulate_keystrokes("escape");
+    assert!(!view.read_with(cx, |v, _| v.about));
+}

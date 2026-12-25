@@ -27,6 +27,7 @@ Needs Blood 0.0.22 (`blood --version`), Clang 16+, and Rust for `rust/`.
 ```sh
 blood pkg lock && blood check && blood test
 blood build cli.main --strip-blame -o blood-pdf           # blood-pdf FILE PAGE SCALE OUT.ppm | FILE PAGE text|links|fields|outline|info | FILE 0 fill OUT.pdf NAME=VALUE ... | FILE 0 signatures | FILE PAGE sign OUT.pdf KEY.p12 ...
+./blood-pdf edit out.pdf a.pdf 3,1-2 b.pdf   # pages of files into a new one; `edit` alone lists what else it does
 python3 tools/make_test_pdfs.py /tmp/pdfs   # test PDFs are generated, never committed
 python3 tools/check_fonts.py /usr/share/fonts   # every glyph against FreeType
 cd rust && cargo run --release --example render -- /tmp/pdfs/vector.pdf
@@ -86,7 +87,10 @@ wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
 | Click a link; Ctrl with `[` | Follow it; go back |
 | Click a field, Tab, Shift Tab | Fill in a form: open a field, the next one, the one before |
 | Enter, Space, arrows up and down in a field | End a line or finish the field; change a check box; pick from a list |
-| Ctrl with `S` | Save a filled-in copy |
+| Ctrl with `E` | Show or hide the annotation tools |
+| Click an annotation; Delete | Pick it, then drag, resize, recolor or answer it; delete it |
+| Ctrl with `Z` / Shift and `Z` | Undo, redo a change to an annotation |
+| Ctrl with `S` | Save a copy with what was filled in and annotated |
 | Escape | Leave a field as it was, leave the search, or drop the selection |
 
 Web and mail links open in the system's own programs, and the window shows an address before you click it.

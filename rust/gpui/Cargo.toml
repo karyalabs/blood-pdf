@@ -17,7 +17,7 @@ east-asian = ["blood-pdf/east-asian"]
 blood-pdf = { path = "..", default-features = false }
 futures-channel = "0.3"
 gpui = { version = "0.3.0", default-features = false }
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 unicode-segmentation = "1"
 
 [dev-dependencies]

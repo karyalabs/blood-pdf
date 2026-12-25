@@ -9,6 +9,11 @@ priv fn arrange_text(mut d: Document, data: [u8], index: u64, mut t: PageText) {
         d.tags = .Some((try load_tags(bytes, mut d.doc, mut d.pages)).ok() ?? tags_none())
     }
     let f = flow_new()
+    let room = t.chars.len() + t.chars.len() / 8
+    f.chars.reserve(room)
+    f.scalars.reserve(room)
+    f.looks.reserve(room)
+    f.breaks.reserve(room)
     let taken: Vec<bool> = std.Vec.filled(t.chars.len(), true)
     if d.tags is .Some(tags) {
         let (from, to) = parts_of(tags, index)
