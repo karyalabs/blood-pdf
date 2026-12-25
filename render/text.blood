@@ -190,12 +190,14 @@ priv fn show_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u
     let .Some(name) = code_name(r.fonts.fonts[fi], c.value) else { return }
     let .Some(id) = (try dict_find(data, mut doc, procs, name)).ok() ?? .None else { return }
     let .Some(n) = content_number(mut r, data, mut doc, id) else { return }
+    let glyph = r.drawn_glyphs.get_cloned(id) ?? r.drawn_glyphs.len()
+    r.drawn_glyphs.insert(id, glyph)
     let em = svg.tf_mul(gs.ctm, place)
     let resources = if r.fonts.fonts[fi].resources.is_some() { r.fonts.fonts[fi].resources } else { f.resources }
     let within = Frame { resources, floor: 0, depth: f.depth + 1, content: 0, base: f.base }
     let pen = r.pen
     let line_start = r.line_start
-    if !(em.is_finite() && lay_type3(mut r, data, mut doc, mut canvas, canvas_w, gs, fi, n, em, within)) && r.fonts.wanted.is_none() {
+    if !(em.is_finite() && lay_type3(mut r, data, mut doc, mut canvas, canvas_w, gs, fi, n, glyph, em, within)) && r.fonts.wanted.is_none() {
         let inner = gs
         inner.ctm = svg.tf_mul(em, r.fonts.fonts[fi].matrix)
         inner.text = TextState {}
@@ -209,8 +211,8 @@ priv fn show_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u
 priv const MAX_ASIDE: f64 = 256.0
 
 /// Shows a Type 3 glyph that has no colors of its own like any other letter: drawn once, and kept. False when it has to be
-/// run, or when it needs a font first.
-priv fn lay_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, fi: u64, n: u64, em: svg.Transform, f: Frame) -> bool {
+/// run, or when it needs a font first. `n` is its content, and `glyph` its number among all of them.
+priv fn lay_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, gs: Gs, fi: u64, n: u64, glyph: u64, em: svg.Transform, f: Frame) -> bool {
     // Glyphs may take these over from the text around them.
     if gs.dash != 0 || gs.lw != 1.0 || gs.cap != .Butt || gs.join != .Miter || gs.miter != 10.0 { return false }
     let tf = letter_place(em)
@@ -218,7 +220,7 @@ priv fn lay_type3(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8
     tf.f = std.f64.floor(em.f + 0.002)
     if std.f64.abs(tf.e) > 1.0e6 || std.f64.abs(tf.f) > 1.0e6 { return false }
     let left = std.f64.floor(tf.e)
-    let k = n * 4 + ((tf.e - left) * LETTER_STEPS).to_u64()
+    let k = glyph * 4 + ((tf.e - left) * LETTER_STEPS).to_u64()
     let size = letter_size(mut r.paint.letters, fi, tf)
     while r.paint.letters.sizes[size].ids.len() <= k { r.paint.letters.sizes[size].ids.push(0); r.paint.letters.ids += 1 }
     let id = r.paint.letters.sizes[size].ids[k]

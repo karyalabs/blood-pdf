@@ -49,6 +49,8 @@ priv fn cut_fonts(mut n: NewFile, data: [u8], mut doc: pdf.Doc, infos: Vec<pdf.P
         if l.lost { return }
         if !done.insert(p.page) { continue }
         let info = infos[p.page]
+        // Letters may then be from fonts that the page itself does not name.
+        if ((try shared_resources(data, mut doc, info)).ok() ?? .None) is .Some(up) && part_of(data, mut doc, up, "Font").is_some() { return }
         let resources: Option<pdf.ObjId> = if info.inh_resources is .Some(r) { (try pdf.resolve_obj(data, mut doc, r)).ok() } else { .None }
         let content: Vec<u8> = []
         if (try page_contents(data, mut doc, info, mut content)).is_err() { return }
