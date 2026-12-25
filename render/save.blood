@@ -21,13 +21,19 @@ priv struct Tail {
     priv next: u64,
 }
 
-priv fn Tail.begin(mut t: Tail, num: u64, gen: u64) {
+priv fn tail_new(doc: pdf.Doc, original: [u8]) -> Tail {
+    let t = Tail { out: std.bytes.Bytes.new(), base: original.len(), table: [], next: std.num.max<u64>(doc.declared_size, 1) }
+    t.out.push_str("\n")
+    t
+}
+
+priv fn tail_begin(mut t: Tail, num: u64, gen: u64) {
     t.table.push((num, gen, t.base + t.out.len()))
     t.out.push_str("$num $gen obj\n")
 }
 
 /// The number for a new object: one that nothing has, whatever the file says its size is.
-priv fn Tail.number(mut t: Tail, data: [u8], mut doc: pdf.Doc) -> u64 {
+priv fn tail_number(mut t: Tail, data: [u8], mut doc: pdf.Doc) -> u64 {
     while (if (try pdf.get_obj(data, mut doc, t.next.to_u32())).ok() is .Some(id) { !(pdf.arena_get(doc.arena, id) is .Null) } else { true }) { t.next += 1 }
     t.next += 1
     t.next - 1
@@ -81,8 +87,7 @@ priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, loc
     let root = catalog(data, mut doc)?
     let seal = no_lock(root)
     if lock is .Some(l) { seal = Lock { key: l.key.clone(), strings: l.strings, streams: l.streams, dict: root, sealing: true } }
-    let t = Tail { out: std.bytes.Bytes.new(), base: original.len(), table: [], next: std.num.max<u64>(doc.declared_size, 1) }
-    t.out.push_str("\n")
+    let t = tail_new(doc, original)
     let all: Vec<Rewrite> = []
     let redraw = false
     let .Some(widgets) = form.widgets else { return [] }
@@ -102,7 +107,7 @@ priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, loc
             let made = written(mut r, data, mut doc, form, w.id)?
             if r.fonts.wanted.is_some() { return [] }
             let .Some(c) = made else { continue }
-            let n = t.number(data, mut doc)
+            let n = tail_number(mut t, data, mut doc)
             if put_drawing(mut t, data, mut doc, form, seal, w.id, c, n)? { redraw = true }
             all[i].drop.push("AP")
             all[i].add.push_str("/AP<</N $n 0 R>>")
@@ -127,7 +132,7 @@ priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, loc
     all.sort_by { a, b => a.num.cmp(b.num) }
     for one in all {
         let id = pdf.get_obj(data, mut doc, one.num)?
-        t.begin(one.num.to_u64(), one.gen.to_u64())
+        tail_begin(mut t, one.num.to_u64(), one.gen.to_u64())
         write_dict_with(mut t.out, data, mut doc, seal, id, one.num.to_u64(), one.gen.to_u64(), one.drop.view_of(), one.add.view_of())
         t.out.push_str("\nendobj\n")
     }
@@ -159,7 +164,7 @@ priv fn put_drawing(mut t: Tail, data: [u8], mut doc: pdf.Doc, form: Form, seal:
     let any = false
     let body = crypt(seal, seal.streams, n, 0, c.body.view_of())
     let (turn, w, h) = field_place(data, mut doc, a)? ?? (svg.tf_identity(), 0.0, 0.0)
-    t.begin(n, 0)
+    tail_begin(mut t, n, 0)
     t.out.push_str("<</Type/XObject/Subtype/Form/BBox[0 0 ")
     let o = ops_new()
     put_op(mut o, [w, h], "]/Matrix[")
@@ -248,7 +253,7 @@ priv fn finish(mut t: Tail, data: [u8], mut doc: pdf.Doc, original: [u8], locked
         for b in std.crypto.md5(t.out.view_of()) { push_hex(mut entries, b) }
         entries.push_str(">]")
     }
-    let own = if table { 0 } else { t.number(data, mut doc) }
+    let own = if table { 0 } else { tail_number(mut t, data, mut doc) }
     let start = t.base + t.out.len()
     if !table { t.table.push((own, 0, start)) }
     t.table.sort_by { a, b => a.0.cmp(b.0) }
