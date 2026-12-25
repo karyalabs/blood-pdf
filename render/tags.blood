@@ -1,0 +1,208 @@
+/// The structure of a tagged document: headings, paragraphs, lists, tables and figures, in reading order, and which marked
+/// content of which page belongs to each.
+namespace pdfrender
+
+/// Elements read at most, and how deep they may nest.
+priv const MAX_TAGS: u64 = 1_000_000
+priv const MAX_TAG_DEPTH: u64 = 96
+priv const NO_TAG: u32 = 0xffff_ffff
+
+/// What a part of a page is. The numbers are those of `structure_record`.
+@derive(Copy, Eq, Show)
+pub enum Role {
+    /// Holds others and says nothing itself. Left out of `PageText.nodes`.
+    Group,
+    Heading,
+    Paragraph,
+    List,
+    ListItem,
+    /// The bullet or number of a list item.
+    Label,
+    Table,
+    Row,
+    HeaderCell,
+    Cell,
+    Caption,
+    Figure,
+    Formula,
+    Quote,
+    Code,
+    Note,
+    /// A table of contents, and an entry of one.
+    Contents,
+    ContentsItem,
+    /// A running header, a page number or other decoration.
+    Artifact,
+}
+
+pub fn role_number(r: Role) -> u8 {
+    match r {
+        .Group => 0, .Heading => 1, .Paragraph => 2, .List => 3, .ListItem => 4, .Label => 5, .Table => 6, .Row => 7, .HeaderCell => 8, .Cell => 9,
+        .Caption => 10, .Figure => 11, .Formula => 12, .Quote => 13, .Code => 14, .Note => 15, .Contents => 16, .ContentsItem => 17, .Artifact => 18,
+    }
+}
+
+priv struct Tag {
+    priv role: Role,
+    /// 1 to 6 for headings.
+    priv level: u32,
+    priv parent: u32,
+    priv alt: str,
+    priv actual: Option<Vec<u32>>,
+    priv lang: str,
+    priv columns: u32,
+    priv rows: u32,
+}
+
+/// Content of a page that belongs to an element. One without a number stands for an element that has none, such as an
+/// empty table cell.
+@derive(Copy)
+priv struct TagPart {
+    priv page: u64,
+    priv order: u64,
+    priv tag: u32,
+    priv mcid: u32,
+    priv stream: Option<pdf.ObjId>,
+}
+
+priv struct Tags {
+    priv all: Vec<Tag>,
+    /// By page, in reading order.
+    priv parts: Vec<TagPart>,
+    priv lang: str,
+}
+
+priv struct TagReader {
+    priv out: Tags,
+    priv pages: Map<u32, u64>,
+    priv roles: Option<pdf.ObjId>,
+    priv seen: Set<u32>,
+    priv page: u64,
+}
+
+priv fn tags_none() -> Tags { Tags { all: [], parts: [], lang: "" } }
+
+priv fn load_tags(data: [u8], mut doc: pdf.Doc, mut all: pdf.Pages) -> Tags fails { pdf.Error } {
+    let root = catalog(data, mut doc)?
+    let lang = (try line_at(data, mut doc, root, "Lang")).ok() ?? ""
+    let out = tags_none()
+    out.lang = lang.clone()
+    let .Some(tree) = dict_find(data, mut doc, root, "StructTreeRoot")? else { return out }
+    let numbers: Map<u32, u64> = Map.new()
+    all.walk(data, mut doc)?
+    let pages = all.list()
+    for i in 0..pages.len() { numbers.insert(pages[i].obj_num, i) }
+    let roles = (try dict_find(data, mut doc, tree, "RoleMap")).ok() ?? .None
+    let r = TagReader { out: move out, pages: move numbers, roles, seen: Set.new(), page: 0 }
+    if raw_entry(data, doc, tree, "K") is .Some(kids) { read_kids(mut r, data, mut doc, kids, NO_TAG, .None, 0) }
+    r.out.parts.sort_by { a, b => if a.page == b.page { a.order.cmp(b.order) } else { a.page.cmp(b.page) } }
+    std.mem.replace(mut r.out, tags_none())
+}
+
+/// Reads what `K` holds, which is one kid or an array of them. Damaged ones are passed over.
+priv fn read_kids(mut r: TagReader, data: [u8], mut doc: pdf.Doc, kids: pdf.ObjId, parent: u32, page: Option<u64>, depth: u64) {
+    if depth > MAX_TAG_DEPTH { return }
+    let to = (try pdf.resolve_obj(data, mut doc, kids)).ok() ?? kids
+    if !(pdf.arena_get(doc.arena, to) is .Array { .. }) { let _ = try read_kid(mut r, data, mut doc, kids, parent, page, depth); return }
+    for i in 0..array_len(doc, to) {
+        let .Some(kid) = raw_item(doc, to, i) else { break }
+        let _ = try read_kid(mut r, data, mut doc, kid, parent, page, depth)
+    }
+}
+
+priv fn page_entry(r: TagReader, data: [u8], doc: pdf.Doc, dict: pdf.ObjId) -> Option<u64> {
+    let .Some(id) = raw_entry(data, doc, dict, "Pg") else { return .None }
+    r.pages.get_cloned(reference_of(doc, id).0)
+}
+
+priv fn add_tag_part(mut r: TagReader, page: Option<u64>, tag: u32, mcid: u32, stream: Option<pdf.ObjId>) {
+    if tag == NO_TAG { return }
+    if page is .Some(p) { r.page = p }
+    r.out.parts.push(TagPart { page: page ?? r.page, order: r.out.parts.len(), tag, mcid, stream })
+}
+
+priv fn read_kid(mut r: TagReader, data: [u8], mut doc: pdf.Doc, raw: pdf.ObjId, parent: u32, page: Option<u64>, depth: u64) fails { pdf.Error } {
+    let id = pdf.resolve_obj(data, mut doc, raw)?
+    if pdf.arena_get(doc.arena, id) is .Int(n) { if n >= 0 { add_tag_part(mut r, page, parent, n.to_u32(), .None) }; return }
+    if !(pdf.arena_get(doc.arena, id) is .Dict { .. }) { return }
+    let here = page_entry(r, data, doc, id)
+    let kind = name_at(data, mut doc, id, "Type")?
+    if kind == "OBJR" { return }
+    if raw_entry(data, doc, id, "S").is_none() {
+        if number_at(data, mut doc, id, "MCID")? is .Some(n) && n >= 0.0 {
+            let stream = dict_find(data, mut doc, id, "Stm")?
+            add_tag_part(mut r, if here.is_some() { here } else { page }, parent, n.to_u32(), stream)
+        }
+        return
+    }
+    let num = reference_of(doc, raw).0
+    if (num != 0 && !r.seen.insert(num)) || r.out.all.len() >= MAX_TAGS { return }
+    let tag = tag_new(r.roles, data, mut doc, id, parent)?
+    if tag.lang.is_empty() && parent != NO_TAG { tag.lang = r.out.all[parent.to_u64()].lang.clone() }
+    let at = r.out.all.len().to_u32()
+    r.out.all.push(move tag)
+    let before = r.out.parts.len()
+    let on = if here.is_some() { here } else { page }
+    if raw_entry(data, doc, id, "K") is .Some(kids) { read_kids(mut r, data, mut doc, kids, at, on, depth + 1) }
+    if r.out.parts.len() == before { add_tag_part(mut r, on, at, NO_MCID, .None) }
+}
+
+/// The standard type that `name` stands for.
+priv fn standard_role(roles: Option<pdf.ObjId>, data: [u8], mut doc: pdf.Doc, name: str) -> (Role, u32) {
+    let now = name.clone()
+    for _ in 0..8u64 {
+        if known_role(now) is .Some(found) { return found }
+        let .Some(map) = roles else { break }
+        let next = (try name_at(data, mut doc, map, now)).ok() ?? ""
+        if next.is_empty() || next == now { break }
+        now = move next
+    }
+    (.Group, 0)
+}
+
+priv fn known_role(name: str) -> Option<(Role, u32)> {
+    let role: Role = match name {
+        "P" => .Paragraph, "H" | "Title" => return .Some((.Heading, 1)),
+        "H1" => return .Some((.Heading, 1)), "H2" => return .Some((.Heading, 2)), "H3" => return .Some((.Heading, 3)),
+        "H4" => return .Some((.Heading, 4)), "H5" => return .Some((.Heading, 5)), "H6" => return .Some((.Heading, 6)),
+        "L" => .List, "LI" => .ListItem, "Lbl" => .Label, "Table" => .Table, "TR" => .Row, "TH" => .HeaderCell, "TD" => .Cell,
+        "Caption" => .Caption, "Figure" => .Figure, "Formula" => .Formula, "BlockQuote" => .Quote, "Code" => .Code,
+        "Note" | "FENote" => .Note, "TOC" => .Contents, "TOCI" => .ContentsItem, "Artifact" => .Artifact,
+        "Document" | "DocumentFragment" | "Part" | "Art" | "Sect" | "Div" | "Aside" | "Index" | "NonStruct" | "Private" | "Span" | "Quote" | "Reference" | "BibEntry"
+            | "Link" | "Annot" | "Form" | "LBody" | "THead" | "TBody" | "TFoot" | "Sub" | "Em" | "Strong" | "Ruby" | "Warichu" => .Group,
+        _ => return .None,
+    }
+    .Some((role, 0))
+}
+
+priv fn tag_new(roles: Option<pdf.ObjId>, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, parent: u32) -> Tag fails { pdf.Error } {
+    let name = name_at(data, mut doc, id, "S")?
+    let (role, level) = standard_role(roles, data, mut doc, name)
+    let actual: Option<Vec<u32>> = .None
+    if dict_find(data, mut doc, id, "ActualText")? is .Some(t) { actual = .Some(text_scalars(string_bytes(data, doc, t).view_of())) }
+    let tag = Tag {
+        role, level, parent, alt: line_at(data, mut doc, id, "Alt")?, actual: move actual, lang: line_at(data, mut doc, id, "Lang")?, columns: 1, rows: 1,
+    }
+    if role is .Cell || role is .HeaderCell {
+        if dict_find(data, mut doc, id, "A")? is .Some(a) {
+            let many = pdf.arena_get(doc.arena, a) is .Array { .. }
+            for i in 0..(if many { array_len(doc, a) } else { 1 }) {
+                let one = if many { array_item(data, mut doc, a, i)? ?? a } else { a }
+                if !(pdf.arena_get(doc.arena, one) is .Dict { .. }) { continue }
+                if number_at(data, mut doc, one, "ColSpan")? is .Some(n) && n >= 1.0 && n <= 1000.0 { tag.columns = n.to_u32() }
+                if number_at(data, mut doc, one, "RowSpan")? is .Some(n) && n >= 1.0 && n <= 1000.0 { tag.rows = n.to_u32() }
+            }
+        }
+    }
+    tag
+}
+
+/// The parts on page `index`, as a range of `parts`.
+priv fn parts_of(t: Tags, index: u64) -> (u64, u64) {
+    let lo: u64 = 0
+    let hi = t.parts.len()
+    while lo < hi { let mid = (lo + hi) / 2; if t.parts[mid].page < index { lo = mid + 1 } else { hi = mid } }
+    let to = lo
+    while to < t.parts.len() && t.parts[to].page == index { to += 1 }
+    (lo, to)
+}

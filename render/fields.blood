@@ -130,8 +130,10 @@ priv fn reference_of(doc: pdf.Doc, id: pdf.ObjId) -> (u32, u16) { if pdf.arena_g
 priv fn raw_entry(data: [u8], doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<pdf.ObjId> { pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key) }
 
 /// Finds the fields on all pages.
-priv fn find_widgets(mut form: Form, data: [u8], mut doc: pdf.Doc, pages: Vec<pdf.PageInfo>) {
+priv fn find_widgets(mut form: Form, data: [u8], mut doc: pdf.Doc, mut tree: pdf.Pages) {
     if form.widgets.is_some() { return }
+    let _ = try tree.walk(data, mut doc)
+    let pages = tree.list()
     let out: Vec<Widget> = []
     let seen: Set<pdf.ObjId> = Set.new()
     for page in 0..pages.len() {
@@ -225,11 +227,12 @@ priv fn even_lines(s: [u32]) -> Vec<u32> {
 
 /// The form fields on page `index`, which must be below `page_count`, in drawing order.
 pub fn Document.fields(mut d: Document, data: [u8], index: u64) -> Vec<Field> fails { pdf.Error } {
+    let info = sound_page(mut d, data, index)?
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let out: Vec<Field> = []
     need_form(mut d.form, bytes, mut d.doc)
-    let view = page_view(bytes, mut d.doc, d.pages[index])?
-    find_widgets(mut d.form, bytes, mut d.doc, d.pages)
+    let view = page_view(bytes, mut d.doc, info)?
+    find_widgets(mut d.form, bytes, mut d.doc, mut d.pages)
     if d.form.widgets is .Some(all) {
         for w in all {
             if w.page != index { continue }
@@ -246,7 +249,7 @@ pub fn Document.set_field(mut d: Document, data: [u8], id: u64, value: FieldValu
 /// `set_field` for a host that says how scripts run: `script.run_plain` knows calls of the standard functions, and `script.run_all` any script.
 pub fn Document.set_field_with(mut d: Document, data: [u8], id: u64, value: FieldValue, run: fn(mut script.World, str) -> bool) fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
-    need_work(mut d.form, bytes, mut d.doc, d.pages)
+    need_work(mut d.form, bytes, mut d.doc, mut d.pages)
     let w = std.mem.replace(mut d.form.work, work_blank())
     let done = try fill_field(bytes, mut d.doc, mut d.form, mut w, id, value, run)
     d.form.work = move w
@@ -254,8 +257,8 @@ pub fn Document.set_field_with(mut d: Document, data: [u8], id: u64, value: Fiel
     d.loaded = .None
 }
 
-/// Whether anything was filled in since the file was opened.
-pub fn Document.is_changed(d: Document) -> bool { !d.form.answers.is_empty() || d.form.displays.len() > 0 }
+/// Whether anything was filled in, or an annotation changed, since the file was opened.
+pub fn Document.is_changed(d: Document) -> bool { !d.form.answers.is_empty() || d.form.displays.len() > 0 || !d.marks.done.is_empty() }
 
 priv fn refused() -> pdf.Error { .Unsupported { what: "this value for this field" } }
 

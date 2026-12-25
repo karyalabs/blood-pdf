@@ -9,10 +9,10 @@ priv struct JbReader {
     priv bit: u64 = 0,
     priv mq: Mq = Mq {},
     /// 512 contexts for each kind of number, then those for symbol numbers.
-    priv ints: Vec<u8> = [],
-    priv ids: Vec<u8> = [],
-    priv pixels: Vec<u8> = [],
-    priv changes: Vec<u8> = [],
+    priv ints: Vec<u32> = [],
+    priv ids: Vec<u32> = [],
+    priv pixels: Vec<u32> = [],
+    priv changes: Vec<u32> = [],
 }
 
 /// The neighbors a pixel is guessed from: how many to its left on its line, and for the two lines above how many
@@ -37,10 +37,22 @@ priv fn usual_free(template: u64) -> [i64; 8] {
     out
 }
 
+/// How many pixels from `x` on have only white pixels around them on the two lines above, as long as they are white
+/// themselves. Leaves that part of `line` white. Counts in steps of eight.
+@inline(always)
+priv fn white_ahead(above: [u8], top: [u8], x: u64, far1: u64, far2: u64, wide: u64, mut line: [u8]) -> u64 {
+    let p = x
+    while p + 8 <= wide && (std.bytes.load_u64_be(above, p + far1) | std.bytes.load_u64_be(top, p + far2)) == 0 {
+        std.bytes.store_u64_be_slice(mut line, p, 0)
+        p += 8
+    }
+    p - x
+}
+
 /// Decodes a bitmap pixel by pixel. Pixels set in `skip`, unless it is empty, are left white.
 priv fn jb_generic(s: [u8], mut r: JbReader, w: i64, h: i64, template: u64, repeats: bool, free: [i64; 8], skip: Bits) -> Bits fails { pdf.Error } {
     let out = bits_new(w, h)?
-    if r.pixels.is_empty() { r.pixels = Vec.filled<u8>(65536, 0) }
+    if r.pixels.is_empty() { r.pixels = Vec.filled<u32>(65536, mq_word(0)) }
     let (n0, n1, far1, n2, far2) = JB_SHAPES[template]
     let m0 = (1u64 << n0.to_u64()) - 1
     let m1 = (1u64 << n1.to_u64()) - 1
@@ -78,12 +90,24 @@ priv fn jb_generic(s: [u8], mut r: JbReader, w: i64, h: i64, template: u64, repe
         for i in 0..far1 { v1 = v1 * 2 + above[i].to_u64() }
         for i in 0..far2 { v2 = v2 * 2 + top[i].to_u64() }
         if moved.is_empty() && skip.w == 0 {
-            for x in 0..wide {
+            let x: u64 = 0
+            while x < wide {
                 v1 = ((v1 << 1) | above[x + far1].to_u64()) & m1
                 v2 = ((v2 << 1) | top[x + far2].to_u64()) & m2
-                let bit = mq_bit(mut q, s, mut r.pixels, v0 | (v1 << s1) | (v2 << s2))
+                let at = v0 | (v1 << s1) | (v2 << s2)
+                if at == 0 {
+                    // With white all around, one step takes in all the pixels for which that stays so.
+                    let n = mq_likely(q, r.pixels[0], white_ahead(above, top, x, far1, far2, wide, mut line))
+                    if n > 0 {
+                        q.room -= (r.pixels[0] >> 16).to_i64() * n.to_i64() << MQ_LOW
+                        x += n
+                        continue
+                    }
+                }
+                let bit = mq_bit(mut q, s, mut r.pixels, at)
                 line[x] = bit.to_u8()
                 v0 = ((v0 << 1) | bit.to_u64()) & m0
+                x += 1
             }
         } else {
             for x in 0..wide {
@@ -134,7 +158,7 @@ priv fn jb_fax(s: [u8], mut bit: u64, w: i64, h: i64) -> Bits fails { pdf.Error 
 /// Decodes a bitmap as changes to `from`, whose corner is at `dx`, `dy` of the new one.
 priv fn jb_refine(s: [u8], mut r: JbReader, w: i64, h: i64, template: u64, from: Bits, dx: i64, dy: i64, repeats: bool, free: [i64; 8]) -> Bits fails { pdf.Error } {
     let out = bits_new(w, h)?
-    if r.changes.is_empty() { r.changes = Vec.filled<u8>(8192, 0) }
+    if r.changes.is_empty() { r.changes = Vec.filled<u32>(8192, mq_word(0)) }
     let q = r.mq
     let same = false
     for y in 0..h {

@@ -244,6 +244,20 @@ priv fn load_font(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> PdfFont fail
         if (try stream_bytes(data, mut doc, id)).ok() is .Some(.Some(s)) { f.unicode = unicode_parse(s.view_of()) }
     }
     let holder = dict
+    let descriptor = dict_find(data, mut doc, dict, "FontDescriptor")?
+    if f.kind is .Simple && !has_program(data, mut doc, descriptor)? && dict_find(data, mut doc, dict, "BaseFont")? is .Some(id) && is_gbk_name(name_bytes(data, doc, id).view_of()) {
+        f.kind = .Composite
+        f.codes = cmap_named("GBK-EUC-H")
+        f.script = .Simplified
+        f.slot = standin_slot("", 0)
+        // Its `Widths` count bytes, so a character of two is as wide as both.
+        f.codes.space = 814
+        f.other_width = .Some(1000.0)
+        f.widths.push(WidthRun { lo: 814, hi: 908, width: 500.0 })
+        f.ascent = 0.88
+        f.descent = -0.12
+        return f
+    }
     if f.kind is .Composite {
         if dict_find(data, mut doc, dict, "DescendantFonts")? is .Some(list) {
             holder = array_item(data, mut doc, list, 0)? ?? list
@@ -251,7 +265,7 @@ priv fn load_font(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> PdfFont fail
     }
     let name = name_at(data, mut doc, holder, "BaseFont")?
     let flags: i64 = 0
-    let descriptor = dict_find(data, mut doc, holder, "FontDescriptor")?
+    descriptor = dict_find(data, mut doc, holder, "FontDescriptor")?
     if descriptor is .Some(d) {
         flags = (number_at(data, mut doc, d, "Flags")? ?? 0.0).to_i64()
         for key in ["FontFile", "FontFile2", "FontFile3"] {
@@ -288,6 +302,21 @@ priv fn load_font(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> PdfFont fail
         f.resources = dict_find(data, mut doc, dict, "Resources")?
     }
     f
+}
+
+priv fn has_program(data: [u8], mut doc: pdf.Doc, descriptor: Option<pdf.ObjId>) -> bool fails { pdf.Error } {
+    let .Some(d) = descriptor else { return false }
+    for key in ["FontFile", "FontFile2", "FontFile3"] { if dict_find(data, mut doc, d, key)?.is_some() { return true } }
+    false
+}
+
+/// Whether a font is named in Chinese, in GBK. Old Windows programs called the Chinese system fonts so, and wrote their text in
+/// GBK too, whatever the PDF says of its encoding. These start the names of SimSun, SimHei, KaiTi, FangSong, LiShu and YouYuan.
+priv fn is_gbk_name(name: [u8]) -> bool {
+    for start in [[0xcbu8, 0xce, 0xcc, 0xe5], [0xba, 0xda, 0xcc, 0xe5], [0xbf, 0xac, 0xcc, 0xe5], [0xb7, 0xc2, 0xcb, 0xce], [0xc1, 0xa5, 0xca, 0xe9], [0xd3, 0xd7, 0xd4, 0xb2]] {
+        if std.bytes.starts_with(name, start) { return true }
+    }
+    false
 }
 
 /// The stand-in that looks most like a font of this name and these descriptor flags.
@@ -514,7 +543,8 @@ priv fn own_glyph(f: PdfFont, p: font.Font, c: Code) -> Option<u32> {
     let code = c.value.to_u8()
     let name = code_name(f, c.value)
     if p.format is .TrueType {
-        // A symbolic font's codes are its own, except those the PDF renames.
+        // A symbolic font's codes are its own, except those the PDF renames and the font does not list.
+        if f.symbolic && p.glyph_for_symbol(code) is .Some(g) { return .Some(g) }
         if name is .Some(n) && (!f.symbolic || f.differences.contains(c.value)) {
             if p.glyph_for_name(n) is .Some(g) { return .Some(g) }
         }
@@ -574,6 +604,42 @@ priv fn code_slot(mut st: FontStore, fi: u64, c: Code) -> u64 {
     if other != slot && ch < 0x250 && st.standins[other] is .Absent { slot } else { other }
 }
 
+/// Thousandths of an em that the standard Symbol and Zapf Dingbats move for the codes from 32 to 254, from Adobe's metrics.
+/// Stand-ins for them come in all widths; those for the other standard fonts are made to match.
+priv const SYMBOL_WIDTHS: [u16; 223] = [
+    250, 333, 713, 500, 549, 833, 778, 439, 333, 333, 500, 549, 250, 549, 250, 278, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 278, 278,
+    549, 549, 549, 444, 549, 722, 667, 722, 612, 611, 763, 603, 722, 333, 631, 722, 686, 889, 722, 722, 768, 741, 556, 592, 611, 690, 439, 768,
+    645, 795, 611, 333, 863, 333, 658, 500, 500, 631, 549, 549, 494, 439, 521, 411, 603, 329, 603, 549, 549, 576, 521, 549, 549, 521, 549, 603,
+    439, 576, 713, 686, 493, 686, 494, 480, 200, 480, 549, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 750, 620, 247, 549, 167, 713, 500, 753, 753, 753, 753, 1042,
+    987, 603, 987, 603, 400, 549, 411, 549, 549, 713, 494, 460, 549, 549, 549, 549, 1000, 603, 1000, 658, 823, 686, 795, 987, 768, 768, 823, 768,
+    768, 713, 713, 713, 713, 713, 713, 713, 768, 713, 790, 790, 890, 823, 549, 250, 713, 603, 603, 1042, 987, 603, 987, 603, 494, 329, 790, 790,
+    786, 713, 384, 384, 384, 384, 384, 384, 494, 494, 494, 494, 0, 329, 274, 686, 686, 686, 384, 384, 384, 384, 384, 384, 494, 494, 494,
+]
+priv const DINGBATS_WIDTHS: [u16; 223] = [
+    278, 974, 961, 974, 980, 719, 789, 790, 791, 690, 960, 939, 549, 855, 911, 933, 911, 945, 974, 755, 846, 762, 761, 571, 677, 763, 760, 759,
+    754, 494, 552, 537, 577, 692, 786, 788, 788, 790, 793, 794, 816, 823, 789, 841, 823, 833, 816, 831, 923, 744, 723, 749, 790, 792, 695, 776,
+    768, 792, 759, 707, 708, 682, 701, 826, 815, 789, 789, 707, 687, 696, 689, 786, 787, 713, 791, 785, 791, 873, 761, 762, 762, 759, 759, 892,
+    892, 788, 784, 438, 138, 277, 415, 392, 392, 668, 668, 0, 390, 390, 317, 317, 276, 276, 509, 509, 410, 410, 234, 234, 334, 334, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 732, 544, 544, 910, 667, 760, 760, 776, 595, 694, 626,
+    788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788,
+    788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 894, 838, 1016, 458, 748, 924, 748, 918, 927, 928, 928, 834, 873, 828, 924, 924,
+    917, 930, 931, 463, 883, 836, 836, 867, 867, 696, 696, 874, 0, 874, 760, 946, 771, 865, 771, 888, 967, 888, 831, 873, 927, 970, 918,
+]
+
+/// The width of code `c` in a Symbol or Zapf Dingbats that the PDF gives no widths for.
+priv fn standard_width(f: PdfFont, c: u32) -> Option<f64> {
+    let dingbats = f.slot == DINGBATS_SLOT
+    if !(f.kind is .Simple) || !(dingbats || f.slot == SYMBOL_SLOT) { return .None }
+    let widths = if dingbats { DINGBATS_WIDTHS } else { SYMBOL_WIDTHS }
+    let own = if dingbats { font.Encoding.ZapfDingbats } else { font.Encoding.Symbol }
+    let name = code_name(f, c)?
+    for i in 0..223u64 {
+        if own.name((i + 32).to_u8()) is .Some(n) && n == name { return if widths[i] > 0 { .Some(widths[i].to_f64()) } else { .None } }
+    }
+    .None
+}
+
 /// The number of `c`'s glyph in font `fi`, whose width is then known. `None` when that takes a
 /// stand-in the host has not been asked for; `wanted` then names it.
 priv fn glyph_number(mut st: FontStore, fi: u64, c: Code) -> Option<u64> {
@@ -585,7 +651,7 @@ priv fn glyph_number(mut st: FontStore, fi: u64, c: Code) -> Option<u64> {
         width = w * (if st.fonts[fi].kind is .Type3 { st.fonts[fi].matrix.a } else { 0.001 })
     } else if st.fonts[fi].program is .Some(p) {
         if own_glyph(st.fonts[fi], p, c) is .Some(gid) { width = p.advance(gid) * p.matrix.a }
-    } else {
+    } else if standard_width(st.fonts[fi], c.value) is .Some(w) { width = w * 0.001 } else {
         let slot = code_slot(mut st, fi, c)
         match st.standins[slot] {
             .Unasked => { st.wanted = .Some(slot); return .None },
@@ -603,10 +669,11 @@ priv fn glyph_number(mut st: FontStore, fi: u64, c: Code) -> Option<u64> {
     .Some(n)
 }
 
-/// A path in ems from `outline`, which is in font units.
-priv fn shape_path(outline: font.Outline, m: font.Matrix, squeeze: f64) -> svg.PathBuf {
+/// A path in ems from `outline`, which is in font units, made narrower by `squeeze`, and as much lower when `even` is set.
+priv fn shape_path(outline: font.Outline, m: font.Matrix, squeeze: f64, even: bool) -> svg.PathBuf {
     let out = svg.path_buf_new(outline.segs.len())
-    let tf = svg.Transform { a: m.a * squeeze, b: m.b, c: m.c * squeeze, d: m.d, e: m.e * squeeze, f: m.f }
+    let tall = if even { squeeze } else { 1.0 }
+    let tf = svg.Transform { a: m.a * squeeze, b: m.b * tall, c: m.c * squeeze, d: m.d * tall, e: m.e * squeeze, f: m.f * tall }
     for s in outline.segs {
         match s {
             .Move { x, y } => { let p = tf.apply(x, y); out.move_to(p.x, p.y) },
@@ -667,7 +734,7 @@ priv fn glyph_shape(mut st: FontStore, fi: u64, g: u64, c: Code) -> Option<u64> 
     }
     if st.outline.is_empty() { st.fonts[fi].glyphs[g].shape = .Blank; return .None }
     let n = st.fonts[fi].shapes.len()
-    st.fonts[fi].shapes.push(shape_path(st.outline, m, squeeze))
+    st.fonts[fi].shapes.push(shape_path(st.outline, m, squeeze, st.fonts[fi].slot == DINGBATS_SLOT))
     st.fonts[fi].glyphs[g].shape = .At(n)
     .Some(n)
 }

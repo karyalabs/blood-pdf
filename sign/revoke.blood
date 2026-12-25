@@ -1,0 +1,100 @@
+/// Whether a certificate was taken back by its issuer: lists of revoked certificates (RFC 5280) and answers about single ones
+/// (OCSP, RFC 6960) that came with the file. Nothing is asked over the network.
+namespace pdfsign
+
+@derive(Copy, Eq, Show)
+priv enum Standing {
+    /// Nothing that came with the file tells.
+    Unknown,
+    Good,
+    /// Since when.
+    Revoked(i64),
+}
+
+/// The standing of `c`, issued by `by`, at time `at`.
+priv fn standing_of(c: Cert, by: Cert, at: i64, lists: Vec<Vec<u8>>, answers: Vec<Vec<u8>>) -> Standing {
+    let found: Standing = .Unknown
+    for a in answers {
+        let one = (try answer_about(a.view_of(), c, by, at)).ok() ?? .Unknown
+        if one is .Revoked(_) { return one }
+        if one is .Good { found = .Good }
+    }
+    for l in lists {
+        let one = (try list_about(l.view_of(), c, by, at)).ok() ?? .Unknown
+        if one is .Revoked(_) { return one }
+        if one is .Good { found = .Good }
+    }
+    found
+}
+
+priv fn list_about(s: [u8], c: Cert, by: Cert, at: i64) -> Standing fails { Error } {
+    let all = kids(s, top(s)?)?
+    let told = need(all, 0, SEQUENCE)?
+    let t = kids(s, told)?
+    let i: u64 = if t.len() > 0 && t[0].tag == INTEGER { 1 } else { 0 }
+    let d = c.der.view_of()
+    if !std.bytes.eq(need(t, i + 1, SEQUENCE)?.whole(s), c.issuer.whole(d)) { return .Unknown }
+    if i + 2 >= t.len() { fail .Malformed }
+    let made = time_of(s, t[i + 2])?
+    let next: Option<i64> = .None
+    let k = i + 3
+    if k < t.len() && (t[k].tag == 0x17 || t[k].tag == 0x18) { next = .Some(time_of(s, t[k])?); k += 1 }
+    let rows: Vec<Node> = if k < t.len() && t[k].tag == SEQUENCE { k += 1; kids(s, t[k - 1])? } else { [] }
+    if k < t.len() && t[k].tag == 0xa0 {
+        // A critical condition says that the list has only some of the certificates.
+        for e in kids(s, need(kids(s, t[k])?, 0, SEQUENCE)?)? { let p = kids(s, e)?; if p.len() == 3 && p[1].tag == 1 && s[p[1].from] != 0 { return .Unknown } }
+    }
+    if by.usage is .Some(u) && u & 2 == 0 { return .Unknown }
+    if !by.key.verify(scheme_named(s, need(all, 1, SEQUENCE)?, .None)?, told.whole(s), bits(s, need(all, 2, BITS)?)?)? { return .Unknown }
+    for r in rows {
+        let p = kids(s, r)?
+        if std.bytes.eq(number(s, need(p, 0, INTEGER)?), number(d, c.serial)) && p.len() > 1 { return .Revoked(time_of(s, p[1])?) }
+    }
+    if is_fresh(made, next, at) { .Good } else { .Unknown }
+}
+
+/// Whether what was said at `made`, to be renewed by `next`, holds at `at`.
+priv fn is_fresh(made: i64, next: Option<i64>, at: i64) -> bool { made >= at || (if next is .Some(n) { n >= at } else { false }) }
+
+priv fn answer_about(s: [u8], c: Cert, by: Cert, at: i64) -> Standing fails { Error } {
+    let outer = kids(s, top(s)?)?
+    // Either a whole response, or only the answer in it.
+    let raw = s
+    if outer.len() > 0 && outer[0].tag == 0x0a {
+        if outer[0].to != outer[0].from + 1 || s[outer[0].from] != 0 { return .Unknown }
+        raw = need(kids(s, need(kids(s, need(outer, 1, 0xa0)?)?, 0, SEQUENCE)?)?, 1, OCTETS)?.body(s)
+    }
+    let all = kids(raw, top(raw)?)?
+    let told = need(all, 0, SEQUENCE)?
+    let t = kids(raw, told)?
+    let i: u64 = if t.len() > 0 && t[0].tag == 0xa0 { 1 } else { 0 }
+    let out: Standing = .Unknown
+    let told_at: i64 = 0
+    let d = c.der.view_of()
+    for one in kids(raw, need(t, i + 2, SEQUENCE)?)? {
+        let p = kids(raw, one)?
+        let id = kids(raw, need(p, 0, SEQUENCE)?)?
+        let hash = hash_named(raw, need(id, 0, SEQUENCE)?)?
+        if !std.bytes.eq(need(id, 1, OCTETS)?.body(raw), digest(hash, c.issuer.whole(d)).view_of()) { continue }
+        if !std.bytes.eq(need(id, 2, OCTETS)?.body(raw), digest(hash, by.key_bits.view_of()).view_of()) { continue }
+        if !std.bytes.eq(number(raw, need(id, 3, INTEGER)?), number(d, c.serial)) || p.len() < 3 { continue }
+        told_at = time_of(raw, p[2])?
+        if p[1].tag == 0xa1 { out = .Revoked(time_of(raw, need(kids(raw, p[1])?, 0, 0x18)?)?); break }
+        let next: Option<i64> = if p.len() > 3 && p[3].tag == 0xa0 { .Some(time_of(raw, need(kids(raw, p[3])?, 0, 0x18)?)?) } else { .None }
+        if p[1].tag == 0x80 && is_fresh(told_at, next, at) { out = .Good }
+    }
+    if out == .Unknown { return out }
+    let scheme = scheme_named(raw, need(all, 1, SEQUENCE)?, .None)?
+    let value = bits(raw, need(all, 2, BITS)?)?
+    if (try by.key.verify(scheme, told.whole(raw), value)).ok() ?? false { return out }
+    // The issuer may have left it to someone else, whose certificate says so.
+    if all.len() > 3 && all[3].tag == 0xa0 {
+        for n in kids(raw, need(kids(raw, all[3])?, 0, SEQUENCE)?)? {
+            let .Some(r) = move (try cert_read(n.whole(raw))).ok() else { continue }
+            if !r.serves(ID_STATUS) || r.strange || r.from > told_at || r.until < told_at { continue }
+            if !((try r.signed_by(by)).ok() ?? false) { continue }
+            if (try r.key.verify(scheme, told.whole(raw), value)).ok() ?? false { return out }
+        }
+    }
+    .Unknown
+}

@@ -191,3 +191,24 @@ test "Separation colors count ink" {
     let c = draw_text("/ColorSpace<</Spot[/Separation/Ink/DeviceGray 5 0 R]>>", "/Spot cs 1 scn 0 0 10 10 re f 0 scn 20 0 10 10 re f", ["<<>>"])?
     assert at(c, 5, 95) == 0 && at(c, 25, 95) == 0xffffff
 }
+
+test "a font listed only on another level of the page tree is found" {
+    let body = "1 0 0 rg BT /T 10 Tf 20 50 Td (A) Tj ET"
+    let glyphs = block_glyphs()
+    let file = pdf_of([
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1/Resources<<$BLOCKS>>>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<<>>>>",
+        "<</Length ${body.len()}>>\nstream\n$body\nendstream",
+        glyphs[0].clone(),
+        glyphs[1].clone(),
+    ])
+    let d = Document.open(file.view_of())?
+    let c = d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 100 })?
+    assert at(c, 25, 45) == 0xff0000
+}
+
+test "text between a path and its painting leaves the path alone" {
+    let c = draw_text(BLOCKS, "1 0 0 rg 10 10 20 20 re BT /T 10 Tf 60 60 Td (A) Tj ET f", block_glyphs().view_of())?
+    assert at(c, 20, 80) == 0xff0000 && at(c, 65, 35) == 0xff0000
+}

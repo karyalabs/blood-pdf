@@ -35,15 +35,6 @@ Lock {
       path: "pkg/image"
     }
     LockedDep {
-      name: "pdf"
-      url: "https://github.com/anomalyco/blood.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.0.22"
-      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
-      hash: "blake3:f488145d49f3458175f7d03f1e3c19286a8c85e129f0f74a3287860a8172c825"
-      path: "pkg/pdf"
-    }
-    LockedDep {
       name: "svg"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -52,6 +43,16 @@ Lock {
       hash: "blake3:3441e14ad88eecb38a7675bca26b8a6adb5bc07b5e2e982390b4c594b37518fc"
       path: "pkg/svg"
       deps: ["color", "xml"]
+    }
+    LockedDep {
+      name: "tls"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.22"
+      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+      hash: "blake3:db457f8da8459849adaf68b9cf0b01a1ccba421094795c0dd6b8e22b614e0be9"
+      path: "pkg/tls"
+      caps: [.Fs]
     }
     LockedDep {
       name: "ui"

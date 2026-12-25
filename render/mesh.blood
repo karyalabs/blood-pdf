@@ -293,9 +293,9 @@ priv fn bernstein(t: f64) -> [f64; 4] {
     [r * r * r, 3.0 * t * r * r, 3.0 * t * t * r, t * t * t]
 }
 
-/// Where the side from `a` down to `b` crosses height `y`. Sides that two triangles share are always walked the
-/// same way, so that no pixel falls between them.
-priv fn crossing(a: Corner, b: Corner, y: f64) -> f64 { a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x) }
+/// How far the side from `a` down to `b` goes to the right per pixel down. Sides that two triangles share are always walked
+/// the same way, so that no pixel falls between them.
+priv fn lean(a: Corner, b: Corner) -> f64 { (b.x - a.x) / (b.y - a.y) }
 
 priv fn before(a: Corner, b: Corner) -> bool { a.y < b.y || a.y == b.y && a.x < b.x }
 
@@ -310,32 +310,44 @@ priv fn draw_triangle(s: Shading, mut canvas: svg.Canvas, at: Px, a0: Corner, b0
     if !(c.y > a.y) { return }
     let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
     if area == 0.0 || !area.is_finite() { return }
+    let y0 = std.num.max<u64>(px_ceil(a.y - 0.5, at.y1), at.y0)
+    let y1 = px_ceil(c.y - 0.5, at.y1)
+    if y0 >= y1 { return }
     // How each color changes from pixel to pixel.
     let dx: [f64; 3] = [0.0; 3]
     let dy: [f64; 3] = [0.0; 3]
-    for k in 0..3u64 {
-        dx[k] = ((b.c[k] - a.c[k]) * (c.y - a.y) - (c.c[k] - a.c[k]) * (b.y - a.y)) / area
-        dy[k] = ((c.c[k] - a.c[k]) * (b.x - a.x) - (b.c[k] - a.c[k]) * (c.x - a.x)) / area
-    }
-    let y0 = px_ceil(a.y - 0.5, at.y1)
-    let y1 = px_ceil(c.y - 0.5, at.y1)
     let single = !s.table.is_empty()
-    for y in std.num.max<u64>(y0, at.y0)..std.num.max<u64>(std.num.max<u64>(y0, at.y0), y1) {
+    let per = 1.0 / area
+    for k in 0..(if single { 1u64 } else { 3 }) {
+        dx[k] = ((b.c[k] - a.c[k]) * (c.y - a.y) - (c.c[k] - a.c[k]) * (b.y - a.y)) * per
+        dy[k] = ((c.c[k] - a.c[k]) * (b.x - a.x) - (b.c[k] - a.c[k]) * (c.x - a.x)) * per
+    }
+    let long = lean(a, c)
+    let top = if b.y > a.y { lean(a, b) } else { 0.0 }
+    let low = if c.y > b.y { lean(b, c) } else { 0.0 }
+    let width = canvas.width
+    let pixels = canvas.pixels.slice_mut(0, canvas.pixels.len())
+    for y in y0..y1 {
         let fy = y.to_f64() + 0.5
-        let long = crossing(a, c, fy)
-        let short = if fy < b.y { crossing(a, b, fy) } else if c.y > b.y { crossing(b, c, fy) } else { b.x }
-        let x0 = std.num.max<u64>(px_ceil(std.num.min<f64>(long, short) - 0.5, at.x1), at.x0)
-        let x1 = px_ceil(std.num.max<f64>(long, short) - 0.5, at.x1)
+        let ey = fy - a.y
+        let p = a.x + ey * long
+        let q = if fy < b.y { a.x + ey * top } else { b.x + (fy - b.y) * low }
+        let x0 = std.num.max<u64>(px_ceil((if q < p { q } else { p }) - 0.5, at.x1), at.x0)
+        let x1 = px_ceil((if q < p { p } else { q }) - 0.5, at.x1)
         if x0 >= x1 { continue }
-        let row = canvas.pixels.slice_mut(((y - at.y0) * canvas.width + x0 - at.x0) * 4, ((y - at.y0) * canvas.width + x1 - at.x0) * 4)
-        for x in x0..x1 {
-            let ex = x.to_f64() + 0.5 - a.x
-            let ey = fy - a.y
-            let v0 = a.c[0] + ex * dx[0] + ey * dy[0]
-            let px = if single { s.along(v0) } else {
-                0xff00_0000u32 | (tone(a.c[2] + ex * dx[2] + ey * dy[2]) << 16) | (tone(a.c[1] + ex * dx[1] + ey * dy[1]) << 8) | tone(v0)
-            }
-            std.bytes.store_u32_le_slice(mut row, (x - x0) * 4, px)
+        let ex = x0.to_f64() + 0.5 - a.x
+        let to = ((y - at.y0) * width + x0 - at.x0) * 4
+        let v0 = a.c[0] + ex * dx[0] + ey * dy[0]
+        if single {
+            for _ in x0..x1 { std.bytes.store_u32_le_slice(mut pixels, to, s.along(v0)); v0 += dx[0]; to += 4 }
+            continue
+        }
+        let v1 = a.c[1] + ex * dx[1] + ey * dy[1]
+        let v2 = a.c[2] + ex * dx[2] + ey * dy[2]
+        for _ in x0..x1 {
+            std.bytes.store_u32_le_slice(mut pixels, to, 0xff00_0000u32 | (tone(v2) << 16) | (tone(v1) << 8) | tone(v0))
+            v0 += dx[0]; v1 += dx[1]; v2 += dx[2]
+            to += 4
         }
     }
 }

@@ -24,6 +24,8 @@ priv struct Lock {
     priv dict: pdf.ObjId,
     /// Encrypts instead, for what is added to the file.
     priv sealing: bool = false,
+    /// What the password gives a right to.
+    priv rights: u32 = MAY_ALL,
 }
 
 /// For files that are not encrypted.
@@ -170,7 +172,7 @@ priv fn make_lock(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, trailer: pdf.Ob
     // Files that only lock their attachments open without a key.
     if key.is_none() && strings == .Plain && streams == .Plain { key = .Some([]) }
     let .Some(k) = key else { fail .Unsupported { what: PASSWORD_NEEDED } }
-    Lock { key: move k, strings, streams, dict }
+    Lock { key: move k, strings, streams, dict, rights: rights_with(info, version, password) }
 }
 
 /// The cipher of the crypt filter that `key` in the dictionary `user` names. `dict` is the encryption dictionary.
@@ -238,6 +240,13 @@ priv fn user_key(i: LockInfo, password: [u8]) -> Option<Vec<u8>> {
     if good { .Some(move key) } else { .None }
 }
 
+/// Whether a password of revision 5 or 6 is the user's.
+priv fn opens_as_user(i: LockInfo, password: [u8]) -> bool {
+    if i.user.len() < 48 { return true }
+    let pw = password[0..std.num.min<u64>(password.len(), 127)]
+    std.bytes.eq(new_hash(i.revision, pw, i.user.view_of()[32..40], []).view_of(), i.user.view_of()[0..32])
+}
+
 /// The file key of revisions 5 and 6; `None` when the password is wrong.
 priv fn new_key(i: LockInfo, password: [u8]) -> Option<Vec<u8>> {
     if i.owner.len() < 48 || i.user.len() < 48 || i.user_key.len() < 32 || i.owner_key.len() < 32 { return .None }
@@ -259,7 +268,7 @@ priv fn new_hash(revision: u64, password: [u8], salt: [u8], user: [u8]) -> Vec<u
     let m = password.to_vec()
     m.push_bytes(salt)
     m.push_bytes(user)
-    let k = std.crypto.sha256(m.view_of()).to_vec()
+    let k = sha256(m.view_of())
     if revision < 6 { return k }
     let round: u64 = 0
     let last: u64 = 0
@@ -270,9 +279,9 @@ priv fn new_hash(revision: u64, password: [u8], salt: [u8], user: [u8]) -> Vec<u
         let sum: u64 = 0
         for j in 0..16u64 { sum += e[j].to_u64() }
         k = match sum % 3 {
-            0 => std.crypto.sha256(e.view_of()).to_vec(),
-            1 => std.crypto.sha384(e.view_of()).to_vec(),
-            _ => std.crypto.sha512(e.view_of()).to_vec(),
+            0 => sha256(e.view_of()),
+            1 => sha512(e.view_of(), 8, 48),
+            _ => sha512(e.view_of(), 0, 64),
         }
         last = e[e.len() - 1].to_u64()
         round += 1
@@ -396,7 +405,7 @@ priv fn add_decrypted(mut out: Vec<u8>, mut doc: pdf.Doc, lock: Lock) fails { pd
         more.push_str("$n $gen obj\n")
         write_open(mut more, data, mut doc, lock, id, n, gen)
         more.push_str("\nendobj\n")
-        if old_len + more.len() > pdf.MAX_FILE_SIZE { fail too_large() }
+        if old_len + more.len() > pdf.MAX_COPY_SIZE { fail too_large() }
     }
     let data = out.view_of()
     let .Some((root, root_gen)) = doc.root_ref else { fail .InvalidTrailer }

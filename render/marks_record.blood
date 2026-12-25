@@ -1,0 +1,119 @@
+/// How annotations cross the C interface, in both directions; see `records.blood`.
+namespace pdfrender
+
+priv const RECORD_KINDS: [AnnotationKind; 16] = [
+    .Note, .Highlight, .Underline, .Squiggly, .StrikeOut, .FreeText, .Line, .Rectangle, .Ellipse, .Polygon, .PolyLine, .Ink, .Stamp, .Caret, .File, .Other,
+]
+
+/// Its number `u64`; a byte for the kind in the order of `AnnotationKind`; four `f32` for the area; a byte of flags (1 dashed, 2 locked,
+/// 4 hidden, 8 has a color, 16 has a fill); color and fill, `u32`; opacity, width and letter size, `f32`; a byte each for the start and
+/// the end in the order of `LineEnd`; the number it answers, `u64`; text, author, subject, created, modified and name, each a string;
+/// and a count of lists of points, each a count of `f32`.
+pub fn annotation_record(mut out: std.bytes.Bytes, a: Annotation) {
+    out.push_u64_le(a.id)
+    for i in 0..16u64 { if RECORD_KINDS[i] == a.kind { out.push_byte(i.to_u8()) } }
+    for v in [a.area.x0, a.area.y0, a.area.x1, a.area.y1] { put_f32(mut out, v) }
+    let bits: u8 = 0
+    let flags = [a.dashed, a.locked, a.hidden, a.color.is_some(), a.fill.is_some()]
+    for i in 0..5u64 { if flags[i] { bits |= 1u8 << i.to_u8() } }
+    out.push_byte(bits)
+    out.push_u32_le(a.color ?? 0)
+    out.push_u32_le(a.fill ?? 0)
+    for v in [a.opacity, a.width, a.size] { put_f32(mut out, v) }
+    for e in [a.start, a.end] { for i in 0..10u64 { if END_KINDS[i] == e { out.push_byte(i.to_u8()) } } }
+    out.push_u64_le(a.reply_to)
+    put_str(mut out, a.text)
+    put_str(mut out, a.author)
+    put_str(mut out, a.subject)
+    put_str(mut out, a.created)
+    put_str(mut out, a.modified)
+    put_str(mut out, a.name)
+    out.push_u32_le(a.points.len().to_u32())
+    for one in a.points {
+        out.push_u32_le(one.len().to_u32())
+        for v in one { put_f32(mut out, v) }
+    }
+}
+
+/// A count, then each as above.
+pub fn annotations_record(list: Vec<Annotation>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(list.len().to_u32())
+    for a in list { annotation_record(mut out, a) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Reads a record; what is past its end counts as 0, and `bad` is set.
+priv struct RecordReader {
+    priv at: u64,
+    priv bad: bool,
+}
+
+priv fn take_int(mut r: RecordReader, s: [u8], size: u64) -> u64 {
+    if r.bad || size > s.len() - r.at { r.bad = true; return 0 }
+    let v: u64 = 0
+    for i in 0..size { v |= s[r.at + i].to_u64() << (i * 8) }
+    r.at += size
+    v
+}
+
+priv fn take_f32(mut r: RecordReader, s: [u8]) -> f64 {
+    let v = std.f32.from_bits(take_int(mut r, s, 4).to_u32()).to_f64()
+    if !v.is_finite() { r.bad = true; return 0.0 }
+    v
+}
+
+priv fn take_str(mut r: RecordReader, s: [u8]) -> str {
+    let n = take_int(mut r, s, 4)
+    if r.bad || n > s.len() - r.at { r.bad = true; return "" }
+    r.at += n
+    std.text.from_utf8_slice(s[(r.at - n)..r.at]) catch { std.Malformed { .. } => { r.bad = true; "" } }
+}
+
+/// `None` when `s` is no record of one annotation.
+pub fn annotation_from(s: [u8]) -> Option<Annotation> {
+    let r = RecordReader { at: 0, bad: false }
+    let id = take_int(mut r, s, 8)
+    let kind = take_int(mut r, s, 1)
+    if kind > 15 { return .None }
+    let x0 = take_f32(mut r, s)
+    let y0 = take_f32(mut r, s)
+    let x1 = take_f32(mut r, s)
+    let y1 = take_f32(mut r, s)
+    let a = Annotation.new(RECORD_KINDS[kind], Area { x0, y0, x1, y1 })
+    a.id = id
+    let bits = take_int(mut r, s, 1)
+    a.dashed = bits & 1 != 0
+    a.locked = bits & 2 != 0
+    a.hidden = bits & 4 != 0
+    let color = take_int(mut r, s, 4).to_u32() & 0xff_ffff
+    let fill = take_int(mut r, s, 4).to_u32() & 0xff_ffff
+    if bits & 8 != 0 { a.color = .Some(color) }
+    if bits & 16 != 0 { a.fill = .Some(fill) }
+    a.opacity = take_f32(mut r, s)
+    a.width = take_f32(mut r, s)
+    a.size = take_f32(mut r, s)
+    let start = take_int(mut r, s, 1)
+    let end = take_int(mut r, s, 1)
+    if start > 9 || end > 9 { return .None }
+    a.start = END_KINDS[start]
+    a.end = END_KINDS[end]
+    a.reply_to = take_int(mut r, s, 8)
+    a.text = take_str(mut r, s)
+    a.author = take_str(mut r, s)
+    a.subject = take_str(mut r, s)
+    a.created = take_str(mut r, s)
+    a.modified = take_str(mut r, s)
+    a.name = take_str(mut r, s)
+    let lists = take_int(mut r, s, 4)
+    for _ in 0..lists {
+        if r.bad { break }
+        let one: Vec<f64> = []
+        for _ in 0..take_int(mut r, s, 4) {
+            if r.bad { break }
+            one.push(take_f32(mut r, s))
+        }
+        a.points.push(move one)
+    }
+    if r.bad || r.at != s.len() { .None } else { .Some(a) }
+}

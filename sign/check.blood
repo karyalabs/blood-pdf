@@ -1,0 +1,359 @@
+/// Checks every signature of a document and says in plain words what was found. Only a signature that passes every check is valid:
+/// one that could not be made counts against it, and the result says which.
+namespace pdfsign
+
+@derive(Copy, Eq, Show)
+pub enum Outcome { Passed, Failed, Unknown }
+
+/// What a check is about.
+@derive(Copy, Eq, Show)
+pub enum Subject {
+    /// Whether the signed part is as it was.
+    Document,
+    /// What was added after.
+    Later,
+    /// Whether the method is still good.
+    Method,
+    /// Who signed, and whether someone trusted vouches for that.
+    Signer,
+    /// When.
+    Time,
+    /// Whether the certificate was taken back.
+    Revocation,
+}
+
+@derive(Eq, Show)
+pub struct Check { pub subject: Subject, pub outcome: Outcome, pub text: str }
+
+@derive(Copy, Eq, Show)
+pub enum Verdict {
+    /// Every check passed.
+    Valid,
+    /// None failed, but at least one could not be made.
+    Unsure,
+    /// At least one failed.
+    Invalid,
+}
+
+@derive(Eq, Show)
+pub struct Report {
+    /// The field's name.
+    pub field: str,
+    pub verdict: Verdict,
+    /// One sentence for the reader.
+    pub summary: str,
+    /// Who signed, by the certificate; empty when there is none.
+    pub signer: str,
+    pub signer_details: str,
+    pub issuer: str,
+    /// What the signer wrote.
+    pub reason: str,
+    pub location: str,
+    /// Seconds since 1970: by the signer's clock, and by a timestamp that was checked.
+    pub said_time: Option<i64>,
+    pub proven_time: Option<i64>,
+    /// The signature is only a timestamp for the whole document.
+    pub is_stamp: bool,
+    /// The signature certifies the document.
+    pub certifies: bool,
+    /// How much of the file it covers, from the start.
+    pub covers: u64,
+    pub checks: Vec<Check>,
+}
+
+/// Whom to trust, and the time now.
+pub struct Trust {
+    priv roots: Vec<Cert>,
+    /// Certificates that nobody should trust.
+    priv denied: Vec<Vec<u8>>,
+    priv now: i64,
+}
+
+/// `now` is in seconds since 1970.
+pub fn Trust.new(now: i64) -> Trust { Trust { roots: [], denied: [], now } }
+
+/// Trusts a certificate, in DER, and those it issues. False when it cannot be read.
+pub fn Trust.add(mut t: Trust, der: [u8]) -> bool {
+    let .Some(c) = move (try cert_read(der)).ok() else { return false }
+    t.roots.push(move c)
+    true
+}
+
+/// Trusts neither this certificate nor any that it vouches for.
+pub fn Trust.deny(mut t: Trust, der: [u8]) { t.denied.push(der.to_vec()) }
+
+/// Trusts all certificates of a PEM file, or a single one in DER. Tells how many could be read.
+pub fn Trust.add_file(mut t: Trust, file: [u8]) -> u64 {
+    let count: u64 = 0
+    for (kind, der) in pem_parts(file) { if kind == "CERTIFICATE" || kind == "TRUSTED CERTIFICATE" || kind == "X509 CERTIFICATE" { if t.add(der.view_of()) { count += 1 } } }
+    if count == 0 && t.add(file) { count = 1 }
+    count
+}
+
+/// The parts of a PEM file, each with what it says it is.
+priv fn pem_parts(s: [u8]) -> Vec<(str, Vec<u8>)> {
+    let out: Vec<(str, Vec<u8>)> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let .Some(rel) = first_of(s[at..s.len()], "-----BEGIN ") else { break }
+        let from = at + rel + 11
+        let .Some(close) = first_of(s[from..s.len()], "-----") else { break }
+        let body = from + close + 5
+        let .Some(size) = first_of(s[body..s.len()], "-----END ") else { break }
+        out.push((clean(text_of(0x0c, s[from..(from + close)])), base64(s[body..(body + size)])))
+        at = body + size + 9
+    }
+    out
+}
+
+priv fn first_of(s: [u8], what: str) -> Option<u64> {
+    let i: u64 = 0
+    while i + what.len() <= s.len() {
+        if s[i] == what.byte(0) && std.bytes.starts_with(s[i..s.len()], what) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// The bytes in base64 text. Skips what does not belong there.
+priv fn base64(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let held: u32 = 0
+    let count: u64 = 0
+    for c in s {
+        let v: u8 = if c >= 'A' && c <= 'Z' { c - 'A' } else if c >= 'a' && c <= 'z' { c - 'a' + 26 } else if c >= '0' && c <= '9' { c - '0' + 52 } else if c == '+' { 62 } else if c == '/' { 63 } else { continue }
+        held = ((held << 6) | v.to_u32()) & 0xff_ffff
+        count += 6
+        if count >= 8 { count -= 8; out.push(((held >> count.to_u32()) & 255).to_u8()) }
+    }
+    out
+}
+
+pub fn Report.add(mut r: Report, subject: Subject, outcome: Outcome, text: str) { r.checks.push(Check { subject, outcome, text: text.clone() }) }
+
+/// Checks all signatures of `d`, opened from `data`, in the order they were made.
+pub fn check(mut d: pdfrender.Document, data: [u8], trust: Trust) -> Vec<Report> fails { pdf.Error } {
+    let out: Vec<Report> = []
+    let all = d.signatures(data)?
+    if all.is_empty() { return out }
+    let proofs = (try d.proofs(data)).ok() ?? pdfrender.Proofs { certs: [], lists: [], answers: [] }
+    let pool: Vec<Cert> = []
+    for c in proofs.certs { if move (try cert_read(c.view_of())).ok() is .Some(one) { pool.push(move one) } }
+    for f in all { out.push(check_one(f, data, trust, pool, proofs)) }
+    out
+}
+
+priv fn why(e: Error) -> str { match e { .Unsupported { what } => what.clone(), .Password => "a password", .Malformed => "a form that makes no sense" } }
+
+priv fn check_one(f: pdfrender.SignatureField, data: [u8], trust: Trust, pool: Vec<Cert>, proofs: pdfrender.Proofs) -> Report {
+    let r = Report {
+        field: clean(f.name), verdict: .Unsure, summary: "", signer: "", signer_details: "", issuer: "", reason: clean(f.reason), location: clean(f.location),
+        said_time: .None, proven_time: .None, is_stamp: f.format == "ETSI.RFC3161", certifies: f.permits > 0, covers: f.second.1, checks: [],
+    }
+    if !f.covers {
+        r.add(.Document, .Failed, "The signature does not say in a sound way which part of the file it covers.")
+    } else {
+        let signed = Vec.with_capacity<u8>(f.first.1 + f.second.1 - f.second.0)
+        signed.push_bytes(data[f.first.0..f.first.1])
+        signed.push_bytes(data[f.second.0..f.second.1])
+        try { check_signature(mut r, f, signed.view_of(), trust, pool, proofs)? } catch { e => {
+            // Not knowing how is no sign that something is wrong. Not making sense is.
+            if e is .Unsupported { what } { r.add(.Document, .Unknown, "It uses $what, which cannot be checked here.") } else { r.add(.Document, .Failed, "The signature is damaged.") }
+        } }
+        check_later(mut r, f)
+    }
+    r.verdict = .Valid
+    for c in r.checks { if c.outcome == .Failed { r.verdict = .Invalid } }
+    if r.verdict == .Valid { for c in r.checks { if c.outcome == .Unknown { r.verdict = .Unsure } } }
+    // All of them have to be there.
+    if r.verdict == .Valid { for s in [Subject.Document, .Later, .Method, .Signer, .Time, .Revocation] { if !(for c in r.checks { if c.subject == s { break true } } else { false }) { r.verdict = .Unsure } } }
+    r.summary = summary_of(r)
+    r
+}
+
+priv fn summary_of(r: Report) -> str {
+    let who = if r.signer.is_empty() { "someone unknown" } else { r.signer }
+    let what = if r.is_stamp { "Timestamp by $who" } else if r.certifies { "Certified by $who" } else { "Signed by $who" }
+    let mark: Outcome = if r.verdict == .Invalid { .Failed } else { .Unknown }
+    let first = for c in r.checks { if c.outcome == mark { break c.text.clone() } } else { "" }
+    match r.verdict {
+        .Valid => "$what. The signature is valid.",
+        .Invalid => "$what, but the signature is not valid. $first",
+        .Unsure => "$what, but not everything could be checked. $first",
+    }
+}
+
+priv fn check_signature(mut r: Report, f: pdfrender.SignatureField, signed: [u8], trust: Trust, pool: Vec<Cert>, proofs: pdfrender.Proofs) fails { Error } {
+    let known = pool.clone()
+    let finding: Finding = if f.format == "adbe.x509.rsa_sha1" {
+        let c = cert_read(f.cert.view_of())?
+        let value = top(f.contents.view_of())?
+        let good = c.key.verify(.Rsa(.Sha1), signed, value.body(f.contents.view_of()))?
+        Finding { intact: good, genuine: good, weak: weakness(c.key, .Rsa(.Sha1)), signer: .Some(move c), said: .None, stamp: .None, value: [], lists: [], answers: [] }
+    } else if r.is_stamp {
+        let s = stamp_read(f.contents.view_of(), signed)?
+        for c in s.certs { known.push(c.clone()) }
+        // What it proves is only so once its maker is known to be trusted, below.
+        r.proven_time = .Some(s.time)
+        move s.finding
+    } else if f.format == "adbe.pkcs7.detached" || f.format == "ETSI.CAdES.detached" || f.format == "adbe.pkcs7.sha1" {
+        let e = envelope_read(f.contents.view_of())?
+        for c in e.certs { known.push(c.clone()) }
+        if f.format == "adbe.pkcs7.sha1" {
+            let got = check_envelope(e, .None)?
+            let same = if e.content is .Some(c) { std.bytes.eq(c.view_of(), digest(.Sha1, signed).view_of()) } else { false }
+            got.intact = got.intact && same
+            got.weak = "SHA-1, which can be forged"
+            got
+        } else { check_envelope(e, .Some(signed))? }
+    } else { fail .Unsupported { what: if f.format.is_empty() { "a format it does not name" } else { "the format ${clean(f.format)}" } } }
+    let .Some(signer) = finding.signer else { r.add(.Signer, .Failed, "The signature does not have the certificate of its signer."); return }
+    r.signer = signer.holder()
+    r.signer_details = signer.about()
+    r.issuer = signer.issued_by()
+    if !finding.intact { r.proven_time = .None; r.add(.Document, .Failed, "The signed part of the document was changed after it was signed."); return }
+    if !finding.genuine { r.proven_time = .None; r.add(.Document, .Failed, "The signature was not made with the signer's key."); return }
+    r.add(.Document, .Passed, "The signed part of the document is unchanged.")
+    if finding.weak.is_empty() { r.add(.Method, .Passed, "The method of signing is sound.") } else { r.add(.Method, .Unknown, "It was signed with ${finding.weak}.") }
+    if finding.said.is_none() { finding.said = pdf_time(f.time) }
+    r.said_time = finding.said
+    // The time comes first: certificates have to be good at that time.
+    let at = trust.now
+    if r.is_stamp {
+        let t = r.proven_time ?? trust.now
+        r.proven_time = .None
+        if t > trust.now + 86400 { r.add(.Time, .Failed, "The timestamp is in the future."); } else {
+            r.add(.Time, .Passed, "The timestamp says ${time_text(t)}.")
+            at = t
+        }
+        if !signer.serves(ID_STAMPING) { r.add(.Signer, .Failed, "${signer.holder()} may not make timestamps.") }
+    } else if finding.stamp is .Some(raw) {
+        let s = try stamp_read(raw.view_of(), finding.value.view_of())
+        match move s {
+            .Ok(stamp) => {
+                let .Some(maker) = stamp.finding.signer else { r.add(.Time, .Unknown, "The timestamp does not have the certificate of its maker."); return }
+                let more = known.clone()
+                for c in stamp.certs { more.push(c.clone()) }
+                let chain = chain_of(maker, more, trust.roots, trust.denied)
+                if !stamp.finding.intact || !stamp.finding.genuine { r.add(.Time, .Failed, "The timestamp does not belong to this signature.") }
+                else if !maker.serves(ID_STAMPING) { r.add(.Time, .Failed, "${maker.holder()} may not make timestamps.") }
+                else if !chain.trusted || !all_good(chain, stamp.time) { r.add(.Time, .Unknown, "A timestamp says ${time_text(stamp.time)}, but ${maker.holder()}, who made it, is not trusted on this computer.") }
+                else if !stamp.finding.weak.is_empty() { r.add(.Time, .Unknown, "The timestamp uses ${stamp.finding.weak}.") }
+                else {
+                    r.proven_time = .Some(stamp.time)
+                    at = stamp.time
+                    r.add(.Time, .Passed, "A timestamp by ${maker.holder()} says ${time_text(stamp.time)}.")
+                }
+            },
+            .Err(e) => r.add(.Time, .Unknown, "The timestamp cannot be checked: it uses ${why(e)}."),
+        }
+    } else if finding.said is .Some(t) {
+        if t > trust.now + 86400 { r.add(.Time, .Failed, "The signer's clock gives a time in the future, ${time_text(t)}.") }
+        else { r.add(.Time, .Passed, "The time, ${time_text(t)}, is by the signer's own clock.") }
+    } else { r.add(.Time, .Passed, "The signature does not say when it was made.") }
+    check_signer(mut r, signer, finding, trust, known, proofs, at)
+}
+
+/// Seconds since 1970 for a time as PDFs write it, such as `D:20240531093000+02'00'`.
+priv fn pdf_time(t: str) -> Option<i64> {
+    let digits: Vec<u8> = []
+    let i: u64 = if t.starts_with("D:") { 2 } else { 0 }
+    while i < t.len() && t.byte(i) >= '0' && t.byte(i) <= '9' { digits.push(t.byte(i)); i += 1 }
+    if digits.len() != 14 && digits.len() != 12 { return .None }
+    if i < t.len() && (t.byte(i) == '+' || t.byte(i) == '-') {
+        digits.push(t.byte(i))
+        let from = digits.len()
+        for k in (i + 1)..t.len() { if t.byte(k) != '\'' { digits.push(t.byte(k)) } }
+        if digits.len() == from + 2 { digits.push('0'); digits.push('0') }
+    } else { digits.push('Z') }
+    let n = made(0x18, [digits.view_of()])
+    let .Some(at) = (try top(n.view_of())).ok() else { return .None }
+    (try time_of(n.view_of(), at)).ok()
+}
+
+priv fn all_good(c: Chain, at: i64) -> bool { for one in c.path { if one.from > at || one.until < at || one.strange { return false } }; true }
+
+/// Whether the certificate was, at the time `at`, one that someone trusted vouches for.
+priv fn check_signer(mut r: Report, signer: Cert, finding: Finding, trust: Trust, known: Vec<Cert>, proofs: pdfrender.Proofs, at: i64) {
+    let who = signer.holder()
+    let chain = chain_of(signer, known, trust.roots, trust.denied)
+    let trusted = false
+    if !chain.trouble.is_empty() && !chain.trusted { r.add(.Signer, .Unknown, "It is not certain that this is $who: ${chain.trouble}.") }
+    else if !chain.trusted {
+        r.add(.Signer, .Unknown, if signer.is_own() { "It is not certain that this is $who: they vouch for themselves, and this computer does not trust that." }
+            else { "It is not certain that this is $who: this computer does not trust ${chain.path[chain.path.len() - 1].issued_by()}, who vouches for that." })
+    } else if expired(chain, at) is .Some(c) {
+        let when = if c.until < at { "ran out on ${time_text(c.until)}" } else { "is only good from ${time_text(c.from)} on" }
+        r.add(.Signer, .Unknown, "The certificate of ${c.holder()} $when, and nothing proves that the signature was made while it was good.")
+    } else if (for c in chain.path { if c.strange { break true } } else { false }) { r.add(.Signer, .Unknown, "A certificate has conditions that cannot be checked here.") }
+    else if (if signer.usage is .Some(u) { u & 0xc0 == 0 } else { false }) { r.add(.Signer, .Failed, "The certificate of $who is not for signing.") }
+    else if !r.is_stamp && !is_for_documents(signer) { r.add(.Signer, .Unknown, "The certificate of $who is meant for something other than documents.") }
+    else {
+        trusted = true
+        let weak = chain_weakness(chain)
+        if !weak.is_empty() { r.add(.Signer, .Unknown, "A certificate that vouches for $who was signed with $weak.") }
+        else if chain.path.len() == 1 { r.add(.Signer, .Passed, "You trust the certificate of $who.") }
+        else { r.add(.Signer, .Passed, "${signer.issued_by()} vouches for $who, and this computer trusts ${chain.path[chain.path.len() - 1].holder()}.") }
+    }
+    if r.is_stamp && trusted { r.proven_time = .Some(at) }
+    let lists = finding.lists.clone()
+    for l in proofs.lists { lists.push(l.clone()) }
+    let answers = finding.answers.clone()
+    for a in proofs.answers { answers.push(a.clone()) }
+    let unknown = !chain.trusted
+    for i in 0..(chain.path.len() - 1) {
+        let c = chain.path[i]
+        match standing_of(c, chain.path[i + 1], at, lists, answers) {
+            .Good => {},
+            .Unknown => unknown = true,
+            .Revoked(since) => {
+                // Taken back later than the proven time of signing, it was good then.
+                if since > at { continue }
+                r.add(.Revocation, .Failed, "The certificate of ${c.holder()} was revoked on ${time_text(since)}.")
+                return
+            },
+        }
+    }
+    if unknown { r.add(.Revocation, .Unknown, "Whether the certificate was revoked could not be checked: the file does not say, and nothing was asked over the network.") }
+    else if chain.path.len() == 1 { r.add(.Revocation, .Passed, "A certificate that you trust yourself is not revoked by anyone else.") }
+    else { r.add(.Revocation, .Passed, "The certificate was not revoked, by what came with the file.") }
+}
+
+priv fn expired(c: Chain, at: i64) -> Option<Cert> { for one in c.path { if one.from > at || one.until < at { return .Some(one.clone()) } }; .None }
+
+/// The trusted one's own signature proves nothing, so it does not count.
+priv fn chain_weakness(c: Chain) -> str {
+    for i in 0..(c.path.len() - 1) {
+        let s = c.path[i].der.view_of()
+        let .Some(by) = (try scheme_named(s, c.path[i].alg, .None)).ok() else { return "a method that is not known here" }
+        let w = weakness(c.path[i + 1].key, by)
+        if !w.is_empty() { return w }
+    }
+    ""
+}
+
+/// Whether a certificate that names its purposes names one that fits: mail, documents, anything, or knowing a person.
+priv fn is_for_documents(c: Cert) -> bool {
+    if c.purposes.is_empty() { return true }
+    // Anything, mail, documents, a person's sign-in, and what Adobe and Microsoft call documents.
+    c.serves(b"\x55\x1d\x25\x00") || c.serves(b"\x2b\x06\x01\x05\x05\x07\x03\x04") || c.serves(b"\x2b\x06\x01\x05\x05\x07\x03\x24")
+        || c.serves(b"\x2b\x06\x01\x05\x05\x07\x03\x02") || c.serves(b"\x2a\x86\x48\x86\xf7\x2f\x01\x01\x05") || c.serves(b"\x2b\x06\x01\x04\x01\x82\x37\x0a\x03\x0c")
+}
+
+priv fn check_later(mut r: Report, f: pdfrender.SignatureField) {
+    let kept: u64 = match f.later { .Nothing | .Proofs => 0, .Signatures | .Fields => 2, .Notes => 3, _ => 4 }
+    if f.permits > 0 && kept > f.permits && f.later != .Unknown {
+        r.add(.Later, .Failed, "The document was changed after it was certified, in a way that the signer did not allow.")
+        return
+    }
+    let allowed = f.permits > 0 && !f.locks
+    match f.later {
+        .Nothing => r.add(.Later, .Passed, "Nothing was added after it was signed."),
+        .Proofs => r.add(.Later, .Passed, "Only data for checking signatures was added later."),
+        .Signatures => r.add(.Later, .Passed, "Only other signatures were added later."),
+        .Fields => r.add(.Later, if allowed { .Passed } else { .Unknown }, "Form fields were filled in after it was signed${if allowed { ", as the signer allowed" } else { "" }}."),
+        .Notes => r.add(.Later, if allowed { .Passed } else { .Unknown }, "Notes or other marks were added after it was signed${if allowed { ", as the signer allowed" } else { "" }}."),
+        .Content => r.add(.Later, .Failed, "The document was changed after it was signed."),
+        .Unknown => r.add(.Later, .Unknown, "Something was added after it was signed, and it could not be told what."),
+    }
+}

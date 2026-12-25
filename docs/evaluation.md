@@ -217,3 +217,33 @@ with hayro 0.10 on one thread:
 
 Corpus against Poppler 26.10 with the Mac's own fonts: 1,233 drawn, 4 refused, 5 of the wrong size, 32 without a reference, and
 578 / 947 / 1,104 within 0.1 / 1 / 5%. Both the version of Poppler and the fonts differ from the Linux runs, so compare Mac runs with Mac runs.
+
+## Size
+
+`python3 tools/size.py` measures what the engine adds to a stripped Rust program that uses all of it, on Linux x86-64. No fonts are in it:
+the engine asks its host for those a PDF does not carry.
+
+| Step | Rust crate | Shared library |
+| --- | --- | --- |
+| 25 December, before | 2.52 MB | 2.48 MB |
+| Without source positions in the messages of traps (`--strip-blame`) | 2.26 MB | 2.22 MB |
+| Glyph names by hash (78 to 26 KB), East Asian characters packed (77 to 46 KB), a small SHA-2 (60 to 2 KB) | 2.12 MB | 2.07 MB |
+
+Page 1 of all 1,274 corpus files draws the same pixels and reads the same text as before each step. Built for size throughout (`--opt s`)
+the engine would be another 0.42 MB smaller, but draws up to 26% slower.
+
+## Reading order
+
+2026-12-25, page 1 of the corpus, `tools/compare_text.py`. 419 of 1,274 files have at least 5 words in two or more of the four readers and
+open in all of them. No reader is the truth here. "Words" is the share of the words two of the other readers agree on; "order" is
+how alike the sequence of words is to each of the others', on average.
+
+| Reader | Words | Order | Files with 99% of the words | Files with order above 95% |
+| --- | --- | --- | --- | --- |
+| MuPDF | 95.2% | 82.5% | 352 | 203 |
+| Blood PDF | 93.9% | 81.7% | 358 | 201 |
+| pdftotext | 91.1% | 78.9% | 302 | 186 |
+| PDFium | 85.6% | 78.3% | 277 | 199 |
+
+Read with care: the files are test cases for odd fonts and damage, not a sample of real documents; PDFium's text comes through
+`get_text_bounded` of pypdfium2, and separators differ between readers. All four export formats were run on every page of every file without a crash.

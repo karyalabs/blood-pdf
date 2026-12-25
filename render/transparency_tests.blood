@@ -215,3 +215,8 @@ test "in files made for print, ink that overprints keeps what is below" {
     assert overprinted("GTS_PDFX", "/OP true", "1 0 0 0 k", "0 0 1 0 k")? == yellow
     assert overprinted("GTS_PDFX", "/OP true/OPM 1", "1 0 0 0 k", "0 0 1 0 k")? == both
 }
+
+test "a form with an empty box shows nothing" {
+    let c = draw_with("/XObject<</F 5 0 R>>", "1 0 0 rg /F Do", [("/Subtype/Form/BBox[0 0 0 0]", std.bytes.of_str("0 0 20 20 re f"))])?
+    assert at(c, 10, 10) == 0xffffff
+}

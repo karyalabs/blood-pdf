@@ -18,75 +18,138 @@ priv const MQ_STATES: [u32; 94] = [
     0x0005545a, 0x0005555b, 0x0001565a, 0x0001575b, 0x56015c5c, 0x56015d5d,
 ]
 
+/// What a context holds: the chance of its rarer bit in the upper half, then the states that follow that bit (from bit 8) and
+/// the likelier one (from bit 1), and the likelier bit itself. One load is then enough for most bits.
+priv const MQ_WORDS: [u32; 128] = mq_words()
+
+priv fn mq_words() -> [u32; 128] {
+    let out: [u32; 128] = [0; 128]
+    for i in 0..94u64 {
+        let e = MQ_STATES[i]
+        out[i] = (e & 0xffff_ff00) | ((e & 255) << 1) | (i & 1).to_u32()
+    }
+    out
+}
+
+/// The context word of state number `n`, whose lowest bit is the likelier bit.
+@inline(always)
+priv fn mq_word(n: u64) -> u32 { MQ_WORDS[n & 127] }
+
+/// The interval has 16 bits in the standard. Here they start at this bit, with up to 40 bits of data waiting below.
+priv const MQ_LOW: i64 = 40
+priv const MQ_HALF: i64 = 0x8000 << 40
+
 @derive(Copy)
 priv struct Mq {
     /// The byte last read, and where the data stops.
     priv at: u64 = 0,
     priv end: u64 = 0,
-    priv a: u32 = 0,
-    priv c: u32 = 0,
-    priv left: u32 = 0,
+    /// The interval's size and the place in it, both less `room`.
+    priv a: i64 = 0,
+    priv c: i64 = 0,
+    /// How much both can shrink before a likely bit takes more than a subtraction.
+    priv room: i64 = 0,
+    /// Where the next byte goes.
+    priv next: i64 = 0,
     /// Bytes made up after the end.
     priv over: u32 = 0,
 }
 
 /// Starts on `s[from..end]`.
+@overflow(wrap)
 priv fn mq_start(s: [u8], from: u64, end: u64) -> Mq {
-    let q = Mq { at: from, end: std.num.min<u64>(end, s.len()), a: 0x8000 }
-    q.c = (if from < q.end { s[from].to_u32() } else { 255 }) << 16
-    mq_byte(mut q, s)
-    q.c = q.c << 7
-    q.left -= 7
+    let q = Mq { at: from, end: std.num.min<u64>(end, s.len()), a: MQ_HALF, next: MQ_LOW - 1 }
+    let first: u32 = if from < q.end { s[from].to_u32() } else { 255 }
+    let more = mq_more(s, q.at, q.end, first.to_i64() << (MQ_LOW + 7), q.next, 0)
+    q.at = more.at
+    q.next = more.next
+    q.over = more.over
+    q.room = std.num.min<i64>(0, more.c)
+    q.a -= q.room
+    q.c = more.c - q.room
     q
 }
 
-/// Takes in the next byte. After the end come ones, as an encoder may leave them off.
+/// What reading bytes changes in an `Mq`. It goes by value, which leaves the rest of the decoder in registers.
+@derive(Copy)
+priv struct MqMore {
+    priv at: u64,
+    priv c: i64,
+    priv next: i64,
+    priv over: u32,
+}
+
+/// Takes in bytes while there is space. After the end come ones, as an encoder may leave them off.
+@inline(never)
 @overflow(wrap)
-priv fn mq_byte(mut q: Mq, s: [u8]) {
-    let next: u32 = if q.at + 1 < q.end { s[q.at + 1].to_u32() } else { 255 }
-    if q.at + 1 >= q.end { q.over += 1 }
-    q.left = 8
-    if q.at >= q.end || s[q.at] == 255 {
-        if next > 0x8f { q.c += 0xff00; return }
-        q.at += 1
-        q.c += next << 9
-        q.left = 7
-        return
+priv fn mq_more(s: [u8], at: u64, end: u64, c: i64, next: i64, over: u32) -> MqMore {
+    let q = MqMore { at, c, next, over }
+    let last: u32 = if at < end { s[at].to_u32() } else { 255 }
+    if next >= 24 && last != 255 && at + 5 <= end {
+        let four = std.bytes.load_u32_be(s, at + 1)
+        // None of the four is 255.
+        if ((~four).wrapping_sub(0x0101_0101) & four & 0x8080_8080) == 0 {
+            q.c += four.to_i64() << (next - 24)
+            q.next -= 32
+            q.at += 4
+            return q
+        }
     }
-    q.at += 1
-    q.c += next << 8
+    while q.next >= 0 {
+        let v: u32 = if q.at + 1 < end { s[q.at + 1].to_u32() } else { 255 }
+        if q.at + 1 >= end { q.over += 1 }
+        if last == 255 {
+            if v > 0x8f { q.c += 255i64 << q.next; q.next -= 8; continue }
+            // Its highest bit is a carry into the byte before.
+            q.c += v.to_i64() << (q.next + 1)
+            q.next -= 7
+        } else {
+            q.c += v.to_i64() << q.next
+            q.next -= 8
+        }
+        q.at += 1
+        last = v
+    }
+    q
+}
+
+/// How many bits in a row, up to `most`, come out as 0 in a context that holds `word`, each at the cost of one subtraction.
+@inline(always)
+priv fn mq_likely(q: Mq, word: u32, most: u64) -> u64 {
+    if word & 1 != 0 || most == 0 || q.room < 0 { return 0 }
+    let room = (q.room >> MQ_LOW).to_u64()
+    let chance = (word >> 16).to_u64()
+    if chance * most <= room { most } else { room / chance }
 }
 
 /// The next bit in context `i` of `contexts`.
 @inline(always)
 @overflow(wrap)
-priv fn mq_bit(mut q: Mq, s: [u8], mut contexts: [u8], i: u64) -> u32 {
-    let state = contexts[i]
-    let e = MQ_STATES[state.to_u64()]
-    let chance = e >> 16
-    let likely = (state & 1).to_u32()
-    q.a -= chance
-    if q.c >> 16 >= chance {
-        q.c -= chance << 16
-        if q.a & 0x8000 != 0 { return likely }
-        let bit = if q.a < chance { contexts[i] = ((e >> 8) & 255).to_u8(); likely ^ 1 } else { contexts[i] = (e & 255).to_u8(); likely }
-        mq_renew(mut q, s)
-        return bit
+priv fn mq_bit(mut q: Mq, s: [u8], mut contexts: [u32], i: u64) -> u32 {
+    let e = contexts[i]
+    q.room -= (e >> 16).to_i64() << MQ_LOW
+    if q.room >= 0 { return e & 1 }
+    // A bit that ends the run of likely ones.
+    let chance = (e >> 16).to_i64() << MQ_LOW
+    let a = q.a + q.room
+    let c = q.c + q.room
+    // The part with the rarer bit is below, unless it is the larger of the two.
+    let rare = (c < 0) != (a < chance)
+    if c < 0 { a = chance; c += chance }
+    let n = a.to_u64().leading_zeros().to_i64() - 8
+    a = a << n
+    c = c << n
+    q.next += n
+    if q.next >= 24 {
+        let more = mq_more(s, q.at, q.end, c, q.next, q.over)
+        c = more.c
+        q.at = more.at
+        q.next = more.next
+        q.over = more.over
     }
-    let bit = if q.a < chance { contexts[i] = (e & 255).to_u8(); likely } else { contexts[i] = ((e >> 8) & 255).to_u8(); likely ^ 1 }
-    q.a = chance
-    mq_renew(mut q, s)
-    bit
-}
-
-@inline
-@overflow(wrap)
-priv fn mq_renew(mut q: Mq, s: [u8]) {
-    while true {
-        if q.left == 0 { mq_byte(mut q, s) }
-        q.a = q.a << 1
-        q.c = q.c << 1
-        q.left -= 1
-        if q.a & 0x8000 != 0 { return }
-    }
+    q.room = std.num.min<i64>(a - MQ_HALF, c)
+    q.a = a - q.room
+    q.c = c - q.room
+    contexts[i] = MQ_WORDS[((e >> (if rare { 8 } else { 1 })) & 127).to_u64()]
+    (e & 1) ^ (if rare { 1 } else { 0 })
 }

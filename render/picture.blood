@@ -129,6 +129,11 @@ priv fn image_info(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, 
         } else { space_number(mut st, data, mut doc, cs, 0) }
     }
     fit_fax(mut i)
+    let n = i.stages.len()
+    if n > 0 && i.stages[n - 1].filter == .Flate && i.w <= MAX_SIDE && i.h <= MAX_SIDE {
+        let colors = if i.space is .Some(g) { space_count(st, g) } else { 1 }
+        i.stages[n - 1].size = std.num.min<u64>(((i.w * colors * std.num.clamp<u64>(i.bits, 1, 16) + 7) / 8 + 1) * i.h, MAX_SAMPLES)
+    }
     i
 }
 
@@ -173,6 +178,8 @@ priv fn before_image(stages: [Stage], raw: [u8]) -> Vec<u8> fails { pdf.Error } 
 priv fn load_picture(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, need: u32, resources: Option<pdf.ObjId>) -> Option<Picture> fails { pdf.Error } {
     let info = image_info(mut st, data, mut doc, id, resources)?
     let soft = dict_find(data, mut doc, id, "SMask")?
+    // Some producers write `/SMask /None`, as in a graphics state.
+    if soft is .Some(m) && pdf.arena_get(doc.arena, m) is .Name { .. } { soft = .None }
     let hard = dict_find(data, mut doc, id, "Mask")?
     if soft is .None && hard is .Some(m) && pdf.arena_get(doc.arena, m) is .Array { .. } { info.key = numbers_at(data, mut doc, id, "Mask")? }
     let bytes = image_bytes(data, mut doc, id, info)?
@@ -287,7 +294,7 @@ priv fn samples_of(i: ImageInfo, n: u64, move bytes: Vec<u8>, need: u32) -> (Sam
     }
     if !i.stages.is_empty() && i.stages[i.stages.len() - 1].filter == .Jpx {
         let j = jpx_decode(bytes.view_of(), need, false)?
-        return (Samples { w: j.w, h: j.h, n: 1, step: j.channels, bits: 8, row: j.w * j.channels, bytes: std.mem.take(mut j.px) }, j.eighths)
+        return (Samples { w: j.w, h: j.h, n: 1, step: j.step, bits: 8, row: j.w * j.step, bytes: std.mem.take(mut j.px) }, j.eighths)
     }
     let bits = if i.stencil { 1 } else if i.bits == 0 { 8 } else { i.bits }
     if !(bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16) || i.w == 0 || i.h == 0 || i.w > MAX_SIDE || i.h > MAX_SIDE { fail bad_image() }
@@ -346,15 +353,15 @@ priv fn jpx_picture(st: Spaces, i: ImageInfo, raw: [u8], need: u32) -> Picture f
     let from = j.alpha ?? n
     if i.inner > 0 && from < j.channels && from >= n {
         let px = Vec.with_capacity<u8>(j.w * j.h)
-        for k in 0..(j.w * j.h) { px.push(j.px[k * j.channels + from]) }
+        for k in 0..(j.w * j.h) { px.push(j.px[k * j.step + from]) }
         p.alpha = .Some(Plane { w: j.w, h: j.h, px: move px })
         p.soft = true
         if i.inner == 2 { p.matte = .Some([0, 0, 0]) }
     }
-    let row = j.w * j.channels
+    let row = j.w * j.step
     let kept = p.alpha.is_some()
     let alpha = std.mem.take(mut p.alpha)
-    color_pixels(st, space, i, Samples { w: j.w, h: j.h, n, step: j.channels, bits: 8, row, bytes: std.mem.take(mut j.px) }, mut p)
+    color_pixels(st, space, i, Samples { w: j.w, h: j.h, n, step: j.step, bits: 8, row, bytes: std.mem.take(mut j.px) }, mut p)
     if kept { p.alpha = move alpha }
     p
 }

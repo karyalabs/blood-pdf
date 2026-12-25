@@ -1,0 +1,444 @@
+/// A document as plain text, Markdown or HTML, from the parts that `page_text` finds, and text as it should be copied.
+namespace pdfrender
+
+@derive(Copy, Eq, Show)
+pub enum Format {
+    /// Paragraphs with an empty line between them, table cells with tabs.
+    Plain,
+    /// Markdown with tables, as GitHub reads it.
+    Markdown,
+    /// A whole HTML page.
+    Html,
+}
+
+priv struct Writer {
+    priv out: std.bytes.Bytes,
+    priv format: Format,
+    /// What every line starts with, for lists and quotes in Markdown.
+    priv indent: str,
+    /// Where a paragraph that the page's end may have cut ends in `out`, and where its closing starts.
+    priv cut: Option<u64>,
+    /// The text before `cut` ends with a hyphen that joins it to the next page.
+    priv hyphen: bool,
+    /// Nothing has been written for the page now.
+    priv fresh: bool,
+}
+
+/// A page to write: its text, and the link each character is on, counted from 1.
+priv struct PageParts {
+    priv t: PageText,
+    priv links: Vec<Link>,
+    priv link_of: Vec<u32>,
+}
+
+priv fn joins_wide(c: u32) -> bool { (c >= 0x2e80 && c < 0xa4d0) || (c >= 0xf900 && c < 0xfb00) || (c >= 0xff00 && c < 0xff61) || (c >= 0x20000 && c < 0x40000) }
+
+/// Whether no space belongs in place of line end `i`: between Chinese or Japanese characters, and after a hyphen in a word.
+priv fn runs_on(t: PageText, i: u64) -> bool {
+    if i == 0 || i + 1 >= t.scalars.len() { return false }
+    let before = t.scalars[i - 1]
+    (joins_wide(before) && joins_wide(t.scalars[i + 1])) || (before == '-' && i > 1 && is_letter(t.scalars[i - 2]) && is_letter(t.scalars[i + 1]))
+}
+
+/// The characters `from..to` as they should be copied: lines of a paragraph run on, words broken by a hyphen are whole
+/// again, table cells have tabs between them and paragraphs an empty line.
+pub fn PageText.copied(t: PageText, from: u64, to: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let end = std.num.min<u64>(to, t.scalars.len())
+    let known = t.breaks.len() == t.scalars.len()
+    for i in std.num.min<u64>(from, end)..end {
+        let c = t.scalars[i]
+        let kind = if known { t.breaks[i] } else { BREAK_NONE }
+        if kind == BREAK_NONE {
+            // A hyphen in front of a joint goes, and so do soft ones.
+            if c == 0xad || (i + 1 < end && known && t.breaks[i + 1] == BREAK_JOIN) { continue }
+            let _ = out.push_scalar(c)
+            continue
+        }
+        match kind {
+            BREAK_JOIN => {},
+            BREAK_WRAP => if !runs_on(t, i) { out.push_byte(' ') },
+            BREAK_SPACE => out.push_byte(' '),
+            BREAK_CELL => out.push_byte('\t'),
+            BREAK_LINE => out.push_byte('\n'),
+            _ => out.push_str("\n\n"),
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Pages `from..to` in `format`. Like `page_text`, it may stop for a font: check `font_wanted` after, and call again.
+pub fn Document.export(mut d: Document, data: [u8], from: u64, to: u64, format: Format) -> str fails { pdf.Error } {
+    let w = Writer { out: std.bytes.Bytes.new(), format, indent: "", cut: .None, hyphen: false, fresh: true }
+    let last = std.num.min<u64>(to, d.page_count())
+    let title = if format is .Html { d.info(data)?.title } else { "" }
+    let body = std.bytes.Bytes.new()
+    for i in std.num.min<u64>(from, last)..last {
+        let t = d.page_text(data, i)?
+        if d.font_wanted().is_some() { return "" }
+        let links = if format is .Plain { [] } else { (try d.links(data, i)).ok() ?? [] }
+        let on = link_numbers(t, links)
+        w.fresh = true
+        if format is .Html { page_anchor(mut w, i) }
+        write_page(mut w, PageParts { t: move t, links: move links, link_of: move on })
+    }
+    if !(format is .Html) { return w.out.to_str() ?? "" }
+    let lang = if d.tags is .Some(tags) { tags.lang.clone() } else { "" }
+    body.push_str("<!doctype html>\n<html")
+    if !lang.is_empty() { body.push_str(" lang=\""); push_html(mut body, lang); body.push_str("\"") }
+    body.push_str(">\n<head>\n<meta charset=\"utf-8\">\n<title>")
+    push_html(mut body, title)
+    body.push_str("</title>\n</head>\n<body>\n")
+    body.push_bytes(w.out.view_of())
+    body.push_str("</body>\n</html>\n")
+    body.to_str() ?? ""
+}
+
+/// The link under each character, counted from 1; 0 where there is none.
+priv fn link_numbers(t: PageText, links: Vec<Link>) -> Vec<u32> {
+    if links.is_empty() { return [] }
+    let out: Vec<u32> = std.Vec.filled(t.chars.len(), 0)
+    for n in 0..links.len() {
+        for a in links[n].areas {
+            for i in 0..t.chars.len() {
+                let c = t.chars[i]
+                let x = (c.x0 + c.x1).to_f64() / 2.0
+                let y = (c.y0 + c.y1).to_f64() / 2.0
+                if x >= a.x0 && x <= a.x1 && y >= a.y0 && y <= a.y1 { out[i] = n.to_u32() + 1 }
+            }
+        }
+    }
+    out
+}
+
+priv fn push_html_scalar(mut out: std.bytes.Bytes, c: u32) {
+    match c {
+        '&' => out.push_str("&amp;"),
+        '<' => out.push_str("&lt;"),
+        '>' => out.push_str("&gt;"),
+        '"' => out.push_str("&quot;"),
+        _ => { let _ = out.push_scalar(c) },
+    }
+}
+
+priv fn push_html(mut out: std.bytes.Bytes, s: str) { for c: u32 in s.chars() { push_html_scalar(mut out, c) } }
+
+/// Marks where a page begins, for links to it. In a paragraph that goes on it comes later, so that the paragraph stays whole.
+priv fn page_anchor(mut w: Writer, i: u64) {
+    if w.cut.is_some() { return }
+    w.out.push_str("<a id=\"page-${i + 1}\"></a>\n")
+}
+
+priv fn children_end(t: PageText, i: u64) -> u64 {
+    let j = i + 1
+    while j < t.nodes.len() && t.nodes[j].depth > t.nodes[i].depth { j += 1 }
+    j
+}
+
+priv fn write_page(mut w: Writer, p: PageParts) {
+    let i: u64 = 0
+    while i < p.t.nodes.len() {
+        write_node(mut w, p, i)
+        i = children_end(p.t, i)
+    }
+}
+
+/// Starts a line of Markdown or plain text, after an empty one when `apart`.
+priv fn start_line(mut w: Writer, apart: bool) {
+    let n = w.out.len()
+    if n == 0 { w.out.push_str(w.indent); return }
+    if w.out.view_of()[n - 1] != '\n' { w.out.push_byte('\n') }
+    if apart {
+        let m = w.out.len()
+        if !(m >= 2 && w.out.view_of()[m - 2] == '\n') { w.out.push_str(w.indent.trim_end()); w.out.push_byte('\n') }
+    }
+    w.out.push_str(w.indent)
+}
+
+priv fn first_scalar(p: PageParts, i: u64) -> u32 { if p.t.nodes[i].from < p.t.nodes[i].to { p.t.scalars[p.t.nodes[i].from] } else { 0 } }
+
+/// Whether paragraph `i` may go on on the next page: it does not end like a sentence.
+priv fn seems_cut(p: PageParts, i: u64) -> bool {
+    let to = p.t.nodes[i].to
+    if to <= p.t.nodes[i].from + 20 { return false }
+    let c = p.t.scalars[to - 1]
+    is_letter(c) || c == ',' || is_hyphen(c)
+}
+
+priv fn html_name(n: Node) -> str {
+    match n.role {
+        .Heading => ["h1", "h2", "h3", "h4", "h5", "h6"][std.num.clamp<u64>(n.level.to_u64(), 1, 6) - 1].clone(),
+        .List | .Contents => "ul", .ListItem | .ContentsItem => "li", .Label => "span", .Table => "table", .Row => "tr", .HeaderCell => "th", .Cell => "td",
+        .Caption => "p", .Figure => "figure", .Formula => "div", .Quote => "blockquote", .Code => "pre", .Note => "aside",
+        _ => "p",
+    }
+}
+
+priv fn write_node(mut w: Writer, p: PageParts, i: u64) {
+    let role = p.t.nodes[i].role
+    if role is .Artifact { return }
+    let empty = p.t.nodes[i].from >= p.t.nodes[i].to
+    let has_alt = !p.t.nodes[i].alt.is_empty()
+    if empty && !has_alt && !(role is .Cell || role is .HeaderCell || role is .Row) { return }
+    // A paragraph that began on the page before.
+    if std.mem.take(mut w.cut) is .Some(at) {
+        if w.fresh && role is .Paragraph && is_small(first_scalar(p, i)) {
+            w.out.truncate(at)
+            if w.hyphen { w.out.truncate(at - 1) } else { w.out.push_byte(' ') }
+            w.fresh = false
+            write_inside(mut w, p, i)
+            end_block(mut w, p, i)
+            return
+        }
+    }
+    w.fresh = false
+    match w.format {
+        .Html => open_html(mut w, p, i),
+        .Markdown => if open_markdown(mut w, p, i) { return },
+        .Plain => if role is .Table { write_cells(mut w, p, i); return } else if !(role is .Label) { start_line(mut w, !(role is .ListItem || role is .ContentsItem || role is .Row)) },
+    }
+    write_inside(mut w, p, i)
+    end_block(mut w, p, i)
+}
+
+priv fn end_block(mut w: Writer, p: PageParts, i: u64) {
+    let role = p.t.nodes[i].role
+    let at = w.out.len()
+    if w.format is .Html {
+        w.out.push_str("</${html_name(p.t.nodes[i])}>")
+        if role is .Label { w.out.push_byte(' ') } else { w.out.push_byte('\n') }
+    } else if role is .Label { w.out.push_byte(' ') } else if role is .Code && w.format is .Markdown { start_line(mut w, false); w.out.push_str("```\n") } else if at > 0 && w.out.view_of()[at - 1] != '\n' { w.out.push_byte('\n') }
+    if role is .Paragraph && p.t.nodes[i].depth == 0 && children_end(p.t, i) == p.t.nodes.len() && seems_cut(p, i) {
+        w.cut = .Some(at)
+        w.hyphen = is_hyphen(p.t.scalars[p.t.nodes[i].to - 1])
+    }
+}
+
+priv fn open_html(mut w: Writer, p: PageParts, i: u64) {
+    let n = p.t.nodes[i]
+    w.out.push_str("<${html_name(n)}")
+    if n.role is .Cell || n.role is .HeaderCell {
+        if n.columns > 1 { w.out.push_str(" colspan=\"${n.columns}\"") }
+        if n.rows > 1 { w.out.push_str(" rowspan=\"${n.rows}\"") }
+    }
+    if n.role is .Figure || n.role is .Formula { if !n.alt.is_empty() { w.out.push_str(" role=\"img\" aria-label=\""); push_html(mut w.out, n.alt); w.out.push_str("\"") } }
+    w.out.push_byte('>')
+    if n.role is .List || n.role is .Contents || n.role is .Table || n.role is .Row { w.out.push_byte('\n') }
+    if n.role is .Figure && !n.alt.is_empty() && n.from >= n.to { w.out.push_str("<figcaption>"); push_html(mut w.out, n.alt); w.out.push_str("</figcaption>") }
+}
+
+/// Writes what comes before the node's content. True when it wrote the whole node.
+priv fn open_markdown(mut w: Writer, p: PageParts, i: u64) -> bool {
+    let n = p.t.nodes[i]
+    match n.role {
+        .Heading => {
+            start_line(mut w, true)
+            for _ in 0..std.num.clamp<u64>(n.level.to_u64(), 1, 6) { w.out.push_byte('#') }
+            w.out.push_byte(' ')
+        },
+        .ListItem | .ContentsItem => { write_item(mut w, p, i); return true },
+        .Label => {},
+        .Table => { write_cells(mut w, p, i); return true },
+        .Quote => {
+            let before = w.indent.clone()
+            start_line(mut w, true)
+            w.indent.push("> ")
+            w.out.push_str("> ")
+            write_inside(mut w, p, i)
+            w.indent = move before
+            w.out.push_byte('\n')
+            return true
+        },
+        .Code => { start_line(mut w, true); w.out.push_str("```"); start_line(mut w, false) },
+        .Figure | .Formula => if !n.alt.is_empty() {
+            start_line(mut w, true)
+            w.out.push_str("![")
+            for c: u32 in n.alt.chars() { push_marked(mut w.out, c) }
+            w.out.push_str("]()\n")
+            return true
+        } else { start_line(mut w, true) },
+        .List | .Contents => start_line(mut w, !(i > 0 && p.t.nodes[i].depth > 0)),
+        _ => start_line(mut w, true),
+    }
+    false
+}
+
+/// A list item, its bullet or number as Markdown has it.
+priv fn write_item(mut w: Writer, p: PageParts, i: u64) {
+    let n = p.t.nodes[i]
+    let bullet = "- "
+    let end = children_end(p.t, i)
+    let from = n.from
+    let first = i + 1
+    if first < end && p.t.nodes[first].role is .Label {
+        let digits: u64 = 0
+        let number: u64 = 0
+        for k in p.t.nodes[first].from..p.t.nodes[first].to {
+            let c = p.t.scalars[k]
+            if c >= '0' && c <= '9' && digits < 9 { number = number * 10 + (c - '0').to_u64(); digits += 1 } else if digits > 0 || c != '(' { break }
+        }
+        if digits > 0 { bullet = "$number. " }
+        from = p.t.nodes[first].to
+        first += 1
+    }
+    start_line(mut w, false)
+    w.out.push_str(bullet)
+    let before = w.indent.clone()
+    for _ in 0..bullet.len() { w.indent.push(" ") }
+    let own = true
+    let at = from
+    let k = first
+    while k < end {
+        // What is right in the item goes on its line, and so does its first paragraph.
+        put_inline(mut w, p, at, p.t.nodes[k].from, false)
+        if own && p.t.nodes[k].role is .Paragraph { write_inside(mut w, p, k) } else { write_node(mut w, p, k) }
+        own = false
+        at = std.num.max<u64>(at, p.t.nodes[k].to)
+        k = children_end(p.t, k)
+    }
+    put_inline(mut w, p, at, n.to, false)
+    w.indent = move before
+    let m = w.out.len()
+    if m > 0 && w.out.view_of()[m - 1] != '\n' { w.out.push_byte('\n') }
+}
+
+/// The text of node `i` with the nodes in it.
+priv fn write_inside(mut w: Writer, p: PageParts, i: u64) {
+    let end = children_end(p.t, i)
+    let at = p.t.nodes[i].from
+    let plain = p.t.nodes[i].role is .Heading || p.t.nodes[i].role is .Code || p.t.nodes[i].role is .HeaderCell
+    let k = i + 1
+    while k < end {
+        put_inline(mut w, p, at, p.t.nodes[k].from, plain)
+        write_node(mut w, p, k)
+        at = std.num.max<u64>(at, p.t.nodes[k].to)
+        k = children_end(p.t, k)
+    }
+    put_inline(mut w, p, at, p.t.nodes[i].to, plain)
+}
+
+/// A table for Markdown and plain text. Every row has as many cells as the longest.
+priv fn write_cells(mut w: Writer, p: PageParts, i: u64) {
+    let end = children_end(p.t, i)
+    let widest: u64 = 0
+    let count: u64 = 0
+    for k in i + 1..end {
+        if p.t.nodes[k].role is .Row { count = 0 }
+        if p.t.nodes[k].role is .Cell || p.t.nodes[k].role is .HeaderCell { count += p.t.nodes[k].columns.to_u64(); widest = std.num.max<u64>(widest, count) }
+    }
+    if widest == 0 { return }
+    let marked = w.format is .Markdown
+    start_line(mut w, true)
+    let row: u64 = 0
+    let k = i + 1
+    while k < end {
+        // Captions and the like come before or after the rows.
+        if !(p.t.nodes[k].role is .Row) { if p.t.nodes[k].role is .Caption { put_inline(mut w, p, p.t.nodes[k].from, p.t.nodes[k].to, true); start_line(mut w, true) }; k += 1; continue }
+        let stop = children_end(p.t, k)
+        if row > 0 { start_line(mut w, false) }
+        if marked { w.out.push_str("|") }
+        count = 0
+        let c = k + 1
+        while c < stop {
+            let role = p.t.nodes[c].role
+            if !(role is .Cell || role is .HeaderCell) { c += 1; continue }
+            if marked { w.out.push_byte(' ') }
+            put_inline(mut w, p, p.t.nodes[c].from, p.t.nodes[c].to, role is .HeaderCell)
+            for _ in 0..p.t.nodes[c].columns { count += 1; w.out.push_str(if marked { " |" } else if count < widest { "\t" } else { "" }) }
+            c = children_end(p.t, c)
+        }
+        while marked && count < widest { w.out.push_str("  |"); count += 1 }
+        if marked && row == 0 {
+            start_line(mut w, false)
+            w.out.push_byte('|')
+            for _ in 0..widest { w.out.push_str(" --- |") }
+        }
+        row += 1
+        k = stop
+    }
+    w.out.push_byte('\n')
+}
+
+/// Adds a character that Markdown may take for a mark.
+priv fn push_marked(mut out: std.bytes.Bytes, c: u32) {
+    if c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' || c == '<' || c == '|' { out.push_byte('\\') }
+    let _ = out.push_scalar(c)
+}
+
+/// Where a link leads, when it is safe to put in a file.
+priv fn link_address(l: Link) -> str {
+    match l.target {
+        .Uri(s) => {
+            for start in ["https://", "http://", "mailto:", "tel:", "ftp://"] { if s.starts_with(start) { return s.clone() } }
+            ""
+        },
+        .Page(to) => "#page-${to.page + 1}",
+        _ => "",
+    }
+}
+
+/// Opens or closes the marks of a style and a link.
+priv fn put_marks(mut w: Writer, p: PageParts, style: u8, link: u32, open: bool) {
+    let address = if link > 0 { link_address(p.links[link.to_u64() - 1]) } else { "" }
+    let html = w.format is .Html
+    if !html && address.starts_with("#") { address = "" }
+    if open && !address.is_empty() {
+        if html { w.out.push_str("<a href=\""); push_html(mut w.out, address); w.out.push_str("\">") } else { w.out.push_byte('[') }
+    }
+    if html {
+        let names = [(BOLD, "b"), (ITALIC, "i"), (MONO, "code")]
+        for k in 0..3u64 {
+            let (bit, name) = names[if open { k } else { 2 - k }]
+            if style & bit != 0 { w.out.push_str(if open { "<$name>" } else { "</$name>" }) }
+        }
+    } else {
+        // Code takes no other marks.
+        if style & MONO != 0 { w.out.push_byte('`') } else {
+            if style & BOLD != 0 { w.out.push_str("**") }
+            if style & ITALIC != 0 { w.out.push_byte('*') }
+        }
+    }
+    if !open && !address.is_empty() {
+        if html { w.out.push_str("</a>") } else { w.out.push_str("](${address.replace(" ", "%20").replace(")", "%29")})") }
+    }
+}
+
+/// The characters `from..to` on one line, with their styles and links unless `plain`, which drops the styles.
+priv fn put_inline(mut w: Writer, p: PageParts, from: u64, to: u64, plain: bool) {
+    let style: u8 = 0
+    let link: u32 = 0
+    // A space waits, so that marks close before it.
+    let space = false
+    let begun = false
+    for i in from..to {
+        let c = p.t.scalars[i]
+        let kind = p.t.breaks[i]
+        if kind == BREAK_LINE && w.format is .Html { w.out.push_byte('\n'); continue }
+        if kind == BREAK_LINE && w.format is .Markdown { start_line(mut w, false); continue }
+        if kind == BREAK_JOIN || c == 0xad { continue }
+        if i + 1 < to && p.t.breaks[i + 1] == BREAK_JOIN { continue }
+        if kind == BREAK_WRAP && i > from && i + 1 < to && runs_on(p.t, i) { continue }
+        if kind != BREAK_NONE || is_blank(c) { space = true; continue }
+        let s: u8 = if plain || w.format is .Plain { 0 } else { p.t.looks[i].style }
+        let l: u32 = if p.link_of.is_empty() || w.format is .Plain { 0 } else { p.link_of[i] }
+        if s != style || l != link {
+            put_marks(mut w, p, style, link, false)
+            if space && begun { w.out.push_byte(' ') }
+            space = false
+            put_marks(mut w, p, s, l, true)
+            style = s
+            link = l
+        }
+        if space && begun { w.out.push_byte(' ') }
+        space = false
+        begun = true
+        match w.format {
+            .Html => push_html_scalar(mut w.out, c),
+            .Markdown => if s & MONO != 0 || plain && c != '|' { let _ = w.out.push_scalar(c) } else { push_marked(mut w.out, c) },
+            .Plain => { let _ = w.out.push_scalar(c) },
+        }
+    }
+    put_marks(mut w, p, style, link, false)
+    // Text goes on after what is in it.
+    if space && begun && to < p.t.scalars.len() && !is_blank(p.t.scalars[to]) { w.out.push_byte(' ') }
+}
