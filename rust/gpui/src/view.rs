@@ -381,6 +381,8 @@ pub struct PdfView {
     words: PdfWords,
     /// The host draws the search and password boxes.
     host_controls: bool,
+    /// Nothing in the document can be changed.
+    read_only: bool,
     patience: host::Patience,
     pub(crate) workers: Workers,
     state: State,
@@ -529,6 +531,7 @@ impl PdfView {
             theme: PdfTheme::dark(),
             words: PdfWords::default(),
             host_controls: false,
+            read_only: false,
             patience: host::Patience::default(),
             workers: Workers::new(threads()),
             state: State::Opening,
@@ -663,6 +666,7 @@ impl PdfView {
         self.layout = Layout::new(o.sizes);
         if self.prose.is_some() { self.restart_reading(self.layout.page_count()); }
         self.rights = o.rights;
+        self.hold_rights();
         (self.labels, self.outline, self.info, self.layers, self.asked) = (o.labels, o.outline, o.info, o.layers, o.asked);
         self.attachments = o.attachments;
         self.begin();
@@ -1050,13 +1054,14 @@ impl PdfView {
 
     fn read_page(&mut self, page: usize, cx: &mut Context<Self>) {
         self.reading.insert(page);
-        let heard = self.heard;
+        let (heard, read_only) = (self.heard, self.read_only);
         let read = move |doc: &Document| {
             // Asked first, so that a text that comes in between is read again.
             let scanned = doc.has_scanned_text(page);
             let (text, links) = (doc.text(page).unwrap_or_default(), doc.links(page).unwrap_or_default());
             let said = heard.then(|| tell(&text, &doc.structure(page).unwrap_or_default(), &links).into());
-            (text, links, said, doc.fields(page).unwrap_or_default(), doc.annotations(page).unwrap_or_default(), scanned)
+            let fields = if read_only { Vec::new() } else { doc.fields(page).unwrap_or_default() };
+            (text, links, said, fields, doc.annotations(page).unwrap_or_default(), scanned)
         };
         self.answer(cx, read, move |view, read, cx| {
             view.reading.remove(&page);

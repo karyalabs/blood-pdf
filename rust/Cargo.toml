@@ -1,6 +1,6 @@
 [package]
 name = "blood-pdf"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2021"
 description = "Rust binding for the Blood PDF renderer (pdfrender): page count, page size, RGBA rendering."
 license = "MIT"
