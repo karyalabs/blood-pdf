@@ -290,7 +290,7 @@ priv fn plain_color(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame, kin
 
 /// `sc` and `scn`: the color of the operands in `space`, or the pattern a name picks.
 priv fn operand_paint(mut r: Renderer, data: [u8], mut doc: pdf.Doc, space: u64, now: Paint, f: Frame) -> Paint {
-    if !r.name.is_empty() { return if r.erasing { erase_pattern(mut r, data, mut doc, f) } else if r.collect { now } else { pattern_paint(mut r, data, mut doc, space, f) } }
+    if !r.name.is_empty() { return if r.erasing { erase_pattern(mut r, data, mut doc, space, f) } else if r.collect { now } else { pattern_paint(mut r, data, mut doc, space, f) } }
     match space_pick(r.spaces, space, r.nums.view_of()) { .Some(color) => Paint { color, spared: space_spares(r.spaces, space, r.nums.view_of()) }, .None => now }
 }
 

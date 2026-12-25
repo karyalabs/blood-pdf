@@ -257,3 +257,50 @@ test "a page cut in two by cropping does not keep what the other part lost" {
     assert !speaks_of(laid_open(out.view_of(), b"")?.view_of(), "SECRET")
     assert page_words(out.view_of(), 1)?.contains("lower")
 }
+
+/// Two triangles that fill 100 by 200 points with one gray.
+priv const GRAY_MESH: str = "/ShadingType 4/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1]/Filter/ASCIIHexDecode"
+priv const GRAY_POINTS: str = "00000040 00640040 0000c840 00640040 0064c840 0000c840"
+
+test "a mesh, and what is painted with one, stays around an area" {
+    let area = [Area { x0: 40.0, y0: 0.0, x1: 100.0, y1: 200.0 }]
+    let page = "/Contents 4 0 R/Resources<<$BLOCKS/Shading<</M 7 0 R>>/Pattern<</P<</PatternType 2/Shading 7 0 R>>>>>>"
+    let font = [stream("", "1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f"), stream("", "1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f")]
+    for (content, x, y) in [
+        ("/M sh", 20u64, 100u64), ("/Pattern cs /P scn 0 0 100 200 re f", 20, 100), ("/Pattern CS /P SCN 40 w 0 100 m 100 100 l S", 10, 100),
+        // The line ends half its width before the area. The letter at 10 stays, and the next stands under the area.
+        ("/Pattern cs /P scn BT /T 20 Tf 10 100 Td 10 TL (A) Tj (B) Tj T* (A) Tj ET", 20, 105),
+    ] {
+        let file = nav_file("", [page.clone()], [stream("", content), font[0].clone(), font[1].clone(), stream(GRAY_MESH, GRAY_POINTS)])
+        let out = cleared(file.view_of(), area, .None)?
+        assert !holds(laid_open(out.view_of(), b"")?.view_of(), b"ShadingType")
+        let d = Document.open(out.view_of())?
+        let c = d.render(out.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })?
+        let v = c.pixels[(y * 100 + x) * 4]
+        assert v >= 0x3e && v <= 0x42
+        for py in 0..200u64 { for px in 40..100u64 { assert c.pixels[(py * 100 + px) * 4] == 255 } }
+    }
+}
+
+test "cells drawn one by one do not take on the state around them" {
+    let file = nav_file("", ["/Contents 4 0 R/Resources<</Pattern<</P 5 0 R>>/ColorSpace<</C[/Pattern/DeviceRGB]>>>>"], [
+        stream("", "/C cs 0 0 1 /P scn 30 w 1 0 0 RG 0 0 100 200 re f"),
+        stream("/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 100 100]/XStep 100/YStep 100/Resources<<>>/Matrix[1 0 0 1 0 0]", "4 w 0 50 m 100 50 l S"),
+    ])
+    let out = cleared(file.view_of(), [Area { x0: 0.0, y0: 0.0, x1: 50.0, y1: 60.0 }], .None)?
+    let d = Document.open(out.view_of())?
+    let c = d.render(out.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })?
+    for (x, y, blue) in [(20u64, 50u64, false), (80, 50, true), (20, 150, true), (80, 40, false), (80, 160, false)] {
+        let at = (y * 100 + x) * 4
+        assert (c.pixels[at] == 0) == blue && c.pixels[at + 2] == 255
+    }
+}
+
+test "pixels as large as letters are split at the edge of an area" {
+    let picture = stream("/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/ASCIIHexDecode", "41")
+    let file = nav_file("", ["/Contents 4 0 R/Resources<</XObject<</I 5 0 R>>>>"], [stream("", "q 100 0 0 200 0 0 cm /I Do Q"), picture])
+    let out = cleared(file.view_of(), [Area { x0: 0.0, y0: 0.0, x1: 50.0, y1: 100.0 }], .None)?
+    let d = Document.open(out.view_of())?
+    let c = d.render(out.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 200 })?
+    for (x, y, stays) in [(25u64, 50u64, false), (49, 99, false), (53, 50, true), (25, 103, true), (75, 150, true)] { assert (c.pixels[(y * 100 + x) * 4] == 0x41) == stays }
+}

@@ -266,7 +266,9 @@ stream is then written anew without it:
 
 - A letter goes when its box touches an area, seen or not. The rest of its line stays where it was.
 - Drawings are cut at the edge (`redact_shapes.blood`), and fills with a repeated pattern are drawn cell by cell around it.
-- Pixels turn white in the picture and in its mask, and the picture is packed again (`redact_image.blood`).
+- What is one piece, such as a mesh of colors or letters painted with a pattern, leaves the file and becomes an image of what showed outside the box,
+  at 216 dots to the inch (`redact_snap.blood`).
+- Pixels turn white in the picture and in its mask, and the picture is packed again (`redact_image.blood`). Pixels wider than 3 points are split first.
 - Forms, patterns, masks and letters that are drawings themselves are gone through the same way, as often as it takes.
 
 Nothing else in the file may repeat it (`redact_file.blood`). Only what a page still names is copied, comments and fields under an area go with
@@ -277,13 +279,17 @@ visible part of a page goes too, since a page cut in two by cropping has all of 
 `tools/check_redaction.py` puts a box over the middle of some text on the first page of each file. Then it asks MuPDF and PDFium for letters
 in it, looks for the removed words in the unpacked file, and compares the drawing in and around the box. Of the 1,133 pdf.js files, 1,100 could be tried on
 2026-12-25 (the others need a password, or MuPDF can't open them). Neither reader found a removed letter: one hit is a letter that only touches the edge. 27 files still have a removed word somewhere, all
-looked at: they are PDF's own words ("Square", "MediaBox"), font names, the name of the program that made the file, or text elsewhere in the document. In about 100 files the page looks
-different outside the box too, from the limits below or from pictures that MuPDF reads differently than we do.
+looked at: they are PDF's own words ("Square", "MediaBox"), font names, the name of the program that made the file, or text elsewhere in the document.
+
+Both readers also draw the rest of the page before and after. In 31 of the 1,100 files both see more than 400 pixels (at 108 dots to the inch) change outside the
+box and the letters it touches. All were looked at: thin edges of shapes and small pattern cells that fall between pixels differently, letters larger than
+their own box, and stand-in fonts or ink colors that we draw differently in the image of a pattern. Nothing goes missing.
 
 What it does not do:
 
 - The space a removed word took stays, so its length can be guessed, and the fonts keep the shapes of all letters they had.
-- Meshes under an area go as a whole, and so do letters, lines and stencils painted with a pattern.
+- Letters go as a whole, also the large ones that a box only partly covers.
+- What became an image is no longer sharp at any size.
 - A smooth gradient that runs on behind an area may stay visible in the file's numbers.
 - Text in a scan is only pixels here: a box has to be drawn around it, since search doesn't find it.
 - Pictures in CMYK or with a color profile become RGB when they are changed, and JPEGs are compressed once more.
