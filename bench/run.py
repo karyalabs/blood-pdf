@@ -116,7 +116,7 @@ def setup(args):
     # MuPDF with only what the others do, to weigh: no EPUB, XPS or JavaScript, and no fonts for other scripts.
     small = work / "mupdf/build/small"
     if not (small / "libmupdf.a").exists():
-        off = ["XPS", "SVG", "CBZ", "IMG", "HTML", "FB2", "MOBI", "EPUB", "OFFICE", "TXT", "HTML_ENGINE", "JS", "OCR_OUTPUT", "DOCX_OUTPUT", "ODT_OUTPUT", "BARCODE", "HYPHEN"]
+        off = ["XPS", "SVG", "CBZ", "IMG", "HTML", "FB2", "MOBI", "EPUB", "OFFICE", "TXT", "MD", "HTML_ENGINE", "JS", "OCR_OUTPUT", "DOCX_OUTPUT", "ODT_OUTPUT", "BARCODE", "HYPHEN"]
         flags = " ".join(["-DTOFU", "-DTOFU_CJK", *[f"-DFZ_ENABLE_{o}=0" for o in off]])
         sh([*make, "OUT=build/small", f"XCFLAGS={flags}", "libs"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if "pdfjs" in args.engines and not (HERE / "pdfjs/node_modules/pdfjs-dist").exists():
