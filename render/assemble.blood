@@ -198,28 +198,29 @@ priv fn copy_rest(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc) {
 /// not saved: open what `save` returns instead.
 pub fn NewFile.take(mut n: NewFile, mut d: Document, data: [u8], picks: [Pick]) -> u64 fails { pdf.Error } {
     if d.is_changed() { fail .Unsupported { what: "taking pages before changes are saved" } }
-    for p in picks { if p.page >= d.pages.len() { fail .InvalidPageRange { msg: "no page ${p.page + 1}" } } }
     make_sound(mut d, data)
     n.sizes = if n.smaller && n.dots > 0.0 { measure_images(mut d, data, picks) } else { Map.new() }
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let root = catalog(bytes, mut d.doc)?
+    let infos = all_pages(bytes, mut d.doc, mut d.pages)?
+    for p in picks { if p.page >= infos.len() { fail .InvalidPageRange { msg: "no page ${p.page + 1}" } } }
     let main = !n.started
     if main { start_file(mut n, d.lock, d.locked, root)? }
     n.started = true
     for (num, entries, body) in std.mem.take(mut n.early) { put_stream(mut n, num, entries.view_of(), body.view_of()) }
-    let t = Taking { main, map: Map.new(), queue: [], places: places_new(bytes, mut d.doc, d.pages), renamed: Map.new(), depth: 0 }
+    let t = Taking { main, map: Map.new(), queue: [], places: places_new(bytes, mut d.doc, mut d.pages), renamed: Map.new(), depth: 0 }
     let first = n.pages.len()
     let names = names_of_pages(bytes, mut d.doc, d.pages.len(), root)
     let nums: Vec<u64> = []
     for p in picks {
         let num = fresh_number(mut n)
         // Links lead to the first copy of a page.
-        if !t.map.contains(d.pages[p.page].obj_num) { t.map.insert(d.pages[p.page].obj_num, num) }
+        if !t.map.contains(infos[p.page].obj_num) { t.map.insert(infos[p.page].obj_num, num) }
         nums.push(num)
     }
     let whole = t.map.len() == d.pages.len()
-    if !whole { leave_pages(mut t, bytes, mut d.doc, d.pages, root) }
-    let files = find_enclosed(bytes, mut d.doc, d.pages)?
+    if !whole { leave_pages(mut t, bytes, mut d.doc, infos, root) }
+    let files = find_enclosed(bytes, mut d.doc, infos)?
     for i in std.mem.take(mut n.left_out) {
         if i >= files.len() { fail .Unsupported { what: "an attachment that is not there" } }
         t.map.insert(files[i].annot, 0)
@@ -228,14 +229,14 @@ pub fn NewFile.take(mut n: NewFile, mut d: Document, data: [u8], picks: [Pick]) 
         files[i].key = []
     }
     for k in 0..picks.len() {
-        let info = d.pages[picks[k].page]
+        let info = infos[picks[k].page]
         let view = page_view(bytes, mut d.doc, info)?
         view.turns = (view.turns + picks[k].turns) % 4
         copy_page(mut n, mut t, bytes, mut d.doc, info, view.turns, nums[k])?
         n.pages.push(NewPage { num: nums[k], view })
         n.page_names.push(names[picks[k].page].clone())
     }
-    take_outline(mut n, mut t, bytes, mut d.doc, d.pages, root)?
+    take_outline(mut n, mut t, bytes, mut d.doc, mut d.pages, infos, root)?
     take_form(mut n, mut t, bytes, mut d.doc, root)?
     take_layers(mut n, mut t, bytes, mut d.doc, root)?
     for f in files {
@@ -244,7 +245,7 @@ pub fn NewFile.take(mut n: NewFile, mut d: Document, data: [u8], picks: [Pick]) 
         copy_value(mut text, mut n, mut t, bytes, mut d.doc, f.raw, 0)
         enclose(mut n, f.key.clone(), taken_bytes(move text))
     }
-    if main { take_root(mut n, mut t, bytes, mut d.doc, d.pages, root)? }
+    if main { take_root(mut n, mut t, bytes, mut d.doc, mut d.pages, infos, root)? }
     copy_rest(mut n, mut t, bytes, mut d.doc)
     first
 }
@@ -396,7 +397,7 @@ priv fn part_stays(mut t: Taking, data: [u8], mut doc: pdf.Doc, raw: pdf.ObjId, 
 }
 
 /// Takes over the outline, without entries that lead to pages left out and have nothing else below them.
-priv fn take_outline(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, pages: Vec<pdf.PageInfo>, root: pdf.ObjId) fails { pdf.Error } {
+priv fn take_outline(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, mut pages: pdf.Pages, infos: Vec<pdf.PageInfo>, root: pdf.ObjId) fails { pdf.Error } {
     let .Some(top) = dict_find(data, mut doc, root, "Outlines")? else { return }
     let .Some(first) = dict_find(data, mut doc, top, "First")? else { return }
     let all: Vec<(pdf.ObjId, u64)> = []
@@ -414,8 +415,8 @@ priv fn take_outline(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc
     let below: u64 = 0
     for k in 0..all.len() {
         let (id, depth) = all[all.len() - 1 - k]
-        let target = (try target_of(data, mut doc, t.places, pages, id, .None)).ok() ?? .Nothing
-        let gone = if target is .Page(to) { (t.map.get_cloned(pages[to.page].obj_num) ?? 0) == 0 } else { false }
+        let target = (try target_of(data, mut doc, t.places, mut pages, id, .None)).ok() ?? .Nothing
+        let gone = if target is .Page(to) { (t.map.get_cloned(infos[to.page].obj_num) ?? 0) == 0 } else { false }
         if gone && below <= depth { continue }
         let text = std.bytes.Bytes.new()
         let drop: Vec<str> = ["First", "Last", "Next", "Prev", "Parent", "Count", "SE"]
@@ -514,13 +515,13 @@ priv fn take_layers(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc,
 }
 
 /// What else the first document's catalog and its details say.
-priv fn take_root(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, pages: Vec<pdf.PageInfo>, root: pdf.ObjId) fails { pdf.Error } {
+priv fn take_root(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, mut pages: pdf.Pages, infos: Vec<pdf.PageInfo>, root: pdf.ObjId) fails { pdf.Error } {
     let drop: Vec<str> = ["Type", "Pages", "Outlines", "AcroForm", "Names", "Perms", "DSS", "PageLabels", "OCProperties", "Metadata"]
     if n.smaller { drop.push("PieceInfo") }
     if raw_entry(data, doc, root, "OpenAction") is .Some(raw) && (try pdf.resolve_obj(data, mut doc, raw)).ok() is .Some(open) {
         let place: Option<pdf.ObjId> = if pdf.arena_get(doc.arena, open) is .Dict { .. } { raw_entry(data, doc, open, "D") } else { .Some(open) }
         // The file would open on a page that is not there.
-        if place is .Some(at) && ((try destination(data, mut doc, t.places, pages, at)).ok() ?? .None) is .Some(to) && (t.map.get_cloned(pages[to.page].obj_num) ?? 0) == 0 { drop.push("OpenAction") }
+        if place is .Some(at) && ((try destination(data, mut doc, t.places, mut pages, at)).ok() ?? .None) is .Some(to) && (t.map.get_cloned(infos[to.page].obj_num) ?? 0) == 0 { drop.push("OpenAction") }
     }
     let text = std.bytes.Bytes.new()
     copy_entries(mut text, mut n, mut t, data, mut doc, root, 0, drop.view_of())

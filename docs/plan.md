@@ -27,6 +27,19 @@ by Poppler as reference, pixel difference and text match per file.
    page at 2x at or under hayro on the same machine: met with two threads, and about level with one (36 ms
    against 36 on the Linux VM; not yet timed again on a Mac). See "Speed" in `docs/evaluation.md`.
 
+## Opening files
+
+`pdf/` is a changed copy of the reading half of Blood's `pkg/pdf`. A part of the cross-reference table with 1,024 rows or more stays
+where it is, and a row is read when its object is asked for (`pdf/xref.blood`). In a file with 4,096 objects or more, a page is found through the
+`/Count`s of the tree, which are checked at the top when the file is opened; when they turn out wrong the whole tree is walked
+(`pdf/pages.blood`). So a file with damage in a page nobody looks at opens, and the damage is mended when that page is asked for.
+Links, the outline and form fields still walk the whole tree the first time.
+
+The command line tool maps the file, so only what a page needs is read from the disk. Files may be larger than 512 MB; copies made to mend or
+decrypt one may not. Once 64 MB of objects are held, the next page starts over with an empty store (`Document.slim`).
+
+`tools/make_big_pdfs.py` writes the large files that the numbers in `docs/evaluation.md` come from.
+
 ## Text
 
 `render/pdffont.blood` finds the glyph, width and text of each character code. Glyphs are paths,

@@ -49,6 +49,12 @@ priv fn name_pairs(data: [u8], mut doc: pdf.Doc, top: pdf.ObjId) -> Vec<Named> {
     out
 }
 
+/// What every page is, for what goes over all of them.
+priv fn all_pages(data: [u8], mut doc: pdf.Doc, mut pages: pdf.Pages) -> Vec<pdf.PageInfo> fails { pdf.Error } {
+    pages.walk(data, mut doc)?
+    pages.list().to_vec()
+}
+
 priv fn find_enclosed(data: [u8], mut doc: pdf.Doc, pages: Vec<pdf.PageInfo>) -> Vec<Enclosed> fails { pdf.Error } {
     let out: Vec<Enclosed> = []
     let seen: Set<pdf.ObjId> = Set.new()
@@ -100,7 +106,8 @@ priv fn attachment_of(data: [u8], mut doc: pdf.Doc, one: Enclosed) -> Attachment
 pub fn Document.attachments(mut d: Document, data: [u8]) -> Vec<Attachment> fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let out: Vec<Attachment> = []
-    for one in find_enclosed(bytes, mut d.doc, d.pages)? {
+    let infos = (try all_pages(bytes, mut d.doc, mut d.pages)).ok() ?? []
+    for one in find_enclosed(bytes, mut d.doc, infos)? {
         out.push((try attachment_of(bytes, mut d.doc, one)).ok() ?? Attachment { name: "", description: "", mime: "", size: 0, created: "", modified: "", page: one.page })
     }
     out
@@ -109,7 +116,8 @@ pub fn Document.attachments(mut d: Document, data: [u8]) -> Vec<Attachment> fail
 /// The bytes of file `index` of `attachments`.
 pub fn Document.attachment(mut d: Document, data: [u8], index: u64) -> Vec<u8> fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
-    let all = find_enclosed(bytes, mut d.doc, d.pages)?
+    let infos = (try all_pages(bytes, mut d.doc, mut d.pages)).ok() ?? []
+    let all = find_enclosed(bytes, mut d.doc, infos)?
     if index >= all.len() { fail .Unsupported { what: "an attachment that is not there" } }
     if enclosed_stream(bytes, mut d.doc, all[index].spec)? is .Some(s) && stream_bytes(bytes, mut d.doc, s)? is .Some(body) { return body }
     fail .Unsupported { what: "an attachment without a file" }

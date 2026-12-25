@@ -218,9 +218,10 @@ priv fn put_moved(mut o: Ops, data: [u8], mut doc: pdf.Doc, t: svg.Transform, id
 
 /// Adds the annotations that changed to the end of the file, and to `all` the pages whose lists did. Stops when a drawing needs a
 /// font from the host.
-priv fn save_marks(mut t: Tail, mut all: Vec<Rewrite>, mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, seal: Lock, marks: Marks, pages: Vec<pdf.PageInfo>) fails { pdf.Error } {
+priv fn save_marks(mut t: Tail, mut all: Vec<Rewrite>, mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, seal: Lock, marks: Marks, mut pages: pdf.Pages) fails { pdf.Error } {
     if marks.done.is_empty() { return }
-    for p in pages {
+    pages.walk(data, mut doc)?
+    for p in pages.list() {
         let .Some(list) = marks.pages.get_cloned(p.obj_num) else { continue }
         let nums: Map<u64, u64> = Map.new()
         for e in list { nums.insert(e.key, if e.num != 0 { e.num.to_u64() } else if e.changed { new_number(mut t, data, mut doc) } else { 0 }) }

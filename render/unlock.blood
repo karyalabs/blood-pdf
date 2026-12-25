@@ -423,7 +423,7 @@ priv fn add_decrypted(mut out: Vec<u8>, mut doc: pdf.Doc, lock: Lock) fails { pd
         more.push_str("$n $gen obj\n")
         write_open(mut more, data, mut doc, lock, id, n, gen)
         more.push_str("\nendobj\n")
-        if old_len + more.len() > pdf.MAX_FILE_SIZE { fail too_large() }
+        if old_len + more.len() > pdf.MAX_COPY_SIZE { fail too_large() }
     }
     let data = out.view_of()
     let .Some((root, root_gen)) = doc.root_ref else { fail .InvalidTrailer }
