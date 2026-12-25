@@ -313,6 +313,7 @@ priv fn draw_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resour
     r.paint.waiting.open = canvas_w * rows_of(canvas, canvas_w) * 4 >= LARGE_PAGE
     r.paint.tint = tint_new()
     r.paint.mix.masks.clear()
+    r.paint.mix.later.clear()
     r.paint.mix.mask_bytes = 0
     r.fonts.wanted = .None
     run(mut r, data, mut doc, mut canvas, canvas_w, s, gs, Frame { resources, floor: 0, depth: 0, content: 0, base })
@@ -392,6 +393,7 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], can
             continue
         }
         in_array = false
+        if gs.mask >= LATER && paints(s, a, b) { gs = with_mask(mut r, data, mut doc, gs) }
         let k = r.nums.len()
         let o0 = s[a]
         let len = b - a

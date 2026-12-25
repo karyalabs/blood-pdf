@@ -109,7 +109,7 @@ priv fn written(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, a: pd
 
 /// Content written here, in the space of `Appearance.place`.
 priv fn content_new(move body: Ops, bbox: Option<PageBox>, resources: Option<pdf.ObjId>) -> Content {
-    Content { body: std.bytes.Bytes.into_vec(move body.out), matrix: svg.tf_identity(), bbox, resources, group: .None, blends: false }
+    Content { body: std.bytes.Bytes.into_vec(move body.out), matrix: svg.tf_identity(), bbox, resources, group: .None, blends: false, shows: true }
 }
 
 /// A content stream being written.

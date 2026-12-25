@@ -5,8 +5,13 @@ edition = "2021"
 publish = false
 
 [dependencies]
-pdfboss-core = { version = "=2.18.0", features = ["predefined-cmaps"] }
-pdfboss-render = { version = "=2.18.0", features = ["substitute-fonts"] }
+pdfboss-core = "=2.18.0"
+pdfboss-render = "=2.18.0"
+
+[features]
+default = ["data"]
+# The fonts and character maps it carries. Off only to weigh it without.
+data = ["pdfboss-core/predefined-cmaps", "pdfboss-render/substitute-fonts"]
 
 [lib]
 crate-type = ["staticlib"]

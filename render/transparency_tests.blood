@@ -107,6 +107,23 @@ test "a soft mask ends with None" {
     assert dot(c, 10, 4) == 0x000000
 }
 
+test "a soft mask is drawn as it was set, after the path and the transform have changed" {
+    // The mask covers the left half of the page, in the space `gs` was used in.
+    let c = draw_with(
+        "/ExtGState<</M<</SMask<</S/Alpha/G 5 0 R>>>>>>", "/M gs 0 g q 1 0 0 1 10 0 cm -10 0 20 20 re f Q q 1 0 0 rg 0 0 20 5 re f Q",
+        [form("/Group<</S/Transparency>>", "0 0 10 20 re f")],
+    )?
+    assert dot(c, 4, 4) == 0x000000
+    assert dot(c, 16, 4) == 0xffffff
+    assert dot(c, 4, 17) == 0xff0000
+    assert dot(c, 16, 17) == 0xffffff
+}
+
+test "a form that shows nothing is told from one that does" {
+    for s in ["", "0 TL\nq\nQ\n", "q 0 0 5 5 re W n", "/G gs 1 0 0 rg q Q"] { assert !content_shows(std.bytes.of_str(s).view_of()) }
+    for s in ["0 0 5 5 re f", "/A Do", "/A(x)Tj", "q BT ET Q", "[1]0 d", "% f"] { assert content_shows(std.bytes.of_str(s).view_of()) }
+}
+
 test "a transfer function changes the color that is drawn" {
     let inverse = "<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>"
     let c = draw_with("/ExtGState<</T<</TR $inverse>>/D<</TR2/Default>>>>", "/T gs 1 0 0 rg 0 0 20 10 re f /D gs 0 10 20 10 re f", [])?
