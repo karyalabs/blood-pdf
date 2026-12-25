@@ -50,7 +50,7 @@ commercial engines (Foxit, Apryse, Adobe), whose licenses or builds we can't put
 | --- | --- | --- |
 | Open | The file's bytes are in memory | The number of pages and the size of page 1 are known |
 | First draw | that | The pixels of page 1 are there. Fonts and images are read for the first time |
-| Open and first draw together | also counts the library's own start | what a person waits for |
+| Open and first draw together | also counts the library's own start (`FPDF_InitLibrary`, a MuPDF context, `blood_pdf::start`) | what a person waits for |
 | Draw again | Page 1 is drawn once more in the same process | the middle of 5. **Caches make this number small; it says how zooming and scrolling back feel, not how fast an engine draws** |
 | Whole document | The process has the bytes | Every page, up to the 50th, is drawn once |
 

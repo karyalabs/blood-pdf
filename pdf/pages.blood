@@ -3,7 +3,7 @@
 namespace pdf
 
 /// Files with fewer objects have their whole tree walked.
-priv const LAZY_PAGES: u64 = 4096
+priv const LAZY_PAGES: u64 = 64
 
 @derive(Copy, Eq, Show)
 pub struct PageInfo {
