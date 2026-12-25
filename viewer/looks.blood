@@ -239,7 +239,7 @@ priv fn load_thumb(mut a: App, mut doc: pdfrender.Document, data: [u8], mut font
     // A page that cannot be drawn keeps its place, and stays empty.
     let image = try {
         let canvas = doc.render(data, page, scale, tile)?
-        while fonts.supply(mut doc) { canvas = doc.render(data, page, scale, tile)? }
+        while fonts.supply(mut doc) { doc.render_into(data, page, scale, tile, mut canvas.pixels)? }
         if paper_colors(a.looks.paper) is .Some(c) { let n = canvas.pixels.len(); pdfrender.recolor(mut canvas.pixels[0..n], c.0, c.1) }
         sh.upload_image(canvas.pixels.view_of(), w, h)
     } catch { _ => ui.ImageId.none() }

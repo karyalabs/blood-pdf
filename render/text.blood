@@ -130,7 +130,7 @@ priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8
         // From ems to user space.
         let place = svg.tf_mul(r.pen, if vertical { svg.tf_mul(sized, svg.tf_translate(0.0 - down.x, 0.0 - down.y)) } else { sized })
         if r.collect && !r.hidden {
-            glyph_text(mut r.fonts.fonts[fi], g, c, mut r.scalars)
+            glyph_text(data, mut doc, mut r.fonts.fonts[fi], g, c, mut r.scalars)
             let space = GlyphSpace {
                 tf: svg.tf_mul(gs.ctm, place),
                 x1: width,

@@ -345,15 +345,17 @@ pub fn Document.render(mut d: Document, data: [u8], index: u64, scale: f64, tile
     let n = svg.validate_canvas_size(tile.w, tile.h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
     let alone = d.load_alone(data, index)?
     let canvas = svg.Canvas { width: tile.w, height: tile.h, pixels: Vec.filled<u8>(n, if alone { 0 } else { 255 }) }
+    if d.asks_first(data) { return canvas }
     d.draw_tile(data, scale, tile, alone, mut canvas.pixels)
     canvas
 }
 
-/// Like `render`, into the first `tile.w * tile.h * 4` bytes of `out`, whatever they hold.
+/// Like `render`, into the first `tile.w * tile.h * 4` bytes of `out`, whatever they hold. When it names a font, they may still hold that.
 pub fn Document.render_into(mut d: Document, data: [u8], index: u64, scale: f64, tile: Tile, mut out: [u8]) fails { pdf.Error } {
     let _ = svg.validate_canvas_size(tile.w, tile.h) catch { _ => fail .LimitExceeded { what: "canvas size" } }
     let n = tile.w * tile.h * 4
     let alone = d.load_alone(data, index)?
+    if d.asks_first(data) { return }
     paint_over(mut out[0..n], if alone { 0 } else { 0xffff_ffff })
     d.draw_tile(data, scale, tile, alone, mut out[0..n])
 }
@@ -362,6 +364,86 @@ pub fn Document.render_into(mut d: Document, data: [u8], index: u64, scale: f64,
 priv fn Document.load_alone(mut d: Document, data: [u8], index: u64) -> bool fails { pdf.Error } {
     d.load(data, index)?
     if d.loaded is .Some(l) { l.alone } else { false }
+}
+
+/// Whether the loaded page names a font of its own that needs a stand-in the host has not been asked for. It is asked for before
+/// anything is drawn, because drawing starts over once it is there.
+priv fn Document.asks_first(mut d: Document, data: [u8]) -> bool {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let .Some(l) = d.loaded else { return false }
+    let slot = (try page_standin(bytes, mut d.doc, mut d.r[0].fonts, l)).ok() ?? .None
+    if slot is .None { return false }
+    d.r[0].fonts.wanted = slot
+    true
+}
+
+/// Entries of one list of resources that are looked at for `asks_first`.
+priv const MAX_ASKS: u64 = 32
+
+priv fn page_standin(data: [u8], mut doc: pdf.Doc, mut fonts: FontStore, l: LoadedPage) -> Option<u64> fails { pdf.Error } {
+    if !any_unasked(fonts) { return .None }
+    let content = l.content.view_of()
+    // Text that is not shown, as on a scan that was read by a program, needs no font.
+    if l.resources is .Some(given) && !holds(content, "3 Tr") {
+        let all = pdf.resolve_obj(data, mut doc, given)?
+        if listed_standin(data, mut doc, mut fonts, .Some(all), .Some(content))? is .Some(slot) { return .Some(slot) }
+        for form in named_in(data, mut doc, all, "XObject", .Some(content))? {
+            let own = form_resources(data, mut doc, form)?
+            if listed_standin(data, mut doc, mut fonts, own, .None)? is .Some(slot) { return .Some(slot) }
+        }
+    }
+    for a in l.annots {
+        if a.unwritten { continue }
+        let own = form_resources(data, mut doc, a.stream)?
+        if listed_standin(data, mut doc, mut fonts, own, .None)? is .Some(slot) { return .Some(slot) }
+    }
+    .None
+}
+
+/// The first stand-in to ask for of the fonts that `resources` lists and `content`, if given, names.
+priv fn listed_standin(data: [u8], mut doc: pdf.Doc, mut fonts: FontStore, resources: Option<pdf.ObjId>, content: Option<[u8]>) -> Option<u64> fails { pdf.Error } {
+    let .Some(all) = resources else { return .None }
+    for dict in named_in(data, mut doc, all, "Font", content)? {
+        let .Some(fi) = font_number(mut fonts, data, mut doc, dict) else { continue }
+        if unasked_standin(fonts, fi) is .Some(slot) { return .Some(slot) }
+    }
+    .None
+}
+
+/// The resources of one kind that `content` names, or all of them without it, up to `MAX_ASKS`.
+priv fn named_in(data: [u8], mut doc: pdf.Doc, resources: pdf.ObjId, kind: str, content: Option<[u8]>) -> Vec<pdf.ObjId> fails { pdf.Error } {
+    let out: Vec<pdf.ObjId> = []
+    let .Some(list) = dict_find(data, mut doc, resources, kind)? else { return out }
+    let .Dict { start, len } = pdf.arena_get(doc.arena, list) else { return out }
+    let name: Vec<u8> = []
+    for i in 0..std.num.min<u64>(len.to_u64(), MAX_ASKS) {
+        let e = doc.arena.entries()[start.to_u64() + i]
+        if content is .Some(c) {
+            name.clear()
+            name.push('/')
+            name.append_copy(key_bytes(data, doc, e.key))
+            if !names(c, name.view_of()) { continue }
+        }
+        out.push(pdf.resolve_obj(data, mut doc, e.val)?)
+    }
+    out
+}
+
+/// Whether `content` has `name` with a blank after it.
+priv fn names(content: [u8], name: [u8]) -> bool {
+    let from: u64 = 0
+    loop {
+        let at = std.bytes.find(content, from, content.len(), name) + name.len()
+        if at >= content.len() { return false }
+        if content[at] <= ' ' { return true }
+        from = at
+    }
+}
+
+/// The resources of a form. `None` for anything else, as for a picture.
+priv fn form_resources(data: [u8], mut doc: pdf.Doc, form: pdf.ObjId) -> Option<pdf.ObjId> fails { pdf.Error } {
+    let .Stream { dict, .. } = pdf.arena_get(doc.arena, form) else { return .None }
+    dict_find(data, mut doc, dict, "Resources")?
 }
 
 /// Draws `tile` of the loaded page on `out`, which is white, or holds nothing for a page that is drawn `alone`.
@@ -380,8 +462,20 @@ priv fn paint_over(mut c: [u8], color: u32) {
     for i in 0..(c.len() / 4) { std.bytes.store_u32_le_slice(mut c, i * 4, color) }
 }
 
+@overflow(wrap)
 priv fn put_on_white(mut c: [u8]) {
-    for i in 0..(c.len() / 4) { std.bytes.store_u32_le_slice(mut c, i * 4, over_px(std.bytes.load_u32_le(c, i * 4), 0xffff_ffffu32)) }
+    let n = c.len() / 4
+    let from = n - n % 8
+    let white = std.simd.u32x8.splat(0xffff_ffff)
+    // White shows through a pixel by what its alpha lacks, the same in every channel.
+    for i in 0..(from / 8) {
+        let px = std.simd.u32x8.load(c, i * 32)
+        let a = px >> 24u32
+        let lack = std.simd.u32x8.splat(255) - a
+        let two = lack | (lack << 8u32)
+        std.simd.u32x8.store(std.simd.u32x8.select(a == std.simd.u32x8.splat(0), white, px + (two | (two << 16u32))), mut c, i * 32)
+    }
+    for i in from..n { std.bytes.store_u32_le_slice(mut c, i * 4, over_px(std.bytes.load_u32_le(c, i * 4), 0xffff_ffffu32)) }
 }
 
 /// Whether page `p` must be drawn on nothing first and put on white after: it names itself a transparency group and has
