@@ -426,8 +426,8 @@ priv fn next_part(mut out: ScanHead, s: [u8]) -> Option<ScanPart> {
 }
 
 /// The samples of a JPEG at `need` eighths of its size, four bytes for each pixel, or one when it is gray. None for a
-/// file this cannot read to its end.
-priv fn scan_samples(s: [u8], need: u32) -> Option<Samples> {
+/// file this cannot read to its end. Lines outside of `show` may be left out.
+priv fn scan_samples(s: [u8], need: u32, show: PictureSlice) -> Option<Samples> {
     let head = scan_head()
     let .Some(part) = next_part(mut head, s) else { return .None }
     let n = head.channels.len()
@@ -446,19 +446,29 @@ priv fn scan_samples(s: [u8], need: u32) -> Option<Samples> {
         while c.size < 8 && mh * need % (c.h * c.size * 2) == 0 && mv * need % (c.v * c.size * 2) == 0 { c.size *= 2 }
         c.row = across * c.h * c.size
     }
-    let out = JpegLines { w: (head.w * need + 7) / 8, h: (head.h * need + 7) / 8, need, mh, mv, across, down, planes: [], lines: [[], [], [], []], sums: [], line: [], done: 0, bytes: [] }
-    if n == 1 { out.bytes = Vec.filled<u8>(head.channels[0].row * down * need, 0) }
+    let out = JpegLines { w: (head.w * need + 7) / 8, h: (head.h * need + 7) / 8, need, mh, mv, across, down, planes: [], lines: [[], [], [], []], sums: [], line: [], done: 0, bytes: [], end: 0, first: 0, last: down - 1 }
+    let (top, end) = slice_lines(show, out.h)
+    let partly = end - top < out.h
+    if partly {
+        // The row of units before has the line above the first one, and the row after `end` the one below the last.
+        out.first = (top / (mv * need)).saturating_sub(if n == 1 { 0 } else { 1 })
+        out.last = std.num.min<u64>(end / (mv * need), down - 1)
+        if n == 1 { top = out.first * need; end = std.num.min<u64>((out.last + 1) * need, out.h) }
+    }
+    out.done = top
+    out.end = end
+    if n == 1 { out.bytes = Vec.filled<u8>(head.channels[0].row * (out.last + 1 - out.first) * need, 0) }
     else {
         for c in head.channels { out.planes.push(Vec.filled<u8>(c.row * (1 + c.v * c.size), 0)) }
         for k in 0..n { out.lines[k] = Vec.filled<u8>(out.w + 32, 0) }
         out.line = Vec.filled<u8>(out.w * 4 + 64, 0)
-        out.bytes = Vec.with_capacity<u8>(out.w * out.h * 4)
+        out.bytes = Vec.with_capacity<u8>(out.w * (end - top) * 4)
     }
     // One scan with all the channels in their order needs no coefficients kept.
     let whole = !head.refines && part.channels.len() == n
     for k in 0..part.channels.len() { if part.channels[k] != k { whole = false } }
     if !(if whole { read_scan(s, head, mut out) } else { read_parts(s, mut head, move part, mut out) }) { return .None }
-    .Some(Samples { w: out.w, h: out.h, n, step: if n == 1 { 1 } else { 4 }, bits: 8, row: if n == 1 { head.channels[0].row } else { out.w * 4 }, bytes: std.mem.take(mut out.bytes) })
+    .Some(Samples { w: out.w, h: end - top, top, full: if partly { .Some(out.h) } else { .None }, n, step: if n == 1 { 1 } else { 4 }, bits: 8, row: if n == 1 { head.channels[0].row } else { out.w * 4 }, bytes: std.mem.take(mut out.bytes) })
 }
 
 /// The picture as it is put together, one row of blocks after another, so that the samples of a row are still at hand when
@@ -478,8 +488,12 @@ priv struct JpegLines {
     priv lines: [Vec<u8>; 4],
     priv sums: Vec<i16>,
     priv line: Vec<u8>,
-    /// Lines finished.
+    /// The next line to finish, and where to stop.
     priv done: u64,
+    priv end: u64,
+    /// The rows of units to draw.
+    priv first: u64,
+    priv last: u64,
     priv bytes: Vec<u8>,
 }
 
@@ -491,7 +505,7 @@ priv fn join_row(mut j: JpegLines, head: ScanHead, my: u64) {
     for c in head.channels { if c.v * c.size < j.mv * j.need { fewer_lines = true } }
     // The last line may need one of the next row.
     let end = if my + 1 == j.down { j.h } else { std.num.min<u64>(j.h, (my + 1) * j.mv * j.need - (if fewer_lines { 1 } else { 0 })) }
-    while j.done < end {
+    while j.done < std.num.min<u64>(end, j.end) {
         let y = j.done
         for k in 0..n {
             let c = head.channels[k]
@@ -534,6 +548,7 @@ priv fn read_scan(s: [u8], head: ScanHead, mut j: JpegLines) -> bool {
     let short = short_quants(head)
     let gray = head.channels.len() == 1
     for my in 0..j.down {
+        if my > j.last { return true }
         for mx in 0..j.across {
             if head.every > 0 && done > 0 && done % head.every == 0 {
                 if !scan_restart(mut r, s, (done / head.every - 1) & 7) { return false }
@@ -548,13 +563,14 @@ priv fn read_scan(s: [u8], head: ScanHead, mut j: JpegLines) -> bool {
                     let last = read_block(mut r, s, head.dc[c.dc], head.ac[c.ac], mut levels[k], mut block)
                     if last == 0 { return false }
                     let at = (b / c.h * c.row + mx * c.h + b % c.h) * c.size
-                    if gray { draw_block(block[0..64], q, q16, last, c.size, mut j.bytes.slice_mut(0, j.bytes.len()), at + my * c.row * c.size, c.row) }
+                    if my < j.first { continue }
+                    if gray { draw_block(block[0..64], q, q16, last, c.size, mut j.bytes.slice_mut(0, j.bytes.len()), at + (my - j.first) * c.row * c.size, c.row) }
                     else { draw_block(block[0..64], q, q16, last, c.size, mut j.planes[k].slice_mut(0, j.planes[k].len()), at + c.row, c.row) }
                 }
             }
         }
         if r.extra > r.held { return false }
-        join_row(mut j, head, my)
+        if my >= j.first { join_row(mut j, head, my) }
     }
     // More data, such as another scan or lines the header does not count, is for the other decoder to judge.
     while r.at < s.len() && s[r.at] == 0xff && r.at + 1 < s.len() && s[r.at + 1] == 0xff { r.at += 1 }

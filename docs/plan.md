@@ -90,8 +90,13 @@ ICC profiles, CalRGB and CalGray into sRGB: relative to the white of the paper, 
 levels of sRGB counts as sRGB. Profiles without color tables for the channels they name are left out, and the number of
 channels then picks gray, RGB or CMYK. DefaultGray, DefaultRGB and DefaultCMYK are followed. CMYK without a profile blends the
 16 full mixes of ink, measured from Poppler's output. `render/jpeg_scan.blood` reads baseline
-JPEGs in one pass, at any of the four sizes and with all their channels; `pkg/image` gets the progressive and the odd ones.
-It returns CMYK with the black already mixed in, so it has to decode those twice to get the four inks apart.
+JPEGs in one pass, at any of the four sizes and with all their channels, and turns each row of blocks into colors while it is
+still in the cache. `jpeg_parts.blood` does the same for progressive files and those with a scan for each channel, whose coefficients it
+has to keep. `jpeg_block.blood` has the transform and the colors, 8 and 16 values at a time. `pkg/image` gets the odd and the damaged
+ones. It returns CMYK with the black already mixed in, so it has to decode those twice to get the four inks apart.
+
+When most of a large JPEG or JPEG 2000 image is outside the tile, only the lines that show are decoded (`PictureSlice`). Whoever
+comes back for a third slice gets the whole. With one strip of the page for each thread, that spreads the work on one image over them.
 
 An image that cannot be decoded is left out, and `Stats.skipped_images` counts it.
 
