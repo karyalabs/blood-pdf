@@ -109,14 +109,12 @@ pub fn c_font_files(slot: u64, mut out: [u8]) -> i64 {
     std.slice.copy_bytes(mut out, names).to_i64()
 }
 
-/// Gives the document a copy of the font file `font` for `slot`. An empty one says there is none, and
+/// Gives the document the font file `font` for `slot`, of which it copies what it needs. An empty one says there is none, and
 /// text that needs it is then left out. Returns 0.
 @export("pdfr_add_font")
 pub fn c_add_font(handle: u64, data: [u8], slot: u64, font: [u8]) -> i64 {
     with_doc(handle, data) { mut d =>
-        let bytes = Vec.with_capacity<u8>(font.len())
-        bytes.push_bytes(font)
-        d.add_font(slot, move bytes)
+        d.add_font(slot, font)
         0
     }
 }

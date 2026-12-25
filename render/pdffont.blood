@@ -129,9 +129,9 @@ priv fn font_store_new() -> FontStore {
 }
 
 /// Answers a request for stand-in `slot`. Bytes that are not a readable font count as not having one.
-priv fn add_standin(mut st: FontStore, slot: u64, move bytes: Vec<u8>) {
+priv fn add_standin(mut st: FontStore, slot: u64, bytes: [u8]) {
     if slot >= STANDIN_FONTS { return }
-    st.standins[slot] = match (try font.Font.parse(move bytes)).ok() {
+    st.standins[slot] = match (try font.Font.parse_copy(bytes)).ok() {
         .Some(f) => .Have(move f),
         .None => .Absent,
     }
