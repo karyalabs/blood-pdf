@@ -152,6 +152,13 @@ pub fn Font.glyph_for_char(f: Font, ch: u32) -> Option<u32> {
     .None
 }
 
+/// The first character from `ch` on that the font's Unicode `cmap` may have a glyph for: `ch` itself, or one after a gap.
+pub fn Font.mapped_from(f: Font, ch: u32) -> u32 {
+    let .Some(c) = f.sfnt.unicode else { return ch }
+    if c.format != 4 || !c.sorted || ch > 0xffff { return ch }
+    cmap4_from(f.data, c.at, ch.to_u64()) ?? ch
+}
+
 /// The glyph the font itself gives a one-byte code: its built-in encoding, or for TrueType the
 /// symbol `cmap` and then the Macintosh one. Use it when the PDF names no encoding.
 pub fn Font.glyph_for_code(f: Font, code: u8) -> Option<u32> {
