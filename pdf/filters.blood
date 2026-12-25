@@ -49,7 +49,7 @@ priv fn copy_raw_stream(raw: [u8], limit: u64) -> Vec<u8> fails { Error } {
 /// directly), `0` for retainable FlateDecode (`raw.len() <= 209_715`), or `2` to drop.
 priv fn decode_stream_fast(
     main: [u8], arena: ObjArena, objstm: [u8], dict_id: ObjId, raw: [u8], limit: u64,
-    mut scratch: std.compress.deflate.InflateScratch, mut out_buf: Vec<u8>,
+    mut scratch: Vec<std.compress.deflate.InflateScratch>, mut out_buf: Vec<u8>,
 ) -> u8 fails { Error } {
     let .Some(fid) = dict_get(main, arena, objstm, dict_id, "Filter") else {
         if raw.len() > limit { fail .LimitExceeded { what: "stream length" } }
@@ -63,7 +63,8 @@ priv fn decode_stream_fast(
                 out_buf.clear()
                 let hint = if raw.len() <= 209_715u64 { std.num.min<u64>(limit, std.num.max<u64>(raw.len() * 5u64, 256u64)) } else { 0u64 }
                 let opts = std.compress.deflate.Options { max_out: limit, max_blocks: MAX_DEFLATE_BLOCKS, size_hint: hint }
-                if (try std.compress.deflate.inflate_zlib_with_scratch_into(raw, opts, mut scratch, mut out_buf)).is_err() { out_buf = inflate_what_is_there(raw, opts)? }
+                if scratch.is_empty() { scratch.push(std.compress.deflate.InflateScratch.new()) }
+                if (try std.compress.deflate.inflate_zlib_with_scratch_into(raw, opts, mut scratch[0], mut out_buf)).is_err() { out_buf = inflate_what_is_there(raw, opts)? }
                 let parms = dict_get(main, arena, objstm, dict_id, "DecodeParms")
                 if parms is .Some(_) { out_buf = apply_flate_parms(main, arena, objstm, parms, std.mem.replace(mut out_buf, []), limit)? }
                 return if raw.len() > 209_715u64 { 2u8 } else { 0u8 }

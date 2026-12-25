@@ -138,14 +138,15 @@ priv fn mark_op(mut r: Renderer, data: [u8], mut doc: pdf.Doc, op: u8, mut depth
 /// The layers a reader can switch, in the order of the file.
 pub fn Document.layers(d: Document) -> Vec<LayerInfo> {
     let out: Vec<LayerInfo> = []
-    for l in d.r.layers.all { out.push(LayerInfo { name: l.name.clone(), shown: l.shown }) }
+    if d.r.is_empty() { return out }
+    for l in d.r[0].layers.all { out.push(LayerInfo { name: l.name.clone(), shown: l.shown }) }
     out
 }
 
 /// Shows or hides layer `i` of `layers` in every drawing from now on.
 pub fn Document.show_layer(mut d: Document, i: u64, shown: bool) {
-    if i >= d.r.layers.all.len() { return }
-    d.r.layers.all[i].shown = shown
+    if d.r.is_empty() || i >= d.r[0].layers.all.len() { return }
+    d.r[0].layers.all[i].shown = shown
     // Masks and pattern tiles are drawn anew for each page, but the annotations were chosen when it was loaded.
     d.loaded = .None
 }

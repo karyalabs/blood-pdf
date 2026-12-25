@@ -48,7 +48,7 @@ NAMES = {
 ENGINES = [e for e in FAMILY if MAC or not e.startswith("apple")]
 
 # Test suites of projects that read PDFs, at fixed commits. We never tuned on "new" ones. We did tune on "seen" ones, so
-# they are reported apart. Files that are in both count as seen.
+# they are reported apart. Files that are in both count as seen, and so does every file in looked-at.txt.
 SOURCES = {
     "pdfjs": ("seen", "https://github.com/mozilla/pdf.js", "8b034f23759af5fa3b9e6d86d46a109be2c72d13"),
     "pdfbox": ("seen", "https://github.com/apache/pdfbox", "a65601e338e67cd9fad5c436e5804cffece38b96"),
@@ -191,7 +191,7 @@ def build(args):
 
 
 def fetch(args):
-    """Takes `per_source` files of each source: those whose path has the lowest hash, so nobody picks."""
+    """Takes `per_source` files of each source: those whose path has the lowest hash, so nobody picks. Files that we have looked at come on top."""
     if args.files:
         files = sorted(p for p in args.files.expanduser().rglob("*") if p.suffix.lower() == ".pdf")
         return [{"name": str(p.relative_to(args.files.expanduser())), "path": str(p), "source": "yours", "set": "new"} for p in files]
@@ -215,22 +215,25 @@ def fetch(args):
         trees[name] = tree
         if kind == "seen":
             seen |= {blob for blob, _ in tree}
+    looked_at = {line.split()[0] for line in (HERE / "looked-at.txt").read_text().splitlines() if line and line[0] != "#"}
     taken = set()
     for name, (kind, _, commit) in SOURCES.items():
         order = sorted(trees[name], key=lambda t: hashlib.sha256(f"{args.seed}/{name}/{t[1]}".encode()).hexdigest())
-        mine = []
+        picked = {"new": [], "seen": []}
         for blob, path in order:
             if blob in taken or (kind == "new" and blob in seen):
                 continue
+            group = picked["seen" if blob in looked_at else kind]
+            if args.per_source and len(group) == args.per_source:
+                continue
             taken.add(blob)
-            mine.append((blob, path))
-            if args.per_source and len(mine) == args.per_source:
-                break
+            group.append((blob, path))
+        mine = [(kind, *file) for kind, group in picked.items() for file in group]
         repo = args.work / "files" / name
-        missing = [p for _, p in mine if not (repo / p).exists()]
+        missing = [p for _, _, p in mine if not (repo / p).exists()]
         if missing:
             sh(["git", "-C", repo, "checkout", "-q", commit, "--", *missing])
-        chosen += [{"name": f"{name}/{p}", "path": str(repo / p), "source": name, "set": kind, "blob": b} for b, p in mine]
+        chosen += [{"name": f"{name}/{p}", "path": str(repo / p), "source": name, "set": k, "blob": b} for k, b, p in mine]
         print(f"{name}: {len(mine)} of {len(trees[name])} files")
     return chosen
 
@@ -587,7 +590,7 @@ def report(args, results):
     say("How it is measured, and what is wrong with it, is in [README.md](README.md). Every ratio below is the other engine's time divided by ours: "
         "above 1 we are faster, below 1 we are slower.\n")
 
-    for kind, title in (("new", "Files we never tuned on"), ("seen", "Files we did tune on")):
+    for kind, title in (("new", "Files we never tuned on"), ("seen", "Files we tuned on or have looked at")):
         names = [f["name"] for f in results["files"] if f["set"] == kind]
         if not names:
             continue

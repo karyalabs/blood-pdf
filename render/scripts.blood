@@ -40,13 +40,13 @@ pub fn Document.start_with(mut d: Document, data: [u8], run: fn(mut script.World
     need_work(mut d.form, bytes, mut d.doc, mut d.pages)
     let title = if (try d.info(data)).ok() is .Some(i) { i.title.clone() } else { "" }
     if d.places.is_none() { d.places = .Some(places_new(bytes, mut d.doc, mut d.pages)) }
-    let w = std.mem.replace(mut d.form.work, work_blank())
+    let w = take_work(mut d.form)
     w.world.title = title
     w.world.event = script.Event { name: "Open" }
     let _ = run(mut w.world, "")
     after_script(bytes, mut d.doc, mut d.form, mut w, .None, run)
     if opens && first is .Some(a) && d.places is .Some(p) { let _ = try run_actions(bytes, mut d.doc, mut d.form, mut w, p, mut d.pages, a, "Open", .None, run) }
-    d.form.work = move w
+    d.form.work = [move w]
     d.loaded = .None
 }
 

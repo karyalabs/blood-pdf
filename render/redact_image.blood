@@ -68,9 +68,51 @@ priv fn wipe(mut px: Vec<u8>, w: u64, spans: Vec<(u64, u64, u64)>, packed: bool,
     }
 }
 
+/// Pixels wider than this, in points, are split, so that no more goes than what lies under an area.
+priv const COARSE: f64 = 3.0
+priv const FINER_PIXELS: f64 = 4.0e6
+
+/// Into how many pixels across and down each one of a picture of `w` by `h` is split, that `m` puts on the page.
+priv fn finer_by(m: svg.Transform, w: u64, h: u64) -> (u64, u64) {
+    let (dx, dy) = (length_of(svg.Pt { x: m.a, y: m.b }) / w.to_f64(), length_of(svg.Pt { x: m.c, y: m.d }) / h.to_f64())
+    if !(dx.is_finite() && dy.is_finite()) { return (1, 1) }
+    let kx = if dx > COARSE { std.f64.ceil(dx * 2.0) } else { 1.0 }
+    let ky = if dy > COARSE { std.f64.ceil(dy * 2.0) } else { 1.0 }
+    if kx * ky * w.to_f64() * h.to_f64() > FINER_PIXELS { return (1, 1) }
+    (kx.to_u64(), ky.to_u64())
+}
+
+/// Splits each pixel of `p` into `kx` by `ky`. It looks the same.
+priv fn make_finer(mut p: Picture, kx: u64, ky: u64) {
+    if p.packed { p.px = repeated_bits(p.px.view_of(), p.w, p.h, kx, ky) }
+    else {
+        let size = p.px.len() / (p.w * p.h)
+        let out = Vec.with_capacity<u8>(p.px.len() * kx * ky)
+        for y in 0..p.h * ky {
+            let row = y / ky * p.w
+            for x in 0..p.w { for _ in 0..kx { for b in 0..size { out.push(p.px[(row + x) * size + b]) } } }
+        }
+        p.px = move out
+    }
+    p.w = p.w * kx
+    p.h = p.h * ky
+}
+
+priv fn repeated_bits(px: [u8], w: u64, h: u64, kx: u64, ky: u64) -> Vec<u8> {
+    let (row, wide) = ((w + 7) / 8, (w * kx + 7) / 8)
+    let out = Vec.filled<u8>(wide * h * ky, 0)
+    for y in 0..h * ky { for x in 0..w * kx {
+        if px[y / ky * row + x / kx / 8] & (0x80u8 >> (x / kx % 8).to_u8()) != 0 { out[y * wide + x / 8] |= 0x80u8 >> (x % 8).to_u8() }
+    } }
+    out
+}
+
 /// Picture `p`, which `m` puts on the page, without what lies under the areas.
-priv fn wiped_image(e: Eraser, move p: Picture, m: svg.Transform, lossy: bool) -> Option<NewImage> {
+priv fn wiped_image(e: Eraser, move p: Picture, m: svg.Transform, from_lossy: bool) -> Option<NewImage> {
+    let lossy = from_lossy
     if p.w == 0 || p.h == 0 { return .None }
+    let (kx, ky) = if p.smooth { (1u64, 1u64) } else { finer_by(m, p.w, p.h) }
+    if kx * ky > 1 { make_finer(mut p, kx, ky); lossy = false }
     let spans = spans_under(e, m, p.w, p.h)
     let given = std.mem.take(mut p.alpha)
     let mask: Option<Plane> = .None
@@ -151,14 +193,25 @@ priv fn is_buried(e: Eraser, b: svg.BBox) -> bool {
 /// `Do` on an image.
 priv fn erase_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, gs: Gs, f: Frame) {
     let b = turned_box(gs.ctm, 0.0, 0.0, 1.0, 1.0)
-    if !is_marked(r.eraser, b, 0.0) { return }
+    let dict = match pdf.arena_get(doc.arena, id) { .Stream { dict, .. } => dict, _ => id }
+    let marked = is_marked(r.eraser, b, 0.0)
+    if gs.fill.pattern > 0 && !r.eraser.margin && ((try flag_at(data, mut doc, dict, "ImageMask")).ok() ?? false) {
+        if marked { drop_pattern(mut r.eraser, gs.fill, b) }
+        if is_doomed(r.eraser, gs.fill) {
+            let body = std.bytes.Bytes.new()
+            put_name(mut body, r.name.view_of())
+            body.push_str(" Do")
+            let shown = picture_of(mut r, data, mut doc, gs, f, b, body.view_of())
+            swap_hit(mut r.eraser, shown.view_of())
+            return
+        }
+    }
+    if !marked { return }
     if r.eraser.margin && !r.eraser.known.contains(id) { return }
     r.eraser.wiped.push(id)
-    if gs.fill.pattern > 0 { drop_pattern(mut r.eraser, gs.fill, b) }
     if is_buried(r.eraser, b) { swap_hit(mut r.eraser, " "); return }
     let loaded = (try load_picture(mut r.spaces, data, mut doc, id, 8, PictureSlice {}, f.resources)).ok() ?? .None
     let .Some(p) = move loaded else { swap_hit(mut r.eraser, " "); return }
-    let dict = match pdf.arena_get(doc.arena, id) { .Stream { dict, .. } => dict, _ => id }
     let lossy = false
     if (try stages_of(data, mut doc, dict)).ok() is .Some(stages) { for s in stages { if s.filter == .Jpeg || s.filter == .Jpx { lossy = true } } }
     keep_image(mut r, data, mut doc, .Some(id), wiped_image(r.eraser, move p, gs.ctm, lossy), f)

@@ -27,7 +27,7 @@ priv struct Form {
     /// Every field on a page, once they were looked for.
     priv widgets: Option<Vec<Widget>>,
     /// The copy of the fields that scripts work on, once one is needed.
-    priv work: Work,
+    priv work: Vec<Work>,
     priv now: f64 = 0.0,
     /// What fields show for their value, and whether in red.
     priv formats: Map<pdf.ObjId, (Vec<u32>, bool)>,
@@ -48,7 +48,7 @@ priv fn form_new(data: [u8], mut doc: pdf.Doc) -> Form {
 }
 
 priv fn form_blank() -> Form {
-    Form { ready: false, resources: .None, fonts: .None, da: "", quad: 0, rewrite: false, answers: [], answered: Map.new(), widgets: .None, work: work_blank(), formats: Map.new(), displays: Map.new(), locks: Map.new(), paints: Map.new() }
+    Form { ready: false, resources: .None, fonts: .None, da: "", quad: 0, rewrite: false, answers: [], answered: Map.new(), widgets: .None, work: [], formats: Map.new(), displays: Map.new(), locks: Map.new(), paints: Map.new() }
 }
 
 priv fn read_form(data: [u8], mut doc: pdf.Doc, mut out: Form) fails { pdf.Error } {

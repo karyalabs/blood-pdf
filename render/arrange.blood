@@ -17,7 +17,7 @@ priv fn arrange_text(mut d: Document, data: [u8], index: u64, mut t: PageText) {
     let taken: Vec<bool> = std.Vec.filled(t.chars.len(), true)
     if d.tags is .Some(tags) {
         let (from, to) = parts_of(tags, index)
-        if from < to { put_tagged(mut f, t, tags, from, to, d.r.content_ids, mut taken) }
+        if from < to { put_tagged(mut f, t, tags, from, to, d.r[0].content_ids, mut taken) }
     }
     let left = false
     for i in 0..taken.len() { if taken[i] && !is_blank(t.scalars[i]) { left = true; break } }

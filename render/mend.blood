@@ -69,8 +69,16 @@ priv fn begins(s: [u8], p: u64, lit: str) -> bool { p + lit.len() <= s.len() && 
 
 /// Whether a word that cannot be part of a value starts at `p`.
 priv fn stops(s: [u8], p: u64) -> bool {
-    p >= s.len() || begins(s, p, "endobj") || begins(s, p, "stream") || begins(s, p, "endstream") || begins(s, p, "obj")
-        || begins(s, p, "xref") || begins(s, p, "trailer") || begins(s, p, "startxref")
+    if p >= s.len() { return true }
+    // Asked at every value, and few start with one of these letters.
+    match s[p] {
+        'e' => begins(s, p, "endobj") || begins(s, p, "endstream"),
+        's' => begins(s, p, "stream") || begins(s, p, "startxref"),
+        'o' => begins(s, p, "obj"),
+        'x' => begins(s, p, "xref"),
+        't' => begins(s, p, "trailer"),
+        _ => false,
+    }
 }
 
 /// The whole number at `p` and where it ends.
