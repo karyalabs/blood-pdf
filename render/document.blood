@@ -371,9 +371,9 @@ priv fn Document.load_alone(mut d: Document, data: [u8], index: u64) -> bool fai
 priv fn Document.asks_first(mut d: Document, data: [u8]) -> bool {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let .Some(l) = d.loaded else { return false }
-    let slot = (try page_standin(bytes, mut d.doc, mut d.r.fonts, l)).ok() ?? .None
+    let slot = (try page_standin(bytes, mut d.doc, mut d.r[0].fonts, l)).ok() ?? .None
     if slot is .None { return false }
-    d.r.fonts.wanted = slot
+    d.r[0].fonts.wanted = slot
     true
 }
 
