@@ -8,6 +8,8 @@ const FASTEST: f64 = 2000.0;
 const FASTER: f64 = 1.25;
 /// How fast they start.
 const READING: f64 = 40.0;
+/// No page of a presentation goes by faster.
+const SHORTEST: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub(super) struct Motion {
@@ -76,19 +78,28 @@ impl PdfView {
         self.tell(cx);
     }
 
-    /// How long each page of a presentation shows before the next one comes, if they come by themselves.
+    /// What [`PdfView::set_slide_time`] set.
     pub fn slide_time(&self) -> Option<Duration> { self.motion.slide }
 
-    /// Turns the pages of a presentation by themselves. A page that the reader turns to shows for the whole time too.
+    /// Turns the pages of a presentation by themselves, whatever times the file has. `None` goes back to the file's. A page that the reader turns to shows for the whole time too.
     pub fn set_slide_time(&mut self, time: Option<Duration>, cx: &mut Context<Self>) {
-        self.motion.slide = time.map(|t| t.max(Duration::from_millis(100)));
+        self.motion.slide = time.map(|t| t.max(SHORTEST));
         self.start_slide(cx);
     }
 
     /// Begins the time of the page that shows now.
     pub(super) fn start_slide(&mut self, cx: &mut Context<Self>) {
         self.motion.wait = None;
-        let Some(time) = self.motion.slide.filter(|_| self.presenting()) else { return };
+        if !self.presenting() { return; }
+        if let Some(time) = self.motion.slide { return self.wait(time, cx); }
+        let page = self.current_page();
+        self.answer(cx, move |doc| doc.page_time(page), move |view, time, cx| {
+            let still = view.presenting() && view.current_page() == page && view.motion.slide.is_none();
+            if let Some(Ok(Some(time))) = time.filter(|_| still) { view.wait(time.max(SHORTEST), cx); }
+        });
+    }
+
+    fn wait(&mut self, time: Duration, cx: &mut Context<Self>) {
         self.motion.wait = Some(cx.spawn(async move |view, cx| {
             cx.background_executor().timer(time).await;
             // This begins the next wait, and lets go of this one, which has nothing left to do.

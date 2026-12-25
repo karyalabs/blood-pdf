@@ -2,6 +2,7 @@
 
 mod annotate;
 mod edit;
+mod facts;
 mod fonts;
 mod form;
 mod look;
@@ -16,6 +17,7 @@ mod text;
 
 pub use annotate::{Annotation, AnnotationId, AnnotationKind, LineEnd};
 pub use edit::{Attachment, Detail, NewFile, Pick};
+pub use facts::FontInfo;
 pub use form::{Field, FieldId, FieldKind, FieldValue, Request, Submit, SubmitFormat};
 pub use look::{Layer, Opening, PageLayout, SidePanel};
 pub use measure::Scale;
@@ -73,6 +75,8 @@ mod ffi {
         pub fn pdfr_show_layer(handle: u64, p: *const u8, n: usize, i: u64, shown: u32) -> i64;
         pub fn pdfr_turn_view(handle: u64, p: *const u8, n: usize, quarters: i32) -> i64;
         pub fn pdfr_scales(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
+        pub fn pdfr_fonts(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
+        pub fn pdfr_page_time(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
         pub fn pdfr_opening(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_recolor(pixels: *mut u8, len: usize, paper: u32, ink: u32) -> i64;
         pub fn pdfr_annotations(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
@@ -789,6 +793,20 @@ pub(crate) mod tests {
         assert_eq!(s.copied(0..s.text.len()), "One paragraph here.\n\nTwo.");
         assert_eq!(doc.export(0..1, Format::Markdown).unwrap(), "One paragraph here.\n\nTwo.\n");
         assert!(doc.export(0..1, Format::Html).unwrap().contains("<p>One paragraph here.</p>"));
+    }
+
+    #[test]
+    fn a_page_names_its_fonts_and_its_time() {
+        let page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Dur 1.5/Resources<</Font<</F<</Subtype/TrueType/BaseFont/ABCDEF+Noto>>>>>>>>";
+        let doc = Document::open(file_of(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>".into(),
+            page.into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>".into(),
+        ])).unwrap();
+        assert_eq!(doc.fonts(0), Ok(vec![FontInfo { name: "Noto".into(), kind: "TrueType".into(), embedded: false, subset: true }]));
+        assert_eq!(doc.fonts(1), Ok(vec![]));
+        assert_eq!((doc.page_time(0), doc.page_time(1)), (Ok(Some(std::time::Duration::from_millis(1500))), Ok(None)));
     }
 
     #[test]

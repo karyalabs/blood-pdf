@@ -96,8 +96,10 @@ pub fn Document.open_with(data: [u8], password: [u8]) -> Document fails { pdf.Er
     let refusal = try { return open_fixed(data, .None, false)? } catch { e => e }
     if is_encrypted(refusal) {
         refusal = try {
-            let (copy, lock) = unlock(data, password)?
+            let (copy, lock, seals) = unlock_most(data, password)?
             let d = open_fixed(data, .Some(move copy), false)?
+            d.doc.seals = move seals
+            d.doc.seal_key = lock.key.clone()
             d.rights = lock.rights
             d.lock = .Some(move lock)
             d.locked = true
@@ -145,6 +147,13 @@ priv fn made_for_print(data: [u8], mut doc: pdf.Doc) -> bool fails { pdf.Error }
 priv fn Document.repair(mut d: Document, data: [u8]) {
     if d.mended { return }
     d.mended = true
+    // Mending copies streams as they are.
+    if !d.doc.seals.is_empty() && d.lock is .Some(lock) {
+        let open = std.mem.take(mut d.fixed) ?? []
+        break_seals(mut open, d.doc.seals.view_of(), lock)
+        d.fixed = .Some(move open)
+        d.doc.seals.clear()
+    }
     let .Some(copy) = (try mend(if d.fixed is .Some(f) { f.view_of() } else { data })).ok() else { return }
     let .Some(new) = (try open_fixed(data, .Some(move copy), true)).ok() else { return }
     if new.pages.len() != d.pages.len() { return }
@@ -196,6 +205,8 @@ priv fn Document.slim(mut d: Document, data: [u8]) {
     let new = (try open_fixed(data, move fixed, d.mended)).ok()
     let .Some(new) = move new else { return }
     d.fixed = std.mem.take(mut new.fixed)
+    new.doc.seals = std.mem.take(mut d.doc.seals)
+    new.doc.seal_key = std.mem.take(mut d.doc.seal_key)
     std.mem.swap(mut d.doc, mut new.doc)
     std.mem.swap(mut d.pages, mut new.pages)
     d.pages.turned = d.turned

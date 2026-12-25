@@ -147,7 +147,8 @@ priv fn copy_entries(mut out: std.bytes.Bytes, mut n: NewFile, mut t: Taking, da
 /// Copies stream `id` as object `num`. Returns the number of one just like it when there is one already.
 priv fn copy_stream(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, num: u64) -> u64 {
     let .Stream { dict, data_start, data_len, .. } = pdf.arena_get(doc.arena, id) else { return 0 }
-    let raw = data[data_start..(data_start + data_len)]
+    let open = unsealed(data, doc, data_start)
+    let raw = if open.is_empty() { data[data_start..(data_start + data_len)] } else { open.view_of() }
     let out = std.bytes.Bytes.new()
     let made = repacked(mut n, data, mut doc, id, dict, raw)
     if made is .Some(m) {

@@ -92,7 +92,8 @@ priv fn append_stream(data: [u8], mut doc: pdf.Doc, sid: pdf.ObjId, mut out: Vec
     let r = pdf.resolve_obj(data, mut doc, sid)?
     match pdf.arena_get(doc.arena, r) {
         .Stream { dict, data_src: .Main, data_start, data_len } => {
-            let raw = data[data_start..(data_start + data_len)]
+            let open = unsealed(data, doc, data_start)
+            let raw = if open.is_empty() { data[data_start..(data_start + data_len)] } else { open.view_of() }
             let dec = decode_stream(data, mut doc, dict, raw)?
             out.push_bytes(dec.view_of())
             out.push('\n')

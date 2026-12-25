@@ -46,6 +46,11 @@ Then we took 698 small files with images and fonts as they are, and 98 encrypted
 streams and keys. That found one crash, on an encrypted file whose keys are too short, and JBIG2 images of 2 KB that kept us busy for
 6 seconds. Both are fixed: such an image now takes 0.01 seconds.
 
+The parts that do not draw had their turn as well: checking signatures (29,989 damaged copies of 56 files), filling in forms (5,058),
+exporting tagged text (12,377) and writing the file again, also smaller or encrypted (5,997). None crashed or ran out of time.
+35 form scripts written to do harm, with endless loops, endless recursion, strings and lists without end, slow patterns and deep nesting,
+all ended within 0.1 seconds, and the form was still filled in.
+
 ## Where the engines disagree
 
 These pages do not match some or all of the others, and we looked at each. They are poor tests of who is right.
