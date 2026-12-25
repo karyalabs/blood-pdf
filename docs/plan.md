@@ -156,8 +156,23 @@ signed. The copy of an encrypted file is encrypted with the same key. A form's s
 because programs that prefer it would show the old values. Text that only a stand-in font has makes the saved form ask for redrawing,
 since no font is embedded.
 
-Left out for now: rich text styles, cloudy borders, icons on push buttons, running a file's scripts (so sums and formats do not
-follow what is filled in), signing, and saving a file that was both damaged and encrypted.
+### Forms that work things out
+
+`script/` holds what forms compute, over a copy of the fields, so nothing in it can reach the document, a file or the network. `helpers.blood`
+has Acrobat's standard functions (`AFNumber_Format`, `AFSimple_Calculate`, `AFDate_KeystrokeEx`, `AFRange_Validate` and so on) written in
+Blood, with `number.blood` and `date.blood`. `plain.blood` runs scripts that only call those, which most forms do, without an interpreter.
+
+`render/work.blood` connects them to the form. `set_field` runs a field's keystroke and validation scripts, keeps the value, works out the
+fields in the form's calculation order, and sets the text each field shows. A refusal carries the reason the form gives. `Document.press` does what a
+click on a button asks for: clear the form, hide or show fields, go to a page. Sending the form, printing and opening an address are only
+requests (`take_requests`): the host asks the reader first. `take_changed` names the fields to draw again.
+
+`render/submit.blood` makes the data of a form as HTML, FDF, XFDF or the whole PDF, for a host to send. The Blood viewer has no network: after
+a yes from the reader it opens the address with short HTML data in the browser, and keeps anything else in a file next to the original.
+
+A typed number may have the marks and the currency its field shows, which Acrobat refuses. An empty field counts as 0 in a sum or an average.
+
+Left out for now: rich text styles, cloudy borders, icons on push buttons, signing, and saving a file that was both damaged and encrypted.
 
 ## Encryption
 
@@ -189,7 +204,7 @@ Lists open a list of rows. A value goes into the document when the reader leaves
 fields of that name are drawn again. Tab follows the order the fields have in the file. The copy goes next to the original under
 a name that is free, because `ui` has no save dialog on Linux.
 
-Left out for now: push buttons, signing, sums and formats that a file's scripts would work out, links to other files, and reaching links without a pointer.
+Left out for now: signing, links to other files, and reaching links without a pointer.
 
 ## GPUI view
 

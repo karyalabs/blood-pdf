@@ -68,7 +68,7 @@ pub fn Document.save(mut d: Document, data: [u8]) -> Vec<u8> fails { pdf.Error }
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let original = if d.mended { bytes } else { data }
     d.r.fonts.wanted = .None
-    if d.form.answers.is_empty() { return original.to_vec() }
+    if !d.is_changed() { return original.to_vec() }
     let end = saved_end(mut d.r, bytes, mut d.doc, d.form, d.lock, original)?
     if d.r.fonts.wanted.is_some() { return [] }
     let out = Vec.with_capacity<u8>(original.len() + end.len())
@@ -116,6 +116,12 @@ priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, loc
             for key in ["V", "I", "RV"] { all[i].drop.push(key.clone()) }
             put_value(mut all[i].add, data, mut doc, seal, w, answer.holds)?
         }
+    }
+    for w in widgets {
+        if w.num == 0 || !form.displays.contains(w.id) { continue }
+        let i = rewrite_of(mut all, w.num, w.gen)
+        all[i].drop.push("F")
+        all[i].add.push_str("/F ${annot_flags(data, mut doc, form, w.id)?}")
     }
     form_notes(mut all, data, mut doc, seal, root, redraw)?
     all.sort_by { a, b => a.num.cmp(b.num) }

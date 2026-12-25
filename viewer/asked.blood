@@ -1,0 +1,68 @@
+/// What a form asks for beyond its own fields. Nothing leaves this window unless the reader agrees to it.
+namespace viewer
+
+/// A question for the reader, and what happens on a yes.
+priv struct Asking {
+    priv text: str,
+    /// An address to open.
+    priv open: str,
+    /// Data to keep in a file next to the original, and how its name ends.
+    priv keep: Vec<u8>,
+    priv ending: str,
+}
+
+/// Takes in what the document asked for since the last time.
+priv fn hear(mut a: App, mut doc: pdfrender.Document, data: [u8]) {
+    for r in doc.take_requests() {
+        match r {
+            .Alert(s) => a.form.note = s.clone(),
+            .Page(p) => { a.leave(); a.layout.go_to(p) },
+            .Open(url) => if viewer.layout.may_open(url) { a.form.asking = .Some(Asking { text: "This document wants to open $url", open: url.clone(), keep: [], ending: "" }) } else { a.form.note = "Not opened from here: $url" },
+            .Submit { url, format, names, empty } => a.form.asking = send_question(mut doc, data, url, format, names, empty),
+            .Print => a.form.note = "This document asks to be printed.",
+            _ => {},
+        }
+    }
+}
+
+/// This program has no network of its own. Data that fits in a web address goes there through the browser; the rest is kept in a file.
+priv fn send_question(mut doc: pdfrender.Document, data: [u8], url: str, format: str, names: Vec<str>, empty: bool) -> Option<Asking> {
+    let .Some(s) = (try doc.submission(data, url, format, names.view_of(), empty)).ok() else { return .None }
+    let count = if s.filled == 1 { "1 field" } else { "${s.filled} fields" }
+    let to = if url == "" { "nowhere" } else { url }
+    if format == "HTML" && url.starts_with("http") && s.body.len() < 1500 {
+        let query = std.text.from_utf8_slice(s.body.view_of()) catch { std.Malformed { .. } => "" }
+        return .Some(Asking { text: "Send $count of this form to $to?", open: "$url${if url.contains("?") { "&" } else { "?" }}$query", keep: [], ending: "" })
+    }
+    .Some(Asking { text: "This form sends $count to $to. This viewer does not send files, but can keep the data for you to send.", open: "", keep: s.body, ending: s.extension })
+}
+
+/// Does what the reader agreed to.
+priv fn agree(mut a: App, asked: Asking) needs { std.sys.Fs } {
+    if asked.open != "" { a.address = .Some(asked.open.clone()); return }
+    let n: u64 = 1
+    loop {
+        let to = "${viewer.layout.copy_path(a.form.path, n)}.${asked.ending}".replace("(filled", "(form data").replace(".pdf.", ".")
+        n += 1
+        if (try std.sys.Fs.stat(to)).ok() is .Some(_) { continue }
+        std.sys.Fs.write_atomic(to, asked.keep.view_of()) catch { std.sys.IoError { .. } => { a.form.note = "Can't write next to the original file. Is its folder read-only?"; return } }
+        let parts = to.split("/")
+        a.form.note = "Kept as ${parts[parts.len() - 1]}"
+        return
+    }
+}
+
+/// The question at the bottom of the window.
+priv fn draw_question(a: App, asked: Asking, mut v: ui.View<Msg>, width: f32) {
+    let k = a.layout.backing
+    let t = ui.Theme.dark()
+    let look = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), pad: ui.Insets.xy(8.0, 4.0), radius: 4.0 })
+    let low = viewer.layout.Spot { x: 8.0 * k, y: a.layout.vh - 48.0 * k, w: 0.0, h: 0.0 }
+    v.col("question", at_spot(low, k)) { mut v =>
+        v.row("line", ui.Box { w: .Hug, max_w: width - 16.0, align: .Center, gap: 8.0, style: look }) { mut v =>
+            v.text("what", asked.text, v.style(ui.Style { color: .Some(t.text) }))
+            v.button("yes", if asked.open == "" { "Keep the data" } else { "Open" }, .Answer { yes: true })
+            v.button("no", "Cancel", .Answer { yes: false })
+        }
+    }
+}
