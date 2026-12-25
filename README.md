@@ -15,7 +15,10 @@ selection and search. Encrypted files open with their password. Scans open in ev
 | `cli/` | `cli` | Draws one page to a PPM file or prints its text; needs no display |
 | `hostfonts/` | `hostfonts` | Finds system fonts for text whose font a PDF does not carry |
 | `rust/` | `blood-pdf` crate | Safe Rust API that links `pdfrender` as a static library |
+| `bindings/` | Python, Node and browsers, Go, Swift, Kotlin | Thin layers over the C ABI, with an example each |
 | `rust/gpui/` | `blood-pdf-gpui` crate | `PdfView`, a view that shows PDFs in GPUI apps, and an example window |
+
+It runs on Linux, macOS, Windows, iOS, Android and WebAssembly: [`docs/platforms.md`](docs/platforms.md) says which were run and which only compiled.
 
 ## Build
 
@@ -77,7 +80,8 @@ the environment answers for you.
 ### Corpus score
 
 `python3 tools/corpus.py fetch`, then `score` for pixels or `text` for words: page 1 of every pdf.js
-and PDFBox test file against Poppler. The latest numbers are in [`docs/evaluation.md`](docs/evaluation.md).
+and PDFBox test file against Poppler. The latest numbers are in [`docs/evaluation.md`](docs/evaluation.md),
+and [`docs/accuracy.md`](docs/accuracy.md) compares with PDFium, MuPDF and pdf.js as well.
 
 Another Blood project can use one package from this repository:
 `Dep { name: "font", source: .Git { url: "https://github.com/karyalabs/blood-pdf.git", tag: "v0.1.0", path: "font" } }`.

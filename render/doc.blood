@@ -23,19 +23,24 @@ priv fn num_of(data: [u8], doc: pdf.Doc, id: pdf.ObjId) -> f64 {
 /// Reads a rectangle, corners in either order; `None` when it is malformed or empty.
 priv fn read_box(data: [u8], mut doc: pdf.Doc, id: Option<pdf.ObjId>) -> Option<PageBox> fails { pdf.Error } {
     let .Some(given) = id else { return .None }
+    let .Some(b) = read_corners(data, mut doc, given)? else { return .None }
+    if b.x1 - b.x0 > 0.0 && b.y1 - b.y0 > 0.0 { .Some(b) } else { .None }
+}
+
+/// The box of an array of two opposite corners. It may be empty.
+priv fn read_corners(data: [u8], mut doc: pdf.Doc, given: pdf.ObjId) -> Option<PageBox> fails { pdf.Error } {
     let r = pdf.resolve_obj(data, mut doc, given)?
     let v: Vec<f64> = []
     for i in 0..4u64 {
         let .Some(item) = array_item(data, mut doc, r, i)? else { return .None }
         v.push(num_of(data, doc, item))
     }
-    let b = PageBox {
+    .Some(PageBox {
         x0: std.num.min<f64>(v[0], v[2]),
         y0: std.num.min<f64>(v[1], v[3]),
         x1: std.num.max<f64>(v[0], v[2]),
         y1: std.num.max<f64>(v[1], v[3]),
-    }
-    if b.x1 - b.x0 > 0.0 && b.y1 - b.y0 > 0.0 { .Some(b) } else { .None }
+    })
 }
 
 /// The part of a page a viewer shows, and how far it is turned.
@@ -111,6 +116,9 @@ pub fn page_contents(data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo, mut out: Vec
                 let _ = try append_stream(data, mut doc, item, mut out)
             }
         },
-        _ => append_stream(data, mut doc, r, mut out)?,
+        _ => match try append_stream(data, mut doc, r, mut out) {
+            .Err(.Unsupported { what }) => fail .Unsupported { what },
+            _ => {},
+        },
     }
 }

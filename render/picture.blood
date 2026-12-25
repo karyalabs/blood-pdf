@@ -178,6 +178,8 @@ priv fn before_image(stages: [Stage], raw: [u8]) -> Vec<u8> fails { pdf.Error } 
 priv fn load_picture(mut st: Spaces, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, need: u32, resources: Option<pdf.ObjId>) -> Option<Picture> fails { pdf.Error } {
     let info = image_info(mut st, data, mut doc, id, resources)?
     let soft = dict_find(data, mut doc, id, "SMask")?
+    // Some producers write `/SMask /None`, as in a graphics state.
+    if soft is .Some(m) && pdf.arena_get(doc.arena, m) is .Name { .. } { soft = .None }
     let hard = dict_find(data, mut doc, id, "Mask")?
     if soft is .None && hard is .Some(m) && pdf.arena_get(doc.arena, m) is .Array { .. } { info.key = numbers_at(data, mut doc, id, "Mask")? }
     let bytes = image_bytes(data, mut doc, id, info)?
