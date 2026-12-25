@@ -89,6 +89,8 @@ impl PdfView {
         // What was read lies elsewhere now. Nothing is drawn until the new sizes are here.
         self.refresh(cx);
         self.turning = true;
+        self.turns += 1;
+        self.marking.turned();
         let sizes = |doc: &Document| (0..doc.page_count()).map(|i| doc.page_size(i).unwrap_or((612.0, 792.0))).collect::<Vec<_>>();
         self.answer(cx, sizes, |view, sizes, cx| {
             view.turning = false;

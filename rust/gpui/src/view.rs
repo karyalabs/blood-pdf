@@ -2,6 +2,7 @@
 
 mod host;
 mod look;
+mod marks;
 mod print;
 
 use std::{
@@ -19,6 +20,8 @@ use gpui::{
 use image::{Frame, RgbaImage};
 
 pub use host::PdfWords;
+pub use marks::{MarkWords, Tool};
+pub(crate) use marks::Sketch;
 pub use print::PrintWords;
 pub use look::Paper;
 
@@ -40,7 +43,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, Print, EndPresentation, NextPaper, MatchCase, WholeWords,
+            Present, Print, EndPresentation, NextPaper, Annotate, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords,
         ]
     );
 }
@@ -69,6 +72,11 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("shift-d"), NextPaper, view),
         KeyBinding::new(command!("p"), Print, view),
         KeyBinding::new("f5", Present, view),
+        KeyBinding::new(command!("e"), Annotate, view),
+        KeyBinding::new(command!("z"), Undo, pages),
+        KeyBinding::new(command!("shift-z"), Redo, pages),
+        KeyBinding::new("delete", DeleteAnnotation, pages),
+        KeyBinding::new("backspace", DeleteAnnotation, pages),
         KeyBinding::new("pagedown", ScreenDown, view),
         KeyBinding::new("pageup", ScreenUp, view),
         KeyBinding::new(command!("c"), Copy, pages),
@@ -108,8 +116,10 @@ pub enum PdfEvent {
     Presenting(bool),
     /// The document went to the printer that the reader chose.
     Printed,
-    /// The reader filled in a field. [`PdfView::save`] gives the new file.
+    /// The reader filled in a field or changed an annotation. [`PdfView::save`] gives the new file.
     Edited,
+    /// An annotation could not be changed.
+    NotAnnotated(Error),
     /// A field did not take what the reader put in.
     NotFilled(Error),
     /// A link leads to another file, which the view does not open: `path` as the document has it, and a page of it.
@@ -282,6 +292,8 @@ enum Drag {
     Select { x: f64, y: f64 },
     /// Moving the scroll bar's thumb, held this far below its top.
     Thumb { grip: f64 },
+    /// Drawing, moving or resizing an annotation.
+    Mark,
 }
 
 type OpenAddress = Box<dyn Fn(&str, &mut Window, &mut App)>;
@@ -317,6 +329,9 @@ pub struct PdfView {
     before: Option<look::Before>,
     rights: Permissions,
     print: Option<print::PrintBox>,
+    marking: marks::Marking,
+    /// Counts how often the pages were turned.
+    turns: u64,
     push: look::Push,
     thumbs: HashMap<usize, Drawn>,
     thumbs_wanted: (Range<usize>, f64, f64),
@@ -426,6 +441,8 @@ impl PdfView {
             asked: None,
             rights: Permissions::ALL,
             print: None,
+            marking: marks::Marking::default(),
+            turns: 0,
             start: None,
             flow: Flow::default(),
             paper: Paper::default(),
@@ -538,6 +555,7 @@ impl PdfView {
         self.asked = None;
         self.rights = Permissions::ALL;
         self.print = None;
+        self.marking.forget();
         self.drawing.clear();
         self.reading.clear();
         self.failed.clear();
@@ -568,6 +586,7 @@ impl PdfView {
     /// Like `refresh`, but the search stays where it is.
     pub(crate) fn redraw(&mut self, cx: &mut Context<Self>) {
         self.epoch += 1;
+        self.marking.interrupted();
         self.drawing.clear();
         self.thumb_drawing = None;
         self.reading.clear();
@@ -878,10 +897,11 @@ impl PdfView {
 
     fn read_page(&mut self, page: usize, cx: &mut Context<Self>) {
         self.reading.insert(page);
-        let read = move |doc: &Document| (doc.text(page).unwrap_or_default(), doc.links(page).unwrap_or_default(), doc.fields(page).unwrap_or_default());
+        let read = move |doc: &Document| (doc.text(page).unwrap_or_default(), doc.links(page).unwrap_or_default(), doc.fields(page).unwrap_or_default(), doc.annotations(page).unwrap_or_default());
         self.answer(cx, read, move |view, read, cx| {
             view.reading.remove(&page);
-            let (text, links, fields) = read.unwrap_or_default();
+            let (text, links, fields, marks) = read.unwrap_or_default();
+            view.marking.read(page, marks);
             if view.pages.len() >= MAX_PAGES {
                 let oldest = view.pages.iter().min_by_key(|p| p.1.used).map(|p| *p.0);
                 oldest.map(|p| view.pages.remove(&p));
@@ -1029,6 +1049,7 @@ impl PdfView {
             self.layout.drag_thumb(y - grip);
             return self.moved(cx);
         }
+        if self.press_mark(x, y, window, cx) { return self.leave_field(window, cx); }
         let under = self.under(x, y);
         if let Over::Field { page, i } = under {
             self.selection = None;
@@ -1065,6 +1086,7 @@ impl PdfView {
                 self.drag_to(x, y);
                 cx.notify();
             }
+            Drag::Mark => self.drag_mark(x, y, cx),
             Drag::None => {
                 let over = if inside { self.under(x, y) } else { Over::Nothing };
                 if over != self.over { self.over = over; cx.notify(); }
@@ -1075,6 +1097,7 @@ impl PdfView {
     pub(crate) fn dragging(&self) -> bool { self.drag != Drag::None }
 
     pub(crate) fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_mark(window, cx);
         self.drag = Drag::None;
         // A click that took nothing leaves nothing selected.
         if let Some(s) = self.selection.filter(|s| !s.all && s.anchor == s.head) {
@@ -1131,6 +1154,7 @@ impl PdfView {
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.print.is_some() { return self.close_print(window, cx); }
         if self.form.open.is_some() { return self.drop_field(window, cx); }
+        if self.dismiss_mark() { return cx.notify(); }
         if self.finding { return self.close_search(window, cx); }
         if self.presenting() { return self.end_presentation(window, cx); }
         // With nothing of its own to leave, the key is the host's.
@@ -1282,8 +1306,14 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &Present, window, cx| if v.presenting() { v.end_presentation(window, cx) } else { v.present(window, cx) }))
             .on_action(cx.listener(|v, _: &EndPresentation, window, cx| v.end_presentation(window, cx)))
             .on_action(cx.listener(|v, _: &Print, window, cx| if v.host_controls { cx.propagate() } else { v.show_print(window, cx) }))
+            .on_action(cx.listener(|v, _: &Annotate, window, cx| if v.host_controls { cx.propagate() } else { v.set_annotating(!v.annotating(), window, cx) }))
+            // With nothing to do, these keys are the host's.
+            .on_action(cx.listener(|v, _: &Undo, _, cx| if v.can_undo().0 { v.undo(cx) } else { cx.propagate() }))
+            .on_action(cx.listener(|v, _: &Redo, _, cx| if v.can_undo().1 { v.redo(cx) } else { cx.propagate() }))
+            .on_action(cx.listener(|v, _: &DeleteAnnotation, _, cx| if !v.delete_picked(cx) { cx.propagate() }))
             .on_action(cx.listener(|v, _: &Dismiss, window, cx| v.dismiss(window, cx)))
             .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|v, _, _, cx| v.go_back(cx)))
+            .when(self.annotating() && !self.host_controls && !self.presenting() && self.document().is_some(), |d| d.child(self.mark_bar(cx)))
             .when(self.finding && !self.host_controls && self.document().is_some(), |d| d.child(self.search_bar(cx)))
             .child(
                 div()
@@ -1293,6 +1323,7 @@ impl Render for PdfView {
                     // Only around the pages: in the boxes over them, keys such as the space bar have to type.
                     .child(div().absolute().size_full().key_context("PdfPages").track_focus(&self.focus).child(pages(cx.entity())))
                     .children(self.field_box(cx))
+                    .children(self.writing_box())
                     .children(self.notice_box(cx))
                     .children(self.print_box(cx))
                     .children(self.hint().map(|hint| {
