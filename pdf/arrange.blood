@@ -1,0 +1,45 @@
+namespace pdf
+
+/// Sorts `v` by `cmp` and keeps equal items in order, like `Vec.sort_by`. Blood compiles its own sort anew for every call, at 7 KB each; of
+/// this one only the swapping depends on what is sorted.
+pub fn arrange<T>(mut v: Vec<T>, cmp: |T, T| -> std.Ordering) {
+    let places = sorted_places(v.len(), |a: u64, b: u64| -> bool { cmp(v[a], v[b]) == .Greater })
+    for start in 0..places.len() {
+        // Each circle of places is walked once.
+        let at = start
+        while places[at].to_u64() != start {
+            let from = places[at].to_u64()
+            v.swap(at, from)
+            places[at] = at.to_u32()
+            at = from
+        }
+        places[at] = at.to_u32()
+    }
+}
+
+/// Which of `n` items comes first, second and so on, where `after(a, b)` says that item `a` comes after item `b`. Empty when they are in order.
+@inline(never)
+priv fn sorted_places(n: u64, after: |u64, u64| -> bool) -> Vec<u32> {
+    let sorted = for i in 1..n { if after(i - 1, i) { break false } } else { true }
+    if sorted { return [] }
+    let from = Vec.with_capacity<u32>(n)
+    for i in 0..n { from.push(i.to_u32()) }
+    let to = Vec.filled<u32>(n, 0)
+    let run: u64 = 1
+    while run < n {
+        let start: u64 = 0
+        while start < n {
+            let middle = std.num.min<u64>(start + run, n)
+            let end = std.num.min<u64>(middle + run, n)
+            let a = start
+            let b = middle
+            for k in start..end {
+                if b == end || (a < middle && !after(from[a].to_u64(), from[b].to_u64())) { to[k] = from[a]; a += 1 } else { to[k] = from[b]; b += 1 }
+            }
+            start = end
+        }
+        std.mem.swap(mut from, mut to)
+        run *= 2
+    }
+    from
+}

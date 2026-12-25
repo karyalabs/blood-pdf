@@ -118,7 +118,7 @@ Without the crate, set the same parts to `false` in `render/parts.blood`. Functi
 are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.
 
 On x86-64 Linux a release build of the crate builds the engine twice, takes code that hardly ever runs from the smaller one,
-and lets the linker leave out what the app does not call. An app that only opens and draws gets 2.35 MB, one that keeps every function 3.25 MB.
+and lets the linker leave out what the app does not call. An app that only opens and draws gets 2.27 MB, one that keeps every function 3.08 MB.
 Set `BLOOD_PDF_MIX=0` to build once, without either.
 
 Checking signatures and signing is the other way round: the feature `signatures` puts it in. From C, build `pdfrender.cabi` in place of
