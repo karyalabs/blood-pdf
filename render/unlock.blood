@@ -401,8 +401,8 @@ priv fn add_decrypted(mut out: Vec<u8>, mut doc: pdf.Doc, lock: Lock) fails { pd
     let old_len = out.len()
     let taken: Vec<(u64, u64)> = []
     more.push_str("\n")
-    // An object takes at least a byte, so a larger size is not to be believed.
-    for n in 1..std.num.min<u64>(doc.declared_size, old_len) {
+    // An object takes at least a byte, so a larger number is not to be believed. The size the file declares may be too small.
+    for n in 1..std.num.min<u64>(doc.count(), old_len) {
         let data = out.view_of()
         // Objects inside an encrypted object stream fail here. They come with their stream.
         let .Some(id) = (try pdf.get_obj(data, mut doc, n.to_u32())).ok() else { continue }
