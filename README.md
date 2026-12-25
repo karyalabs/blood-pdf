@@ -117,8 +117,9 @@ Checking signatures and signing is the other way round: the feature `signatures`
 Without the crate, set the same parts to `false` in `render/parts.blood`. Functions of the crate that an app does not call, such as filling in forms,
 are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.
 
-On x86-64 Linux a release build of the crate builds the engine twice and takes code that hardly ever runs from the smaller one. That saves 0.2 MB.
-Set `BLOOD_PDF_MIX=0` to build once.
+On x86-64 Linux a release build of the crate builds the engine twice, takes code that hardly ever runs from the smaller one,
+and lets the linker leave out what the app does not call. An app that only opens and draws gets 2.35 MB, one that keeps every function 3.25 MB.
+Set `BLOOD_PDF_MIX=0` to build once, without either.
 
 Checking signatures and signing is the other way round: the feature `signatures` puts it in. From C, build `pdfrender.cabi` in place of
 `pdfrender` for a library that has both.

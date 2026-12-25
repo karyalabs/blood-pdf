@@ -1,0 +1,25 @@
+namespace viewer.layout
+
+test "clicks choose pages" {
+    assert chosen_with([1, 4], 2, 1, .Only) == [2]
+    assert chosen_with([1, 4], 2, 1, .Also) == [1, 2, 4]
+    assert chosen_with([1, 4], 5, 1, .Also) == [1, 4, 5]
+    assert chosen_with([1, 4], 1, 4, .Also) == [4]
+    assert chosen_with([4], 1, 4, .Through) == [1, 2, 3, 4]
+}
+
+test "chosen pages move together" {
+    assert moved_order(5, [0], 5) == [1, 2, 3, 4, 0]
+    assert moved_order(5, [1, 4], 0) == [1, 4, 0, 2, 3]
+    assert moved_order(5, [1, 3], 3) == [0, 2, 1, 3, 4]
+    assert moved_order(5, [2], 2) == [0, 1, 2, 3, 4]
+    assert drop_place([0, 1], 4) == 5
+    assert drop_place([0, 3], 2) == 2
+    assert drop_place([2], 0) == 0
+}
+
+test "files get names of their own" {
+    assert last_part("/a/b.csv") == "b.csv" && last_part("..\\..\\c:x\n") == "c_x_" && last_part("a/") == ""
+    assert beside("/a/b.PDF", " (pages).pdf", 1) == "/a/b (pages).pdf" && beside("b", " - c.txt", 2) == "b 2 - c.txt"
+    assert size_words(8) == "8 bytes" && size_words(1_432_120) == "1.4 MB"
+}

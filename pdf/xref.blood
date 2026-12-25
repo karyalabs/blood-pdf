@@ -5,7 +5,7 @@ namespace pdf
 priv const MAX_GENERATION: u64 = 65536
 
 /// A part of the table with this many rows is left in place, and its rows are read as they are asked for.
-priv const LAZY_ROWS: u64 = 1024
+priv const LAZY_ROWS: u64 = 64
 
 /// Rows of the table for the numbers from `first` on.
 @derive(Copy)

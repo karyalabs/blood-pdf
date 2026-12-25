@@ -1,0 +1,63 @@
+/// Which pages the reader has chosen in the list beside the pages, and where they go.
+namespace viewer.layout
+
+/// How a click chooses a page: this one alone, this one as well or no longer, or all from the one clicked before.
+@derive(Copy, Eq)
+pub enum Choose { Only, Also, Through }
+
+/// The chosen pages, in order, after `page` was clicked. `anchor` is the page clicked before.
+pub fn chosen_with(chosen: [u64], page: u64, anchor: u64, how: Choose) -> Vec<u64> {
+    let out: Vec<u64> = []
+    match how {
+        .Only => out.push(page),
+        .Through => for p in std.num.min<u64>(anchor, page)..=std.num.max<u64>(anchor, page) { out.push(p) },
+        .Also => {
+            let put = false
+            for p in chosen {
+                if p >= page && !put { put = true; if p != page { out.push(page) } }
+                if p != page { out.push(p) }
+            }
+            if !put { out.push(page) }
+        },
+    }
+    out
+}
+
+pub fn holds(pages: [u64], page: u64) -> bool { for p in pages { if p == page { return true } }; false }
+
+/// All of `count` pages in their new order when `moved` go in front of page `before`, which may be `count`.
+pub fn moved_order(count: u64, moved: [u64], before: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in 0..std.num.min<u64>(before, count) { if !holds(moved, p) { out.push(p) } }
+    for p in moved { if p < count { out.push(p) } }
+    for p in std.num.min<u64>(before, count)..count { if !holds(moved, p) { out.push(p) } }
+    out
+}
+
+/// In front of which page `moved` go when they are let go on page `over`. Further down they go behind it, so that they can become the last.
+pub fn drop_place(moved: [u64], over: u64) -> u64 {
+    for p in moved { if p >= over { return over } }
+    over + 1
+}
+
+/// The last part of a path, fit to name a file. A name out of a document must not choose the folder.
+pub fn last_part(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' || path.byte(i) == '\\' { from = i + 1 } }
+    let out: str = ""
+    for c in path[from..path.len()].chars() { if c < ' ' || c == ':' { out.push("_") } else { out.push_char(c) } }
+    out
+}
+
+/// The name for the `n`th file next to `path` whose name goes on with `end`, such as ` (pages).pdf`.
+pub fn beside(path: str, end: str, n: u64) -> str {
+    let stem = path
+    if stem.len > 4 && std.text.eq_fold(stem[stem.len - 4..stem.len], ".pdf") { stem = stem[0..stem.len - 4] }
+    if n < 2 { "$stem$end" } else { "$stem $n$end" }
+}
+
+/// A size of a file in short, such as `1.4 MB`.
+pub fn size_words(bytes: u64) -> str {
+    let all = size_text(bytes)
+    all[0..all.find(" (") ?? all.len()].clone()
+}

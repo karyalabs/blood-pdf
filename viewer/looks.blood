@@ -18,7 +18,7 @@ pub enum Paper { White, Night, Sepia }
 
 /// What the list beside the pages holds.
 @derive(Copy, Eq)
-pub enum Panel { Contents, Pages, Layers }
+pub enum Panel { Contents, Pages, Layers, Files }
 
 pub enum LookMsg {
     /// Shows or hides the row of buttons.
@@ -74,6 +74,8 @@ pub struct Looks {
     /// The page the list last scrolled to.
     priv followed: Option<u64> = .None,
     priv push: f64 = 0.0,
+    /// Quarters the pages are turned by.
+    priv turned: i64 = 0,
     priv before: Option<Before> = .None,
 }
 
@@ -86,7 +88,7 @@ pub fn App.bars_height(a: App) -> f32 {
 }
 
 /// The height the list beside the pages has under its tabs, in points.
-pub fn App.panel_height(a: App) -> f32 { std.num.max<f32>(a.side_height() - TABS_PT, 1.0) }
+pub fn App.panel_height(a: App) -> f32 { std.num.max<f32>(a.side_height() - TABS_PT - a.tools_height(), 1.0) }
 
 /// Follows what the document asks for when it opens.
 pub fn App.begin(mut a: App, o: pdfrender.Opening) {
@@ -160,8 +162,12 @@ priv fn update_looks(mut a: App, msg: LookMsg) {
     }
 }
 
-priv fn App.scroll_list(mut a: App, dy: f32) {
-    let all = if a.looks.panel is .Layers { a.looks.layers.len().to_f32() * ROW_PT } else { a.layout.page_count().to_f32() * THUMB_ROW }
+pub fn App.scroll_list(mut a: App, dy: f32) {
+    let all = match a.looks.panel {
+        .Layers => a.looks.layers.len().to_f32() * ROW_PT,
+        .Files => a.sorting.files.len().to_f32() * FILE_ROW,
+        _ => a.layout.page_count().to_f32() * THUMB_ROW,
+    }
     a.looks.list_y = std.num.clamp<f32>(a.looks.list_y + dy, 0.0, std.num.max<f32>(all + 8.0 - a.panel_height(), 0.0))
 }
 
@@ -170,21 +176,28 @@ priv fn change_looks(mut a: App, mut doc: pdfrender.Document, data: [u8], mut sh
     let moved = false
     for job in std.mem.take(mut a.looks.jobs) {
         match job {
-            .Turn { by } => { doc.turn_view(by); moved = true },
+            .Turn { by } => { doc.turn_view(by); a.looks.turned += by; moved = true },
             .Layer { i, shown } => doc.show_layer(i, shown),
             .Repaint => {},
         }
     }
-    if moved {
-        let sizes: Vec<(f64, f64)> = []
-        for i in 0..doc.page_count() { sizes.push((try doc.page_size(data, i)).ok() ?? (612.0, 792.0)) }
-        a.layout.set_sizes(move sizes)
-        a.words.clear()
-        a.marking.pages.clear()
-        a.marking.picked = 0
-        a.selection = .None
-        a.over = .Nothing
-    }
+    if moved { a.read_sizes(mut doc, data) }
+    drop_drawn(mut a, mut sh)
+}
+
+/// Takes the pages' sizes over. Where things were on them no longer holds.
+pub fn App.read_sizes(mut a: App, mut doc: pdfrender.Document, data: [u8]) {
+    let sizes: Vec<(f64, f64)> = []
+    for i in 0..doc.page_count() { sizes.push((try doc.page_size(data, i)).ok() ?? (612.0, 792.0)) }
+    a.layout.set_sizes(move sizes)
+    a.words.clear()
+    a.marking.pages.clear()
+    a.marking.picked = 0
+    a.selection = .None
+    a.over = .Nothing
+}
+
+priv fn drop_drawn(mut a: App, mut sh: ui.Window) needs { ui.WindowHost } {
     drop_prose(mut a, mut sh)
     for t in std.mem.take(mut a.tiles) { sh.release_image(t.image) }
     for t in std.mem.take(mut a.looks.thumbs) { sh.release_image(t.image) }
@@ -275,6 +288,7 @@ priv fn draw_side(a: App, mut v: ui.View<Msg>) {
     let tabs: Vec<(Panel, str)> = [(.Pages, "Pages")]
     if a.items.len() > 0 { tabs.push((.Contents, "Contents")) }
     if a.looks.layers.len() > 0 { tabs.push((.Layers, "Layers")) }
+    if a.sorting.may || a.sorting.files.len() > 0 { tabs.push((.Files, "Files")) }
     let quiet = ui.Style { bg: .Some(t.surface), color: .Some(t.text), pad: ui.Insets.xy(8.0, 3.0), radius: 5.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR) }
     let on = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.14)), ..quiet })
     let off = v.style(quiet)
@@ -282,7 +296,9 @@ priv fn draw_side(a: App, mut v: ui.View<Msg>) {
         v.row("tabs", ui.Box { h: .Fixed { pt: TABS_PT }, align: .Center, gap: 4.0, style: v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
             for tab in tabs { v.button_box(tab.1, tab.1, .Hug, .Fixed { pt: 26.0 }, if a.looks.panel == tab.0 { on } else { off }, .Looks { msg: .Side { panel: tab.0 } }) }
         }
+        draw_page_tools(a, mut v)
         match a.looks.panel {
+            .Files => draw_files(a, mut v),
             .Contents => draw_outline(a, mut v),
             .Pages => draw_thumbs(a, mut v),
             .Layers => draw_layers(a, mut v),
@@ -301,8 +317,9 @@ priv fn draw_thumbs(a: App, mut v: ui.View<Msg>) {
             v.col("rows", ui.Box { w: .Fixed { pt: SIDE_PT }, h: .Fixed { pt: height + cut } }) { mut v =>
                 for page in first..end {
                     let here = a.layout.is_current(page)
-                    let bg = if here { ui.Color.over_srgb(t.surface, t.text, 0.12) } else { t.surface }
-                    let row = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.08)) })
+                    let chosen = viewer.layout.holds(a.sorting.chosen, page)
+                    let bg = if chosen { ui.Color.over_srgb(t.surface, ui.Color.from_rgb(0x3b82f6, 1.0), 0.45) } else if here { ui.Color.over_srgb(t.surface, t.text, 0.12) } else { t.surface }
+                    let row = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(if chosen { bg } else { ui.Color.over_srgb(t.surface, t.text, 0.08) }) })
                     v.col_ix(page, ui.Box { w: .Fill, h: .Fixed { pt: THUMB_ROW }, align: .Center, justify: .Center, gap: 6.0, style: row }) { mut v =>
                         v.on_click(.Looks { msg: .Go { page } })
                         for p in a.looks.thumbs {
@@ -310,9 +327,13 @@ priv fn draw_thumbs(a: App, mut v: ui.View<Msg>) {
                         }
                         v.text("name", a.page_name(page), v.style(ui.Style { color: .Some(if here { t.text } else { t.muted }), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
                     }
+                    let top = page.to_f32() * THUMB_ROW - a.looks.list_y
+                    v.on_input { move e => on_page_row(a, e, top) }
+                    page_keys(mut v)
                 }
             }
         }
+        draw_drop(a, mut v)
     }
     v.on_input { move e => if e.kind is .Wheel { dy, .. } { ui.Reply.Send(Msg.Looks { msg: .ScrollList { dy } }) } else { .Pass } }
 }
