@@ -1,0 +1,125 @@
+/// Content of the app's own on the pages of a new file: over or under what a page shows. Used for the text found in scans, and for headers,
+/// watermarks and page numbers.
+namespace pdfrender
+
+/// What goes on a page of the document that is taken next.
+priv struct Addition {
+    priv page: u64,
+    priv under: bool,
+    /// Not part of what the document says, like a page number.
+    priv artifact: bool,
+    /// Content and the entries of its resources.
+    priv body: Vec<u8>,
+    priv resources: Vec<u8>,
+}
+
+/// Adds an object for `put_on` to name in its resources, and answers its number. With an empty `body` it is `text` itself, else a stream with the entries
+/// `text`, packed here. When `keep` has glyph numbers, `body` is a TrueType or OpenType font, and is cut down to them where that works.
+pub fn NewFile.add_object(mut n: NewFile, text: [u8], body: [u8], keep: [u32]) -> u64 {
+    let num = fresh_number(mut n)
+    if body.is_empty() { put_plain(mut n, num, text); return num }
+    let entries = std.bytes.Bytes.new()
+    entries.push_bytes(text)
+    entries.push_str("/Filter/FlateDecode")
+    if !keep.is_empty() && font.subset(body, keep, true) is .Some(cut) {
+        let packed = deflated(mut n, cut.bytes.view_of())
+        put_stream(mut n, num, entries.view_of(), packed.view_of())
+    } else {
+        let packed = deflated(mut n, body)
+        put_stream(mut n, num, entries.view_of(), packed.view_of())
+    }
+    num
+}
+
+/// Puts content on page `page` of the document that is taken next, each time that page is taken. It counts in points from the top left corner of the page as shown, with y
+/// going down, so letters need a matrix that turns them over. `resources` has the entries of its resource dictionary.
+pub fn NewFile.put_on(mut n: NewFile, page: u64, under: bool, artifact: bool, body: [u8], resources: [u8]) {
+    n.additions.push(Addition { page, under, artifact, body: body.to_vec(), resources: resources.to_vec() })
+}
+
+/// How many states content `s` leaves open.
+priv fn left_open(s: [u8]) -> u64 {
+    let depth: u64 = 0
+    let nothing: Vec<u8> = []
+    let p: u64 = 0
+    while p < s.len() {
+        let c = s[p]
+        if is_ws(c) { p += 1; continue }
+        if c == '%' { p = skip_until(s, p, '\n'); continue }
+        if c == '(' { p = skip_string(s, p); continue }
+        if c == '/' { p = read_name(s, p, mut nothing); continue }
+        if is_delim(c) { p += 1; continue }
+        let a = p
+        while p < s.len() && !is_ws(s[p]) && !is_delim(s[p]) { p += 1 }
+        if op_is(s, a, p, "q") { depth += 1 }
+        else if op_is(s, a, p, "Q") { if depth > 0 { depth -= 1 } }
+        else if op_is(s, a, p, "BI") {
+            while p + 1 < s.len() && !(s[p] == 'I' && s[p + 1] == 'D' && is_ws(s[p - 1]) && (p + 2 == s.len() || is_ws(s[p + 2]))) { p += 1 }
+            p = std.num.min<u64>(inline_end(s, std.num.min<u64>(p + 3, s.len())) + 2, s.len())
+        }
+    }
+    depth
+}
+
+/// The entries `Contents` and `Resources` of page `id` with `all` on it.
+priv fn put_added(mut out: std.bytes.Bytes, mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo, id: pdf.ObjId, all: Vec<Addition>) fails { pdf.Error } {
+    let own: Option<pdf.ObjId> = if p.inh_resources is .Some(v) { (try pdf.resolve_obj(data, mut doc, v)).ok() } else { .None }
+    let had: Option<pdf.ObjId> = if own is .Some(o) { (try dict_find(data, mut doc, o, "XObject")).ok() ?? .None } else { .None }
+    let view = page_view(data, mut doc, p)?
+    let onto = onto_page(view)
+    let (w, h) = view.size()
+    let names = std.bytes.Bytes.new()
+    let before = std.bytes.of_str("")
+    let after = std.bytes.of_str("")
+    let k: u64 = 0
+    for a in all {
+        k += 1
+        while had is .Some(x) && raw_entry(data, doc, x, "Added$k").is_some() { k += 1 }
+        let form = fresh_number(mut n)
+        let o = ops_new()
+        o.out.push_str("/Type/XObject/Subtype/Form/BBox")
+        put_numbers(mut o, [0.0, 0.0, w, h])
+        o.out.push_str("/Matrix")
+        put_numbers(mut o, [onto.a, onto.b, onto.c, onto.d, onto.e, onto.f])
+        o.out.push_str("/Filter/FlateDecode/Resources<<")
+        o.out.push_bytes(a.resources.view_of())
+        o.out.push_str(">>")
+        let packed = deflated(mut n, a.body.view_of())
+        put_stream(mut n, form, o.out.view_of(), packed.view_of())
+        names.push_str("/Added$k $form 0 R")
+        let show = if a.artifact { "/Artifact<</Type/Pagination>>BDC q /Added$k Do Q EMC\n" } else { "q /Added$k Do Q\n" }
+        if a.under { before.push_str(show) } else { after.push_str(show) }
+    }
+    before.push_str("q\n")
+    let body: Vec<u8> = []
+    page_contents(data, mut doc, p, mut body)?
+    let end = std.bytes.of_str("\n")
+    for _ in 0..(left_open(body.view_of()) + 1) { end.push_str("Q ") }
+    end.push_str("\n")
+    end.push_bytes(after.view_of())
+    let (first, last) = (fresh_number(mut n), fresh_number(mut n))
+    put_stream(mut n, first, [], before.view_of())
+    put_stream(mut n, last, [], end.view_of())
+    out.push_str("/Contents[$first 0 R")
+    if raw_entry(data, doc, id, "Contents") is .Some(raw) {
+        let to = pdf.resolve_obj(data, mut doc, raw)?
+        if pdf.arena_get(doc.arena, to) is .Array { len, .. } { for i in 0..len.to_u64() { if raw_item(doc, to, i) is .Some(one) { copy_value(mut out, mut n, mut t, data, mut doc, one, 0) } } }
+        else { copy_value(mut out, mut n, mut t, data, mut doc, raw, 0) }
+    }
+    out.push_str(" $last 0 R]/Resources<<")
+    let shared = has_shared_fonts(data, mut doc, t)
+    if own is .Some(o) {
+        copy_entries(mut out, mut n, mut t, data, mut doc, o, 0, ["XObject", if shared { "Font" } else { "XObject" }])
+        if shared {
+            out.push_str("/Font<<")
+            let fonts = (try dict_find(data, mut doc, o, "Font")).ok() ?? .None
+            if fonts is .Some(f) { copy_entries(mut out, mut n, mut t, data, mut doc, f, 0, []) }
+            put_shared_fonts(mut out, mut n, mut t, data, mut doc, fonts, .None)
+            out.push_str(">>")
+        }
+    }
+    out.push_str("/XObject<<")
+    if had is .Some(x) { copy_entries(mut out, mut n, mut t, data, mut doc, x, 0, []) }
+    out.push_bytes(names.view_of())
+    out.push_str(">>>>")
+}

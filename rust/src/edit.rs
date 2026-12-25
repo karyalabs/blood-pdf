@@ -20,6 +20,10 @@ mod ffi {
         pub fn pdfr_edit_detail(handle: u64, which: u32, text: *const u8, len: usize) -> i64;
         pub fn pdfr_edit_leave_out(handle: u64, index: u64) -> i64;
         pub fn pdfr_edit_take(handle: u64, doc: u64, p: *const u8, n: usize, picks: *const u32, picks_len: usize) -> i64;
+        #[allow(clippy::too_many_arguments)]
+        pub fn pdfr_edit_object(handle: u64, text: *const u8, len: usize, body: *const u8, body_len: usize, keep: *const u32, keep_len: usize) -> i64;
+        #[allow(clippy::too_many_arguments)]
+        pub fn pdfr_edit_put_on(handle: u64, index: u64, flags: u32, body: *const u8, body_len: usize, resources: *const u8, resources_len: usize) -> i64;
         pub fn pdfr_edit_blank(handle: u64, width: f64, height: f64) -> i64;
         #[allow(clippy::too_many_arguments)]
         pub fn pdfr_edit_attach(
@@ -98,7 +102,11 @@ pub struct NewFile {
     outline: Option<Vec<OutlineItem>>,
     lock: Lock,
     smaller: Option<(f64, u32)>,
+    /// What puts content on the pages of a document. Like `Edit`, so that only who asks for some carries the code.
+    additions: Vec<(usize, Addition)>,
 }
+
+type Addition = Box<dyn Fn(&Maker) -> Result<(), Error> + Send + Sync>;
 
 impl Default for NewFile {
     fn default() -> Self { Self::new() }
@@ -114,6 +122,28 @@ impl Drop for Handle {
     }
 }
 
+/// Adds what content of the app's own needs to a new file, by its handle.
+pub(crate) struct Maker(u64);
+
+impl Maker {
+    /// A stream with these entries and the number of it.
+    pub fn stream(&self, entries: &str, body: &[u8]) -> Result<i64, Error> { self.add(entries, body, &[]) }
+
+    /// An object with `number` as a reference between two texts.
+    pub fn object(&self, before: &str, number: i64, after: &str) -> Result<i64, Error> { self.add(&format!("{before}{number} 0 R{after}"), &[], &[]) }
+
+    fn add(&self, text: &str, body: &[u8], keep: &[u32]) -> Result<i64, Error> {
+        // SAFETY: the slices are valid for the call and read-only.
+        done(unsafe { ffi::pdfr_edit_object(self.0, text.as_ptr(), text.len(), body.as_ptr(), body.len(), keep.as_ptr(), keep.len()) })
+    }
+
+    /// See `pdfr_edit_put_on`.
+    pub fn put_on(&self, page: usize, flags: u32, body: &[u8], resources: &str) -> Result<(), Error> {
+        // SAFETY: as above.
+        done(unsafe { ffi::pdfr_edit_put_on(self.0, page as u64, flags, body.as_ptr(), body.len(), resources.as_ptr(), resources.len()) }).map(drop)
+    }
+}
+
 /// Checks a code, and that a 0 is not what a trapped call left.
 fn done(code: i64) -> Result<i64, Error> {
     // SAFETY: reads this thread's trap state.
@@ -123,7 +153,7 @@ fn done(code: i64) -> Result<i64, Error> {
 
 impl NewFile {
     pub fn new() -> Self {
-        Self { docs: vec![], left_out: vec![], redacted: vec![], parts: vec![], attached: vec![], details: vec![], outline: None, lock: Lock::Same, smaller: None }
+        Self { docs: vec![], left_out: vec![], redacted: vec![], parts: vec![], attached: vec![], details: vec![], outline: None, lock: Lock::Same, smaller: None, additions: vec![] }
     }
 
     fn doc(&mut self, doc: &Document) -> usize {
@@ -174,6 +204,15 @@ impl NewFile {
     pub fn redact(mut self, doc: &Document, page: usize, areas: impl IntoIterator<Item = Rect>, color: Option<u32>) -> Self {
         let at = self.doc(doc);
         self.redacted.push((at, page, areas.into_iter().collect(), color));
+        self
+    }
+
+    /// Brings the text that was found in scans of `doc`, as [`Document::read_scan`] and [`Document::set_scanned_text`] keep it, so that every program can search,
+    /// select and copy it. It lies over the pictures and does not show. It cannot go together with [`NewFile::redact`]; make one file from the other.
+    pub fn scanned_text(mut self, doc: &Document) -> Self {
+        let at = self.doc(doc);
+        let from = doc.clone();
+        self.additions.push((at, Box::new(move |new| from.0.scans.get().map_or(Ok(()), |scans| crate::scan::put_in(new, &from, &**scans)))));
         self
     }
 
@@ -260,6 +299,7 @@ impl NewFile {
                 places.push(i);
             }
             for (_, index) in self.left_out.iter().filter(|(from, _)| *from == d) { done(unsafe { ffi::pdfr_edit_leave_out(h, *index as u64) })?; }
+            for (_, add) in self.additions.iter().filter(|(from, _)| *from == d) { add(&Maker(h))?; }
             let doc = &doc.saved()?;
             let bytes = &doc.0.bytes;
             let redacted = self.redactions(d);

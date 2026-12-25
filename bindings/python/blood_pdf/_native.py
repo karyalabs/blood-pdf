@@ -26,8 +26,10 @@ SIGNATURES = {
     "edit_leave_out": [c_uint64, c_uint64],
     "edit_lock": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t, c_uint32, c_void_p, c_size_t],
     "edit_new": [c_void_p],
+    "edit_object": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t, c_void_p, c_size_t],
     "edit_order": [c_uint64, c_void_p, c_size_t],
     "edit_outline": [c_uint64, c_void_p, c_size_t],
+    "edit_put_on": [c_uint64, c_uint64, c_uint32, c_void_p, c_size_t, c_void_p, c_size_t],
     "edit_smaller": [c_uint64, c_double, c_uint32],
     "edit_take": [c_uint64, c_uint64, c_void_p, c_size_t, c_void_p, c_size_t],
     "edit_unlock": [c_uint64],
@@ -149,11 +151,17 @@ class Native:
     def edit_new(self, handle):
         return self.checked(self.lib.pdfr_edit_new(handle))
 
+    def edit_object(self, handle, text, body, keep):
+        return self.checked(self.lib.pdfr_edit_object(handle, text, len(text), body, len(body), keep, len(keep)))
+
     def edit_order(self, handle, order):
         return self.checked(self.lib.pdfr_edit_order(handle, order, len(order)))
 
     def edit_outline(self, handle, record):
         return self.checked(self.lib.pdfr_edit_outline(handle, record, len(record)))
+
+    def edit_put_on(self, handle, index, flags, body, resources):
+        return self.checked(self.lib.pdfr_edit_put_on(handle, index, flags, body, len(body), resources, len(resources)))
 
     def edit_smaller(self, handle, dots, quality):
         return self.checked(self.lib.pdfr_edit_smaller(handle, dots, quality))

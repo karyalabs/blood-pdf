@@ -23,8 +23,10 @@ export const editFinish = (e, handle) => Number(e.pdfr_edit_finish(BigInt(handle
 export const editLeaveOut = (e, handle, index) => Number(e.pdfr_edit_leave_out(BigInt(handle), BigInt(index)));
 export const editLock = (e, handle, user, owner, rights, random) => Number(e.pdfr_edit_lock(BigInt(handle), user.ptr, user.len, owner.ptr, owner.len, rights, random.ptr, random.len));
 export const editNew = (e, handle) => Number(e.pdfr_edit_new(handle.ptr));
+export const editObject = (e, handle, text, body, keep) => Number(e.pdfr_edit_object(BigInt(handle), text.ptr, text.len, body.ptr, body.len, keep.ptr, keep.len));
 export const editOrder = (e, handle, order) => Number(e.pdfr_edit_order(BigInt(handle), order.ptr, order.len));
 export const editOutline = (e, handle, record) => Number(e.pdfr_edit_outline(BigInt(handle), record.ptr, record.len));
+export const editPutOn = (e, handle, index, flags, body, resources) => Number(e.pdfr_edit_put_on(BigInt(handle), BigInt(index), flags, body.ptr, body.len, resources.ptr, resources.len));
 export const editSmaller = (e, handle, dots, quality) => Number(e.pdfr_edit_smaller(BigInt(handle), dots, quality));
 export const editTake = (e, handle, doc, data, picks) => Number(e.pdfr_edit_take(BigInt(handle), BigInt(doc), data.ptr, data.len, picks.ptr, picks.len));
 export const editUnlock = (e, handle) => Number(e.pdfr_edit_unlock(BigInt(handle)));

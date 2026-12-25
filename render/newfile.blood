@@ -102,6 +102,8 @@ pub struct NewFile {
     priv files: Vec<Enclosure>,
     /// Attachments to leave out of the next document, by their place in `Document.attachments`.
     priv left_out: Vec<u64>,
+    /// What goes on its pages.
+    priv additions: Vec<Addition>,
     priv form: NewForm,
     priv layers: NewLayers,
     /// Compress everything again. `dots` is the resolution that images are brought down to, or 0.
@@ -124,7 +126,7 @@ pub fn NewFile.new() -> NewFile {
     let n = NewFile {
         out: std.bytes.Bytes.new(), table: [], plain: std.bytes.Bytes.new(), packed: [], next: NEW_ROOT + 1, streams: Map.new(), pages: [], page_names: [],
         early: [], started: false, guarding: .Same, seal: .None, lock_text: [], fresh_key: [], id: [], root_text: [], names_text: [], info_text: [], details: [], metadata: .None,
-        outline: [], files: [], left_out: [], form: NewForm {}, layers: NewLayers {}, smaller: false, dots: 0.0, quality: 0, sizes: Map.new(),
+        outline: [], files: [], left_out: [], additions: [], form: NewForm {}, layers: NewLayers {}, smaller: false, dots: 0.0, quality: 0, sizes: Map.new(),
         cut: Map.new(), tagged: Map.new(), clean: false, gone: [],
         packer: std.compress.deflate.CompressScratch.new(),
     }

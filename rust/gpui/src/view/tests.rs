@@ -1650,6 +1650,17 @@ fn all_scans_are_read_when_asked_and_the_search_takes_them_in(cx: &mut TestAppCo
     view.update(cx, |v, cx| v.read_scans(cx));
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |v, _| v.scan_hint()), Some(PdfWords::default().scans.none));
+    // The text goes into the file, which then needs no reader.
+    view.update(cx, |v, cx| { v.set_tool(Tool::Text, cx); v.set_scan_reader(None, cx) });
+    cx.run_until_parked();
+    press("keep-scans", cx);
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert_eq!((v.hit_count(), v.can_undo_pages(), v.can_keep_scanned_text()), (5, true, false));
+        let kept = blood_pdf::Document::open(v.document().unwrap().save().unwrap()).unwrap();
+        assert_eq!(kept.text(3).unwrap().text.trim(), "Hello scan");
+    });
+    assert!(cx.debug_bounds("keep-scans").is_none());
 }
 
 #[gpui::test]

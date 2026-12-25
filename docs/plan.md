@@ -353,15 +353,24 @@ search came by them (`PdfView::read_scans`). Without a reader the view says so o
 
 What it does not do:
 
-- The text is not saved, and exporting and comparing leave it out. After pages are moved or deleted, scans are read again.
+- Exporting and comparing leave the text out until it is put in the file. After pages are moved or deleted, scans are read again, unless it was.
 - Handwriting, tables and columns are up to the reader. So is the order of the lines.
 - Letters get their places from the word they are in, by about how wide each is, so half a word may be marked a little beside.
+
+`NewFile::scanned_text` puts the text in a new file (`rust/src/scan/save.rs`), and so does a button in the search bar of the GPUI view, `PdfView::keep_scanned_text`, which can be undone. The
+text lies over the picture and does not show. It has a font of its own with one code for each letter with its marks, and text for each code, so any script can be searched. The font's one
+glyph covers nothing, but has a height: PDFium passes over text on its side that has none. On such pages the letters go up or down like the lines do. Lines that go from right to left are
+written as they look, from the left.
+
+What goes on pages is not only for scans (`render/put_on.blood`): `NewFile.put_on` lays content over or under a page, as a drawing of its own, counted from the corner of
+the page as shown. The page's own content stays as it is, and is only closed off where it leaves a state open. It cannot go together with taking content out in one step.
 
 `tools/check_scans.py` turns pages whose text is known into gray JPEG pictures and compares.
 On 2026-12-25 with Tesseract 5.3.4 on Linux, on 12 English pages of the pdf.js files: 87.6% of 5,479 words
 found, 98.6% of those in their place, 2 to 6 seconds for a page. Two pages account for most of what is missing: a festival's timetable with colored letters on colored boxes (26%), and one whose text partly
 lies outside of the page (80%). The other ten have 98.4%, and 98.7% and 98.2% when the page lies on its side or is tilted by 1.5 degrees. These are clean pictures of
-printed pages, not real scans. 
+printed pages, not real scans. Of the words read on eight of such pages, MuPDF and Poppler find all in the saved file, at most 3 points from their place, and PDFium 98%: most of the others are
+split by a hyphen at the end of a line, which it joins. The file grows by 4 to 16 KB for each page, and looks the same.
 With Vision on macOS 27.3 (M4 Max), on five of these pages: 99.0% of 2,306 words found, 99.5% of those in their place; 99.5% lying on their side, 98.8% tilted. A page takes 0.3 to 0.4
 seconds. Two drawn lines of Hindi came back whole. The first time a Mac uses Vision, reads failed until the system had its model ready, about 40 seconds later, so
 `SystemReader` tries again for up to 70 seconds until its first success; that waiting has not been tried on a Mac. The code for Windows compiles but has not been run.
