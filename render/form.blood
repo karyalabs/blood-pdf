@@ -123,6 +123,7 @@ priv fn do_xobject(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u
     let kind = (try dict_find(data, mut doc, id, "Subtype")).ok() ?? .None
     if kind is .Some(k) && pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), k, "Image") {
         if r.erasing { erase_image(mut r, data, mut doc, id, gs, f); return }
+        if r.picking { note_picture(mut r, gs, r.picker.to, f); return }
         if r.collect && !r.measuring { note_image(mut r, gs.ctm); return }
         let ready = with_mask(mut r, data, mut doc, gs)
         do_image(mut r, data, mut doc, mut canvas, canvas_w, id, ready, f)

@@ -398,7 +398,7 @@ impl PdfView {
         true
     }
 
-    /// Whether there is a change to an annotation or a line of text to take back, and one to put back.
+    /// Whether there is a change to an annotation, a line of text or a picture to take back, and one to put back.
     pub fn can_undo(&self) -> (bool, bool) { self.marking.can }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) { self.step_marks(cx, Document::undo_annotation); }
@@ -407,8 +407,9 @@ impl PdfView {
 
     fn step_marks(&mut self, cx: &mut Context<Self>, step: fn(&Document) -> Result<Option<usize>, Error>) {
         self.edit_marks_then(cx, move |doc| Ok(step(doc)?.map(|p| (p, None)).into_iter().collect()), |view, done, cx| {
-            // The words of a page may have changed.
+            // The words and pictures of a page may have changed.
             view.refresh(cx);
+            view.drop_picked();
             cx.emit(done.map_or_else(PdfEvent::NotAnnotated, |_| PdfEvent::Edited));
         });
     }
@@ -486,12 +487,15 @@ impl PdfView {
 
     // The pointer.
 
-    fn on_page(&self, x: f64, y: f64) -> (usize, (f32, f32)) { let m = self.layout.mark_at(x, y); (m.page, (m.x, m.y)) }
+    pub(super) fn on_page(&self, x: f64, y: f64) -> (usize, (f32, f32)) { let m = self.layout.mark_at(x, y); (m.page, (m.x, m.y)) }
 
     /// The corner that resizes the picked annotation.
-    fn handle(&self, area: Rect) -> Rect {
+    fn handle(&self, area: Rect) -> Rect { self.handle_at(area.x1, area.y1) }
+
+    /// The box around a point that can be dragged.
+    pub(super) fn handle_at(&self, x: f32, y: f32) -> Rect {
         let half = (4.5 * self.layout.backing / self.dots()) as f32;
-        Rect { x0: area.x1 - half, y0: area.y1 - half, x1: area.x1 + half, y1: area.y1 + half }
+        Rect { x0: x - half, y0: y - half, x1: x + half, y1: y + half }
     }
 
     /// Device pixels per point.
@@ -541,7 +545,7 @@ impl PdfView {
         cx.notify();
     }
 
-    fn page_points(&self, page: usize) -> (f32, f32) { let s = self.layout.size_of(page); (s.0 as f32, s.1 as f32) }
+    pub(super) fn page_points(&self, page: usize) -> (f32, f32) { let s = self.layout.size_of(page); (s.0 as f32, s.1 as f32) }
 
     /// Ends a press that `press_mark` took, or picks marked text that was clicked.
     pub(super) fn release_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -624,7 +628,7 @@ impl PdfView {
 
     /// What to draw over the pages: the frame of the picked annotation, and what a drag is making.
     pub(crate) fn sketches(&self) -> Vec<Sketch> {
-        let mut out: Vec<Sketch> = self.measured_line().into_iter().chain(self.redaction_frames()).chain(self.line_frame()).collect();
+        let mut out: Vec<Sketch> = self.measured_line().into_iter().chain(self.redaction_frames()).chain(self.line_frame()).chain(self.picture_frames()).collect();
         let frame = self.theme.selection.alpha(1.0);
         let grab = self.marking.grab;
         if let Some((page, a)) = self.picked_annotation() {

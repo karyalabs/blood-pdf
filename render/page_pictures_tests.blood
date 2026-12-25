@@ -1,0 +1,107 @@
+namespace pdfrender
+
+/// A 100 by 100 page with `body`, where `/R` is a red image and `/G` a form that shows it.
+priv fn pictures_file(body: str) -> Vec<u8> {
+    pdf_of([
+        "<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<</XObject<</R 5 0 R/G 6 0 R>>/ExtGState<</H<</ca .5>>>>>>>>", stream("", body),
+        "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Length 6/Filter/ASCIIHexDecode>>\nstream\nff0000\nendstream",
+        stream("/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</XObject<</R 5 0 R>>>>", "/R Do"),
+    ])
+}
+
+/// The areas of the pictures on the page, rounded.
+priv fn picture_boxes(mut d: Document, file: [u8]) -> Vec<Vec<i64>> fails { pdf.Error } {
+    let out: Vec<Vec<i64>> = []
+    for p in d.pictures(file, 0)? { let a = p.area; out.push([a.x0.round().to_i64(), a.y0.round().to_i64(), a.x1.round().to_i64(), a.y1.round().to_i64()]) }
+    out
+}
+
+/// The colors at `at`, pairs of x and y on the page, as 0xRRGGBB.
+priv fn dots_at(mut d: Document, file: [u8], at: [(u64, u64)]) -> Vec<u32> fails { pdf.Error } {
+    let c = d.render(file, 0, 1.0, Tile { x: 0, y: 0, w: 100, h: 100 })?
+    let out: Vec<u32> = []
+    for (x, y) in at { let i = (y * 100 + x) * 4; out.push((c.pixels[i].to_u32() << 16) | (c.pixels[i + 1].to_u32() << 8) | c.pixels[i + 2].to_u32()) }
+    out
+}
+
+test "a picture moves, gets another size and goes, and that is saved and undone" {
+    let file = pictures_file("0 0 1 rg q 20 0 0 10 10 80 cm /R Do Q 0 0 5 5 re f")
+    let d = Document.open(file.view_of())?
+    assert picture_boxes(mut d, file.view_of())? == [[10, 10, 30, 20]]
+    let was = d.pictures(file.view_of(), 0)?[0].area
+    d.change_picture(file.view_of(), 0, 0, was, .Some(Area { x0: 50.0, y0: 50.0, x1: 90.0, y1: 60.0 }), .None)?
+    assert picture_boxes(mut d, file.view_of())? == [[50, 50, 90, 60]]
+    assert dots_at(mut d, file.view_of(), [(20, 15), (51, 51), (89, 59), (91, 55), (2, 97)])? == [0xffffff, 0xff0000, 0xff0000, 0xffffff, 0x0000ff]
+    // It is not there any more.
+    assert (try d.change_picture(file.view_of(), 0, 0, was, .None, .None)).is_err() && (try d.change_picture(file.view_of(), 0, 1, was, .None, .None)).is_err()
+    let saved = d.save(file.view_of())?
+    let again = Document.open(saved.view_of())?
+    assert picture_boxes(mut again, saved.view_of())? == [[50, 50, 90, 60]]
+    let now = d.pictures(file.view_of(), 0)?[0].area
+    d.change_picture(file.view_of(), 0, 0, now, .None, .None)?
+    assert picture_boxes(mut d, file.view_of())? == [] && dots_at(mut d, file.view_of(), [(55, 55), (2, 97)])? == [0xffffff, 0x0000ff]
+    let _ = d.undo_annotation(file.view_of(), false)
+    let _ = d.undo_annotation(file.view_of(), false)
+    assert picture_boxes(mut d, file.view_of())? == [[10, 10, 30, 20]] && d.save(file.view_of())? == file
+}
+
+test "the cut around a picture goes along, and one for others stays behind" {
+    // The right half shows, half covered; what follows in the same cut stays.
+    let file = pictures_file("q 0 0 100 100 re W n q 20 80 10 10 re W* n q /H gs 20 0 0 10 10 80 cm /R Do Q 0 0 1 rg 20 80 2 10 re f Q Q 0 1 0 rg 60 0 5 100 re f")
+    let d = Document.open(file.view_of())?
+    assert picture_boxes(mut d, file.view_of())? == [[20, 10, 30, 20]]
+    let was = d.pictures(file.view_of(), 0)?[0].area
+    d.change_picture(file.view_of(), 0, 0, was, .Some(Area { x0: 50.0, y0: 40.0, x1: 70.0, y1: 60.0 }), .None)?
+    assert picture_boxes(mut d, file.view_of())? == [[50, 40, 70, 60]]
+    let dots = dots_at(mut d, file.view_of(), [(21, 15), (28, 15), (45, 50), (55, 50), (62, 50), (68, 50)])?
+    assert dots[0] == 0x0000ff && dots[1] == 0xffffff && dots[2] == 0xffffff && dots[4] == 0x00ff00
+    assert dots[3] >> 16 == 0xff && dots[3] & 255 > 0x70 && dots[3] & 255 < 0x90 && dots[5] == dots[3]
+    // A cut for a column would hide it, so it comes after that ends, and before one that does not end.
+    for body in ["q 0 50 50 50 re W n 20 0 0 10 10 80 cm /R Do Q", "0 50 50 50 re W n 20 0 0 10 10 80 cm /R Do"] {
+        let other = pictures_file(body)
+        let e = Document.open(other.view_of())?
+        let from = e.pictures(other.view_of(), 0)?[0].area
+        e.change_picture(other.view_of(), 0, 0, from, .Some(Area { x0: 70.0, y0: 70.0, x1: 90.0, y1: 80.0 }), .None)?
+        assert dots_at(mut e, other.view_of(), [(15, 15), (71, 71), (89, 79)])? == [0xffffff, 0xff0000, 0xff0000]
+    }
+}
+
+test "another picture takes the place of one, with what is clear in it" {
+    let file = pictures_file("0 1 0 rg 0 0 100 100 re f q 20 0 0 10 10 80 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \u{7f} EI Q")
+    let d = Document.open(file.view_of())?
+    assert picture_boxes(mut d, file.view_of())? == [[10, 10, 30, 20]]
+    // Blue on the left, nothing on the right.
+    let pixels: [u8; 8] = [0, 0, 255, 255, 9, 9, 9, 0]
+    let was = d.pictures(file.view_of(), 0)?[0].area
+    d.change_picture(file.view_of(), 0, 0, was, .Some(Area { x0: 40.0, y0: 40.0, x1: 80.0, y1: 60.0 }), .Some(NewPicture { w: 2, h: 1, bytes: pixels }))?
+    assert dots_at(mut d, file.view_of(), [(20, 15), (45, 50), (75, 50)])? == [0x00ff00, 0x0000ff, 0x00ff00]
+    // Once more, and moved.
+    let now = d.pictures(file.view_of(), 0)?[0].area
+    let red: [u8; 4] = [255, 0, 0, 255]
+    d.change_picture(file.view_of(), 0, 0, now, .Some(now), .Some(NewPicture { w: 1, h: 1, bytes: red }))?
+    d.change_picture(file.view_of(), 0, 0, now, .Some(Area { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 }), .None)?
+    assert dots_at(mut d, file.view_of(), [(5, 5), (45, 50)])? == [0xff0000, 0x00ff00]
+    let saved = d.save(file.view_of())?
+    let again = Document.open(saved.view_of())?
+    assert dots_at(mut again, saved.view_of(), [(5, 5), (45, 50)])? == [0xff0000, 0x00ff00]
+    // Only what shows is written.
+    let text = std.text.from_utf8_lossy(saved.view_of()[file.len()..saved.len()])
+    assert text.contains("/Added2 ") && !text.contains("/Added1 ") && text.contains("/R 5 0 R")
+    assert (try d.change_picture(file.view_of(), 0, 0, now, .Some(now), .Some(NewPicture { w: 0, h: 0, bytes: red }))).is_err()
+}
+
+test "a picture in a form is told apart, and one on a turned page stays upright" {
+    let file = pictures_file("q 20 0 0 10 10 80 cm /G Do Q")
+    let d = Document.open(file.view_of())?
+    let p = d.pictures(file.view_of(), 0)?[0]
+    assert p.shared && (try d.change_picture(file.view_of(), 0, 0, p.area, .None, .None)).is_err() && !d.is_changed()
+    let plain = pictures_file("q 20 0 0 10 10 80 cm /R Do Q")
+    let e = Document.open(plain.view_of())?
+    e.turn_view(1)
+    assert picture_boxes(mut e, plain.view_of())? == [[80, 10, 90, 30]]
+    let was = e.pictures(plain.view_of(), 0)?[0].area
+    let two: [u8; 8] = [0, 0, 255, 255, 255, 0, 0, 255]
+    e.change_picture(plain.view_of(), 0, 0, was, .Some(Area { x0: 0.0, y0: 0.0, x1: 20.0, y1: 10.0 }), .Some(NewPicture { w: 2, h: 1, bytes: two }))?
+    assert dots_at(mut e, plain.view_of(), [(2, 5), (18, 5)])? == [0x0000ff, 0xff0000]
+}

@@ -11,6 +11,7 @@ mod lines;
 mod look;
 mod measure;
 mod navigate;
+mod pictures;
 mod print;
 #[cfg(feature = "shaping")]
 mod shaping;
@@ -30,6 +31,7 @@ pub use lines::{LineBar, LineChange, LineLook, TextLine};
 pub use look::{Layer, Opening, PageLayout, SidePanel};
 pub use measure::Scale;
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
+pub use pictures::{NewPicture, PagePicture};
 pub use print::Permissions;
 #[cfg(feature = "signatures")]
 pub use sign::{Check, Outcome, Permits, SignError, SignOptions, Signature, Trust, Verdict};
@@ -97,6 +99,9 @@ mod ffi {
         pub fn pdfr_lines(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
         #[allow(clippy::too_many_arguments)]
         pub fn pdfr_change_line(handle: u64, p: *const u8, n: usize, index: u64, line: u64, was: *const u8, was_len: usize, text: *const u8, text_len: usize) -> i64;
+        pub fn pdfr_pictures(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
+        #[allow(clippy::too_many_arguments)]
+        pub fn pdfr_change_picture(handle: u64, p: *const u8, n: usize, index: u64, number: u64, areas: *const f64, areas_len: usize, w: u64, h: u64, bytes: *const u8, bytes_len: usize) -> i64;
         pub fn pdfr_can_undo(handle: u64, p: *const u8, n: usize) -> i64;
         #[cfg(feature = "signatures")]
         pub fn pdfr_signatures(handle: u64, p: *const u8, n: usize, trusted: *const u8, trusted_len: usize, now: i64) -> i64;
@@ -665,10 +670,10 @@ impl Document {
         self.0.edit(Edit::made(move |h, p, n| unsafe { ffi::pdfr_delete_annotation(h, p, n, id.0) })).map(|_| ())
     }
 
-    /// Takes back the last change to an annotation or a line of text. Answers the page it was on, or `None` when there is nothing to take back.
+    /// Takes back the last change to an annotation, a line of text or a picture. Answers the page it was on, or `None` when there is nothing to take back.
     pub fn undo_annotation(&self) -> Result<Option<usize>, Error> { self.undo(false) }
 
-    /// Puts back the last change to an annotation or a line of text that was taken back.
+    /// Puts back the last change to an annotation, a line of text or a picture that was taken back.
     pub fn redo_annotation(&self) -> Result<Option<usize>, Error> { self.undo(true) }
 
     fn undo(&self, redo: bool) -> Result<Option<usize>, Error> {
@@ -680,14 +685,14 @@ impl Document {
         }
     }
 
-    /// Whether there is a change to an annotation or a line of text to take back, and one to put back.
+    /// Whether there is a change to an annotation, a line of text or a picture to take back, and one to put back.
     pub fn can_undo(&self) -> Result<(bool, bool), Error> {
         let (p, n) = (self.0.bytes.as_ptr(), self.0.bytes.len());
         // SAFETY: as in `links`.
         self.0.with_handle(|h| unsafe { ffi::pdfr_can_undo(h, p, n) }).map(|bits| (bits & 1 != 0, bits & 2 != 0))
     }
 
-    /// The file with what was filled in, and the annotations and lines of text that changed: the original, then the objects that changed. It stays encrypted if the original is.
+    /// The file with what was filled in, and the annotations, lines of text and pictures that changed: the original, then the objects that changed. It stays encrypted if the original is.
     pub fn save(&self) -> Result<Vec<u8>, Error> {
         // SAFETY: as in `links`.
         self.record(|h, p, n| unsafe { ffi::pdfr_save(h, p, n) })

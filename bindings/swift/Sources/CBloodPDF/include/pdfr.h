@@ -31,6 +31,7 @@ extern int64_t pdfr_attachments(uint64_t handle, const uint8_t *data_ptr, size_t
 extern int64_t pdfr_can_undo(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
 extern int64_t pdfr_change_annotation(uint64_t handle, const uint8_t *data_ptr, size_t data_len, const uint8_t *record_ptr, size_t record_len);
 extern int64_t pdfr_change_line(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index, uint64_t line, const uint8_t *was_ptr, size_t was_len, const uint8_t *text_ptr, size_t text_len);
+extern int64_t pdfr_change_picture(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index, uint64_t number, const double *areas_ptr, size_t areas_len, uint64_t w, uint64_t h, const uint8_t *bytes_ptr, size_t bytes_len);
 extern int64_t pdfr_close(uint64_t handle);
 extern int64_t pdfr_copy(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint8_t *out_ptr, size_t out_len);
 extern int64_t pdfr_delete_annotation(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t id);
@@ -64,6 +65,7 @@ extern int64_t pdfr_page_labels(uint64_t handle, const uint8_t *data_ptr, size_t
 extern int64_t pdfr_page_size(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index, double *size_ptr, size_t size_len);
 extern int64_t pdfr_page_time(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);
 extern int64_t pdfr_permissions(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
+extern int64_t pdfr_pictures(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t index);
 extern int64_t pdfr_press(uint64_t handle, const uint8_t *data_ptr, size_t data_len, uint64_t id);
 extern int64_t pdfr_print_copy(uint64_t handle, const uint8_t *data_ptr, size_t data_len);
 extern int64_t pdfr_recolor(uint8_t *pixels_ptr, size_t pixels_len, uint32_t paper, uint32_t ink);

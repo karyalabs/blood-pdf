@@ -81,15 +81,17 @@ priv struct MarkStep {
     priv page: u32,
     priv before: Vec<MarkEntry>,
     priv after: Vec<MarkEntry>,
-    /// For a change to the page's text instead: what it did to the content.
+    /// For a change to the page's content instead: what it did to the content.
     priv cuts: Vec<Splice> = [],
 }
 
 priv struct Marks {
     /// The lists of the pages where something changed, by the page's object number.
     priv pages: Map<u32, Vec<MarkEntry>>,
-    /// The content of the pages whose text changed, by the page's object number.
+    /// The content of the pages where that changed, by the page's object number.
     priv texts: Map<u32, Retyped>,
+    /// The pictures that were added to the content of a page, by the page's object number.
+    priv extras: Map<u32, PageExtras>,
     priv done: Vec<MarkStep>,
     priv undone: Vec<MarkStep>,
     /// How many were added, which numbers the next.
@@ -100,7 +102,7 @@ priv struct Marks {
 priv const ADDED_KEYS: u64 = 1 << 32
 priv const INNER_KEYS: u64 = 1 << 62
 
-priv fn marks_new() -> Marks { Marks { pages: Map.new(), texts: Map.new(), done: [], undone: [], added: 0 } }
+priv fn marks_new() -> Marks { Marks { pages: Map.new(), texts: Map.new(), extras: Map.new(), done: [], undone: [], added: 0 } }
 
 /// What page `p` lists, as it is now.
 priv fn marks_on(data: [u8], mut doc: pdf.Doc, marks: Marks, p: pdf.PageInfo) -> Vec<MarkEntry> {
@@ -316,7 +318,7 @@ pub fn Document.delete_annotation(mut d: Document, data: [u8], id: u64) fails { 
     d.change_marks(data, index, move before, move after)
 }
 
-/// Takes back the last change to an annotation or a line of text, or with `redo` puts back the last one taken back. Answers the page it was on, or
+/// Takes back the last change to an annotation, a line of text or a picture, or with `redo` puts back the last one taken back. Answers the page it was on, or
 /// `None` when there is nothing to do.
 pub fn Document.undo_annotation(mut d: Document, data: [u8], redo: bool) -> Option<u64> {
     let step = (if redo { try d.marks.undone.pop() } else { try d.marks.done.pop() }).ok()?
@@ -332,7 +334,7 @@ pub fn Document.undo_annotation(mut d: Document, data: [u8], redo: bool) -> Opti
     index
 }
 
-/// Whether there is a change to an annotation or a line of text to take back, and one to put back.
+/// Whether there is a change to an annotation, a line of text or a picture to take back, and one to put back.
 pub fn Document.can_undo(d: Document) -> (bool, bool) { (!d.marks.done.is_empty(), !d.marks.undone.is_empty()) }
 
 priv fn no_annotation() -> pdf.Error { .Unsupported { what: "this change to an annotation" } }

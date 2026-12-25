@@ -234,6 +234,13 @@ priv fn save_marks(mut t: Tail, mut all: Vec<Rewrite>, mut r: Renderer, data: [u
             let i = rewrite_of(mut all, p.obj_num, p.gen)
             all[i].drop.push("Contents")
             all[i].add.push_str("/Contents $n 0 R")
+            if marks.extras.get_cloned(p.obj_num) is .Some(x) {
+                if save_extras(mut t, data, mut doc, seal, x, now.body.view_of(), p.obj_num.to_u64(), p.gen.to_u64())? is .Some(names) {
+                    all[i].drop.push("Resources")
+                    all[i].add.push_str("/Resources")
+                    all[i].add.push_bytes(names.view_of())
+                }
+            }
         }
         let .Some(list) = marks.pages.get_cloned(p.obj_num) else { continue }
         let nums: Map<u64, u64> = Map.new()

@@ -9,26 +9,11 @@ priv const MAX_STAMP_PIXELS: u64 = 1 << 24
 /// page as shown. `pixels` has four bytes for each: red, green, blue and how much it covers, from the top left corner row by row. The
 /// opacity of `a` goes into the picture. Kind, name, color and points of `a` do not count.
 pub fn Document.add_picture(mut d: Document, data: [u8], index: u64, a: Annotation, w: u64, h: u64, pixels: [u8]) -> u64 fails { pdf.Error } {
-    if w == 0 || h == 0 || w > MAX_STAMP_PIXELS || h > MAX_STAMP_PIXELS || w * h > MAX_STAMP_PIXELS || pixels.len() != w * h * 4 { fail no_annotation() }
+    if w == 0 || h == 0 { fail no_annotation() }
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let info = d.pages.at(bytes, mut d.doc, index)?
     let onto = onto_page(page_view(bytes, mut d.doc, info)?)
-    let colors: Vec<u8> = Vec.with_capacity(w * h * 3)
-    let cover: Vec<u8> = Vec.with_capacity(w * h)
-    let part = (clamp01(a.opacity) * 256.0 + 0.5).to_u32()
-    let solid = true
-    for i in 0..(w * h) {
-        let c = ((pixels[i * 4 + 3].to_u32() * part) >> 8).to_u8()
-        if c != 255 { solid = false }
-        cover.push(c)
-        // What does not show takes no room.
-        for k in 0..3u64 { colors.push(if c == 0 { 255 } else { pixels[i * 4 + k] }) }
-    }
-    let about = "/Type/XObject/Subtype/Image/Width $w/Height $h/BitsPerComponent 8/Filter/FlateDecode"
-    let mask: Option<pdf.ObjId> = .None
-    if !solid { mask = .Some(made_stream(bytes, mut d.doc, "<<$about/ColorSpace/DeviceGray>>", zipped(cover.view_of()).view_of())?) }
-    let image = made_stream(bytes, mut d.doc, "<<$about/ColorSpace/DeviceRGB${if solid { "" } else { "/SMask 0" }}>>", zipped(colors.view_of()).view_of())?
-    if mask is .Some(m) { set_entry(bytes, mut d.doc, image, "SMask", m) }
+    let image = picture_object(bytes, mut d.doc, w, h, pixels, (clamp01(a.opacity) * 256.0 + 0.5).to_u32())?
     let o = ops_new()
     o.out.push_str("<</Type/XObject/Subtype/Form/BBox[0 0 $w $h]/Matrix")
     put_numbers(mut o, [onto.a, onto.b, 0.0 - onto.c, 0.0 - onto.d, 0.0, 0.0])
@@ -42,6 +27,27 @@ pub fn Document.add_picture(mut d: Document, data: [u8], index: u64, a: Annotati
     own.points = []
     own.opacity = 1.0
     put_new_mark(mut d, data, index, own, .Some(form))?
+}
+
+/// The image of `pixels`, which `add_picture` describes, in memory. `part` of 256 is how much of it covers.
+priv fn picture_object(data: [u8], mut doc: pdf.Doc, w: u64, h: u64, pixels: [u8], part: u32) -> pdf.ObjId fails { pdf.Error } {
+    if w == 0 || h == 0 || w > MAX_STAMP_PIXELS || h > MAX_STAMP_PIXELS || w * h > MAX_STAMP_PIXELS || pixels.len() != w * h * 4 { fail no_annotation() }
+    let colors: Vec<u8> = Vec.with_capacity(w * h * 3)
+    let cover: Vec<u8> = Vec.with_capacity(w * h)
+    let solid = true
+    for i in 0..(w * h) {
+        let c = ((pixels[i * 4 + 3].to_u32() * part) >> 8).to_u8()
+        if c != 255 { solid = false }
+        cover.push(c)
+        // What does not show takes no room.
+        for k in 0..3u64 { colors.push(if c == 0 { 255 } else { pixels[i * 4 + k] }) }
+    }
+    let about = "/Type/XObject/Subtype/Image/Width $w/Height $h/BitsPerComponent 8/Filter/FlateDecode"
+    let mask: Option<pdf.ObjId> = .None
+    if !solid { mask = .Some(made_stream(data, mut doc, "<<$about/ColorSpace/DeviceGray>>", zipped(cover.view_of()).view_of())?) }
+    let image = made_stream(data, mut doc, "<<$about/ColorSpace/DeviceRGB${if solid { "" } else { "/SMask 0" }}>>", zipped(colors.view_of()).view_of())?
+    if mask is .Some(m) { set_entry(data, mut doc, image, "SMask", m) }
+    image
 }
 
 priv fn zipped(s: [u8]) -> Vec<u8> {
@@ -117,10 +123,15 @@ priv fn stream_moved(old_data: [u8], mut old: pdf.Doc, data: [u8], mut doc: pdf.
 /// Writes `form` and what it draws, and answers its number.
 priv fn save_picture(mut t: Tail, data: [u8], mut doc: pdf.Doc, seal: Lock, form: pdf.ObjId) -> u64 fails { pdf.Error } {
     let image = image_in(data, mut doc, form)?
+    let n = save_image(mut t, data, mut doc, seal, image)?
+    save_stream(mut t, data, mut doc, seal, form, "Resources", "/Resources<</XObject<</Im $n 0 R>>>>")
+}
+
+/// Writes `image` and what covers it, and answers its number.
+priv fn save_image(mut t: Tail, data: [u8], mut doc: pdf.Doc, seal: Lock, image: pdf.ObjId) -> u64 fails { pdf.Error } {
     let add = ""
     if dict_find(data, mut doc, image, "SMask")? is .Some(m) { add = "/SMask ${save_stream(mut t, data, mut doc, seal, m, "", "")} 0 R" }
-    let n = save_stream(mut t, data, mut doc, seal, image, "SMask", add)
-    save_stream(mut t, data, mut doc, seal, form, "Resources", "/Resources<</XObject<</Im $n 0 R>>>>")
+    save_stream(mut t, data, mut doc, seal, image, "SMask", add)
 }
 
 /// Writes stream `id` as a new object, with `add` for its entry `drop`.
