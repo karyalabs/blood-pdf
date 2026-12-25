@@ -227,6 +227,7 @@ priv fn copy_cells(mut canvas: [u8], canvas_w: u64, at: Px, one: svg.Canvas, fin
     let w = one.width
     let h = one.height
     let cells = one.pixels.view_of()
+    if one_color(cells) is .Some(color) { paint_over(mut canvas[0..((at.y1 - at.y0) * canvas_w * 4)], color); return }
     // Places in the cell are in 2^32nds of a pixel.
     let wide = w << 32
     let high = h << 32
@@ -266,6 +267,14 @@ priv fn copy_cells(mut canvas: [u8], canvas_w: u64, at: Px, one: svg.Canvas, fin
             if v >= high { v -= high }
         }
     }
+}
+
+/// The color of `cells`, when all are the same.
+priv fn one_color(cells: [u8]) -> Option<u32> {
+    if cells.len < 4 { return .None }
+    let color = std.bytes.load_u32_le(cells, 0)
+    // The same as itself moved by one pixel.
+    if std.bytes.eq(cells[4..cells.len], cells[0..(cells.len - 4)]) { .Some(color) } else { .None }
 }
 
 /// `v` brought into `0..n` in whole periods, in 2^32nds.
