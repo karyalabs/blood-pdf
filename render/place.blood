@@ -101,6 +101,7 @@ priv struct Scaler {
     priv held: [u64; 2],
     priv sums: Vec<u32>,
     priv spans: Vec<BitSpan>,
+    priv quads: Vec<u8>,
     /// The picture's line that its data starts with.
     priv top: u64,
     /// `squash` works here: words with the first and third byte of four source bytes, or what became of them, and with the
@@ -109,7 +110,7 @@ priv struct Scaler {
     priv odd: Vec<u32>,
 }
 
-priv fn scaler_new() -> Scaler { Scaler { lines: [[], []], held: [0, 0], sums: [], spans: [], top: 0, even: [], odd: [] } }
+priv fn scaler_new() -> Scaler { Scaler { lines: [[], []], held: [0, 0], sums: [], spans: [], quads: [], top: 0, even: [], odd: [] } }
 
 /// In place of a number of bytes for each pixel: pixels are single bits, and come out as a byte each.
 priv const PACKED: u64 = 0
@@ -222,15 +223,98 @@ priv fn weigh_pair(px: simd<u8, 16>, pick: [u8; 16], a: u32, b: u32) -> simd<i32
     std.simd.i16x8.madd(std.simd.i16x8.load(bytes[0..16], 0), std.simd.i16x8.from_array([ka, kb, ka, kb, ka, kb, ka, kb]))
 }
 
-/// One line of the picture scaled across, in 256ths.
+/// Bytes in `Scaler.quads` for a share: which byte of a line of colors it starts at in 16, and the weights of its up to four pixels
+/// four times over, in pairs.
+priv const QUAD: u64 = 48
+
+/// Fills `quads` for the shares of `x` before the first that has more than four pixels, or that the four from its first on do not
+/// all lie in a line of `w`. Answers how many those are.
+priv fn quads_of(x: Axis, w: u64, mut quads: Vec<u8>) -> u64 {
+    quads.clear()
+    for j in 0..x.shares.len() {
+        let s = x.shares[j]
+        if s.count > 4 || s.first.to_u64() + 4 > w { return j }
+        let q: [u8; 48] = [0; 48]
+        std.bytes.store_u32_le_slice(mut q, 0, s.first * 4)
+        for i in 0..s.count.to_u64() {
+            let k = x.weights[s.at.to_u64() + i].to_u16()
+            for c in 0..4u64 { std.bytes.store_u16_le_slice(mut q, 16 + i / 2 * 16 + c * 4 + i % 2 * 2, k) }
+        }
+        quads.push_bytes(q)
+    }
+    x.shares.len()
+}
+
+/// `scale_line` for the shares in `quads`.
 @overflow(wrap)
-priv fn scale_line(src: [u8], ch: u64, x: Axis, mut line: Vec<u32>) {
+priv fn scale_quads(src: [u8], quads: [u8], mut out: [u32]) {
+    let one = std.simd.u8x16.from_array(PAIR_ONE)
+    let two = std.simd.u8x16.from_array(PAIR_TWO)
+    let half = std.simd.i32x4.splat(32)
+    let bytes: [u8; 16] = [0; 16]
+    if src.len < 16 { return }
+    for j in 0..(quads.len / QUAD) {
+        let q = quads[(j * QUAD)..((j + 1) * QUAD)]
+        let px = std.simd.u8x16.load(src, std.num.min<u64>(std.bytes.load_u32_le(q, 0).to_u64(), src.len - 16))
+        std.simd.u8x16.swizzle(px, one).store(mut bytes[0..16], 0)
+        let a = std.simd.i16x8.madd(std.simd.i16x8.load(bytes, 0), std.simd.i16x8.load(q, 16))
+        std.simd.u8x16.swizzle(px, two).store(mut bytes[0..16], 0)
+        let b = std.simd.i16x8.madd(std.simd.i16x8.load(bytes, 0), std.simd.i16x8.load(q, 32))
+        std.simd.i32x4.store((a + b + half) >> std.simd.i32x4.splat(6), mut bytes, 0)
+        std.simd.u32x4.store_slice(std.simd.u32x4.load(bytes, 0), mut out, j * 4)
+    }
+}
+
+/// Bytes in `Scaler.quads` for two shares of a line of gray: where they start, and four weights for each.
+priv const FOUR: u64 = 24
+
+/// `quads_of` for a line of gray, two shares at a time. Answers how many twos there are.
+priv fn fours_of(x: Axis, w: u64, mut quads: Vec<u8>) -> u64 {
+    quads.clear()
+    for j in 0..(x.shares.len() / 2) {
+        let q: [u8; 24] = [0; 24]
+        for i in 0..2u64 {
+            let s = x.shares[j * 2 + i]
+            if s.count > 4 || s.first.to_u64() + 4 > w { return j }
+            std.bytes.store_u32_le_slice(mut q, i * 4, s.first)
+            for k in 0..s.count.to_u64() { std.bytes.store_u16_le_slice(mut q, 8 + i * 8 + k * 2, x.weights[s.at.to_u64() + k].to_u16()) }
+        }
+        quads.push_bytes(q)
+    }
+    x.shares.len() / 2
+}
+
+/// Eight bytes with a 0 after each.
+priv const APART: [u8; 16] = [0, 16, 1, 16, 2, 16, 3, 16, 4, 16, 5, 16, 6, 16, 7, 16]
+
+/// `scale_line` for the shares of gray in `fours`.
+@overflow(wrap)
+priv fn scale_fours(src: [u8], fours: [u8], mut out: [u32]) {
+    let apart = std.simd.u8x16.from_array(APART)
+    let bytes: [u8; 16] = [0; 16]
+    if src.len < 4 { return }
+    for j in 0..(fours.len / FOUR) {
+        let q = fours[(j * FOUR)..((j + 1) * FOUR)]
+        let a = std.bytes.load_u32_le(src, std.num.min<u64>(std.bytes.load_u32_le(q, 0).to_u64(), src.len - 4))
+        let b = std.bytes.load_u32_le(src, std.num.min<u64>(std.bytes.load_u32_le(q, 4).to_u64(), src.len - 4))
+        std.simd.u32x4.store(std.simd.u32x4.from_array([a, b, 0, 0]), mut bytes, 0)
+        std.simd.u8x16.swizzle(std.simd.u8x16.load(bytes, 0), apart).store(mut bytes[0..16], 0)
+        let sums = std.simd.i16x8.madd(std.simd.i16x8.load(bytes, 0), std.simd.i16x8.load(q, 8)).to_array()
+        out[j * 2] = ((sums[0] + sums[1] + 32) >> 6).to_u32()
+        out[j * 2 + 1] = ((sums[2] + sums[3] + 32) >> 6).to_u32()
+    }
+}
+
+/// One line of the picture scaled across, in 256ths. `quads` is what `quads_of` or `fours_of` made of the first shares.
+@overflow(wrap)
+priv fn scale_line(src: [u8], ch: u64, x: Axis, quads: [u8], mut line: Vec<u32>) {
     let n = x.shares.len()
     if line.len() != n * ch { line.clear(); for _ in 0..(n * ch) { line.push(0) } }
     let out = line.slice_mut(0, n * ch)
     let w = x.weights.view_of()
     if ch == 1 {
-        for j in 0..n {
+        scale_fours(src, quads, mut out)
+        for j in (quads.len / FOUR * 2)..n {
             let s = x.shares[j]
             let share = src[s.first.to_u64()..(s.first.to_u64() + s.count.to_u64())]
             let k = w[s.at.to_u64()..(s.at.to_u64() + s.count.to_u64())]
@@ -248,7 +332,8 @@ priv fn scale_line(src: [u8], ch: u64, x: Axis, mut line: Vec<u32>) {
         return
     }
     let low = 0x0000_00ff_0000_00ffu64
-    for j in 0..n {
+    scale_quads(src, quads, mut out)
+    for j in (quads.len / QUAD)..n {
         let s = x.shares[j]
         let count = s.count.to_u64()
         let share = src[(s.first.to_u64() * 4)..((s.first.to_u64() + count) * 4)]
@@ -453,6 +538,7 @@ priv fn scale_to(mut t: Scaler, src: [u8], w: u64, ch: u64, x: Axis, y: Axis, mu
     let done: u64 = 0
     let rows = if ch == PACKED || w == 0 { 1 } else { std.num.max<u64>(src.len() / (w * ch), 1) }
     if ch == PACKED { bit_spans(x, mut t.spans) }
+    let ready = if ch == 4 { quads_of(x, w, mut t.quads) * QUAD } else if ch == 1 { fours_of(x, w, mut t.quads) * FOUR } else { 0 }
     t.held = [std.u64.MAX, std.u64.MAX]
     let last = Share { first: 0, count: 0, at: 0, inner: 0.0 }
     for s in y.shares {
@@ -484,7 +570,7 @@ priv fn scale_to(mut t: Scaler, src: [u8], w: u64, ch: u64, x: Axis, y: Axis, mu
                 if ch == PACKED { scale_bits(src, row * ((w + 7) / 8), t.spans.view_of(), mut t.lines[slot]) }
                 else {
                     let at = std.num.min<u64>(std.num.max<u64>(row, t.top) - t.top, rows - 1)
-                    scale_line(src[(at * w * ch)..((at + 1) * w * ch)], ch, x, mut t.lines[slot])
+                    scale_line(src[(at * w * ch)..((at + 1) * w * ch)], ch, x, t.quads.view_of()[0..ready], mut t.lines[slot])
                 }
                 t.held[slot] = row
             }

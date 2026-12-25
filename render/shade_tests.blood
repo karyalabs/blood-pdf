@@ -209,3 +209,24 @@ test "lines added first and then scaled across come out as the exact mean" {
         }
     }
 }
+
+test "a line scaled several pixels at a time is the line scaled one by one" {
+    for w in [3u64, 4, 5, 37, 200] {
+        for wide in [2.0f64, 3.5, 17.25, 64.0, 150.9, 400.0] {
+            for blend in [false, true] {
+                let hi = std.f64.ceil(wide).to_u64()
+                let x = axis_for(0.0, wide, w, 0, hi, blend)
+                for ch in [1u64, 4] {
+                    let src: Vec<u8> = []
+                    for i in 0..(w * ch) { src.push((i * 89 + i * i * 7 & 255).to_u8()) }
+                    let quads: Vec<u8> = []
+                    let n = if ch == 4 { quads_of(x, w, mut quads) * QUAD } else { fours_of(x, w, mut quads) * FOUR }
+                    let (a, b): (Vec<u32>, Vec<u32>) = ([], [])
+                    scale_line(src, ch, x, quads.view_of()[0..n], mut a)
+                    scale_line(src, ch, x, [], mut b)
+                    assert a == b
+                }
+            }
+        }
+    }
+}
