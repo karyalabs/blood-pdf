@@ -49,7 +49,8 @@ AVX-512 gains nothing, so there is no reason to build for it. ARM was measured o
   subtraction expression"). The script gives each object its own name instead, so trap messages there don't say which function failed.
 - **Windows from Linux or a Mac:** `tools/platforms/windows-libs.sh` stands in for Visual Studio's libraries with mingw-w64's import libraries and
   `windows_start.c`. The DLL imports only `kernel32`, the synchronization API and the Universal C Runtime, all part of Windows 10.
-- **macOS:** the default minimum is macOS 15. `MACOSX_DEPLOYMENT_TARGET=13.0` lowers it.
+- **macOS:** the default minimum is macOS 15. `MACOSX_DEPLOYMENT_TARGET=13.0` lowers it. For an Intel Mac add `BLOOD_CPU=generic`. Leave that
+  out for Apple silicon: the default already is the M1, and with both set Apple's linker crashes ("Cannot select: AArch64ISD::PMULL").
 
 ## Testing a target
 

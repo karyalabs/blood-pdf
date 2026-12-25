@@ -9,7 +9,7 @@ labels; document details; form fields, filling them in, and saving.
 | Python 3.9+ | `python/` | `ctypes`, no compiling and no dependencies | `BLOOD_PDF_LIB=../lib/linux-x64/libpdfrender.so python3 example.py FILE.pdf` |
 | Node 20+, Deno, Bun, browsers | `node/` | WebAssembly, one file for every system | `node example.mjs FILE.pdf` |
 | Go 1.21+ | `go/` | cgo | `LD_LIBRARY_PATH=../lib/linux-x64 go run ./example FILE.pdf` |
-| Swift 5.9+ (macOS, iOS) | `swift/` | the C header as a module | `swift run -Xlinker -L../lib/macos-arm64 example FILE.pdf` |
+| Swift 5.9+ (macOS, iOS) | `swift/` | the C header as a module | `swift run -Xlinker -L../lib/macos-arm64 -Xlinker -rpath -Xlinker "$PWD/../lib/macos-arm64" example FILE.pdf` |
 | Kotlin and Java (Android, any JVM) | `kotlin/` | JNI | see below |
 | Rust | [`../rust`](../rust) | the C interface, linked statically | `cargo run --release --example render -- FILE.pdf` |
 
@@ -25,7 +25,8 @@ bindings/build.sh linux-x64     # or macos-arm64, windows-x64, android-arm64, io
 of `pdfr.h` from the C header, so a new C function reaches them all when `build.sh` runs. The layer above it, with the types and the
 records of `render/records.blood`, is written by hand in each language: about 300 lines.
 
-`check.sh` runs the example of each language it finds on a list of files and says where they differ.
+`check.sh` runs the example of each language it finds on a list of files and says where they differ. On a Mac, Go, Swift and Kotlin matched
+Python on 30 corpus files on 2026-12-25. The examples also ran on two files in the iOS 27.2 simulator (Swift) and in an Android 17 emulator (Kotlin).
 
 ## Kotlin and Android
 
