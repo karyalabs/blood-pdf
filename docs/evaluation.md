@@ -2,7 +2,7 @@
 
 Blood 0.0.22 can carry a small, fast-to-open PDF backend that Rust and GPUI call through a
 static library. A 430-line spike parsed all 9 test files and drew vector pages that match
-Poppler. Full write-up: https://claude.ai/artifact/AWEuN6GMwEbnXLcC1rsJwj
+Poppler.
 
 ## What Blood ships
 
@@ -177,8 +177,15 @@ takes 41 and 86 ms.
 | 12-megapixel JPEG (`perf_images_jpeg_large`) | 32 ms | 17 ms | 10 ms |
 | `tracemonkey.pdf`, page 1 | 3.1 ms | 3.2 ms | 2.6 ms |
 
-The first time, every thread opens the file and decodes the page's images for itself, so a page with a large JPEG gains
-nothing then.
+The first time, every thread opens the file and decodes the page's fonts and images for itself, but of a large JPEG or JPEG 2000
+image only the lines its strip shows. First drawing with 4 threads at 2.7 pixels per point, on the 4-core VM, median of 3:
+
+| Page | Before | After |
+| --- | --- | --- |
+| `issue5481` (JPEG 2000) | 166 ms | 71 ms |
+| `issue5567` (JPEG 2000) | 421 ms | 220 ms |
+| `perf_codecs_jpx` | 186 ms | 70 ms |
+| `perf_images_jpeg_large` | 78 ms | 46 ms |
 
 The tiles of patterns are now kept once drawn, and a pattern that comes back is laid only where a shape needs it. On one
 thread at 2x, with hayro on the same VM, and the mean difference from Poppler at 1x:
