@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use super::*;
-use blood_pdf::Request;
+use blood_pdf::{Annotation, AnnotationKind, Request};
 use gpui::{point, size, Modifiers, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
 
 /// A PDF with a page for each of `pages`: its content and its annotations. Pages are 200 by 200 points and have Helvetica
@@ -478,6 +478,28 @@ fn nothing_can_be_changed_in_a_document_that_is_only_to_be_read(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn only_fields_change_in_a_document_that_is_only_to_be_filled_in(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(a_form(), cx);
+    view.update(cx, |v, cx| v.set_fill_in_only(true, cx));
+    cx.run_until_parked();
+    let check = on_page(&view, cx, 0, 20.0, 70.0);
+    click(cx, check);
+    cx.run_until_parked();
+    view.update(cx, |v, cx| {
+        assert!(v.pages[&0].fields[1].on && v.is_edited());
+        assert!(!v.can_change_pages() && !v.can_edit_text() && !v.can_redact() && v.may_print());
+        v.mark_saved(cx);
+        let note = Annotation::new(AnnotationKind::Note, Rect { x0: 100.0, y0: 100.0, x1: 120.0, y1: 120.0 });
+        v.add_annotation(0, note, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert!(!v.is_edited(), "no note");
+        assert_eq!(v.document().unwrap().annotations(0).unwrap().iter().filter(|a| a.kind == AnnotationKind::Note).count(), 0);
+    });
+}
+
+#[gpui::test]
 fn the_host_can_bring_its_own_words_and_boxes(cx: &mut TestAppContext) {
     let (view, _, cx) = show(sample(), cx);
     let words = PdfWords { matches: "{count} Treffer, hier {at}".into(), too_slow: "Zu langsam".into(), ..PdfWords::default() };
@@ -644,10 +666,14 @@ fn printing_checks_the_pages_first(cx: &mut TestAppContext) {
     let (view, _, cx) = show(sample(), cx);
     cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" });
     cx.run_until_parked();
-    view.update(cx, |v, cx| {
+    cx.update(|window, cx| view.update(cx, |v, cx| {
         assert!(v.may_print());
-        v.pretend_printer("Desk", cx);
-    });
+        v.pretend_printer("Desk", window, cx);
+    }));
+    cx.run_until_parked();
+    // A button of the box does not take the keyboard from the box for pages.
+    let more = cx.debug_bounds("more").unwrap().center();
+    click(cx, more);
     cx.simulate_input("2-9");
     cx.simulate_keystrokes("enter");
     assert!(view.update(cx, |v, _| v.print_trouble()).is_some_and(|t| t.contains("1 to 3")));

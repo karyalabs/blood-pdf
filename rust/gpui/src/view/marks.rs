@@ -463,6 +463,7 @@ impl PdfView {
         &mut self, cx: &mut Context<Self>, edit: impl FnOnce(&Document) -> Result<Touched, Error> + Send + 'static,
         then: impl FnOnce(&mut Self, Result<(), Error>, &mut Context<Self>) + 'static,
     ) {
+        if self.held() { return; }
         let Some(doc) = self.document().cloned() else { return };
         let (edits, document) = (self.form.push_marks(Box::new(edit)), self.opened);
         let turns = self.turns;
@@ -519,7 +520,8 @@ impl PdfView {
             if tool.kind().is_some_and(on_text) { return false; }
             (self.marking.stroke, self.marking.grab) = (vec![at], Some(grab));
         } else {
-            let corner = self.picked_annotation().filter(|a| can_resize(a.1)).map(|a| (a.0, self.handle(a.1.area)));
+            let held = self.held();
+            let corner = self.picked_annotation().filter(|a| !held && can_resize(a.1)).map(|a| (a.0, self.handle(a.1.area)));
             if corner.is_some_and(|(on, r)| on == page && at.0 >= r.x0 && at.0 <= r.x1 && at.1 >= r.y0 && at.1 <= r.y1) {
                 self.marking.grab = Some(Grab { resize: true, ..grab });
             } else {
@@ -530,8 +532,8 @@ impl PdfView {
                 if on_text(kind) { self.marking.under = Some((page, id)); return false; }
                 self.marking.picked = Some((page, id));
                 // A second click on a note or a text box opens its text.
-                if before == Some((page, id)) && matches!(kind, AnnotationKind::Note | AnnotationKind::FreeText) { self.marking.under = before; }
-                self.marking.grab = Some(Grab { page, resize: false, ..grab }).filter(|_| !locked);
+                if !held && before == Some((page, id)) && matches!(kind, AnnotationKind::Note | AnnotationKind::FreeText) { self.marking.under = before; }
+                self.marking.grab = Some(Grab { page, resize: false, ..grab }).filter(|_| !locked && !held);
             }
         }
         self.selection = None;

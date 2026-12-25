@@ -19,6 +19,8 @@ actions!(
 );
 
 const CONTEXT: &str = "PdfInput";
+/// Hosts keep keys such as a bare letter away from text boxes by the name `Input`, which GPUI component libraries give theirs.
+const CONTEXTS: &str = "PdfInput Input";
 const DOT: &str = "•";
 
 pub(crate) fn key_bindings() -> Vec<KeyBinding> {
@@ -293,7 +295,7 @@ impl Render for Input {
             .flex()
             .items_center()
             .size_full()
-            .key_context(CONTEXT)
+            .key_context(CONTEXTS)
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(|t, _: &Backspace, _, cx| t.delete(t.before(t.caret()), cx)))

@@ -188,8 +188,20 @@ impl PdfView {
     pub fn set_read_only(&mut self, on: bool, cx: &mut Context<Self>) {
         if on == self.read_only { return; }
         self.read_only = on;
+        self.rights_changed(cx);
+    }
+
+    /// With `true` the reader fills in fields and changes nothing else: pages, annotations, words and pictures stay as they are. For a host
+    /// that shows documents and saves a copy of a form with [`PdfView::save`]. [`PdfView::set_read_only`] wins over it.
+    pub fn set_fill_in_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.fill_in_only { return; }
+        self.fill_in_only = on;
+        self.rights_changed(cx);
+    }
+
+    fn rights_changed(&mut self, cx: &mut Context<Self>) {
         // What the document itself allows is asked again when one comes back from this.
-        if let (false, State::Open(doc)) = (on, &self.state) { self.rights = doc.permissions().unwrap_or(Permissions::ALL); }
+        if let State::Open(doc) = &self.state { self.rights = doc.permissions().unwrap_or(Permissions::ALL); }
         self.hold_rights();
         self.refresh(cx);
     }
@@ -198,8 +210,12 @@ impl PdfView {
 
     /// Takes the rights to change something away from a document that is only to be read.
     pub(super) fn hold_rights(&mut self) {
-        if self.read_only { self.rights = Permissions { change: false, annotate: false, fill_in: false, assemble: false, ..self.rights }; }
+        if self.held() { self.rights = Permissions { change: false, annotate: false, assemble: false, ..self.rights }; }
+        if self.read_only { self.rights.fill_in = false; }
     }
+
+    /// Whether the host keeps annotations, pages, words and pictures as they are.
+    pub(super) fn held(&self) -> bool { self.read_only || self.fill_in_only }
 
     /// How far the search is, in words; empty without one.
     pub fn search_summary(&self) -> String { if self.finding { self.finder.summary(&self.words) } else { String::new() } }
