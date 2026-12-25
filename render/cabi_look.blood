@@ -1,0 +1,33 @@
+/// The part of the C interface for looking at a document in other ways: layers, turned pages, paper colors.
+namespace pdfrender.cabi
+
+/// Like `pdfr_links`, for the document's layers and `layers_record`.
+@export("pdfr_layers")
+pub fn c_layers(handle: u64, data: [u8]) -> i64 {
+    with_doc(handle, data) { mut d => d.hold(pdfrender.layers_record(d.layers())).to_i64() }
+}
+
+/// Shows (1) or hides (0) the layer at place `i` of `pdfr_layers`, from now on. Returns 0.
+@export("pdfr_show_layer")
+pub fn c_show_layer(handle: u64, data: [u8], i: u64, shown: u32) -> i64 {
+    with_doc(handle, data) { mut d => d.show_layer(i, shown != 0); 0 }
+}
+
+/// Turns every page clockwise by quarter turns, on top of those before. Sizes, text, links and fields turn along. Returns 0.
+@export("pdfr_turn_view")
+pub fn c_turn_view(handle: u64, data: [u8], quarters: i32) -> i64 {
+    with_doc(handle, data) { mut d => d.turn_view(quarters.to_i64()); 0 }
+}
+
+/// Like `pdfr_links`, for how the document asks to be opened and `opening_record`.
+@export("pdfr_opening")
+pub fn c_opening(handle: u64, data: [u8]) -> i64 {
+    with_doc(handle, data) { mut d => try { d.hold(pdfrender.opening_record(d.opening(data)?)).to_i64() } catch { e => code_of(e) } }
+}
+
+/// Puts RGBA8 pixels that `pdfr_render` drew on paper of color `paper`, with `ink` for black, both 0xRRGGBB. Returns 0.
+@export("pdfr_recolor")
+pub fn c_recolor(mut pixels: [u8], paper: u32, ink: u32) -> i64 {
+    pdfrender.recolor(mut pixels, paper, ink)
+    0
+}

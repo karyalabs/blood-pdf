@@ -130,3 +130,19 @@ test "what cannot be done is refused" {
     assert (try d.add_annotation(file.view_of(), 0, red_mark(.Rectangle, area(1.0, 1.0, 1.0, 1.0), []))).is_err()
     assert (try d.delete_annotation(file.view_of(), 99)).is_err() && !d.is_changed()
 }
+
+test "a record holds all of an annotation" {
+    let a = red_mark(.PolyLine, area(1.0, 2.0, 3.0, 4.0), [[1.0, 2.0, 3.0, 4.0], [], [5.5, 6.25]])
+    a.id = 1 << 62
+    a.text = "a\nह"
+    a.name = "x"
+    a.dashed = true
+    a.fill = .Some(0x123456)
+    a.start = .Slash
+    a.end = .Butt
+    a.reply_to = 7
+    let out = std.bytes.Bytes.new()
+    annotation_record(mut out, a)
+    assert annotation_from(out.view_of()) == .Some(a)
+    for n in 0..out.len() { assert annotation_from(out.view_of()[0..n]).is_none() }
+}

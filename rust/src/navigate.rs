@@ -90,6 +90,8 @@ impl Reader<'_> {
 
     pub fn u32(&mut self) -> Option<u32> { Some(u32::from_le_bytes(self.take()?)) }
 
+    pub fn u64(&mut self) -> Option<u64> { Some(u64::from_le_bytes(self.take()?)) }
+
     pub fn f32(&mut self) -> Option<f32> { Some(f32::from_le_bytes(self.take()?)) }
 
     pub fn string(&mut self) -> Option<String> {
@@ -112,7 +114,7 @@ impl Reader<'_> {
 
     pub fn rect(&mut self) -> Option<Rect> { Some(Rect { x0: self.f32()?, y0: self.f32()?, x1: self.f32()?, y1: self.f32()? }) }
 
-    fn target(&mut self) -> Option<Target> {
+    pub fn target(&mut self) -> Option<Target> {
         Some(match self.u8()? {
             0 => Target::Nothing,
             1 => {

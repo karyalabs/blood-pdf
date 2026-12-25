@@ -104,6 +104,8 @@ priv fn marks_on(data: [u8], mut doc: pdf.Doc, marks: Marks, p: pdf.PageInfo) ->
     let .Some(list) = (try dict_find(data, mut doc, page, "Annots")).ok() ?? .None else { return out }
     for i in 0..array_len(doc, list) {
         let .Some(id) = (try array_item(data, mut doc, list, i)).ok() ?? .None else { continue }
+        // PDFium reads no further than an empty place.
+        if pdf.arena_get(doc.arena, id) is .Null { continue }
         let (num, gen) = if raw_item(doc, list, i) is .Some(raw) { reference_of(doc, raw) } else { (0u32, 0u16) }
         let key = if num != 0 { num.to_u64() } else { INNER_KEYS | (p.obj_num.to_u64() << 24) | (i & 0xff_ffff) }
         out.push(MarkEntry { key, num, gen, id, answers: 0, changed: false })
