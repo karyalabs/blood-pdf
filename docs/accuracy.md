@@ -42,7 +42,7 @@ We changed numbers, names, references and bytes in 1,134 of the corpus files, wi
 filters, and drew 142,205 copies with 8 seconds and 3 GB each. We also read text, fields, outlines and links from 27,621.
 None crashed or ran out of time.
 
-Then we took 698 small files with images and fonts as they are, and 98 encrypted ones, and drew 53,166 copies damaged mostly inside those
+Then we took 698 small files with images and fonts as they are, and 98 encrypted ones, and drew 71,750 copies damaged mostly inside those
 streams and keys. That found one crash, on an encrypted file whose keys are too short, and JBIG2 images of 2 KB that kept us busy for
 6 seconds. Both are fixed: such an image now takes 0.01 seconds.
 
