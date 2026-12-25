@@ -1,16 +1,17 @@
-//! A list beside the pages: small pictures of them, the document's bookmarks, its layers, the comments on them, or what a search found.
+//! A list beside the pages: small pictures of them, the document's bookmarks, its layers, the comments on them, the files it carries, or what a
+//! search found.
 
 use std::collections::HashSet;
 
 use gpui::{
-    div, img, prelude::*, px, uniform_list, AnyElement, App, Context, Entity, FontWeight, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle,
+    div, img, prelude::*, px, uniform_list, AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, Role, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle,
     Window,
 };
 
-use crate::view::{PdfEvent, PdfView, PdfWords};
+use crate::view::{actions, Choose, PdfEvent, PdfTheme, PdfView, PdfWords};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Panel { Pages, Outline, Layers, Comments, Hits }
+pub enum Panel { Pages, Outline, Layers, Comments, Files, Hits }
 
 impl Panel {
     fn title(self, words: &PdfWords) -> SharedString {
@@ -18,6 +19,7 @@ impl Panel {
             Panel::Pages => &words.pages,
             Panel::Outline => &words.outline,
             Panel::Layers => &words.layers,
+            Panel::Files => &words.attachments,
             Panel::Comments => &words.marks.comments,
             Panel::Hits => &words.results,
         }
@@ -37,7 +39,31 @@ pub struct PdfSidebar {
     scroll: UniformListScrollHandle,
     /// The page or the hit last scrolled to.
     followed: Option<usize>,
+    focus: FocusHandle,
     _subscriptions: [Subscription; 2],
+}
+
+impl Focusable for PdfSidebar {
+    fn focus_handle(&self, _: &App) -> FocusHandle { self.focus.clone() }
+}
+
+/// The pages being dragged, and what shows of them under the pointer.
+#[derive(Clone)]
+struct DraggedPages {
+    pages: Vec<usize>,
+    name: SharedString,
+    theme: PdfTheme,
+}
+
+impl DraggedPages {
+    /// Further down they go behind the page they are let go on, so that they can become the last.
+    fn go_behind(&self, page: usize) -> bool { self.pages.iter().all(|p| *p < page) }
+}
+
+impl Render for DraggedPages {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().px_2().py_1().rounded_md().bg(self.theme.panel).text_color(self.theme.text).text_sm().border_1().border_color(self.theme.border).child(self.name.clone())
+    }
 }
 
 /// The room for a small picture, in points.
@@ -47,11 +73,19 @@ impl PdfSidebar {
     pub fn new(pdf: Entity<PdfView>, cx: &mut Context<Self>) -> Self {
         let subscriptions = [
             cx.observe(&pdf, |_, _, cx| cx.notify()),
-            cx.subscribe(&pdf, |side, _, event, cx| if *event == PdfEvent::Opened { side.begin(cx) }),
+            cx.subscribe(&pdf, |side, _, event, cx| match event {
+                PdfEvent::Opened => side.begin(cx),
+                // The bookmarks may be fewer, but the reader stays with the list of pages.
+                PdfEvent::PagesChanged => {
+                    side.close_bookmarks(cx);
+                    side.fold(cx);
+                }
+                _ => {}
+            }),
         ];
         let mut side = Self {
             pdf, panel: Panel::Pages, closed: HashSet::new(), entries: Vec::new(), scroll: UniformListScrollHandle::new(), followed: None,
-            _subscriptions: subscriptions,
+            focus: cx.focus_handle(), _subscriptions: subscriptions,
         };
         side.begin(cx);
         side
@@ -59,10 +93,9 @@ impl PdfSidebar {
 
     /// Starts with what the document that was just opened has.
     fn begin(&mut self, cx: &mut Context<Self>) {
+        self.close_bookmarks(cx);
         let pdf = self.pdf.read(cx);
         let outline = pdf.outline();
-        let parent = |i: usize| outline.get(i + 1).is_some_and(|next| next.depth > outline[i].depth);
-        self.closed = (0..outline.len()).filter(|&i| parent(i) && !outline[i].open).collect();
         use blood_pdf::SidePanel as Asked;
         self.panel = match pdf.opening().map(|o| o.panel) {
             Some(Asked::Thumbnails) => Panel::Pages,
@@ -73,6 +106,13 @@ impl PdfSidebar {
         self.fold(cx);
         self.followed = None;
         cx.notify();
+    }
+
+    /// Hides what is under the bookmarks that the document has closed.
+    fn close_bookmarks(&mut self, cx: &App) {
+        let outline = self.pdf.read(cx).outline();
+        let parent = |i: usize| outline.get(i + 1).is_some_and(|next| next.depth > outline[i].depth);
+        self.closed = (0..outline.len()).filter(|&i| parent(i) && !outline[i].open).collect();
     }
 
     /// Works out which bookmarks show.
@@ -91,7 +131,7 @@ impl PdfSidebar {
     /// The lists that have something in them now.
     pub fn panels(&self, cx: &App) -> Vec<Panel> {
         let pdf = self.pdf.read(cx);
-        let there = [(Panel::Pages, true), (Panel::Outline, !pdf.outline().is_empty()), (Panel::Layers, !pdf.layers().is_empty()), (Panel::Comments, pdf.annotating() || self.panel == Panel::Comments || pdf.has_comments()), (Panel::Hits, pdf.hit_count() > 0)];
+        let there = [(Panel::Pages, true), (Panel::Outline, !pdf.outline().is_empty()), (Panel::Layers, !pdf.layers().is_empty()), (Panel::Comments, pdf.annotating() || self.panel == Panel::Comments || pdf.has_comments()), (Panel::Files, !pdf.attachments().is_empty()), (Panel::Hits, pdf.hit_count() > 0)];
         there.into_iter().filter(|p| p.1).map(|p| p.0).collect()
     }
 
@@ -114,6 +154,11 @@ impl PdfSidebar {
                 img(image).w(px(size.width.0 as f32 / k as f32)).h(px(size.height.0 as f32 / k as f32))
             });
             let current = pdf.is_current(page);
+            let chosen = pdf.is_chosen(page);
+            // A chosen page takes the others along.
+            let pages = if chosen { pdf.chosen_pages() } else { vec![page] };
+            let name = match pages.len() { 1 => pdf.words().page(&pdf.page_name(page)).into(), n => SharedString::from(format!("{}: {n}", pdf.words().pages)) };
+            let dragged = DraggedPages { pages, name, theme };
             div()
                 .id(page)
                 .w_full()
@@ -124,7 +169,19 @@ impl PdfSidebar {
                 .items_center()
                 .gap_1()
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.text.opacity(0.08)))
+                .when(chosen, |d| d.bg(theme.selection))
+                .when(!chosen, |d| d.hover(|s| s.bg(theme.text.opacity(0.08))))
+                .when(pdf.can_change_pages(), |d| {
+                    d.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                        .drag_over::<DraggedPages>(move |s, dragged, _, _| {
+                            let s = s.border_color(theme.text);
+                            if dragged.go_behind(page) { s.border_b_2() } else { s.border_t_2() }
+                        })
+                        .on_drop(cx.listener(move |side, dragged: &DraggedPages, window, cx| {
+                            let before = if dragged.go_behind(page) { page + 1 } else { page };
+                            side.pdf.update(cx, |pdf, cx| pdf.move_pages(&dragged.pages, before, window, cx));
+                        }))
+                })
                 .child(
                     div()
                         .flex_1()
@@ -133,7 +190,15 @@ impl PdfSidebar {
                         .child(div().border_2().border_color(if current { gpui::Hsla { a: 1.0, ..theme.selection } } else { theme.border }).children(picture)),
                 )
                 .child(div().h(px(20.0)).text_xs().when(current, |d| d.font_weight(FontWeight::BOLD)).child(pdf.page_name(page)))
-                .on_click(cx.listener(move |side, _, _, cx| side.pdf.update(cx, |pdf, cx| pdf.go_to_page(page, cx))))
+                .on_click(cx.listener(move |side, event: &gpui::ClickEvent, window, cx| {
+                    window.focus(&side.focus, cx);
+                    let held = event.modifiers();
+                    let how = if held.shift { Choose::Through } else if held.secondary(cx) { Choose::Also } else { Choose::Only };
+                    side.pdf.update(cx, |pdf, cx| {
+                        pdf.choose_page(page, how, cx);
+                        if how == Choose::Only { pdf.go_to_page(page, cx); }
+                    });
+                }))
                 .into_any_element()
         })
         .collect()
@@ -194,6 +259,63 @@ impl PdfSidebar {
             Some(row.into_any_element())
         })
         .collect()
+    }
+
+    fn file_rows(&self, rows: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let pdf = self.pdf.read(cx);
+        let theme = *pdf.theme();
+        rows.filter_map(|i| {
+            let file = pdf.attachments().get(i)?;
+            let more = if file.description.is_empty() || file.description == file.name { size_words(file.size) } else { format!("{} · {}", size_words(file.size), file.description) };
+            let row = div()
+                .id(i)
+                .w_full()
+                .h(px(44.0))
+                .px_2()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.text.opacity(0.08)))
+                .child(div().truncate().child(file.name.clone()))
+                .child(div().text_xs().truncate().text_color(theme.text.opacity(0.7)).child(more))
+                .on_click(cx.listener(move |side, _, _, cx| side.pdf.update(cx, |pdf, cx| pdf.take_attachment(i, cx))));
+            Some(row.into_any_element())
+        })
+        .collect()
+    }
+
+    /// The buttons over the list of pages.
+    fn page_tools(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pdf = self.pdf.read(cx);
+        let theme = *pdf.theme();
+        let words = pdf.words().clone();
+        let (some, all) = (!pdf.chosen_pages().is_empty(), pdf.chosen_pages().len() == pdf.page_count());
+        type Act = fn(&mut PdfView, &mut Window, &mut Context<PdfView>);
+        let tools: [(&'static str, SharedString, bool, Act); 5] = [
+            ("turn-pages", words.turn_pages, some, |pdf, window, cx| pdf.turn_pages(&pdf.chosen_pages(), 1, window, cx)),
+            ("delete-pages", words.delete_pages, some && !all, |pdf, window, cx| pdf.delete_pages(&pdf.chosen_pages(), window, cx)),
+            ("take-pages", words.take_pages, some, |pdf, window, cx| pdf.take_pages(window, cx)),
+            ("undo-pages", words.undo, pdf.can_undo_pages(), |pdf, _, cx| pdf.undo_pages(cx)),
+            ("redo-pages", words.redo, pdf.can_redo_pages(), |pdf, _, cx| pdf.redo_pages(cx)),
+        ];
+        let buttons = tools.into_iter().map(|(id, name, on, act)| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .px_1()
+                .py_1()
+                .rounded_md()
+                .text_xs()
+                .child(name)
+                .when(!on, |d| d.text_color(theme.text.opacity(0.4)))
+                .when(on, |d| {
+                    d.cursor_pointer().hover(|s| s.bg(theme.text.opacity(0.08))).on_click(cx.listener(move |side, _, window, cx| {
+                        side.pdf.update(cx, |pdf, cx| act(pdf, window, cx));
+                    }))
+                })
+        });
+        div().flex().flex_none().justify_between().px_1().border_b_1().border_color(theme.border).children(buttons).into_any_element()
     }
 
     fn hit_rows(&self, rows: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -280,6 +402,15 @@ fn tail(s: &str, most: usize) -> String {
     if from > 0 { format!("…{}", &s[from..]) } else { s.to_string() }
 }
 
+/// A size in bytes as people say it.
+fn size_words(bytes: u64) -> String {
+    match bytes {
+        0..1000 => format!("{bytes} B"),
+        1000..1_000_000 => format!("{:.0} KB", bytes as f64 / 1e3),
+        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    }
+}
+
 impl Render for PdfSidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panels = self.panels(cx);
@@ -294,9 +425,12 @@ impl Render for PdfSidebar {
             Panel::Outline => self.entries.len(),
             Panel::Layers => pdf.layers().len(),
             Panel::Comments => pdf.comments().len(),
+            Panel::Files => pdf.attachments().len(),
             Panel::Hits => pdf.hit_count(),
         };
         let none = pdf.words().marks.no_comments.clone();
+        let tools = (self.panel == Panel::Pages && pdf.can_change_pages()).then(|| self.page_tools(cx));
+        let pdf = self.pdf.read(cx);
         let panel = self.panel;
         let tabs = panels.into_iter().map(|p| {
             div()
@@ -310,6 +444,12 @@ impl Render for PdfSidebar {
                 .on_click(cx.listener(move |side, _, _, cx| side.show(p, cx)))
         });
         div()
+            .key_context("PdfSidebar")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|side, _: &actions::DeletePages, window, cx| side.pdf.update(cx, |pdf, cx| pdf.delete_pages(&pdf.chosen_pages(), window, cx))))
+            .on_action(cx.listener(|side, _: &actions::UndoPages, _, cx| side.pdf.update(cx, |pdf, cx| pdf.undo_pages(cx))))
+            .on_action(cx.listener(|side, _: &actions::RedoPages, _, cx| side.pdf.update(cx, |pdf, cx| pdf.redo_pages(cx))))
+            .on_action(cx.listener(|side, _: &actions::ChooseAllPages, _, cx| side.pdf.update(cx, |pdf, cx| pdf.choose_all_pages(cx))))
             .size_full()
             .flex()
             .flex_col()
@@ -317,6 +457,7 @@ impl Render for PdfSidebar {
             .text_color(theme.text)
             .text_sm()
             .child(div().flex().flex_none().border_b_1().border_color(theme.border).children(tabs))
+            .children(tools)
             .when(panel == Panel::Comments && count == 0, |d| d.child(div().flex_none().p_2().text_color(theme.text.opacity(0.7)).child(none)))
             .child(
                 uniform_list(
@@ -326,6 +467,7 @@ impl Render for PdfSidebar {
                         Panel::Pages => side.page_rows(rows, window, cx),
                         Panel::Outline => side.outline_rows(rows, cx),
                         Panel::Layers => side.layer_rows(rows, cx),
+                        Panel::Files => side.file_rows(rows, cx),
                         Panel::Comments => side.comment_rows(rows, cx),
                         Panel::Hits => side.hit_rows(rows, cx),
                     }),

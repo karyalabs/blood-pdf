@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::navigate::{Reader, Writer};
-use crate::{check, enter_thread, Document, Error, OutlineItem, Permissions};
+use crate::{check, Edit, enter_thread, Document, Error, OutlineItem, Permissions, Source};
 
 mod ffi {
     extern "C" {
@@ -261,11 +261,19 @@ impl NewFile {
 }
 
 impl Document {
+    /// Opens `bytes` that were written from this document, with the password it was opened with, and shows them the same way: turned, and
+    /// with the same layers.
+    pub fn reopen(&self, bytes: impl Into<Source>) -> Result<Document, Error> {
+        let new = Document::open_with_password(bytes, std::str::from_utf8(&self.0.password).map_err(|_| Error::Internal)?)?;
+        let edits = self.0.edits.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for edit in edits.iter() { if let Edit::Look(look) = edit { new.0.look(*look); } }
+        Ok(new)
+    }
+
     /// This document, or when something was changed in it, what it is once saved.
     fn saved(&self) -> Result<Document, Error> {
         if self.0.edits.lock().unwrap_or_else(|e| e.into_inner()).is_empty() { return Ok(self.clone()); }
-        let password = std::str::from_utf8(&self.0.password).map_err(|_| Error::Internal)?;
-        Document::open_with_password(self.save()?, password)
+        self.reopen(self.save()?)
     }
 
     /// The files the document carries: first those of the whole document, then those pinned to pages.
