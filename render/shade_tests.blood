@@ -63,3 +63,22 @@ test "every blend mode gives 8 pixels what it gives one" {
         }
     }
 }
+
+test "a shading's box cuts each row where it should" {
+    for (v, step) in [(-3.2f64, 1.0f64), (12.4, -1.0), (0.0, 0.25), (5.0, 0.0), (90.0, 1.0), (4.0, 1.0)] {
+        let (a, z) = run_within(v, step, 1.0, 6.5, 20)
+        for i in 0..20u64 {
+            let at = v + i.to_f64() * step
+            assert (at >= 1.0 && at <= 6.5) == (i >= a && i < z)
+        }
+    }
+}
+
+test "a drawn glyph says how far it reaches" {
+    assert stencil_reach(std.bytes.of_str("  52 0 2 26 43 38 d1\n0 0 1 1 re f")) == 43.0
+    assert stencil_reach(std.bytes.of_str("52 0 -90 26 43 38 d1")) == 90.0
+    // One with colors, one without a box, and one cut short.
+    assert stencil_reach(std.bytes.of_str("52 0 d0 1 0 0 rg")) == 0.0
+    assert stencil_reach(std.bytes.of_str("52 0 0 0 0 0 d1")) == 0.0
+    assert stencil_reach(std.bytes.of_str("52 0 2 26 43")) == 0.0
+}

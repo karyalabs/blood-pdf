@@ -201,6 +201,11 @@ page as we do. Its copies of the pdf.js and PDFBox test files open in qpdf and P
 
 Handles number what is added in order, so the Rust crate brings each thread's handle up to date by making the same changes again.
 
+In the viewer, `viewer/marking.blood` has the tools, the picked annotation, the box for its text and the list of comments, and
+`viewer/layout/marks.blood` the geometry, tested without a window. A drag only draws an outline; the document changes once, when the button
+comes up, and the tiles under what changed are drawn again. Marking uses the text selection, so it follows words and lines. No author is
+written, since the viewer does not ask for a name.
+
 Left out for now: attaching files, pictures as stamps, rich text, callouts, and cloudy borders.
 
 ## Changing pages
