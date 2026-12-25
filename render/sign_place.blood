@@ -34,7 +34,7 @@ priv fn cannot_sign(what: str) -> pdf.Error { .Unsupported { what: what.clone() 
 
 /// `data` with room for a signature. What was filled in or changed but not saved is not in it, so save first.
 pub fn Document.place_signature(mut d: Document, data: [u8], w: SignaturePlace) -> Prepared fails { pdf.Error } {
-    if d.mended && d.locked { fail cannot_sign("signing a damaged file that is encrypted") }
+    if d.mended && d.locked { fail cannot_sign("signing a damaged file that is encrypted before it is saved") }
     if !d.form.answers.is_empty() { fail cannot_sign("signing before what was filled in is saved") }
     let before = d.signatures(data)?
     for s in before { if s.permits == 1 { fail cannot_sign("signing a document that was certified as final") } }
