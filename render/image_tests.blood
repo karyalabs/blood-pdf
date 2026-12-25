@@ -131,6 +131,15 @@ test "tiles of a scaled and a slanted image match the whole page" {
     }
 }
 
+test "an inline image that a first tile misses shows in the next one" {
+    let file = page_with("", "20 0 0 20 0 0 cm q 1 0 0 .5 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000> EI Q", [])
+    let d = Document.open(file.view_of())?
+    let above = d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 8 })?
+    assert dot(above, 5, 4) == 0xffffff
+    let below = d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 12, w: 20, h: 8 })?
+    assert dot(below, 5, 4) == 0xff0000
+}
+
 test "a soft mask lets the page through, whatever its own size" {
     let c = draw_image_object("0 0 1 rg 0 0 20 20 re f", "/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/SMask 6 0 R", [255u8, 0, 0],
         [("/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray", [255u8, 0])])?
@@ -280,4 +289,12 @@ test "a soft mask named None is no mask" {
 test "an index between two colors takes the nearest" {
     let c = draw_with("/ColorSpace<</C[/Indexed/DeviceRGB 1<0000ffff0000>]>>", "/C cs 0.6 sc 0 0 20 20 re f", [])?
     assert at(c, 10, 10) == 0xff0000
+}
+
+test "an image too large to draw is averaged first, but never the numbers of a palette" {
+    let given = Samples { w: 3, h: 2, n: 1, step: 1, bits: 8, row: 3, bytes: [0u8, 100, 7, 200, 100, 9] }
+    let mixed = shrunk_samples(given, true)
+    assert mixed.w == 2 && mixed.h == 1 && std.bytes.eq(mixed.bytes.view_of(), [100u8, 8])
+    let first = shrunk_samples(given, false)
+    assert std.bytes.eq(first.bytes.view_of(), [0u8, 7])
 }

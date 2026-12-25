@@ -134,7 +134,16 @@ priv struct Folded {
 
 priv fn add(mut f: Folded, c: u32, at: u64) { f.scalars.push(c); f.from.push(at) }
 
-priv fn fold(text: str) -> Folded {
+/// What a search holds to, beyond the letters.
+@derive(Copy, Eq)
+pub struct Matching {
+    /// Capitals count.
+    pub exact: bool = false,
+    /// Not inside a longer word.
+    pub whole: bool = false,
+}
+
+priv fn fold(text: str, exact: bool) -> Folded {
     let f = Folded { scalars: [], from: [] }
     let at: u64 = 0
     for c in text.chars() {
@@ -151,7 +160,7 @@ priv fn fold(text: str) -> Folded {
         } else if c == 0x201c || c == 0x201d {
             add(mut f, '"', at)
         } else if c != 0xad {
-            add(mut f, std.text.fold_char(c), at)
+            add(mut f, if exact { c } else { std.text.fold_char(c) }, at)
         }
         at += 1
     }
@@ -159,35 +168,28 @@ priv fn fold(text: str) -> Folded {
 }
 
 /// What the reader typed, ready for `find`. Empty when there is nothing to look for.
-pub fn needle(typed: str) -> Vec<u32> { fold(typed.trim()).scalars }
+pub fn needle(typed: str, how: Matching) -> Vec<u32> { fold(typed.trim(), how.exact).scalars }
 
-/// Where `want`, made by `needle`, occurs in a page's text, whatever the case. Any run of white space
+/// Where `want`, made by `needle`, occurs in a page's text, `how` it was made. Any run of white space
 /// matches any other, so a phrase is found across a line end.
-pub fn find(text: str, want: [u32]) -> Vec<Run> {
+pub fn find(text: str, want: [u32], how: Matching) -> Vec<Run> {
     let out: Vec<Run> = []
     let m = want.len()
     if m == 0 { return out }
-    let hay = fold(text)
+    let hay = fold(text, how.exact)
     let i: u64 = 0
     while i + m <= hay.scalars.len() {
         let same: u64 = 0
         while same < m && hay.scalars[i + same] == want[same] { same += 1 }
+        if same == m && how.whole {
+            // A word goes on only next to a character that words are made of.
+            if i > 0 && kind(want[0]) == 2 && kind(hay.scalars[i - 1]) == 2 { same = 0 }
+            if i + m < hay.scalars.len() && kind(want[m - 1]) == 2 && kind(hay.scalars[i + m]) == 2 { same = 0 }
+        }
         if same == m {
             out.push(Run { from: hay.from[i], to: hay.from[i + m - 1] + 1 })
             i += m
         } else { i += 1 }
     }
     out
-}
-
-/// The characters `r` of `text`.
-pub fn cut(text: str, r: Run) -> str {
-    let out = std.bytes.Bytes.new()
-    let at: u64 = 0
-    for c in text.chars() {
-        if at >= r.to { break }
-        if at >= r.from { let _ = out.push_scalar(c) }
-        at += 1
-    }
-    out.to_str() ?? ""
 }

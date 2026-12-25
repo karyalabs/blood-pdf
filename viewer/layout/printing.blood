@@ -1,0 +1,106 @@
+/// What a reader chose about printing, and what that is to `lp`. The Rust crate has the same in `rust/gpui/src/printer.rs`.
+namespace viewer.layout
+
+@derive(Copy, Eq)
+pub enum Sides { Any, One, LongEdge, ShortEdge }
+
+pub struct PrintJob {
+    /// Empty for the default printer.
+    pub printer: str = "",
+    /// What the printer's queue calls it.
+    pub title: str = "",
+    /// As `page_list` writes them; empty for all.
+    pub pages: str = "",
+    pub copies: u64 = 1,
+    pub sides: Sides = .Any,
+    /// Pages on each side of a sheet: 1, 2, 4, 6, 9 or 16.
+    pub per_sheet: u64 = 1,
+    pub gray: bool = false,
+    /// Makes pages as large as the paper lets them be. Otherwise they keep their size, and may lose their edges.
+    pub fit: bool = true,
+}
+
+/// The printers `lpstat -e` names, the default one from `lpstat -d` first.
+pub fn printers_listed(names: str, default: str) -> Vec<str> {
+    let first: str = ""
+    let said = default.trim().split("destination: ")
+    if said.len() > 1 { first = said[1].trim() }
+    let out: Vec<str> = []
+    for l in names.split("\n") { if first != "" && l.trim() == first { out.push(first.clone()) } }
+    for l in names.split("\n") { let n = l.trim(); if n != "" && n != first { out.push(n) } }
+    out
+}
+
+/// A page's number from 1 to `count`, or 0.
+priv fn page_number(s: str, count: u64) -> u64 {
+    let n: u64 = 0
+    for c in s.trim().chars() {
+        if c < '0' || c > '9' || n > 1_000_000_000 { return 0 }
+        let d: u32 = c
+        n = n * 10 + (d - 48).to_u64()
+    }
+    if n > count { 0 } else { n }
+}
+
+/// Reads pages such as `1-3, 7, 12-` of a document with `count` of them, and writes them the way `lp` wants: in order, each once. Pages
+/// count from 1, whatever is printed on them. `None` when it is not a list of pages, or names one that is not there.
+pub fn page_list(typed: str, count: u64) -> Option<str> {
+    let all: Vec<(u64, u64)> = []
+    for part in typed.replace(";", ",").replace("–", "-").split(",") {
+        let p = part.trim()
+        if p == "" { continue }
+        let ends = p.split("-")
+        if ends.len() > 2 || p == "-" { return .None }
+        let from = if ends.len() == 2 && ends[0].trim() == "" { 1 } else { page_number(ends[0], count) }
+        let to = if ends.len() < 2 { from } else if ends[1].trim() == "" { count } else { page_number(ends[1], count) }
+        if from == 0 || to == 0 || from > to { return .None }
+        // Kept in order as they come in.
+        let at = all.len()
+        while at > 0 && all[at - 1].0 > from { at -= 1 }
+        let next: Vec<(u64, u64)> = []
+        for i in 0..at { next.push(all[i]) }
+        next.push((from, to))
+        for i in at..all.len() { next.push(all[i]) }
+        all = move next
+    }
+    let joined: Vec<(u64, u64)> = []
+    for r in all {
+        let n = joined.len()
+        if n > 0 && r.0 <= joined[n - 1].1 + 1 { joined[n - 1] = (joined[n - 1].0, std.num.max<u64>(joined[n - 1].1, r.1)) } else { joined.push(r) }
+    }
+    let texts: Vec<str> = []
+    for r in joined { texts.push(if r.0 == r.1 { "${r.0}" } else { "${r.0}-${r.1}" }) }
+    .Some(std.text.join(texts, ","))
+}
+
+/// What to tell `lp`, each piece an argument of its own.
+pub fn PrintJob.arguments(j: PrintJob) -> Vec<str> {
+    let args: Vec<str> = []
+    if j.printer != "" { args.push("-d"); args.push(j.printer.clone()) }
+    // Control characters could upset the queue's own lists.
+    let title: str = ""
+    let n: u64 = 0
+    for c in j.title.chars() {
+        if n == 120 { break }
+        if c >= ' ' && !(c >= 0x7f && c < 0xa0) { title.push_char(c); n += 1 }
+    }
+    if title.trim() != "" { args.push("-t"); args.push(title.trim()) }
+    args.push("-n")
+    args.push("${std.num.clamp<u64>(j.copies, 1, 999)}")
+    let options: Vec<str> = []
+    if j.copies > 1 { options.push("collate=true") }
+    if j.pages != "" { args.push("-P"); args.push(j.pages.clone()) }
+    match j.sides {
+        .Any => {},
+        .One => options.push("sides=one-sided"),
+        .LongEdge => options.push("sides=two-sided-long-edge"),
+        .ShortEdge => options.push("sides=two-sided-short-edge"),
+    }
+    if j.per_sheet > 1 { options.push("number-up=${j.per_sheet}") }
+    if j.gray { options.push("print-color-mode=monochrome") }
+    // Older systems know only the first of these.
+    if j.fit { options.push("fit-to-page") }
+    options.push(if j.fit { "print-scaling=fit" } else { "print-scaling=none" })
+    for o in options { args.push("-o"); args.push(o.clone()) }
+    args
+}

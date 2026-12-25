@@ -91,6 +91,9 @@ impl PdfView {
         // What was read lies elsewhere now. Nothing is drawn until the new sizes are here.
         self.refresh(cx);
         self.turning = true;
+        self.turns += 1;
+        self.marking.turned();
+        self.measuring.turned();
         let sizes = |doc: &Document| (0..doc.page_count()).map(|i| doc.page_size(i).unwrap_or((612.0, 792.0))).collect::<Vec<_>>();
         self.answer(cx, sizes, |view, sizes, cx| {
             view.turning = false;
@@ -151,6 +154,7 @@ impl PdfView {
         self.layout.fit = Fit::Page;
         self.layout.set_flow(Flow { paged: true, ..self.layout.flow() });
         window.focus(&self.focus, cx);
+        self.start_slide(cx);
         cx.emit(PdfEvent::Presenting(true));
         self.moved(cx);
     }
@@ -161,6 +165,7 @@ impl PdfView {
         self.layout.bare = false;
         (self.layout.fit, self.layout.zoom) = (before.fit, before.zoom);
         self.layout.set_flow(before.flow);
+        self.start_slide(cx);
         cx.emit(PdfEvent::Presenting(false));
         self.moved(cx);
     }
@@ -169,6 +174,7 @@ impl PdfView {
     pub(super) fn flip(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
         if !self.presenting() { return false; }
         self.layout.step_row(forward);
+        self.start_slide(cx);
         self.moved(cx);
         true
     }

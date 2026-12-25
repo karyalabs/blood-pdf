@@ -12,6 +12,14 @@ pub struct PdfWords {
     /// Which match shows: `{at}` and `{count}`. A `+` follows the count while there may be more.
     pub matches: SharedString,
     pub whole_words: SharedString,
+    /// The switch that makes accents count in a search.
+    pub accents: SharedString,
+    /// What the measuring tool found, and the units of a page without a scale.
+    pub distance: SharedString,
+    pub perimeter: SharedString,
+    pub area: SharedString,
+    pub millimeters: SharedString,
+    pub square_millimeters: SharedString,
     /// What a screen reader calls the search bar's buttons that only show a sign.
     pub previous_match: SharedString,
     pub next_match: SharedString,
@@ -41,6 +49,13 @@ pub struct PdfWords {
     pub outline: SharedString,
     pub layers: SharedString,
     pub results: SharedString,
+    pub attachments: SharedString,
+    /// What a screen reader calls the buttons over the list of pages.
+    pub turn_pages: SharedString,
+    pub delete_pages: SharedString,
+    pub take_pages: SharedString,
+    pub undo: SharedString,
+    pub redo: SharedString,
     /// Where a link or a search result leads: `{page}`.
     pub to_page: SharedString,
     /// A link to an `{address}` that the view does not follow.
@@ -48,6 +63,7 @@ pub struct PdfWords {
     /// A link into another file: `{path}`.
     pub other_file: SharedString,
     pub print: PrintWords,
+    pub marks: MarkWords,
     pub about: AboutWords,
 }
 
@@ -59,6 +75,12 @@ impl Default for PdfWords {
             no_matches: "No matches".into(),
             matches: "{at} of {count}".into(),
             whole_words: "Whole words".into(),
+            accents: "Accents".into(),
+            distance: "Distance".into(),
+            perimeter: "Perimeter".into(),
+            area: "Area".into(),
+            millimeters: "mm".into(),
+            square_millimeters: "mm²".into(),
             previous_match: "Previous match".into(),
             next_match: "Next match".into(),
             match_case: "Match case".into(),
@@ -81,10 +103,17 @@ impl Default for PdfWords {
             outline: "Outline".into(),
             layers: "Layers".into(),
             results: "Results".into(),
+            attachments: "Files".into(),
+            turn_pages: "Turn".into(),
+            delete_pages: "Delete".into(),
+            take_pages: "Extract".into(),
+            undo: "Undo".into(),
+            redo: "Redo".into(),
             to_page: "Page {page}".into(),
             not_opened: "Not opened from here: {address}".into(),
             other_file: "In another file: {path}".into(),
             print: PrintWords::default(),
+            marks: MarkWords::default(),
             about: AboutWords::default(),
         }
     }
@@ -187,7 +216,7 @@ impl PdfView {
 
     /// Drops a document that has kept a thread for longer than `limit`. Returns whether it did.
     pub(super) fn give_up(&mut self, limit: Duration, cx: &mut Context<Self>) -> bool {
-        if self.is_edited() || self.in_field() || self.workers.longest().is_none_or(|t| t <= limit) { return false; }
+        if self.is_edited() || self.in_field() || self.writing() || self.workers.longest().is_none_or(|t| t <= limit) { return false; }
         self.workers = Workers::new(threads());
         self.opening = Task::ready(());
         self.clear();

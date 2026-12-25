@@ -1,14 +1,16 @@
-//! Safe Rust API over the Blood PDF renderer. All `unsafe` lives in this file.
+//! Safe Rust API over the Blood PDF renderer.
 
 mod annotate;
 mod edit;
 mod fonts;
 mod form;
 mod look;
+mod measure;
 mod navigate;
 mod print;
 #[cfg(feature = "signatures")]
 mod sign;
+mod source;
 mod structure;
 mod text;
 
@@ -16,13 +18,17 @@ pub use annotate::{Annotation, AnnotationId, AnnotationKind, LineEnd};
 pub use edit::{Attachment, Detail, NewFile, Pick};
 pub use form::{Field, FieldId, FieldKind, FieldValue, Request, Submit, SubmitFormat};
 pub use look::{Layer, Opening, PageLayout, SidePanel};
+pub use measure::Scale;
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
 pub use print::Permissions;
 #[cfg(feature = "signatures")]
 pub use sign::{Check, Outcome, Permits, SignError, SignOptions, Signature, Trust, Verdict};
+pub use source::Source;
 pub use structure::{Break, Format, Part, Role, Structure, Style};
 pub use text::{find, find_with, FindOptions, PageText, Rect};
 
+use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 mod ffi {
@@ -66,6 +72,7 @@ mod ffi {
         pub fn pdfr_layers(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_show_layer(handle: u64, p: *const u8, n: usize, i: u64, shown: u32) -> i64;
         pub fn pdfr_turn_view(handle: u64, p: *const u8, n: usize, quarters: i32) -> i64;
+        pub fn pdfr_scales(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
         pub fn pdfr_opening(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_recolor(pixels: *mut u8, len: usize, paper: u32, ink: u32) -> i64;
         pub fn pdfr_annotations(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
@@ -176,13 +183,13 @@ enum Edit {
     Reset,
 }
 
-/// A PDF document held in memory. Cheap to clone; safe to share across threads, which render
+/// An open PDF document. Cheap to clone; safe to share across threads, which render
 /// in parallel.
 #[derive(Clone)]
 pub struct Document(Arc<Inner>);
 
 struct Inner {
-    bytes: Arc<[u8]>,
+    bytes: Source,
     /// What opens the file; empty when it needs nothing.
     password: Box<[u8]>,
     pages: usize,
@@ -340,10 +347,11 @@ impl Drop for Inner {
 
 impl Document {
     /// Parses `bytes` and finds its pages. [`Error::Locked`] asks for [`Document::open_with_password`].
-    pub fn open(bytes: impl Into<Arc<[u8]>>) -> Result<Self, Error> { Self::open_with_password(bytes, "") }
+    /// [`Source::file`] opens a file without reading all of it.
+    pub fn open(bytes: impl Into<Source>) -> Result<Self, Error> { Self::open_with_password(bytes, "") }
 
     /// Opens an encrypted file with its user or owner password. Other files open too.
-    pub fn open_with_password(bytes: impl Into<Arc<[u8]>>, password: &str) -> Result<Self, Error> {
+    pub fn open_with_password(bytes: impl Into<Source>, password: &str) -> Result<Self, Error> {
         let bytes = bytes.into();
         let password: Box<[u8]> = password.as_bytes().into();
         let (handle, pages) = open_handle(&bytes, &password)?;
@@ -392,7 +400,7 @@ impl Document {
 
     /// Like [`Document::render_tile`], with `threads` threads, this one among them, each drawing strips of the tile. Every thread
     /// reads the page for itself, so this pays off on large bitmaps of pages that take long, and less on plain text. The first
-    /// time, each of them also opens the document and decodes its fonts and images.
+    /// time, each of them also opens the document and decodes its fonts, its images, and of large JPEG and JPEG 2000 images its part.
     pub fn render_tile_parallel(&self, page: usize, scale: f64, tile: Tile, threads: usize) -> Result<Bitmap, Error> {
         let Tile { x, y, width, height } = tile;
         let threads = threads.min(height as usize / 64);
@@ -400,8 +408,8 @@ impl Document {
         let len = u64::from(width) * u64::from(height) * 4;
         if len == 0 || len > 256 * 1024 * 1024 { return Err(Error::TooLarge); }
         let mut rgba = vec![0u8; len as usize];
-        // Some parts of a page take longer than others, so there are more strips than threads.
-        let rows = (height as usize).div_ceil(threads * 2);
+        // One strip for each thread: every strip costs a pass over the page's content, and one over a large image's data.
+        let rows = (height as usize).div_ceil(threads);
         let strips = Mutex::new(rgba.chunks_mut(rows * width as usize * 4).enumerate());
         let work = || loop {
             let next = strips.lock().unwrap_or_else(|e| e.into_inner()).next();
@@ -452,6 +460,34 @@ impl Document {
         })?;
         let chars = offsets.iter().zip(boxes.chunks_exact(4)).map(|(&at, b)| (at, Rect { x0: b[0], y0: b[1], x1: b[2], y1: b[3] }));
         Ok(PageText { chars: chars.collect(), text: String::from_utf8(text).map_err(|_| Error::Internal)? })
+    }
+
+    /// Where `needle` occurs on each of `pages`, looked for on `threads` threads: the pages that have it, in order, with byte ranges into
+    /// their [`Document::text`]. Pages that cannot be read are passed over.
+    pub fn search(&self, pages: Range<usize>, needle: &str, options: FindOptions, threads: usize) -> Vec<(usize, Vec<Range<usize>>)> {
+        let next = AtomicUsize::new(pages.start);
+        let end = pages.end.min(self.page_count());
+        let look = || {
+            let mut out = Vec::new();
+            loop {
+                // A few pages that follow each other, which mostly share their fonts and objects.
+                let from = next.fetch_add(16, Ordering::Relaxed);
+                if from >= end { return out; }
+                for page in from..(from + 16).min(end) {
+                    let Ok(text) = self.text(page) else { continue };
+                    let hits = find_with(&text.text, needle, options);
+                    if !hits.is_empty() { out.push((page, hits)); }
+                }
+            }
+        };
+        let mut out = std::thread::scope(|scope| {
+            let others: Vec<_> = (1..threads.max(1)).map(|_| scope.spawn(look)).collect();
+            let mut out = look();
+            for other in others { out.extend(other.join().unwrap_or_default()); }
+            out
+        });
+        out.sort_by_key(|hit| hit.0);
+        out
     }
 
     /// The parts of `page` in reading order: headings, paragraphs, lists, tables and figures. They are the document's own when it
@@ -632,6 +668,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_file_is_read_in_place() {
+        let path = std::env::temp_dir().join(format!("blood-pdf-{}.pdf", std::process::id()));
+        std::fs::write(&path, sample()).unwrap();
+        let (file, memory) = (Document::open(Source::file(&path).unwrap()).unwrap(), Document::open(sample()).unwrap());
+        assert_eq!(file.text(0).unwrap().text, memory.text(0).unwrap().text);
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(Source::file(&path).unwrap().len(), 0);
+        std::fs::remove_file(&path).unwrap();
+        assert!(Source::file(&path).is_err());
+    }
+
+    #[test]
+    fn threads_find_the_same_as_one() {
+        let doc = Document::open(one_page("BT /F 12 Tf 10 50 Td (Letters and letters) Tj ET")).unwrap();
+        let text = doc.text(0).unwrap().text;
+        let word = text.split_whitespace().next().unwrap();
+        let one = doc.search(0..usize::MAX, word, FindOptions::default(), 1);
+        assert_eq!(one[0], (0, find(&text, word)));
+        for threads in [0, 2, 5] { assert_eq!(doc.search(0..usize::MAX, word, FindOptions::default(), threads), one); }
+        assert!(doc.search(1..1, word, FindOptions::default(), 2).is_empty());
+    }
+
+    #[test]
     fn strips_drawn_in_parallel_make_the_same_page() {
         let doc = Document::open(one_page("0.2 0.5 0.9 rg 10 10 m 90 20 l 40 95 l h f BT /F 12 Tf 10 50 Td (Letters) Tj ET 3 w 5 5 m 95 60 l S")).unwrap();
         let tile = Tile { x: 30, y: 10, width: 300, height: 500 };
@@ -730,6 +789,19 @@ pub(crate) mod tests {
         assert_eq!(s.copied(0..s.text.len()), "One paragraph here.\n\nTwo.");
         assert_eq!(doc.export(0..1, Format::Markdown).unwrap(), "One paragraph here.\n\nTwo.\n");
         assert!(doc.export(0..1, Format::Html).unwrap().contains("<p>One paragraph here.</p>"));
+    }
+
+    #[test]
+    fn a_drawing_states_its_scale() {
+        let doc = Document::open(file_of(&[
+            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/VP[<</BBox[0 0 50 100]/Measure<</R(1:2)/X[<</U(m)/C 2>>]>>>>]>>".to_string(),
+        ])).unwrap();
+        let area = Rect { x0: 0.0, y0: 0.0, x1: 50.0, y1: 100.0 };
+        let scale = Scale { area, name: "1:2".into(), length: 2.0, length_unit: "m".into(), surface: 4.0, surface_unit: "sq m".into() };
+        assert_eq!(doc.scales(0), Ok(vec![scale]));
+        assert!(doc.scales(1).is_err());
     }
 
     #[test]

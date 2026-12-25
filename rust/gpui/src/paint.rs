@@ -1,15 +1,15 @@
 //! Paints the pages and listens to the pointer.
 
 use gpui::{
-    canvas, fill, point, prelude::*, px, size, App, Bounds, ContentMask, Corners, CursorStyle, DispatchPhase, Entity, Hitbox, HitboxBehavior,
-    Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent,
+    canvas, fill, outline, point, prelude::*, px, size, App, BorderStyle, Bounds, ContentMask, Corners, CursorStyle, DispatchPhase, Entity, Hitbox, HitboxBehavior,
+    Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent,
     SharedString, TextAlign, TextRun, Window,
 };
 use std::sync::Arc;
 
 use crate::{
     layout::Spot,
-    view::{Over, PdfView},
+    view::{Over, PdfView, Sketch},
 };
 
 /// Everything one frame shows, in order.
@@ -19,6 +19,9 @@ struct Scene {
     sheet: (Hsla, Hsla),
     tiles: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
     marks: Vec<(Bounds<Pixels>, Hsla)>,
+    /// Outlines of boxes, with the roundness of their corners, and lines.
+    frames: Vec<(Bounds<Pixels>, Pixels, Hsla, bool)>,
+    paths: Vec<(Vec<Point<Pixels>>, Hsla)>,
     /// Why a page stays blank.
     reasons: Vec<(Bounds<Pixels>, SharedString)>,
     thumb: Option<(Bounds<Pixels>, Hsla)>,
@@ -52,6 +55,19 @@ fn compose(view: &mut PdfView, bounds: Bounds<Pixels>, window: &mut Window, cx: 
         marks.extend(view.fillable(page).into_iter().map(|area| (place(view.layout.area_spot(page, area)), tint)));
         marks.extend(view.highlights(page).into_iter().map(|(area, color)| (place(view.layout.area_spot(page, area)), color)));
     }
+    let (mut frames, mut paths) = (Vec::new(), Vec::new());
+    for sketch in view.sketches() {
+        match sketch {
+            Sketch::Box { page, area, round, color, filled } => {
+                let at = place(view.layout.area_spot(page, area));
+                frames.push((at, if round { at.size.width.min(at.size.height) / 2.0 } else { px(0.0) }, color, filled));
+            }
+            Sketch::Path { page, points, color } => {
+                let spot = |p: &(f32, f32)| place(view.layout.area_spot(page, blood_pdf::Rect { x0: p.0, y0: p.1, x1: p.0, y1: p.1 })).origin;
+                paths.push((points.iter().map(spot).collect(), color));
+            }
+        }
+    }
     marks.extend(view.drawn_box().map(|(spot, color)| (place(spot), color)));
     let bar = 8.0 * k;
     Scene {
@@ -59,6 +75,8 @@ fn compose(view: &mut PdfView, bounds: Bounds<Pixels>, window: &mut Window, cx: 
         sheet: view.sheet(),
         tiles: view.shown_tiles().into_iter().map(|(spot, image)| (place(spot), image)).collect(),
         marks,
+        frames,
+        paths,
         reasons: visible
             .filter_map(|i| Some((place(view.layout.page_spot(i)), view.failure(i)?)))
             .collect(),
@@ -77,6 +95,15 @@ fn paint(scene: Scene, window: &mut Window, cx: &mut App) {
     window.paint_layer(|window| for page in scene.pages { window.paint_quad(fill(page, scene.sheet.0)); });
     for (bounds, image) in scene.tiles { let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false); }
     window.paint_layer(|window| for (bounds, color) in scene.marks { window.paint_quad(fill(bounds, color)); });
+    window.paint_layer(|window| for (bounds, round, color, filled) in scene.frames {
+        let frame = if filled { fill(bounds, color) } else { outline(bounds, color, BorderStyle::Solid).border_widths(px(1.5)) };
+        window.paint_quad(frame.corner_radii(round));
+    });
+    for (points, color) in scene.paths {
+        let mut path = PathBuilder::stroke(px(2.0));
+        for (i, &p) in points.iter().enumerate() { if i == 0 { path.move_to(p) } else { path.line_to(p) } }
+        if let Ok(path) = path.build() { window.paint_path(path, color); }
+    }
     for (page, reason) in scene.reasons {
         let style = window.text_style();
         let run = TextRun { len: reason.len(), font: style.font(), color: scene.sheet.1, background_color: None, underline: None, strikethrough: None };
@@ -102,7 +129,7 @@ fn listen(view: &Entity<PdfView>, bounds: Bounds<Pixels>, hitbox: &Hitbox, windo
             if e.button == MouseButton::Middle { return view.update(cx, |view, cx| view.grab(x, y, cx)); }
             view.update(cx, |view, cx| view.press(x, y, e.click_count, e.modifiers.shift, window, cx));
             // The press would give the keyboard to the pages, but the box that just opened has it.
-            if view.read(cx).in_field() { window.prevent_default(); }
+            if view.read(cx).in_field() || view.read(cx).writing() { window.prevent_default(); }
         }
     });
     window.on_mouse_event({
@@ -123,6 +150,8 @@ fn listen(view: &Entity<PdfView>, bounds: Bounds<Pixels>, hitbox: &Hitbox, windo
         move |e: &MouseUpEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !matches!(e.button, MouseButton::Left | MouseButton::Middle) { return; }
             view.update(cx, |view, cx| if view.dragging() { view.release(window, cx) });
+            // The box for the text of a new note opens now, and keeps the keyboard.
+            if view.read(cx).writing() { window.prevent_default(); }
         }
     });
     window.on_mouse_event({

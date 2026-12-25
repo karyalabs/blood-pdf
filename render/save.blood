@@ -22,7 +22,7 @@ priv struct Tail {
 }
 
 priv fn tail_new(doc: pdf.Doc, original: [u8]) -> Tail {
-    let t = Tail { out: std.bytes.Bytes.new(), base: original.len(), table: [], next: std.num.max<u64>(doc.declared_size, 1) }
+    let t = Tail { out: std.bytes.Bytes.new(), base: original.len(), table: [], next: std.num.max<u64>(std.num.max<u64>(doc.declared_size, doc.count()), 1) }
     t.out.push_str("\n")
     t
 }
