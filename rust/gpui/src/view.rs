@@ -1,6 +1,7 @@
 //! The view's state, and the work it hands to other threads.
 
 mod about;
+mod aloud;
 mod handwriting;
 mod host;
 mod lens;
@@ -36,6 +37,7 @@ pub use print::PrintWords;
 pub use tool::{PdfPlace, Tool};
 pub use look::Paper;
 pub use measure::Measured;
+pub use aloud::AloudWords;
 pub use redact::RedactWords;
 pub use pages::Choose;
 
@@ -60,7 +62,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, MagnifyTool, RedactTool, Properties, EndPresentation, NextPaper, Annotate, NextDifference, PreviousDifference, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow,
+            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, MagnifyTool, RedactTool, Properties, EndPresentation, NextPaper, Annotate, NextDifference, PreviousDifference, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow, ReadAloud,
             DeletePages, UndoPages, RedoPages, ChooseAllPages,
         ]
     );
@@ -93,6 +95,7 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("d"), Properties, view),
         KeyBinding::new("f5", Present, view),
         KeyBinding::new("shift-f5", AutoScroll, view),
+        KeyBinding::new(command!("shift-y"), ReadAloud, view),
         KeyBinding::new(command!("e"), Annotate, view),
         KeyBinding::new(command!("z"), Undo, pages),
         KeyBinding::new(command!("shift-z"), Redo, pages),
@@ -147,6 +150,8 @@ pub enum PdfEvent {
     PictureCopied,
     /// The document went to the printer that the reader chose.
     Printed,
+    /// Reading aloud began, came to the next sentence, paused, failed or is over, or the reader chose another voice or speed for it.
+    AloudChanged,
     /// Pages were deleted, turned, moved or put in, or attachments changed. [`PdfView::save`] gives the new file.
     PagesChanged,
     /// The pages could not be changed.
@@ -395,6 +400,7 @@ pub struct PdfView {
     motion: motion::Motion,
     measuring: measure::Measuring,
     redacting: redact::Redacting,
+    aloud: aloud::Aloud,
     handwriting: handwriting::Handwriting,
     /// What the host colored.
     tints: Vec<(usize, Rect, Hsla)>,
@@ -528,6 +534,7 @@ impl PdfView {
             motion: Default::default(),
             measuring: Default::default(),
             redacting: Default::default(),
+            aloud: Default::default(),
             handwriting: Default::default(),
             tints: Vec::new(),
             lens: Default::default(),
@@ -664,6 +671,7 @@ impl PdfView {
         self.marking.forget();
         self.measuring.turned();
         self.redacting.forget();
+        self.aloud.forget();
         self.handwriting.forget();
         self.drop_lens();
         self.returning = None;
@@ -1156,6 +1164,7 @@ impl PdfView {
             for hit in self.finder.on_page(page) { add(hit.range.clone(), if Some(hit) == current { self.theme.current_hit } else { self.theme.hit }); }
         }
         if let Some(s) = self.selection { add(s.of(page, &data.text), self.theme.selection); }
+        out.extend(self.said_boxes(page, &data.text).into_iter().map(|r| (r, self.theme.selection)));
         out
     }
 
@@ -1310,9 +1319,11 @@ impl PdfView {
         if self.form.open.is_some() { return self.drop_field(window, cx); }
         if self.dismiss_mark() { return cx.notify(); }
         if self.leave_stop(window, cx) { return; }
+        if self.close_voices(cx) { return; }
         if self.finding { return self.close_search(window, cx); }
         if self.presenting() { return self.end_presentation(window, cx); }
         if self.motion_stops(cx) { return; }
+        if self.reading_aloud() { return self.stop_aloud(cx); }
         if self.measuring.forget() || self.redacting.forget() { return cx.notify(); }
         if self.tool != Tool::Text { return self.set_tool(Tool::Text, cx); }
         // With nothing of its own to leave, the key is the host's.
@@ -1461,6 +1472,7 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &TurnRight, _, cx| v.turn(1, cx)))
             .on_action(cx.listener(|v, _: &TurnLeft, _, cx| v.turn(-1, cx)))
             .on_action(cx.listener(|v, _: &Reflow, _, cx| v.set_reading(!v.is_reading(), cx)))
+            .on_action(cx.listener(|v, _: &ReadAloud, _, cx| v.toggle_aloud(cx)))
             .on_action(cx.listener(|v, _: &NextPaper, _, cx| {
                 let next = match v.paper() { Paper::White => Paper::Night, Paper::Night => Paper::Sepia, _ => Paper::White };
                 v.set_paper(next, cx);
@@ -1485,6 +1497,7 @@ impl Render for PdfView {
             .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|v, _, _, cx| v.go_back(cx)))
             .when(self.annotating() && !self.host_controls && !self.presenting() && self.document().is_some(), |d| d.child(self.mark_bar(cx)))
             .when(self.tool == Tool::Redact && !self.host_controls && !self.presenting() && self.document().is_some(), |d| d.child(self.redact_bar(cx)))
+            .when(self.reading_aloud() && !self.host_controls && !self.presenting(), |d| d.child(self.aloud_bar(cx)))
             .when(self.finding && !self.host_controls && self.document().is_some(), |d| d.child(self.search_bar(cx)))
             .child(
                 div()
@@ -1510,6 +1523,7 @@ impl Render for PdfView {
                     .children(self.field_box(cx))
                     .children(self.writing_box())
                     .children(self.notice_box(cx))
+                    .children(self.voices_box(cx))
                     .children(self.print_box(cx))
                     .children(self.handwriting_box(cx))
                     .children(self.about_box(cx))

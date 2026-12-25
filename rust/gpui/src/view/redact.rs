@@ -139,7 +139,7 @@ impl PdfView {
         let words = self.words.redact.clone();
         let count = self.redacting.marks.len();
         let says = if count == 0 { words.hint } else { words.marked.replace("{count}", &count.to_string()).into() };
-        let selected = self.selection.is_some_and(|s| s.all || s.anchor != s.head);
+        let selected = self.has_selection();
         div().flex().flex_none().flex_wrap().items_center().gap_1().p_1().bg(self.theme.panel).border_b_1().border_color(self.theme.border)
             .child(div().px_2().child(says))
             .when(selected, |d| d.child(self.button("redact-selection", words.selection, cx, |view, _, cx| view.mark_selection_for_redaction(cx))))

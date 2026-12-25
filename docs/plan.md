@@ -479,6 +479,16 @@ and measuring from click to click. `view/lens.rs` is the magnifier, which draws 
 without one is measured in millimeters of paper, and a host can set a scale of its own. Maps with coordinates are not read.
 `view/motion.rs` scrolls the pages by themselves and times the slides of a presentation.
 
+`view/aloud.rs` reads the document aloud (Ctrl or Cmd with Shift and `Y`), from the selection or the first sentence that shows, marks the
+sentence on the page or in the reading view, and goes on from page to page. A bar pauses it, skips to other sentences, and sets speed and voice.
+`sentences.rs` takes the sentences of a page from its structure: page numbers and other decoration are left out, figures are told by their
+description, and hyphens at line ends are gone. `voices.rs` hands one sentence at a time to a program of the system: `say` on macOS, a fixed
+PowerShell script around Windows' own speech, `spd-say` or else `espeak-ng` on Linux. The text goes through a pipe, never through a shell or
+onto a command line, and nothing goes over the network by our doing: a voice of the system that asks a server would be the system's. Text is
+read by a voice of its language, which the document tells or, for scripts such as Arabic or Devanagari, the letters do. A host can bring
+voices of its own (`Speaker`). What an author forbids to copy is read aloud all the same, for readers who cannot see it. Short forms are
+known for English only, symbols such as footnote signs are left to the voice, and single words are not marked. Neither `say` nor the script for Windows has been run yet.
+
 Left out for now: what the Blood viewer leaves out of forms.
 
 ## Structure and reading order
