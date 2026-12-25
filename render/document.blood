@@ -45,6 +45,8 @@ pub struct Document {
     priv lock: Option<Lock>,
     /// The original is encrypted.
     priv locked: bool,
+    /// Quarter turns that `turn_view` added to every page, 0 to 3.
+    priv turned: i64,
 }
 
 /// Keeps `bytes` for `copy_held`, and answers how many there are.
@@ -119,7 +121,7 @@ priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>, mended: bool) -> Doc
     r.layers = (try load_layers(bytes, mut doc)).ok() ?? layers_none()
     r.overprints = (try made_for_print(bytes, mut doc)).ok() ?? false
     if pages.is_empty() && !mended { fail .InvalidPageTree { msg: "no pages" } }
-    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None, form: form_blank(), lock: .None, locked: false }
+    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None, form: form_blank(), lock: .None, locked: false, turned: 0 }
 }
 
 /// Whether the file is PDF/X. Other viewers show overprint only in those, and many other files ask for it by mistake.
@@ -142,6 +144,7 @@ priv fn Document.repair(mut d: Document, data: [u8]) {
     d.fixed = std.mem.take(mut new.fixed)
     std.mem.swap(mut d.doc, mut new.doc)
     std.mem.swap(mut d.pages, mut new.pages)
+    turn_pages(mut d.pages, d.turned)
     std.mem.swap(mut d.r, mut new.r)
     // The reader may have switched some already.
     for i in 0..std.num.min<u64>(d.r.layers.all.len(), new.r.layers.all.len()) { d.r.layers.all[i].shown = new.r.layers.all[i].shown }
