@@ -250,14 +250,14 @@ pub fn Document.set_field(mut d: Document, data: [u8], id: u64, value: FieldValu
 pub fn Document.set_field_with(mut d: Document, data: [u8], id: u64, value: FieldValue, run: fn(mut script.World, str) -> bool) fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     need_work(mut d.form, bytes, mut d.doc, mut d.pages)
-    let w = std.mem.replace(mut d.form.work, work_blank())
+    let w = take_work(mut d.form)
     // A box takes its value from a click, which may do more.
     let box: Option<(pdf.ObjId, u64)> = .None
     if value is .On(_) && d.form.widgets is .Some(all) { for k in 0..all.len() { if id != 0 && all[k].num.to_u64() == id { box = .Some((all[k].id, w.item_of[k])); break } } }
     if box is .Some(b) { click(bytes, mut d, mut w, b.0, b.1, true, run) }
     let done = try fill_field(bytes, mut d.doc, mut d.form, mut w, id, value, run)
     if box is .Some(b) && done.is_ok() { click(bytes, mut d, mut w, b.0, b.1, false, run) }
-    d.form.work = move w
+    d.form.work = [move w]
     done?
     d.loaded = .None
 }

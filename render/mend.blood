@@ -69,8 +69,16 @@ priv fn begins(s: [u8], p: u64, lit: str) -> bool { p + lit.len() <= s.len() && 
 
 /// Whether a word that cannot be part of a value starts at `p`.
 priv fn stops(s: [u8], p: u64) -> bool {
-    p >= s.len() || begins(s, p, "endobj") || begins(s, p, "stream") || begins(s, p, "endstream") || begins(s, p, "obj")
-        || begins(s, p, "xref") || begins(s, p, "trailer") || begins(s, p, "startxref")
+    if p >= s.len() { return true }
+    // Asked at every value, and few start with one of these letters.
+    match s[p] {
+        'e' => begins(s, p, "endobj") || begins(s, p, "endstream"),
+        's' => begins(s, p, "stream") || begins(s, p, "startxref"),
+        'o' => begins(s, p, "obj"),
+        'x' => begins(s, p, "xref"),
+        't' => begins(s, p, "trailer"),
+        _ => false,
+    }
 }
 
 /// The whole number at `p` and where it ends.
@@ -144,11 +152,11 @@ priv fn body_start(s: [u8], p0: u64) -> u64 {
     if begins(s, p, "\r\n") { p + 2 } else if p < s.len() && (s[p] == '\n' || s[p] == '\r') { p + 1 } else { p0 }
 }
 
-/// Whether a stream's bytes may end at `to`.
+/// Whether a stream's bytes may end at `to`. Decrypting a stream where it is leaves up to 32 spaces after it.
 priv fn ends_at(s: [u8], to: u64) -> bool {
     if to >= s.len() { return false }
     let p = to
-    while p < s.len() && is_ws(s[p]) && p < to + 4 { p += 1 }
+    while p < s.len() && is_ws(s[p]) && p < to + 36 { p += 1 }
     begins(s, p, "endstream")
 }
 

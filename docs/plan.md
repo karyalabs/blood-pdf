@@ -38,6 +38,9 @@ Links, the outline and form fields still walk the whole tree the first time.
 The command line tool and `Source::file` in Rust map the file, so only what a page needs is read from the disk. Files may be larger than 512 MB; copies made to mend or
 decrypt one may not. Once 64 MB of objects are held, the next page starts over with an empty store (`Document.slim`).
 
+In a small file the time goes into touching fresh memory, not into reading. So `Document` holds what only drawing, scripts or compressed
+streams need (`Renderer`, `Work`, the unpacker's tables) in lists that stay empty until then, and opening writes about half as much memory.
+
 `tools/make_big_pdfs.py` writes the large files that the numbers in `docs/evaluation.md` come from.
 
 ## Text
@@ -206,7 +209,7 @@ From C it is `pdfr_start`, `pdfr_press`, `pdfr_reset`, `pdfr_requests` and `pdfr
 `Document::{start, press, reset, take_requests, submission}`. The GPUI view hands requests to its app as `PdfEvent::Asked`. The `scripts`
 feature of the crate leaves the interpreter out.
 
-Left out for now: rich text styles, cloudy borders, icons on push buttons, signing, and saving a file that was both damaged and encrypted.
+Left out for now: rich text styles, cloudy borders, icons on push buttons, and signing.
 
 ## Changing annotations
 
@@ -256,7 +259,8 @@ What was filled in or annotated has to be saved first; `NewFile` in Rust does th
 The Blood viewer changes pages from its list of them (`viewer/pages.blood`): the new file takes the place of the one shown, and "Save" writes it next
 to the original as "NAME (edited).pdf". `ui` has no window to choose files with, so it runs the system's: `osascript`, PowerShell, `zenity` or `kdialog`.
 
-Left out for now: files both damaged and encrypted keep no password.
+A file that is both damaged and encrypted is read from a mended copy in the clear. `Document.save` can't add to the original then, so it writes the
+whole file anew through `NewFile`, with the encryption the original had; without what that takes, both fail and nothing is written.
 
 ### Taking content out for good
 

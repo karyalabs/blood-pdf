@@ -40,7 +40,7 @@ priv fn find_removals(mut n: NewFile, mut d: Document, data: [u8], picks: [Pick]
         if !(for p in picks { if p.page == r.page { break true } } else { false }) { continue }
         if r.turned != d.turned { fail .Unsupported { what: "turning the view after content was marked" } }
         let e = erase_page(mut d, data, r.page, r.areas.view_of(), .None)?
-        if d.r.fonts.wanted.is_some() { fail .Unsupported { what: "a font that is still to come" } }
+        if d.r[0].fonts.wanted.is_some() { fail .Unsupported { what: "a font that is still to come" } }
         for id in e.wiped { let _ = known.insert(id) }
         let _ = marked.insert(r.page)
         note_words(mut n.gone, e.words)
@@ -50,7 +50,7 @@ priv fn find_removals(mut n: NewFile, mut d: Document, data: [u8], picks: [Pick]
         if !marked.insert(p.page) { continue }
         // One that cannot be read shows nothing, and is copied as it is.
         let .Some(e) = (try erase_page(mut d, data, p.page, [], .Some(known.clone()))).ok() else { continue }
-        if d.r.fonts.wanted.is_some() { fail .Unsupported { what: "a font that is still to come" } }
+        if d.r[0].fonts.wanted.is_some() { fail .Unsupported { what: "a font that is still to come" } }
         if e.cuts.is_empty() || e.cuts[0].hits == 0 { continue }
         out.push(Removal { redaction: Redaction { page: p.page, areas: [], color: .None, turned: d.turned }, eraser: move e })
     }

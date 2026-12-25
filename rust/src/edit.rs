@@ -410,6 +410,20 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_file_keeps_its_password() {
+        let locked = NewFile::new().all(&steps(2)).lock("user", "owner", Permissions::NONE).save().unwrap();
+        let at = locked.windows(9).rposition(|w| w == b"startxref").unwrap();
+        let doc = Document::open_with_password(locked[..at].to_vec(), "user").unwrap();
+        doc.add_annotation(1, &crate::Annotation::new(crate::AnnotationKind::Rectangle, Rect { x0: 1.0, y0: 1.0, x1: 9.0, y1: 9.0 })).unwrap();
+        for bytes in [doc.save().unwrap(), NewFile::new().all(&doc).save().unwrap()] {
+            assert_eq!(Document::open(bytes.clone()).err(), Some(Error::Locked));
+            let again = Document::open_with_password(bytes, "user").unwrap();
+            assert_eq!(again.permissions(), Ok(Permissions::NONE));
+            assert_eq!((again.page_count(), again.annotations(1).unwrap().len()), (2, 1));
+        }
+    }
+
+    #[test]
     fn redacted_text_is_gone() {
         let content = "BT /F 10 Tf 5 60 Td (SECRET) Tj 0 30 Td (public) Tj ET";
         let doc = Document::open(crate::tests::file_of(&[

@@ -246,3 +246,22 @@ test "glyphs that are drawings are not taken for those of the page before" {
     let second = d.render(file.view_of(), 1, 1.0, whole)?
     assert at(second, 5, 92) == 0xffffff && at(second, 5, 97) == 0
 }
+
+test "a missing font is asked for before anything is drawn, and only if shown text may need it" {
+    let fonts = "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Times-BoldItalic>>/G<</Type/Font/Subtype/Type1/BaseFont/Courier>>>>"
+    let whole = Tile { x: 0, y: 0, w: 100, h: 100 }
+    let file = text_page(fonts, "0 0 5 5 re f BT /F\n10 Tf 10 10 Td (Hi) Tj ET", "", [])
+    let d = Document.open(file.view_of())?
+    let out: Vec<u8> = Vec.filled(40_000, 7u8)
+    d.render_into(file.view_of(), 0, 1.0, whole, mut out)?
+    assert d.font_wanted() == .Some(7) && out[0] == 7 && out[39_999] == 7
+    d.add_font(7, [])
+    d.render_into(file.view_of(), 0, 1.0, whole, mut out)?
+    // The page never names the other font.
+    assert d.font_wanted().is_none() && out[0] == 255 && out[39_600] == 0
+    let hidden = text_page(fonts, "BT 3 Tr /F 10 Tf 10 10 Td (Hi) Tj ET", "", [])
+    let h = Document.open(hidden.view_of())?
+    out[0] = 7
+    h.render_into(hidden.view_of(), 0, 1.0, whole, mut out)?
+    assert out[0] == 255
+}

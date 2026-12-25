@@ -163,8 +163,11 @@ priv fn formatted(data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId, value:
 priv fn need_work(mut form: Form, data: [u8], mut doc: pdf.Doc, mut pages: pdf.Pages) {
     need_form(mut form, data, mut doc)
     find_widgets(mut form, data, mut doc, mut pages)
-    if !form.work.ready { form.work = work_new(data, mut doc, form, pages.len()) }
+    if form.work.is_empty() || !form.work[0].ready { form.work = [work_new(data, mut doc, form, pages.len())] }
 }
+
+/// Lends the copy out. Whoever takes it puts it back.
+priv fn take_work(mut form: Form) -> Work { form.work.pop() ?? work_blank() }
 
 /// Puts an answer in the form.
 priv fn place_answer(mut form: Form, move answer: Answer) {
@@ -448,7 +451,7 @@ priv fn chosen_items(data: [u8], mut doc: pdf.Doc, form: Form, w: Work, action: 
 /// Gives the form's scripts the time: milliseconds since 1970, on the reader's clock and in their time zone.
 pub fn Document.set_clock(mut d: Document, now: f64) {
     d.form.now = now
-    d.form.work.world.now = now
+    if !d.form.work.is_empty() { d.form.work[0].world.now = now }
 }
 
 /// Does what a click on the field with number `id` asks for, such as clearing the form. What needs the host waits in `take_requests`.
@@ -462,10 +465,10 @@ pub fn Document.press_with(mut d: Document, data: [u8], id: u64, run: fn(mut scr
     if d.form.widgets is .Some(all) { for k in 0..all.len() { if id != 0 && all[k].num.to_u64() == id { found = .Some(k); break } } }
     let .Some(k) = found else { fail refused() }
     let a = if d.form.widgets is .Some(all) { all[k].id } else { fail refused() }
-    let w = std.mem.replace(mut d.form.work, work_blank())
+    let w = take_work(mut d.form)
     click(bytes, mut d, mut w, a, w.item_of[k], true, run)
     click(bytes, mut d, mut w, a, w.item_of[k], false, run)
-    d.form.work = move w
+    d.form.work = [move w]
     d.loaded = .None
 }
 
@@ -485,28 +488,32 @@ pub fn Document.reset(mut d: Document, data: [u8]) { d.reset_with(data, script.r
 pub fn Document.reset_with(mut d: Document, data: [u8], run: fn(mut script.World, str) -> bool) {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     need_work(mut d.form, bytes, mut d.doc, mut d.pages)
-    let w = std.mem.replace(mut d.form.work, work_blank())
+    let w = take_work(mut d.form)
     let items: Vec<u64> = []
     for i in 0..w.world.items.len() { items.push(i) }
     reset_items(bytes, mut d.doc, mut d.form, mut w, items, run)
-    d.form.work = move w
+    d.form.work = [move w]
     d.loaded = .None
 }
 
 /// What the form's scripts printed, and what went wrong in them, since the last call. For whoever writes the form.
-pub fn Document.take_messages(mut d: Document) -> Vec<str> { std.mem.take(mut d.form.work.world.messages) }
+pub fn Document.take_messages(mut d: Document) -> Vec<str> { if d.form.work.is_empty() { [] } else { std.mem.take(mut d.form.work[0].world.messages) } }
 
 /// What the form asked for since the last call. The host decides, and asks the reader before anything is sent or opened.
-pub fn Document.take_requests(mut d: Document) -> Vec<script.Request> { std.mem.take(mut d.form.work.world.requests) }
+pub fn Document.take_requests(mut d: Document) -> Vec<script.Request> { if d.form.work.is_empty() { [] } else { std.mem.take(mut d.form.work[0].world.requests) } }
 
 /// Has the reason that the form gave for refusing a value wait with the requests, for hosts that only get a number.
 pub fn Document.explain(mut d: Document, e: pdf.Error) {
-    if e is .Unsupported { what } && what != "this value for this field" { d.form.work.world.ask(.Alert(what.clone())) }
+    if e is .Unsupported { what } && what != "this value for this field" {
+        if d.form.work.is_empty() { d.form.work = [work_blank()] }
+        d.form.work[0].world.ask(.Alert(what.clone()))
+    }
 }
 
 /// The names of the fields that look different since the last call.
 pub fn Document.take_changed(mut d: Document) -> Vec<str> {
     let out: Vec<str> = []
-    for i in std.mem.take(mut d.form.work.changed) { out.push(d.form.work.world.items[i].name.clone()) }
+    if d.form.work.is_empty() { return out }
+    for i in std.mem.take(mut d.form.work[0].changed) { out.push(d.form.work[0].world.items[i].name.clone()) }
     out
 }

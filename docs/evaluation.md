@@ -297,6 +297,20 @@ How this was measured, and what to be careful about:
 - PDFium draws page 1 of the mixed file faster than we do (0.8 ms against 2.2). The usual small file opens faster in all of them, see `bench/README.md`.
 - A mapped file must not be cut short while it is open.
 
+Opening alone, small files: middle of 142 test files picked at random, each time in a new process with the bytes in memory, best of 5, all engines in one
+run on 2026-12-25 (Linux VM, `bench/engines/driver.c`):
+
+| | Opening | with the library's own start |
+|---|---|---|
+| Ours | 0.099 ms | 0.156 ms |
+| Ours, before | 0.117 ms | 0.211 ms |
+| hayro | 0.090 ms | 0.092 ms |
+| PDFium | 0.131 ms | 0.226 ms |
+| MuPDF | 0.177 ms | 0.785 ms |
+
+File by file we are as fast as hayro in the geometric mean (0.99), faster in 61 of the 142. With the start counted hayro stays ahead (0.66), as it has none to
+speak of. We are furthest behind in damaged files, which are put together again when they are opened: up to 0.08 ms.
+
 About 0.3 ms of the first call in a process is Blood's runtime starting. Most of that is reading the environment, which is 21 KB on this VM; with an empty one
 it is under 0.1 ms.
 

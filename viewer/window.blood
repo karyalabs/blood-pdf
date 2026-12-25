@@ -501,7 +501,7 @@ priv fn paint_tile(mut a: App, mut doc: pdfrender.Document, data: [u8], mut font
     let tile = pdfrender.Tile { x: key.col * viewer.layout.TILE, y: key.row * viewer.layout.TILE, w: spot.w.to_u64(), h: spot.h.to_u64() }
     try {
         let canvas = doc.render(data, key.page, key.scale, tile)?
-        while fonts.supply(mut doc) { canvas = doc.render(data, key.page, key.scale, tile)? }
+        while fonts.supply(mut doc) { doc.render_into(data, key.page, key.scale, tile, mut canvas.pixels)? }
         if paper_colors(a.looks.paper) is .Some(c) { let n = canvas.pixels.len(); pdfrender.recolor(mut canvas.pixels[0..n], c.0, c.1) }
         let image = sh.upload_image(canvas.pixels.view_of(), tile.w, tile.h)
         if !image.is_none() { return .Some(image) }

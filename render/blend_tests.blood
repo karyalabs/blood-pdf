@@ -36,3 +36,12 @@ test "four pixels blend by their shares" {
     assert mix_4(0x0000_0000u32, 0x4080_10c0u32, 0, 0, 128, 0, 32768) == 0x2040_0860u32
     assert mix_4(0, 0, 0x4080_10c0u32, 0, 0, 64, 32768) == 0x1020_0430u32
 }
+
+test "putting a canvas on white is the same eight pixels at a time" {
+    let some: Vec<u8> = []
+    for a in 0..256u64 { for c in [0u64, a / 3, a] { some.push(c.to_u8()); some.push((a - c).to_u8()); some.push((c / 2).to_u8()); some.push(a.to_u8()) } }
+    some.truncate(some.len() - 12)
+    let out = some.clone()
+    put_on_white(mut out)
+    for i in 0..(some.len() / 4) { assert std.bytes.load_u32_le(out, i * 4) == over_px(std.bytes.load_u32_le(some, i * 4), 0xffff_ffff) }
+}
