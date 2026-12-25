@@ -332,15 +332,17 @@ priv fn draw_triangle(s: Shading, mut canvas: [u8], canvas_w: u64, at: Px, a0: C
     let low = if c.y > b.y { lean(b, c) } else { 0.0 }
     let width = canvas_w
     let pixels = canvas
+    let ramp = std.simd.f32x8.from_array(RAMP)
+    let (d0, d1, d2) = (ramp * std.simd.f32x8.splat(dx[0].to_f32()), ramp * std.simd.f32x8.splat(dx[1].to_f32()), ramp * std.simd.f32x8.splat(dx[2].to_f32()))
     for y in y0..y1 {
-        let fy = y.to_f64() + 0.5
+        let fy = y.to_i32().to_f64() + 0.5
         let ey = fy - a.y
         let p = a.x + ey * long
         let q = if fy < b.y { a.x + ey * top } else { b.x + (fy - b.y) * low }
         let x0 = std.num.max<u64>(px_ceil((if q < p { q } else { p }) - 0.5, at.x1), at.x0)
         let x1 = px_ceil((if q < p { p } else { q }) - 0.5, at.x1)
         if x0 >= x1 { continue }
-        let ex = x0.to_f64() + 0.5 - a.x
+        let ex = x0.to_i32().to_f64() + 0.5 - a.x
         let to = ((y - at.y0) * width + x0 - at.x0) * 4
         let v0 = a.c[0] + ex * dx[0] + ey * dy[0]
         if single {
@@ -355,7 +357,7 @@ priv fn draw_triangle(s: Shading, mut canvas: [u8], canvas_w: u64, at: Px, a0: C
         let c2 = v2.to_f32()
         // Eight at a time, the last ones too wherever there is room to put back what lies past the end.
         while x < x1 && to + 32 <= pixels.len {
-            let v = toned_8(c0, dx[0]) | (toned_8(c1, dx[1]) << 8i32) | (toned_8(c2, dx[2]) << 16i32) | std.simd.i32x8.splat(-0x0100_0000)
+            let v = toned_8(c0, d0) | (toned_8(c1, d1) << 8i32) | (toned_8(c2, d2) << 16i32) | std.simd.i32x8.splat(-0x0100_0000)
             if x1 - x >= 8 { std.simd.i32x8.store(v, mut pixels, to) } else {
                 let inside = std.simd.i32x8.splat((x1 - x).to_i32()) > std.simd.i32x8.from_array([0, 1, 2, 3, 4, 5, 6, 7])
                 std.simd.i32x8.store(std.simd.i32x8.select(inside, v, std.simd.i32x8.load(pixels, to)), mut pixels, to)
@@ -376,8 +378,8 @@ priv fn draw_triangle(s: Shading, mut canvas: [u8], canvas_w: u64, at: Px, a0: C
 }
 
 @inline
-priv fn toned_8(v: f32, step: f64) -> simd<i32, 8> {
-    let at = std.simd.f32x8.splat(v) + std.simd.f32x8.from_array(RAMP) * std.simd.f32x8.splat(step.to_f32())
+priv fn toned_8(v: f32, steps: simd<f32, 8>) -> simd<i32, 8> {
+    let at = std.simd.f32x8.splat(v) + steps
     fp_round_8(hold_8(at, std.simd.f32x8.splat(0.0f32), std.simd.f32x8.splat(255.0f32)))
 }
 

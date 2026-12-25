@@ -257,3 +257,27 @@ test "a tight picture comes out like one with four bytes for each pixel" {
         assert a == b
     }
 }
+
+test "a turned picture has every pixel in its place" {
+    for (w, h) in [(1u64, 70u64), (33, 32), (70, 1), (65, 90)] {
+        for ch in [1u64, 4] {
+            let (out, spare): (Vec<u8>, Vec<u8>) = ([], [])
+            for x in 0..w { for y in 0..h { for c in 0..ch { out.push(((x * 7 + y * 31 + c * 85) & 255).to_u8()) } } }
+            turn(mut out, mut spare, w, h, ch)
+            assert out.len() == w * h * ch
+            for y in 0..h { for x in 0..w { for c in 0..ch { assert out[(y * w + x) * ch + c].to_u64() == (x * 7 + y * 31 + c * 85) & 255 } } }
+        }
+    }
+}
+
+test "four CMYK colors at a time are the same as one" {
+    let v: [f64; 16] = [0.0, 0.3, 1.0, -0.5, 0.1, 0.99, 1.0, 2.0, 0.7, 0.0, 1.0, 0.25, 0.0, 0.4, 1.0, 0.6]
+    let four = cmyk_four(v, 0, 4)
+    for i in 0..4u64 { assert four[i] == cmyk_rgb(v[i], v[4 + i], v[8 + i], v[12 + i]) }
+}
+
+test "rounding a place up to a pixel" {
+    for (v, max, want) in [(-3.0f64, 10u64, 0u64), (0.0, 10, 0), (0.001, 10, 1), (4.0, 10, 4), (4.5, 10, 5), (9.5, 10, 10), (10.0, 10, 10), (1.0e30, 10, 10), (0.0 / 0.0, 10, 0), (3.0e9, 1 << 33, 3_000_000_000)] {
+        assert px_ceil(v, max) == want
+    }
+}

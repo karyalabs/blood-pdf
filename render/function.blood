@@ -424,8 +424,13 @@ priv fn eval_lanes(f: Function, x: [f64], n: u64, mut out: Vec<f64>, mut spare: 
             let (pu, pv) = (u - a.to_f64(), v - b.to_f64())
             let (a1, b1) = (std.num.min<u64>(a + 1, wide - 1), std.num.min<u64>(b + 1, high - 1))
             let (w0, w1, w2, w3) = ((1.0 - pu) * (1.0 - pv), pu * (1.0 - pv), (1.0 - pu) * pv, pu * pv)
+            // The four samples around the point, each with all its outputs.
+            let p = values.view_of()[((b * wide + a) * outputs)..((b * wide + a + 1) * outputs)]
+            let q = values.view_of()[((b * wide + a1) * outputs)..((b * wide + a1 + 1) * outputs)]
+            let r = values.view_of()[((b1 * wide + a) * outputs)..((b1 * wide + a + 1) * outputs)]
+            let s = values.view_of()[((b1 * wide + a1) * outputs)..((b1 * wide + a1 + 1) * outputs)]
             for k in 0..outputs {
-                let sum = w0 * values[(b * wide + a) * outputs + k].to_f64() + w1 * values[(b * wide + a1) * outputs + k].to_f64() + w2 * values[(b1 * wide + a) * outputs + k].to_f64() + w3 * values[(b1 * wide + a1) * outputs + k].to_f64()
+                let sum = w0 * p[k].to_f64() + w1 * q[k].to_f64() + w2 * r[k].to_f64() + w3 * s[k].to_f64()
                 out[at + k * LANES + j] = if k * 2 + 1 < f.range.len() { hold(sum, f.range[k * 2], f.range[k * 2 + 1]) } else { sum }
             }
         }

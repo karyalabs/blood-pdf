@@ -274,6 +274,31 @@ priv fn cmyk_rgb(c0: f64, m0: f64, y0: f64, k0: f64) -> u32 {
     pack_rgb(rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0)
 }
 
+/// `cmyk_rgb` for the four colors at `at` in `v`, which has `apart` numbers for each ink.
+priv fn cmyk_four(v: [f64], at: u64, apart: u64) -> [u32; 4] {
+    let (none, one) = (std.simd.f64x4.splat(0.0), std.simd.f64x4.splat(1.0))
+    let c = std.simd.f64x4.clamp(std.simd.f64x4.load_slice(v, at), 0.0, 1.0)
+    let m = std.simd.f64x4.clamp(std.simd.f64x4.load_slice(v, at + apart), 0.0, 1.0)
+    let y = std.simd.f64x4.clamp(std.simd.f64x4.load_slice(v, at + apart * 2), 0.0, 1.0)
+    let k = std.simd.f64x4.clamp(std.simd.f64x4.load_slice(v, at + apart * 3), 0.0, 1.0)
+    let cm = [(one - c) * (one - m), (one - c) * m, c * (one - m), c * m]
+    let yk = [(one - y) * (one - k), (one - y) * k, y * (one - k), y * k]
+    let (r, g, b) = (none, none, none)
+    for i in 0..4u64 {
+        for j in 0..4u64 {
+            let w = cm[i] * yk[j]
+            let mix = INK_MIXES[i * 4 + j]
+            r = r + w * std.simd.f64x4.splat(mix[0])
+            g = g + w * std.simd.f64x4.splat(mix[1])
+            b = b + w * std.simd.f64x4.splat(mix[2])
+        }
+    }
+    let (rs, gs, bs) = (r.to_array(), g.to_array(), b.to_array())
+    let out: [u32; 4] = [0; 4]
+    for i in 0..4u64 { out[i] = pack_rgb(rs[i] / 255.0, gs[i] / 255.0, bs[i] / 255.0) }
+    out
+}
+
 /// `cmyk_rgb` for a line of pixels with a byte for each ink in the first four of `step`. An ink of byte `v` is
 /// `low + v * gain`.
 @overflow(wrap)
