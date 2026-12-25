@@ -1,0 +1,395 @@
+/// The comments on a page: listing, adding, changing and deleting them, and undoing that. A changed one becomes a new object beside
+/// the parsed file, and a list for its page takes the place of the page's own; `marks_save.blood` writes both out.
+namespace pdfrender
+
+@derive(Copy, Eq, Show)
+pub enum AnnotationKind { Note, Highlight, Underline, Squiggly, StrikeOut, FreeText, Line, Rectangle, Ellipse, Polygon, PolyLine, Ink, Stamp, Caret, File, Other }
+
+/// What an end of a line looks like. The `R` ones point back along it.
+@derive(Copy, Eq, Show)
+pub enum LineEnd { None, Square, Circle, Diamond, OpenArrow, ClosedArrow, Butt, ROpenArrow, RClosedArrow, Slash }
+
+/// Names in the file, in the order of the two above.
+priv const MARK_NAMES: [str; 15] = ["Text", "Highlight", "Underline", "Squiggly", "StrikeOut", "FreeText", "Line", "Square", "Circle", "Polygon", "PolyLine", "Ink", "Stamp", "Caret", "FileAttachment"]
+priv const MARK_KINDS: [AnnotationKind; 15] = [.Note, .Highlight, .Underline, .Squiggly, .StrikeOut, .FreeText, .Line, .Rectangle, .Ellipse, .Polygon, .PolyLine, .Ink, .Stamp, .Caret, .File]
+priv const END_NAMES: [str; 10] = ["None", "Square", "Circle", "Diamond", "OpenArrow", "ClosedArrow", "Butt", "ROpenArrow", "RClosedArrow", "Slash"]
+priv const END_KINDS: [LineEnd; 10] = [.None, .Square, .Circle, .Diamond, .OpenArrow, .ClosedArrow, .Butt, .ROpenArrow, .RClosedArrow, .Slash]
+
+/// A comment on a page: a note, marked text, a shape or a stamp. Places are in points on the page as shown, from its top left corner.
+@derive(Eq, Show)
+pub struct Annotation {
+    /// What the calls that change it want. A new one has 0 until it is added.
+    pub id: u64,
+    pub kind: AnnotationKind,
+    /// The box it fills. A shape that `points` give is moved and stretched along when only this changes.
+    pub area: Area,
+    /// Pairs of x and y. Four corners for each patch of marked text (top left, top right, bottom left, bottom right of the letters),
+    /// the two ends of a line, the corners of a polygon, or the strokes of ink. Empty for the others.
+    pub points: Vec<Vec<f64>>,
+    pub text: str,
+    pub author: str,
+    pub subject: str,
+    /// Dates like `2024-05-31T09:30:00+02:00`; the host knows the time, and gives them.
+    pub created: str,
+    pub modified: str,
+    /// The icon of a note or the words of a stamp, such as `Approved`.
+    pub name: str,
+    /// 0xRRGGBB, of the lines or of the letters of a text box. `None` leaves it to the program that shows it.
+    pub color: Option<u32>,
+    pub fill: Option<u32>,
+    /// 0 to 1.
+    pub opacity: f64,
+    /// Of the lines, in points.
+    pub width: f64,
+    pub dashed: bool,
+    /// The size of a text box's letters.
+    pub size: f64,
+    pub start: LineEnd,
+    pub end: LineEnd,
+    /// The annotation this one answers, or 0.
+    pub reply_to: u64,
+    pub locked: bool,
+    pub hidden: bool,
+}
+
+pub fn Annotation.new(kind: AnnotationKind, area: Area) -> Annotation {
+    Annotation {
+        id: 0, kind, area, points: [], text: "", author: "", subject: "", created: "", modified: "", name: "", color: .None, fill: .None, opacity: 1.0,
+        width: 1.0, dashed: false, size: 12.0, start: .None, end: .None, reply_to: 0, locked: false, hidden: false,
+    }
+}
+
+/// An annotation in a page's list, of any kind.
+@derive(Copy)
+priv struct MarkEntry {
+    /// What hosts call it: its object number, or a number of ours for one that has none yet.
+    priv key: u64,
+    /// 0 for one that is not an object of its own.
+    priv num: u32,
+    priv gen: u16,
+    priv id: pdf.ObjId,
+    /// `key` of the one it answers, or 0.
+    priv answers: u64,
+    /// It differs from the file's.
+    priv changed: bool,
+}
+
+/// One change, which turned a page's list from one state into another.
+priv struct MarkStep {
+    priv page: u32,
+    priv before: Vec<MarkEntry>,
+    priv after: Vec<MarkEntry>,
+}
+
+priv struct Marks {
+    /// The lists of the pages where something changed, by the page's object number.
+    priv pages: Map<u32, Vec<MarkEntry>>,
+    priv done: Vec<MarkStep>,
+    priv undone: Vec<MarkStep>,
+    /// How many were added, which numbers the next.
+    priv added: u64,
+}
+
+/// Keys of added ones start here, and of those written inside their page's object there.
+priv const ADDED_KEYS: u64 = 1 << 32
+priv const INNER_KEYS: u64 = 1 << 62
+
+priv fn marks_new() -> Marks { Marks { pages: Map.new(), done: [], undone: [], added: 0 } }
+
+/// What page `p` lists, as it is now.
+priv fn marks_on(data: [u8], mut doc: pdf.Doc, marks: Marks, p: pdf.PageInfo) -> Vec<MarkEntry> {
+    if marks.pages.get_cloned(p.obj_num) is .Some(list) { return list }
+    let out: Vec<MarkEntry> = []
+    let .Some(page) = (try pdf.get_obj(data, mut doc, p.obj_num)).ok() else { return out }
+    let .Some(list) = (try dict_find(data, mut doc, page, "Annots")).ok() ?? .None else { return out }
+    for i in 0..array_len(doc, list) {
+        let .Some(id) = (try array_item(data, mut doc, list, i)).ok() ?? .None else { continue }
+        // PDFium reads no further than an empty place.
+        if pdf.arena_get(doc.arena, id) is .Null { continue }
+        let (num, gen) = if raw_item(doc, list, i) is .Some(raw) { reference_of(doc, raw) } else { (0u32, 0u16) }
+        let key = if num != 0 { num.to_u64() } else { INNER_KEYS | (p.obj_num.to_u64() << 24) | (i & 0xff_ffff) }
+        out.push(MarkEntry { key, num, gen, id, answers: 0, changed: false })
+    }
+    for e in mut out { if raw_entry(data, doc, e.id, "IRT") is .Some(raw) { e.answers = reference_of(doc, raw).0.to_u64() } }
+    out
+}
+
+priv fn mark_kind(data: [u8], mut doc: pdf.Doc, a: pdf.ObjId) -> AnnotationKind {
+    let name = (try name_at(data, mut doc, a, "Subtype")).ok() ?? ""
+    for i in 0..15u64 { if name == MARK_NAMES[i] { return MARK_KINDS[i] } }
+    .Other
+}
+
+priv fn mark_name(k: AnnotationKind) -> str {
+    for i in 0..15u64 { if k == MARK_KINDS[i] { return MARK_NAMES[i].clone() } }
+    ""
+}
+
+/// Marks that lie on text.
+priv fn on_text(k: AnnotationKind) -> bool { k is .Highlight | .Underline | .Squiggly | .StrikeOut }
+
+/// The annotations of page `index`, which must be below `page_count`, in drawing order, answers to others among them. Links, form
+/// fields and what this module cannot write are left out.
+pub fn Document.annotations(mut d: Document, data: [u8], index: u64) -> Vec<Annotation> fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let info = d.pages.at(bytes, mut d.doc, index)?
+    let view = page_view(bytes, mut d.doc, info)?
+    let out: Vec<Annotation> = []
+    for e in marks_on(bytes, mut d.doc, d.marks, info) {
+        if move ((try annotation_of(bytes, mut d.doc, e, view)).ok() ?? .None) is .Some(a) { out.push(move a) }
+    }
+    out
+}
+
+priv fn annotation_of(data: [u8], mut doc: pdf.Doc, e: MarkEntry, view: PageView) -> Option<Annotation> fails { pdf.Error } {
+    let id = e.id
+    let kind = mark_kind(data, mut doc, id)
+    // Reviews such as "accepted" are kept as notes on notes.
+    if kind is .Other || dict_find(data, mut doc, id, "StateModel")?.is_some() { return .None }
+    let corners = list_at(data, mut doc, id, "Rect", 4)? ?? []
+    if corners.len() < 4 { return .None }
+    let a = Annotation.new(kind, area_on_page(view, corners[0], corners[1], corners[2], corners[3]))
+    a.id = e.key
+    a.reply_to = e.answers
+    let to = view.transform(1.0)
+    match kind {
+        .Highlight | .Underline | .Squiggly | .StrikeOut => {
+            let v = list_at(data, mut doc, id, "QuadPoints", MAX_POINTS)? ?? []
+            for q in 0..(v.len() / 8) { a.points.push(points_through(to, v.view_of()[(q * 8)..(q * 8 + 8)])) }
+        },
+        .Line => a.points.push(points_through(to, (list_at(data, mut doc, id, "L", 4)? ?? []).view_of())),
+        .Polygon | .PolyLine => a.points.push(points_through(to, (list_at(data, mut doc, id, "Vertices", MAX_POINTS)? ?? []).view_of())),
+        .Ink => if dict_find(data, mut doc, id, "InkList")? is .Some(lists) {
+            for i in 0..std.num.min<u64>(array_len(doc, lists), MAX_POINTS) {
+                if array_item(data, mut doc, lists, i)? is .Some(list) { a.points.push(points_through(to, list_numbers(data, mut doc, list, MAX_POINTS)?.view_of())) }
+            }
+        },
+        _ => {},
+    }
+    a.text = scalars_str(even_lines(markup_text(data, mut doc, id)?.view_of()).view_of())
+    a.author = line_at(data, mut doc, id, "T")?
+    a.subject = line_at(data, mut doc, id, "Subj")?
+    a.created = iso_date(line_at(data, mut doc, id, "CreationDate")?)
+    a.modified = iso_date(line_at(data, mut doc, id, "M")?)
+    a.name = name_at(data, mut doc, id, "Name")?
+    a.opacity = clamp01(number_at(data, mut doc, id, "CA")? ?? 1.0)
+    let b = border_of(data, mut doc, id)?
+    a.width = b.width
+    a.dashed = b.style == "D"
+    if kind is .FreeText {
+        a.fill = rgb_at(data, mut doc, id, "C")?
+        let (size, color) = da_parts(string_at(data, mut doc, id, "DA")?)
+        a.size = size
+        a.color = color
+    } else {
+        a.color = rgb_at(data, mut doc, id, "C")?
+        a.fill = rgb_at(data, mut doc, id, "IC")?
+    }
+    if (kind is .Line | .PolyLine) && dict_find(data, mut doc, id, "LE")? is .Some(ends) {
+        if array_item(data, mut doc, ends, 0)? is .Some(one) { a.start = end_named(name_text(data, doc, one)) }
+        if array_item(data, mut doc, ends, 1)? is .Some(one) { a.end = end_named(name_text(data, doc, one)) }
+    }
+    let flags = (number_at(data, mut doc, id, "F")? ?? 0.0).to_i64()
+    a.locked = flags & (READ_ONLY_MARK | LOCKED) != 0
+    a.hidden = flags & (HIDDEN | NO_VIEW) != 0
+    .Some(a)
+}
+
+priv const PRINTED: i64 = 4
+/// Notes keep their size and stay upright, as other programs write them.
+priv const KEEPS_SIZE: i64 = 8 | 16
+priv const READ_ONLY_MARK: i64 = 64
+priv const LOCKED: i64 = 128
+
+priv fn end_named(name: str) -> LineEnd {
+    for i in 0..10u64 { if name == END_NAMES[i] { return END_KINDS[i] } }
+    .None
+}
+
+priv fn points_through(t: svg.Transform, v: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..(v.len() / 2) {
+        let p = t.apply(v[i * 2], v[i * 2 + 1])
+        out.push(p.x)
+        out.push(p.y)
+    }
+    out
+}
+
+/// The color in array `key`: gray, RGB or CMYK by its length.
+priv fn rgb_at(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<u32> fails { pdf.Error } {
+    let .Some(v) = list_at(data, mut doc, dict, key, 4)? else { return .None }
+    rgb_from(v.view_of())
+}
+
+priv fn rgb_from(v: [f64]) -> Option<u32> {
+    let c: [f64; 3] = match v.len() {
+        1 => [v[0], v[0], v[0]],
+        3 => [v[0], v[1], v[2]],
+        4 => [(1.0 - v[0]) * (1.0 - v[3]), (1.0 - v[1]) * (1.0 - v[3]), (1.0 - v[2]) * (1.0 - v[3])],
+        _ => return .None,
+    }
+    let out: u32 = 0
+    for i in 0..3u64 { out = (out << 8) | (clamp01(c[i]) * 255.0 + 0.5).to_u32() }
+    .Some(out)
+}
+
+/// The size and the color that the text operators `da` set.
+priv fn da_parts(da: str) -> (f64, Option<u32>) {
+    let size: f64 = 12.0
+    let color: Option<u32> = .Some(0)
+    let given: Vec<f64> = []
+    for word in da.replace("/", " /").split(" ") {
+        if word.is_empty() { continue }
+        if word.starts_with("/") { given.clear(); continue }
+        let v = (try std.num.parse_f64(word)).ok()
+        if v is .Some(n) { given.push(n); continue }
+        if word == "Tf" && given.len() == 1 && given[0] > 0.0 { size = given[0] }
+        if word == "g" || word == "rg" || word == "k" { color = rgb_from(given.view_of()) }
+        given.clear()
+    }
+    (size, color)
+}
+
+/// Puts `a` on page `index`, above what is there, and answers its number. Fails for a kind that needs points and has none.
+pub fn Document.add_annotation(mut d: Document, data: [u8], index: u64, a: Annotation) -> u64 fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let info = d.pages.at(bytes, mut d.doc, index)?
+    let view = page_view(bytes, mut d.doc, info)?
+    let before = marks_on(bytes, mut d.doc, d.marks, info)
+    if a.reply_to != 0 && find_mark(before.view_of(), a.reply_to).is_none() { fail no_annotation() }
+    let key = ADDED_KEYS + d.marks.added
+    let text = new_mark(a, view, key)?
+    let id = made_object(bytes, mut d.doc, text.view_of())?
+    d.marks.added += 1
+    let after = before.clone()
+    after.push(MarkEntry { key, num: 0, gen: 0, id, answers: a.reply_to, changed: true })
+    d.change_marks(data, index, move before, move after)
+    key
+}
+
+/// Makes annotation `a.id` look and say what `a` does. What stays the same is left as the file has it, and so is a drawing of its
+/// own as long as nothing it shows changes. Its kind and what it answers cannot change.
+pub fn Document.change_annotation(mut d: Document, data: [u8], a: Annotation) fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let (index, i) = d.find_annotation(data, a.id)?
+    let info = d.pages.at(bytes, mut d.doc, index)?
+    let view = page_view(bytes, mut d.doc, info)?
+    let before = marks_on(bytes, mut d.doc, d.marks, info)
+    let .Some(now) = annotation_of(bytes, mut d.doc, before[i], view)? else { fail no_annotation() }
+    let .Some(text) = changed_mark(bytes, mut d.doc, before[i].id, now, a, view)? else { return }
+    let after = before.clone()
+    after[i].id = made_object(bytes, mut d.doc, text.view_of())?
+    after[i].changed = true
+    d.change_marks(data, index, move before, move after)
+}
+
+/// Deletes an annotation, with the answers to it.
+pub fn Document.delete_annotation(mut d: Document, data: [u8], id: u64) fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let (index, _) = d.find_annotation(data, id)?
+    let info = d.pages.at(bytes, mut d.doc, index)?
+    let before = marks_on(bytes, mut d.doc, d.marks, info)
+    let gone: Set<u64> = Set.new()
+    gone.insert(id)
+    // An answer can stand before what it answers.
+    loop {
+        let more = false
+        for e in before {
+            if gone.contains(e.key) { continue }
+            // The window that a note opens in belongs to it.
+            let above = if e.answers != 0 { e.answers } else if raw_entry(bytes, d.doc, e.id, "Parent") is .Some(raw) && (try name_at(bytes, mut d.doc, e.id, "Subtype")).ok() == .Some("Popup") { reference_of(d.doc, raw).0.to_u64() } else { 0 }
+            if above != 0 && gone.contains(above) { gone.insert(e.key); more = true }
+        }
+        if !more { break }
+    }
+    let after: Vec<MarkEntry> = []
+    for e in before { if !gone.contains(e.key) { after.push(e) } }
+    d.change_marks(data, index, move before, move after)
+}
+
+/// Takes back the last change to an annotation, or with `redo` puts back the last one taken back. Answers the page it was on, or
+/// `None` when there is nothing to do.
+pub fn Document.undo_annotation(mut d: Document, data: [u8], redo: bool) -> Option<u64> {
+    let step = (if redo { try d.marks.undone.pop() } else { try d.marks.done.pop() }).ok()?
+    let page = step.page
+    d.marks.pages.insert(page, if redo { step.after.clone() } else { step.before.clone() })
+    if redo { d.marks.done.push(move step) } else { d.marks.undone.push(move step) }
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let _ = try d.pages.walk(bytes, mut d.doc)
+    let all = d.pages.list()
+    let index = for i in 0..all.len() { if all[i].obj_num == page { break Option<u64>.Some(i) } } else { .None }
+    if index is .Some(i) { d.show_marks(data, i) }
+    index
+}
+
+/// Whether there is a change to an annotation to take back, and one to put back.
+pub fn Document.can_undo(d: Document) -> (bool, bool) { (!d.marks.done.is_empty(), !d.marks.undone.is_empty()) }
+
+priv fn no_annotation() -> pdf.Error { .Unsupported { what: "this change to an annotation" } }
+
+priv fn find_mark(list: [MarkEntry], key: u64) -> Option<u64> {
+    for i in 0..list.len() { if list[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// The page annotation `id` is on, and its place in the page's list.
+priv fn Document.find_annotation(mut d: Document, data: [u8], id: u64) -> (u64, u64) fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    // The page looked at last is the likely one.
+    let first = if d.loaded is .Some(l) { l.index } else { 0 }
+    for k in 0..d.pages.len() {
+        let index = (first + k) % d.pages.len()
+        let info = d.pages.at(bytes, mut d.doc, index)?
+        let list = marks_on(bytes, mut d.doc, d.marks, info)
+        let .Some(i) = find_mark(list.view_of(), id) else { continue }
+        if mark_kind(bytes, mut d.doc, list[i].id) is .Other { break }
+        return (index, i)
+    }
+    fail no_annotation()
+}
+
+priv fn Document.change_marks(mut d: Document, data: [u8], index: u64, move before: Vec<MarkEntry>, move after: Vec<MarkEntry>) {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let .Some(info) = (try d.pages.at(bytes, mut d.doc, index)).ok() else { return }
+    let page = info.obj_num
+    d.marks.pages.insert(page, after.clone())
+    d.marks.undone.clear()
+    d.marks.done.push(MarkStep { page, before: move before, after: move after })
+    d.show_marks(data, index)
+}
+
+/// Has page `index` draw its annotations as they are now, if it is the one at hand.
+priv fn Document.show_marks(mut d: Document, data: [u8], index: u64) {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    if d.loaded is .Some(l) { if l.index != index { return } } else { return }
+    need_form(mut d.form, bytes, mut d.doc)
+    let .Some(info) = (try d.pages.at(bytes, mut d.doc, index)).ok() else { return }
+    let annots = page_appearances(bytes, mut d.doc, d.form, d.marks, info, d.r.layers)
+    if move std.mem.take(mut d.loaded) is .Some(l) { l.annots = move annots; d.loaded = .Some(move l) }
+}
+
+/// Moves what was changed over to `new`, another reading of the same file, whose objects have the same numbers.
+priv fn marks_moved(old_data: [u8], mut old: pdf.Doc, data: [u8], mut doc: pdf.Doc, mut m: Marks) {
+    let known: Map<pdf.ObjId, pdf.ObjId> = Map.new()
+    for step in mut m.done { entries_moved(old_data, mut old, data, mut doc, mut step.before, mut known); entries_moved(old_data, mut old, data, mut doc, mut step.after, mut known) }
+    for step in mut m.undone { entries_moved(old_data, mut old, data, mut doc, mut step.before, mut known); entries_moved(old_data, mut old, data, mut doc, mut step.after, mut known) }
+    let pages: Map<u32, Vec<MarkEntry>> = Map.new()
+    for num in m.pages.keys_view() {
+        let list = m.pages.get_cloned(num) ?? []
+        entries_moved(old_data, mut old, data, mut doc, mut list, mut known)
+        pages.insert(num, move list)
+    }
+    m.pages = move pages
+}
+
+priv fn entries_moved(old_data: [u8], mut old: pdf.Doc, data: [u8], mut doc: pdf.Doc, mut list: Vec<MarkEntry>, mut known: Map<pdf.ObjId, pdf.ObjId>) {
+    for e in mut list {
+        if known.get_cloned(e.id) is .Some(to) { e.id = to; continue }
+        let text = std.bytes.Bytes.new()
+        write_open(mut text, old_data, mut old, no_lock(e.id), e.id, 0, 0)
+        let .Some(to) = (try made_object(data, mut doc, text.view_of())).ok() else { continue }
+        known.insert(e.id, to)
+        e.id = to
+    }
+}

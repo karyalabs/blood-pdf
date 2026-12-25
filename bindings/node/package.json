@@ -1,0 +1,10 @@
+{
+  "name": "blood-pdf",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Reads and draws PDFs with the Blood PDF engine, in Node and in browsers",
+  "type": "module",
+  "exports": { ".": { "types": "./index.d.ts", "default": "./index.mjs" }, "./pdfrender.wasm": "./pdfrender.wasm" },
+  "files": ["index.mjs", "index.d.ts", "native.mjs", "pdfrender.wasm"],
+  "engines": { "node": ">=20" }
+}

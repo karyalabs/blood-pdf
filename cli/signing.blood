@@ -1,0 +1,78 @@
+/// Checking signatures from the command line.
+namespace cli
+
+priv fn time_or(t: Option<i64>, other: str) -> str { if t is .Some(v) { pdfsign.time_text(v) } else { other.clone() } }
+
+priv fn print_signatures(data: [u8], password: [u8]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.TlsRoots } fails { pdf.Error } {
+    let doc = pdfrender.Document.open_with(data, password)?
+    let trust = hosttrust.trust()
+    let all = pdfsign.check(mut doc, data, trust)?
+    if all.is_empty() { print_line("no signatures") }
+    let code: u8 = 0
+    for r in all {
+        let verdict = match r.verdict { .Valid => "valid", .Unsure => "unsure", .Invalid => "invalid" }
+        if r.verdict != .Valid { code = 3 }
+        print_line("$verdict: ${r.field}: ${r.summary}")
+        if !r.signer_details.is_empty() { print_line("  signer: ${r.signer_details}; issued by ${r.issuer}") }
+        print_line("  covers ${r.covers} of ${data.len()} bytes; proven time: ${time_or(r.proven_time, "none")}")
+        for c in r.checks {
+            let mark = match c.outcome { .Passed => "ok", .Failed => "FAILED", .Unknown => "not checked" }
+            print_line("  $mark: ${c.text}")
+        }
+    }
+    code
+}
+
+/// Does what is asked when it is about signatures, and gives the exit code: 3 when a signature is not valid or not certain.
+priv fn signing(a: Vec<str>) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.TlsRoots, std.sys.Random } {
+    if a.len() >= 5 && a[2] == "sign" {
+        return .Some(sign_file(a) catch { e => {
+            std.sys.Stdio.eprintln(match e {
+                .Malformed => "The certificate file is damaged, or not one.",
+                .Password => "The certificate file needs its password in BLOOD_PDF_KEY_PASSWORD.",
+                .Unsupported { what } => "Cannot sign: $what",
+            })
+            1
+        } })
+    }
+    if a.len() != 3 || a[2] != "signatures" { return .None }
+    let data = std.sys.Fs.read(a[0]) catch { _ => { std.sys.Stdio.eprintln("read failed"); return .Some(1) } }
+    let password = std.bytes.of_str(std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? "")
+    .Some(print_signatures(data.view_of(), password.view_of()) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); 1 } })
+}
+
+/// `FILE PAGE sign OUT KEY [at=LEFT,TOP,RIGHT,BOTTOM] [field=NAME] [reason=TEXT] [place=TEXT] [permits=1|2|3] [certs=PEM]`
+priv fn sign_file(a: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { pdfsign.Error } {
+    let data = std.sys.Fs.read(a[0]) catch { _ => fail .Unsupported { what: "no file ${a[0]}" } }
+    if (try std.sys.Fs.read(a[3])).is_ok() { fail .Unsupported { what: "${a[3]} is already there" } }
+    let key = std.sys.Fs.read(a[4]) catch { _ => fail .Unsupported { what: "no file ${a[4]}" } }
+    let wish = pdfsign.Wish { field: "", reason: "", location: "", page: std.num.max<u64>(std.num.parse_u64(a[1]) ?? 1, 1) - 1 }
+    let more: Vec<u8> = []
+    for i in 5..a.len() {
+        let eq = a[i].find("=") catch { _ => fail .Unsupported { what: "option ${a[i]}" } }
+        let value = a[i][(eq + 1)..a[i].len()].clone()
+        match a[i][0..eq] {
+            "field" => wish.field = move value,
+            "reason" => wish.reason = move value,
+            "place" => wish.location = move value,
+            "permits" => {
+                wish.permits = std.num.parse_u64(value) ?? 0
+                if wish.permits < 1 || wish.permits > 3 { fail .Unsupported { what: "permits $value, which is not 1, 2 or 3" } }
+            },
+            "certs" => more = std.sys.Fs.read(value) catch { _ => fail .Unsupported { what: "no file $value" } },
+            "at" => {
+                let n: Vec<f64> = []
+                for p in value.split(",") { n.push(std.num.parse_f64(p) ?? 0.0) }
+                if n.len() != 4 || n[2] <= n[0] || n[3] <= n[1] { fail .Unsupported { what: "place $value" } }
+                wish.area = .Some(pdfrender.Area { x0: n[0], y0: n[1], x1: n[2], y1: n[3] })
+            },
+            _ => fail .Unsupported { what: "option ${a[i]}" },
+        }
+    }
+    let who = pdfsign.Signer.open(key.view_of(), more.view_of(), std.sys.Env.var("BLOOD_PDF_KEY_PASSWORD") ?? "")?
+    let password = std.bytes.of_str(std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? "")
+    let doc = pdfrender.Document.open_with(data.view_of(), password.view_of()) catch { e => fail .Unsupported { what: pdf.format_pdf_error(e) } }
+    let out = pdfsign.sign(mut doc, data.view_of(), who, wish, std.time.wall_ns() / 1_000_000_000)?
+    std.sys.Fs.write(a[3], out) catch { _ => fail .Unsupported { what: "cannot write ${a[3]}" } }
+    0
+}

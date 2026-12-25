@@ -36,7 +36,7 @@ test "membership dictionaries combine layers" {
         ("/OCGs[7 0 R 8 0 R]", true), ("/OCGs[7 0 R 8 0 R]/P/AllOn", false), ("/OCGs[7 0 R 8 0 R]/P/AnyOff", true),
         ("/OCGs 7 0 R/P/AllOff", true), ("/OCGs 7 0 R", false), ("", true),
         ("/VE[/And 7 0 R 8 0 R]", false), ("/VE[/Or 7 0 R 8 0 R]", true), ("/VE[/And 8 0 R[/Not 7 0 R]]", true),
-    ] { assert still_red("/OFF[7 0 R]", rule, body)? != shown }
+    ] { assert still_red("/AS[]/OFF[7 0 R]", rule, body)? != shown }
 }
 
 test "a reader can switch layers" {
@@ -48,4 +48,9 @@ test "a reader can switch layers" {
     assert all.len() == 1 && !all[0].shown && std.bytes.eq(all[0].name.view_of(), "First")
     d.show_layer(0, true)
     assert at(d.render(file.view_of(), 0, 1.0, page)?, 10, 10) == 0xff0000
+}
+
+test "a layer whose use for viewing is off starts hidden without being asked for" {
+    assert still_red("", "", "/OC /B BDC $COVER EMC")?
+    assert !still_red("", "", "/OC /A BDC $COVER EMC")?
 }

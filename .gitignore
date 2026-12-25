@@ -5,3 +5,7 @@ target/
 __pycache__/
 corpus/
 /blood-pdf
+/bindings/lib/
+/bindings/node/pdfrender.wasm
+/bindings/swift/.build/
+sign/wycheproof_generated_tests.blood

@@ -1,0 +1,99 @@
+namespace pdfrender
+
+/// A 612 by 792 page in Helvetica with the marked content `body` and the structure `tree`, which begins at object 6.
+priv fn tagged(body: str, tree: [str], more: str) -> Vec<u8> {
+    let parts: Vec<str> = [
+        "<</Type/Catalog/Pages 2 0 R/StructTreeRoot 6 0 R/Lang(en-GB)>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R/B<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>>>>>$more>>",
+        stream("", body),
+        "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+    ]
+    for t in tree { parts.push(t.clone()) }
+    pdf_of(parts.view_of())
+}
+
+/// Reads page 1 without any stand-in font, so letters have the widths of the standard ones.
+priv fn read_page(file: Vec<u8>) -> PageText fails { pdf.Error } {
+    let d = Document.open(file.view_of())?
+    let t = d.page_text(file.view_of(), 0)?
+    while d.font_wanted() is .Some(slot) { d.add_font(slot, []); t = d.page_text(file.view_of(), 0)? }
+    t
+}
+
+priv fn write_out(file: Vec<u8>, format: Format) -> str fails { pdf.Error } {
+    let d = Document.open(file.view_of())?
+    let s = d.export(file.view_of(), 0, 9, format)?
+    while d.font_wanted() is .Some(slot) { d.add_font(slot, []); s = d.export(file.view_of(), 0, 9, format)? }
+    s
+}
+
+priv fn at_line(x: u64, y: u64, s: str) -> str { "BT /F 10 Tf $x $y Td ($s) Tj ET " }
+
+/// A plain page of the lines given.
+priv fn plain_page(body: str) -> Vec<u8> { tagged(body, ["<<>>"], "") }
+
+test "tags give the order, the roles, the language and what a picture shows" {
+    let body = "/P<</MCID 1>>BDC ${at_line(50, 700, "Second")}EMC /Artifact BMC ${at_line(50, 760, "Header")}EMC /H1<</MCID 0>>BDC ${at_line(50, 100, "First")}EMC /Figure<</MCID 2>>BDC 0 0 m 9 9 l S EMC"
+    let file = tagged(body, [
+        "<</Type/StructTreeRoot/K 7 0 R/RoleMap<</Big/H2>>>>", "<</S/Document/K[8 0 R 9 0 R 10 0 R]/P 6 0 R>>",
+        "<</S/Big/P 7 0 R/Pg 3 0 R/K 0>>", "<</S/P/P 7 0 R/Pg 3 0 R/K[1]/Lang(fr)>>", "<</S/Figure/P 7 0 R/Pg 3 0 R/K 2/Alt(A line)>>",
+    ], "")
+    let t = read_page(file)?
+    assert t.copied(0, 12) == "First\n\nSecond"
+    assert t.nodes[0].role is .Heading && t.nodes[0].level == 2 && t.nodes[0].lang == "en-GB"
+    assert t.nodes[1].role is .Paragraph && t.nodes[1].lang == "fr"
+    assert t.nodes[2].role is .Figure && t.nodes[2].alt == "A line"
+    assert write_out(file, .Markdown)? == "## First\n\nSecond\n\n![A line]()\n\nHeader\n"
+}
+
+test "a tagged table keeps its empty cells and its spans" {
+    let body = "/TD<</MCID 0>>BDC ${at_line(50, 700, "a|b")}EMC /TD<</MCID 1>>BDC ${at_line(90, 680, "c")}EMC"
+    let file = tagged(body, [
+        "<</Type/StructTreeRoot/K 7 0 R>>", "<</S/Table/P 6 0 R/Pg 3 0 R/K[8 0 R 9 0 R]>>",
+        "<</S/TR/P 7 0 R/K[10 0 R]>>", "<</S/TR/P 7 0 R/K[11 0 R 12 0 R]>>",
+        "<</S/TH/P 8 0 R/K 0/A<</O/Table/ColSpan 2>>>>", "<</S/TD/P 9 0 R>>", "<</S/TD/P 9 0 R/K 1>>",
+    ], "")
+    assert write_out(file, .Markdown)? == "| a\\|b | |\n| --- | --- |\n|  | c |\n"
+    assert write_out(file, .Html)?.contains("<th colspan=\"2\">a|b</th>")
+}
+
+test "text given in place of glyphs is what is read" {
+    let file = plain_page("BT /F 10 Tf 50 700 Td /Span<</ActualText(fi)>>BDC (X) Tj EMC (ne) Tj ET")
+    let t = read_page(file)?
+    assert t.copied(0, 9) == "fine"
+    assert t.chars[0].x0 == 50.0 && t.chars[1].x1 == t.chars[2].x0
+}
+
+test "columns are read one after the other, and paragraphs come out whole" {
+    let body = at_line(200, 750, "One line above both columns of the page")
+    let k: u64 = 0
+    while k < 5 {
+        // The two columns are drawn line by line, across the page.
+        body.push(at_line(50, 700 - k * 12, "left column text that goes on ${k}"))
+        body.push(at_line(320, 700 - k * 12, "right column text that goes on ${k}"))
+        k += 1
+    }
+    let s = write_out(plain_page(body), .Plain)?
+    assert s == "One line above both columns of the page\n\nleft column text that goes on 0 left column text that goes on 1 left column text that goes on 2 left column text that goes on 3 left column text that goes on 4\n\nright column text that goes on 0 right column text that goes on 1 right column text that goes on 2 right column text that goes on 3 right column text that goes on 4\n"
+}
+
+test "headings, lists and tables are told from how they are set" {
+    let body = "BT /F 20 Tf 50 740 Td (Big title) Tj ET ${at_line(50, 700, "Some words of the text, long enough to be the usual size.")}"
+    for (y, a, b) in [(660u64, "1.", "first"), (646, "2.", "second")] { body.push(at_line(50, y, a)); body.push(at_line(64, y, b)) }
+    for (y, a, b, c) in [(600u64, "Name", "Size", "Age"), (586, "Ann", "12", "40"), (572, "Bob", "15", "38")] {
+        body.push(at_line(50, y, a)); body.push(at_line(150, y, b)); body.push(at_line(250, y, c))
+    }
+    assert write_out(plain_page(body), .Markdown)? == "# Big title\n\nSome words of the text, long enough to be the usual size.\n\n1. first\n2. second\n\n| Name | Size | Age |\n| --- | --- | --- |\n| Ann | 12 | 40 |\n| Bob | 15 | 38 |\n"
+}
+
+test "HTML is escaped, and only safe links are kept" {
+    let link = "/Annots[<</Subtype/Link/Rect[40 695 80 712]/A<</S/URI/URI(https://a.b/?c&d)>>>><</Subtype/Link/Rect[40 595 80 612]/A<</S/URI/URI(javascript:x)>>>>]"
+    let s = write_out(tagged("${at_line(50, 700, "a<b")}${at_line(50, 600, "bad")}", ["<<>>"], link), .Html)?
+    assert s.contains("<p><a href=\"https://a.b/?c&amp;d\">a&lt;b</a></p>") && s.contains("<p>bad</p>")
+}
+
+test "a structure that contains itself, or lies about the page, does no harm" {
+    let loops = tagged(at_line(50, 700, "Still here"), ["<</Type/StructTreeRoot/K 7 0 R>>", "<</S/P/P 6 0 R/Pg 3 0 R/K[7 0 R 8 0 R 5]>>", "<</S/P/K[7 0 R 8 0 R]>>"], "")
+    assert read_page(loops)?.copied(0, 10) == "Still here"
+}

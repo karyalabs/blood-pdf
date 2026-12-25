@@ -159,9 +159,9 @@ priv fn formatted(data: [u8], mut doc: pdf.Doc, form: Form, a: pdf.ObjId, value:
 }
 
 /// Has the fields and their copy ready.
-priv fn need_work(mut form: Form, data: [u8], mut doc: pdf.Doc, pages: Vec<pdf.PageInfo>) {
+priv fn need_work(mut form: Form, data: [u8], mut doc: pdf.Doc, mut pages: pdf.Pages) {
     need_form(mut form, data, mut doc)
-    find_widgets(mut form, data, mut doc, pages)
+    find_widgets(mut form, data, mut doc, mut pages)
     if !form.work.ready { form.work = work_new(data, mut doc, form, pages.len()) }
 }
 
@@ -357,7 +357,7 @@ priv fn serve(data: [u8], mut doc: pdf.Doc, mut form: Form, mut w: Work, run: fn
 }
 
 /// Runs `action` and those that follow it.
-priv fn run_actions(data: [u8], mut doc: pdf.Doc, mut form: Form, mut w: Work, places: Places, pages: Vec<pdf.PageInfo>, first: pdf.ObjId, event: str, item: Option<u64>, run: fn(mut script.World, str) -> bool) fails { pdf.Error } {
+priv fn run_actions(data: [u8], mut doc: pdf.Doc, mut form: Form, mut w: Work, places: Places, mut pages: pdf.Pages, first: pdf.ObjId, event: str, item: Option<u64>, run: fn(mut script.World, str) -> bool) fails { pdf.Error } {
     let left: Vec<pdf.ObjId> = [first]
     let seen: u64 = 0
     while (try left.pop()).ok() is .Some(action) {
@@ -407,7 +407,7 @@ priv fn run_actions(data: [u8], mut doc: pdf.Doc, mut form: Form, mut w: Work, p
                 "LastPage" => w.world.ask(.Page(pages.len().saturating_sub(1))),
                 _ => {},
             },
-            "GoTo" => if dict_find(data, mut doc, action, "D")? is .Some(d) { if destination(data, mut doc, places, pages, d)? is .Some(to) { w.world.ask(.Page(to.page)) } },
+            "GoTo" => if dict_find(data, mut doc, action, "D")? is .Some(d) { if destination(data, mut doc, places, mut pages, d)? is .Some(to) { w.world.ask(.Page(to.page)) } },
             "URI" => if dict_find(data, mut doc, action, "URI")? is .Some(id) { w.world.ask(.Open(plain_str(string_bytes(data, doc, id).view_of()))) },
             _ => {},
         }
@@ -437,8 +437,8 @@ pub fn Document.press(mut d: Document, data: [u8], id: u64) fails { pdf.Error } 
 /// `press` with `script.run_all` to run scripts of any kind.
 pub fn Document.press_with(mut d: Document, data: [u8], id: u64, run: fn(mut script.World, str) -> bool) fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
-    need_work(mut d.form, bytes, mut d.doc, d.pages)
-    if d.places.is_none() { d.places = .Some(places_new(bytes, mut d.doc, d.pages)) }
+    need_work(mut d.form, bytes, mut d.doc, mut d.pages)
+    if d.places.is_none() { d.places = .Some(places_new(bytes, mut d.doc, mut d.pages)) }
     let found: Option<u64> = .None
     if d.form.widgets is .Some(all) { for k in 0..all.len() { if id != 0 && all[k].num.to_u64() == id { found = .Some(k); break } } }
     let .Some(k) = found else { fail refused() }
@@ -448,7 +448,7 @@ pub fn Document.press_with(mut d: Document, data: [u8], id: u64, run: fn(mut scr
     for trigger in ["D", "U"] { if trigger_action(bytes, mut d.doc, a, trigger)? is .Some(one) { actions.push(one) } }
     let w = std.mem.replace(mut d.form.work, work_blank())
     let item = w.item_of[k]
-    for one in actions { if d.places is .Some(p) { let _ = try run_actions(bytes, mut d.doc, mut d.form, mut w, p, d.pages, one, "Mouse Up", .Some(item), run) } }
+    for one in actions { if d.places is .Some(p) { let _ = try run_actions(bytes, mut d.doc, mut d.form, mut w, p, mut d.pages, one, "Mouse Up", .Some(item), run) } }
     d.form.work = move w
     d.loaded = .None
 }
@@ -458,7 +458,7 @@ pub fn Document.reset(mut d: Document, data: [u8]) { d.reset_with(data, script.r
 
 pub fn Document.reset_with(mut d: Document, data: [u8], run: fn(mut script.World, str) -> bool) {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
-    need_work(mut d.form, bytes, mut d.doc, d.pages)
+    need_work(mut d.form, bytes, mut d.doc, mut d.pages)
     let w = std.mem.replace(mut d.form.work, work_blank())
     let items: Vec<u64> = []
     for i in 0..w.world.items.len() { items.push(i) }
