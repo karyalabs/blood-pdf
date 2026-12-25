@@ -22,6 +22,7 @@ mod sign;
 mod source;
 mod structure;
 mod text;
+mod xfdf;
 
 pub use annotate::{Annotation, AnnotationId, AnnotationKind, LineEnd};
 pub use compare::{compare, Change, ChangeKind, CompareOptions, Comparison, Place, Version};
@@ -44,6 +45,7 @@ pub use scan::{ScanError, ScanReader, ScannedLine, ScannedWord};
 pub use source::Source;
 pub use structure::{Break, Format, Part, Role, Structure, Style};
 pub use text::{find, find_with, FindOptions, PageText, Rect};
+pub use xfdf::{AddedComments, WrittenComments};
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -398,6 +400,15 @@ impl Document {
             ffi::pdfr_page_size(h, bytes.as_ptr(), bytes.len(), page as u64, size.as_mut_ptr(), size.len())
         })?;
         Ok((size[0], size[1]))
+    }
+
+    /// The part of the file's own space that `page` shows, and how many quarters it is turned clockwise.
+    pub(crate) fn page_place(&self, page: usize) -> Result<([f64; 4], u8), Error> {
+        let mut v = [0f64; 7];
+        let bytes = &self.0.bytes;
+        // SAFETY: as in `page_size`.
+        self.0.with_handle(|h| unsafe { ffi::pdfr_page_size(h, bytes.as_ptr(), bytes.len(), page as u64, v.as_mut_ptr(), v.len()) })?;
+        Ok(([v[2], v[3], v[4], v[5]], v[6] as u8 % 4))
     }
 
     /// Pixel size of `page` at `scale` pixels per point.

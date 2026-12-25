@@ -320,10 +320,13 @@ pub fn Document.page_size(mut d: Document, data: [u8], index: u64) -> (f64, f64)
     size?
 }
 
-priv fn Document.size_of(mut d: Document, data: [u8], index: u64) -> (f64, f64) fails { pdf.Error } {
+priv fn Document.size_of(mut d: Document, data: [u8], index: u64) -> (f64, f64) fails { pdf.Error } { d.page_place(data, index)?.size() }
+
+/// Which part of the file's own space page `index` shows, and how it is turned.
+pub fn Document.page_place(mut d: Document, data: [u8], index: u64) -> PageView fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let info = d.pages.at(bytes, mut d.doc, index)?
-    page_view(bytes, mut d.doc, info)?.size()
+    page_view(bytes, mut d.doc, info)?
 }
 
 /// Pixels needed for a side of `points` at `scale`: rounded up, less float noise.

@@ -247,7 +247,7 @@ priv fn da_parts(da: str) -> (f64, Option<u32>) {
     let size: f64 = 12.0
     let color: Option<u32> = .Some(0)
     let given: Vec<f64> = []
-    for word in da.replace("/", " /").split(" ") {
+    for word in da.replace("/", " /").replace("\n", " ").replace("\r", " ").replace("\t", " ").split(" ") {
         if word.is_empty() { continue }
         if word.starts_with("/") { given.clear(); continue }
         let v = (try std.num.parse_f64(word)).ok()

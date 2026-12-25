@@ -240,6 +240,21 @@ Left out for now: attaching files, rich text, callouts, and cloudy borders.
 `add_picture` puts pixels on a page as a stamp. `render/marks_picture.blood` keeps the image and the form that draws it beside the parsed
 file, as streams in memory, and writes them as objects of their own when the file is saved.
 
+### Comments as a file
+
+`Document::export_comments` writes the comments as XFDF (ISO 19444-1), and `import_comments` adds those of such a file. Both are in Rust alone (`rust/src/xfdf.rs`), on top of the calls
+for annotations, with a small reader of XML that knows no document types and so no entities of a file's own. Places go through the page's crop and turn into the PDF's own space.
+In the GPUI view the list of comments has a button for each (`take_comments`, `ask_for_comments`, `add_comments`).
+
+- Attached files, stamps that are pictures (signatures by hand among them) and shapes whose points the PDF lacks are left out, and counted. Rich text comes and goes as plain text.
+- Comments come in beside those that are there; the same file twice gives them twice. Each is an undo step of its own. Review states ("Accepted") are left out.
+- FDF, the older format with the same content in PDF syntax, is not read or written.
+
+`tools/check_comments.py` compares the places in the file with the PDF's own objects, as MuPDF reads them, and puts the comments into a copy without any. On 2026-12-25, of the 1,134 pdf.js files 92 had
+comments, 335 went out and 63 were left out. The places agree but for two in one file damaged on purpose. Of the 89 files that
+could be emptied, 88 give the same comments again, but for boxes that follow from other points; in the last a note without a size gets one.
+Acrobat, Foxit and other programs that read XFDF have not been tried.
+
 ### Signing by hand
 
 `rust/src/handwritten.rs` makes a signature from strokes, a typed name or a picture. Strokes become ink. A name is written with a font of the

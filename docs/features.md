@@ -57,7 +57,7 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Shapes, lines, arrows, stamps, callouts | (A) X (F O) P M | yes; callouts show only | 1 |
 | Move, restyle, delete, undo | (A) X (F) O J | yes | 1 |
 | List of comments, replies | (A) X (F) J | yes | 2 |
-| Bring in and write out comments (FDF, XFDF) | X F (A) | no | 3 |
+| Bring in and write out comments (FDF, XFDF) | X F (A) | XFDF: GPUI view and Rust; no FDF | 3 |
 | Compare two documents: words, looks, drawings, pages | X | yes: Rust, GPUI view | 4 |
 
 ## Forms

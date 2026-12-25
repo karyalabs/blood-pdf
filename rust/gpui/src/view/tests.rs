@@ -1501,6 +1501,29 @@ fn a_click_opens_a_line_and_enter_changes_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn comments_go_out_as_a_file_and_come_into_another_document(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(sample(), cx);
+    let area = blood_pdf::Rect { x0: 20.0, y0: 30.0, x1: 60.0, y1: 50.0 };
+    let note = blood_pdf::Annotation { text: "look".into(), ..blood_pdf::Annotation::new(blood_pdf::AnnotationKind::Rectangle, area) };
+    // The file has what was only just added.
+    view.update(cx, |v, cx| { v.add_annotation(0, note, cx); v.take_comments(cx); });
+    cx.run_until_parked();
+    let file = events.borrow().iter().find_map(|e| match e { PdfEvent::CommentsTaken { xfdf, count: 1, left_out: 0 } => Some(xfdf.clone()), _ => None }).unwrap();
+    assert!(file.contains("<contents>look</contents>"));
+    events.borrow_mut().clear();
+    view.update(cx, |v, cx| v.open(sample(), cx));
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |v, _| v.is_edited() || v.has_comments()));
+    view.update(cx, |v, cx| v.add_comments(file.as_bytes().to_vec(), cx));
+    cx.run_until_parked();
+    assert!(events.borrow().contains(&PdfEvent::CommentsAdded { count: 1, left_out: 0 }) && events.borrow().contains(&PdfEvent::Edited));
+    assert!(view.read_with(cx, |v, _| v.is_edited() && v.can_undo().0 && v.comments()[0].1.text == "look"));
+    view.update(cx, |v, cx| v.add_comments(b"something else".to_vec(), cx));
+    cx.run_until_parked();
+    assert!(events.borrow().contains(&PdfEvent::NotAnnotated(blood_pdf::Error::Unreadable)));
+}
+
+#[gpui::test]
 fn words_that_no_longer_fit_go_on_to_the_next_line(cx: &mut TestAppContext) {
     let page = "BT /F 10 Tf 12 TL 20 160 Td (some words to read) Tj T* (and a few more of) Tj T* (them) Tj ET";
     let (view, _, cx) = show(pdf(&[(page, "")], ""), cx);

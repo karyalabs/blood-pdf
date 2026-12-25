@@ -56,6 +56,9 @@ pub struct MarkWords {
     pub write: SharedString,
     pub answer: SharedString,
     pub delete: SharedString,
+    /// Taking the comments out as a file, and bringing some in.
+    pub take: SharedString,
+    pub bring: SharedString,
     /// The name of the list, and what it says when it is empty.
     pub comments: SharedString,
     pub no_comments: SharedString,
@@ -76,6 +79,8 @@ impl Default for MarkWords {
             write: "Edit text".into(),
             answer: "Answer".into(),
             delete: "Delete".into(),
+            take: "Export".into(),
+            bring: "Import".into(),
             comments: "Comments".into(),
             no_comments: "No comments".into(),
             other: "Annotation".into(),
