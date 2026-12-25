@@ -20,6 +20,7 @@ priv fn keys(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: '5' }, cmd, .Looks { msg: .Across { to: .Two } })
     v.key(.Char { ch: '6' }, cmd, .Looks { msg: .Across { to: .Book } })
     v.key(.Char { ch: '7' }, cmd, .Looks { msg: .Paged })
+    v.key(.Char { ch: 't' }, cmd, .ToggleProse)
     v.key(.Char { ch: 'r' }, cmd, .Looks { msg: .Turn { by: 1 } })
     v.key(.Char { ch: 'r' }, ui.Mods { cmd: true, shift: true }, .Looks { msg: .Turn { by: -1 } })
     v.key(.Char { ch: 'd' }, ui.Mods { cmd: true, shift: true }, .Looks { msg: .Paper { to: if a.looks.paper is .White { .Night } else if a.looks.paper is .Night { .Sepia } else { .White } } })
@@ -49,7 +50,7 @@ priv fn keys(a: App, mut v: ui.View<Msg>) {
     }
     v.key(.Char { ch: 'e' }, cmd, .Marks { msg: .Open })
     let on_page = a.typing is .Nothing | .Form
-    if on_page && !a.form.is_open() {
+    if on_page && !a.form.is_open() && !a.prose.on {
         // With nothing to go to, or going back from the pages themselves, Tab is left to the toolbar.
         if a.stop.is_some() || a.has_links() || a.has_fields() { v.key(.Tab, plain, .NextStop { forward: true }) }
         if a.stop.is_some() { v.key(.Tab, shift, .NextStop { forward: false }); v.key(.Enter, plain, .FollowStop) }
@@ -295,14 +296,14 @@ priv fn draw(a: App, mut v: ui.View<Msg>) {
         if !a.presenting() { draw_signed(a, mut v) }
         v.row("body", ui.Box { h: .Fixed { pt: vh } }) { mut v =>
             if a.outline_open { draw_side(a, mut v) }
-            v.stack("pane", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            if a.prose.on { draw_prose(a, mut v, vw, vh) } else { v.stack("pane", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                 v.col("across", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, align: .End }) { mut v =>
                     v.row("down", ui.Box { w: .Fixed { pt: vw + SHEET }, h: .Fixed { pt: vh }, align: .End }) { mut v =>
                         v.stack("sheet", ui.Box { w: .Fixed { pt: vw + SHEET }, h: .Fixed { pt: vh + SHEET } }) { mut v => draw_pages(a, mut v) }
                     }
                 }
             }
-            v.on_input { move e => on_pane(a, e) }
+            v.on_input { move e => on_pane(a, e) } }
             if a.marking.listed { draw_remarks(a, mut v) }
         }
     }
