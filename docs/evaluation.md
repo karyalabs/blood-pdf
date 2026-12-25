@@ -330,11 +330,11 @@ All 1,274 files give the same pixels as before, also in a buffer full of other b
 `python3 tools/size.py` measures what the engine adds to a stripped Rust program, on Linux x86-64. No fonts are in it:
 the engine asks its host for those a PDF does not carry. The linker leaves out what a program does not call, so there are three programs:
 
-| 25 December, main after PR 116 and after this | Before | Now | Now, without the optional parts |
+| 25 December | After PR 116 | Now | Now, without the optional parts |
 | --- | --- | --- | --- |
-| Every function of the engine | 3.33 MB | 3.25 MB | 2.74 MB |
-| A reader: draws, reads text, links and the outline, fills in forms, saves | 3.10 MB | 2.64 MB | 2.13 MB |
-| Opens and draws | 2.85 MB | 2.35 MB | 1.85 MB |
+| Every function of the engine | 3.33 MB | 3.08 MB | 2.58 MB |
+| A reader: draws, reads text, links and the outline, fills in forms, saves | 3.10 MB | 2.50 MB | 2.00 MB |
+| Opens and draws | 2.85 MB | 2.27 MB | 1.77 MB |
 
 Nothing of the first is left out, such as editing annotations and pages. How the reader came to its size:
 
@@ -350,7 +350,8 @@ Nothing of the first is left out, such as editing annotations and pages. How the
 | Tags, export, form scripts, page editing and more landed | 2.91 MB | 3.10 MB |
 | Rarely run functions built for size (without the optional parts: 2.44 MB) | 2.71 MB | not done |
 | Running form scripts and more landed | 3.10 MB | 3.53 MB |
-| Jump tables split up, so that code no one calls is left out (without the optional parts: 2.13 MB) | 2.64 MB | |
+| Jump tables split up, so that code no one calls is left out (without the optional parts: 2.13 MB) | 2.64 MB | 3.53 MB |
+| A small sort in place of the standard library's, which was compiled anew for each of 20 calls | 2.50 MB | 3.35 MB |
 
 Page 1 of all 1,274 corpus files draws the same pixels and reads the same text as before each step. Built for size throughout (`--opt s`)
 the engine would be another 0.42 MB smaller, but draws up to 26% slower.

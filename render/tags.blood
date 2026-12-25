@@ -95,7 +95,7 @@ priv fn load_tags(data: [u8], mut doc: pdf.Doc, mut all: pdf.Pages) -> Tags fail
     let roles = (try dict_find(data, mut doc, tree, "RoleMap")).ok() ?? .None
     let r = TagReader { out: move out, pages: move numbers, roles, seen: Set.new(), page: 0 }
     if raw_entry(data, doc, tree, "K") is .Some(kids) { read_kids(mut r, data, mut doc, kids, NO_TAG, .None, 0) }
-    r.out.parts.sort_by { a, b => if a.page == b.page { a.order.cmp(b.order) } else { a.page.cmp(b.page) } }
+    pdf.arrange(mut r.out.parts) { a, b => if a.page == b.page { a.order.cmp(b.order) } else { a.page.cmp(b.page) } }
     std.mem.replace(mut r.out, tags_none())
 }
 

@@ -101,7 +101,7 @@ priv fn reach_of(p: TextPiece) -> (f64, f64) { if p.image { (p.y0, p.y1) } else 
 
 /// Groups pieces into bands with white space between them that crosses the page, from top to bottom.
 priv fn bands_of(move all: Vec<TextPiece>) -> Vec<Vec<TextPiece>> {
-    all.sort_by { a, b => by_size(reach_of(a).0, reach_of(b).0) }
+    pdf.arrange(mut all) { a, b => by_size(reach_of(a).0, reach_of(b).0) }
     let out: Vec<Vec<TextPiece>> = []
     let end = -1.0e18
     for p in all {
@@ -243,7 +243,7 @@ priv fn flush_plain(mut plain: Vec<Vec<TextPiece>>, mut out: Vec<Vec<TextPiece>>
 
 /// Puts pieces on lines, from top to bottom. Raised and lowered ones join the line they belong to.
 priv fn lines_of(move all: Vec<TextPiece>) -> Vec<TextLine> {
-    all.sort_by { a, b => by_size(a.base, b.base) }
+    pdf.arrange(mut all) { a, b => by_size(a.base, b.base) }
     let out: Vec<TextLine> = []
     for p in all {
         let n = out.len()
@@ -267,7 +267,7 @@ priv fn lines_of(move all: Vec<TextPiece>) -> Vec<TextLine> {
     for l in mut out {
         let rtl: u64 = 0
         for p in l.pieces { if p.rtl { rtl += 1 } }
-        if rtl * 2 > l.pieces.len() { l.pieces.sort_by { a, b => by_size(b.x0, a.x0) } } else { l.pieces.sort_by { a, b => by_size(a.x0, b.x0) } }
+        if rtl * 2 > l.pieces.len() { pdf.arrange(mut l.pieces) { a, b => by_size(b.x0, a.x0) } } else { pdf.arrange(mut l.pieces) { a, b => by_size(a.x0, b.x0) } }
     }
     out
 }

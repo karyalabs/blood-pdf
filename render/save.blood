@@ -149,7 +149,7 @@ priv fn saved_end(mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, mar
         all[i].add.push_str("/F ${annot_flags(data, mut doc, form, w.id)?}")
     }
     form_notes(mut all, data, mut doc, seal, root, redraw)?
-    all.sort_by { a, b => a.num.cmp(b.num) }
+    pdf.arrange(mut all) { a, b => a.num.cmp(b.num) }
     for one in all {
         let id = pdf.get_obj(data, mut doc, one.num)?
         begin_object(mut t, one.num.to_u64(), one.gen.to_u64())
@@ -310,7 +310,7 @@ priv fn finish(mut t: Tail, data: [u8], mut doc: pdf.Doc, original: [u8], locked
     let own = if table { 0 } else { new_number(mut t, data, mut doc) }
     let start = t.base + t.out.len()
     if !table { t.table.push((own, 0, start)) }
-    t.table.sort_by { a, b => a.0.cmp(b.0) }
+    pdf.arrange(mut t.table) { a, b => a.0.cmp(b.0) }
     if table {
         t.out.push_str("xref\n")
         for (num, gen, off) in t.table {

@@ -111,7 +111,7 @@ pub fn Document.place_signature(mut d: Document, data: [u8], w: SignaturePlace) 
             if w.permits > 0 { all[i].add.push_str("/Perms<</DocMDP $value 0 R>>") }
         }
     }
-    all.sort_by { a, b => a.num.cmp(b.num) }
+    pdf.arrange(mut all) { a, b => a.num.cmp(b.num) }
     for one in all {
         let id = pdf.get_obj(bytes, mut d.doc, one.num)?
         begin_object(mut t, one.num.to_u64(), one.gen.to_u64())
