@@ -1685,3 +1685,42 @@ fn scans_are_read_before_they_are_read_aloud(cx: &mut TestAppContext) {
     voice.end(Ok(()), cx);
     assert_eq!(voice.last(), "Hello scan");
 }
+
+#[gpui::test]
+fn a_header_and_a_watermark_go_on_the_pages(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(scanned_pages(2), cx);
+    cx.simulate_resize(size(px(800.0), px(700.0)));
+    let said = |view: &Entity<PdfView>, cx: &mut VisualTestContext| view.read_with(cx, |v, _| (0..3).map(|p| v.document().unwrap().text(p).unwrap().text.trim().replace('\n', "|")).collect::<Vec<_>>());
+    view.update_in(cx, |v, window, cx| v.show_page_line(window, cx));
+    cx.run_until_parked();
+    // Without a text nothing happens.
+    press("add-line", cx);
+    assert!(view.read_with(cx, |v, _| v.showing_page_line()));
+    cx.simulate_input("No. ");
+    press("line-number", cx);
+    press("line-top-right", cx);
+    press("line-not-first", cx);
+    cx.run_until_parked();
+    press("add-line", cx);
+    cx.run_until_parked();
+    assert_eq!(said(&view, cx), ["Only text here", "No. 2", "No. 3"]);
+    // On the chosen page alone, and with the return key.
+    view.update_in(cx, |v, window, cx| { v.choose_page(0, Choose::Only, cx); v.show_page_line(window, cx) });
+    cx.run_until_parked();
+    cx.simulate_input("DRAFT");
+    press("line-middle", cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let all = said(&view, cx);
+    assert!(all[0].contains("DRAFT") && all[0].contains("Only text here") && !all[1].contains("DRAFT"), "{all:?}");
+    view.update(cx, |v, cx| v.undo_pages(cx));
+    cx.run_until_parked();
+    view.update(cx, |v, cx| v.undo_pages(cx));
+    cx.run_until_parked();
+    assert_eq!(said(&view, cx), ["Only text here", "", ""]);
+    // Escape closes it.
+    view.update_in(cx, |v, window, cx| v.show_page_line(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    assert!(!view.read_with(cx, |v, _| v.showing_page_line()));
+}

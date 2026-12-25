@@ -375,6 +375,21 @@ With Vision on macOS 27.3 (M4 Max), on five of these pages: 99.0% of 2,306 words
 seconds. Two drawn lines of Hindi came back whole. The first time a Mac uses Vision, reads failed until the system had its model ready, about 40 seconds later, so
 `SystemReader` tries again for up to 70 seconds until its first success; that waiting has not been tried on a Mac. The code for Windows compiles but has not been run.
 
+### Headers, watermarks and page numbers
+
+`NewFile::line` puts a `PageLine` on pages of a new file (`rust/src/page_line.rs`): at one of six places at the edges, or large across the middle, with `{page}`, `{pages}` and numbers with
+zeros in front. The GPUI view has a box for it with a look at the page, opened from the list of pages or by `PdfView::show_page_line`. It is one step to undo.
+
+- Text in Latin letters shows in Helvetica, which files need not carry. Any other is set in a font of the system, joined and ordered by HarfRust, and the file gets only the letters it needs,
+  with the text itself beside them for searching.
+- Letters that are see-through are put together first, since those of Hindi and Arabic overlap.
+- Screen readers are told to pass over them: they are marked as not being part of the document.
+- They are not told apart later: there is no list of the headers in a file, and none to take out those that another program made.
+
+`tools/check_page_lines.py` puts a header over and under the first page of each corpus file and has PDFium look. On 2026-12-25, of 1,126 files, 24 do not open in PDFium, and 1,090 look the same but for the
+header, with its text found. In the other 12: PDFium crashes on one, takes over 20 seconds for two and shows four with other fonts, as it does a copy without the header; on four it does not find the text in one piece (writing from the right or
+downward, a filter it does not know, a broken file); and one file is refused, since it cannot be read.
+
 ### Taking content out for good
 
 `Document.redact` marks boxes on a page, and the new file is written without what lies under them: `pdfr_redact` in C, `NewFile::redact` in Rust,

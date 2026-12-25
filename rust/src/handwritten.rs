@@ -217,6 +217,11 @@ const PLAIN: &[&str] = &[
     "NotoSansCJK-Regular.ttc", "wqy-zenhei.ttc",
 ];
 
+/// The names of the first upright font of this system that `fits`.
+pub(crate) fn upright(fits: impl Fn(&[u8]) -> bool) -> Option<&'static str> {
+    LEANED.iter().chain(PLAIN).copied().find(|names| { let font = fonts::first_of(names); !font.is_empty() && fits(&font) })
+}
+
 /// A glyph, and where it goes from the start of the line, in thousandths of the size with y up.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Placed {
@@ -227,11 +232,11 @@ pub(crate) struct Placed {
 
 /// The glyphs of `name` and how far they go. `None` if the font lacks a letter.
 #[cfg(feature = "shaping")]
-fn placed(font: &[u8], name: &str) -> Option<(Vec<Placed>, f32)> { crate::shaping::shape(font, name) }
+pub(crate) fn placed(font: &[u8], name: &str) -> Option<(Vec<Placed>, f32)> { crate::shaping::shape(font, name) }
 
 /// The same with one glyph after the other. `None` also for letters that need more than that.
 #[cfg(not(feature = "shaping"))]
-fn placed(font: &[u8], name: &str) -> Option<(Vec<Placed>, f32)> {
+pub(crate) fn placed(font: &[u8], name: &str) -> Option<(Vec<Placed>, f32)> {
     let mut x = 0.0;
     let mut out = Vec::new();
     for c in name.chars() {
@@ -324,7 +329,7 @@ fn rounded(stroke: &[(f32, f32)], pen: f32) -> Vec<(f32, f32)> {
 }
 
 /// A file with one page and nothing on it but `content`. `objects` go from number 5 on, which is the font `F`.
-fn one_page(width: f32, height: f32, content: &str, objects: &[&[&[u8]]]) -> Vec<u8> {
+pub(crate) fn one_page(width: f32, height: f32, content: &str, objects: &[&[&[u8]]]) -> Vec<u8> {
     let page = format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 {width} {height}]/Contents 4 0 R/Resources<<{}>>>>", if objects.is_empty() { "" } else { "/Font<</F 5 0 R>>" });
     let content = format!("<</Length {}>>\nstream\n{content}\nendstream", content.len());
     let first: [&[&[u8]]; 4] = [&[b"<</Type/Catalog/Pages 2 0 R>>"], &[b"<</Type/Pages/Kids[3 0 R]/Count 1>>"], &[page.as_bytes()], &[content.as_bytes()]];

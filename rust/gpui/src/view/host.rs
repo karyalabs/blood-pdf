@@ -76,6 +76,7 @@ pub struct PdfWords {
     pub scans: ScanWords,
     pub aloud: AloudWords,
     pub handwriting: HandwritingWords,
+    pub page_lines: PageLineWords,
 }
 
 impl Default for PdfWords {
@@ -136,6 +137,7 @@ impl Default for PdfWords {
             scans: ScanWords::default(),
             aloud: AloudWords::default(),
             handwriting: HandwritingWords::default(),
+            page_lines: PageLineWords::default(),
         }
     }
 }

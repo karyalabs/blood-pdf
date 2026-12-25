@@ -21,10 +21,12 @@ pub fn NewFile.add_object(mut n: NewFile, text: [u8], body: [u8], keep: [u32]) -
     let entries = std.bytes.Bytes.new()
     entries.push_bytes(text)
     entries.push_str("/Filter/FlateDecode")
-    if !keep.is_empty() && font.subset(body, keep, true) is .Some(cut) {
+    if !keep.is_empty() && font.subset(body, keep, false) is .Some(cut) {
+        entries.push_str("/Length1 ${cut.bytes.len()}")
         let packed = deflated(mut n, cut.bytes.view_of())
         put_stream(mut n, num, entries.view_of(), packed.view_of())
     } else {
+        if !keep.is_empty() { entries.push_str("/Length1 ${body.len()}") }
         let packed = deflated(mut n, body)
         put_stream(mut n, num, entries.view_of(), packed.view_of())
     }

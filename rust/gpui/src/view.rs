@@ -8,6 +8,7 @@ mod lens;
 mod lines;
 pub(crate) mod look;
 mod motion;
+mod page_lines;
 mod marks;
 mod measure;
 mod redact;
@@ -33,6 +34,7 @@ use image::{Frame, RgbaImage};
 
 pub use about::AboutWords;
 pub use handwriting::HandwritingWords;
+pub use page_lines::PageLineWords;
 pub use host::PdfWords;
 pub use marks::{MarkTool, MarkWords};
 pub(crate) use marks::Sketch;
@@ -419,6 +421,7 @@ pub struct PdfView {
     scanning: scans::Scanning,
     aloud: aloud::Aloud,
     handwriting: handwriting::Handwriting,
+    line_box: Option<page_lines::LineBox>,
     /// What the host colored.
     tints: Vec<(usize, Rect, Hsla)>,
     lens: lens::Lens,
@@ -557,6 +560,7 @@ impl PdfView {
             scanning: Default::default(),
             aloud: Default::default(),
             handwriting: Default::default(),
+            line_box: None,
             tints: Vec::new(),
             lens: Default::default(),
             about: false,
@@ -698,6 +702,7 @@ impl PdfView {
         self.scanning.forget();
         self.aloud.forget();
         self.handwriting.forget();
+        self.line_box = None;
         self.drop_lens();
         self.returning = None;
         self.rearranging = pages::Rearranging::default();
@@ -1369,6 +1374,7 @@ impl PdfView {
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.about { return self.show_properties(false, cx); }
         if self.print.is_some() { return self.close_print(window, cx); }
+        if self.showing_page_line() { return self.close_page_line(window, cx); }
         if self.showing_handwriting() { return self.close_handwriting(window, cx); }
         if self.form.open.is_some() { return self.drop_field(window, cx); }
         if self.editing_line() { return self.close_line(cx); }
@@ -1591,6 +1597,7 @@ impl Render for PdfView {
                     .children(self.voices_box(cx))
                     .children(self.print_box(cx))
                     .children(self.handwriting_box(cx))
+                    .children(self.page_line_box(cx))
                     .children(self.about_box(cx))
                     .children(self.hint().map(|hint| {
                         div()
