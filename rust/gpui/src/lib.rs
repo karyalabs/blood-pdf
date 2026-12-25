@@ -31,6 +31,7 @@ mod input;
 mod layout;
 mod paint;
 pub mod printer;
+mod reading;
 mod sidebar;
 #[cfg(feature = "signatures")]
 mod signed;

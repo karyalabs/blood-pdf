@@ -10,7 +10,7 @@ selection and search. Encrypted files open with their password. Scans open in ev
 | --- | --- | --- |
 | `font/` | `font` | Pure-Blood font engine: TrueType, CFF and Type1 outlines |
 | `render/` | `pdfrender` | Pages to pixels and a text layer, with a C ABI (`pdfr_*`) |
-| `script/` | `script` | What forms work out: number and date formats, checks and totals |
+| `script/` | `script` | What forms work out: number and date formats, checks, totals, and a small JavaScript interpreter that a program can leave out |
 | `viewer/` | `viewer` | The standalone viewer: a `pkg/ui` window with search, text selection, links, form filling, an outline and a password prompt |
 | `cli/` | `cli` | Draws one page to a PPM file or prints its text; needs no display |
 | `hostfonts/` | `hostfonts` | Finds system fonts for text whose font a PDF does not carry |

@@ -202,21 +202,17 @@ priv fn draw_patch(s: Shading, mut canvas: svg.Canvas, at: Px, given: Patch, pla
         svg.bbox_include(mut b, q.x, q.y)
     }
     if b.max_x < at.x0.to_f64() || b.min_x > at.x1.to_f64() || b.max_y < at.y0.to_f64() || b.min_y > at.y1.to_f64() { return }
-    // The longest way across the control points says how finely to cut.
-    let down: f64 = 0.0
-    let over: f64 = 0.0
+    let rows: u64 = 1
+    let cols: u64 = 1
     for i in 0..4u64 {
-        let d: f64 = 0.0
-        let o: f64 = 0.0
-        for j in 0..3u64 {
-            d += std.f64.hypot(p.xs[j * 4 + 4 + i] - p.xs[j * 4 + i], p.ys[j * 4 + 4 + i] - p.ys[j * 4 + i])
-            o += std.f64.hypot(p.xs[i * 4 + j + 1] - p.xs[i * 4 + j], p.ys[i * 4 + j + 1] - p.ys[i * 4 + j])
-        }
-        down = std.num.max<f64>(down, d)
-        over = std.num.max<f64>(over, o)
+        rows = std.num.max<u64>(rows, p.side_cuts(i, 4))
+        cols = std.num.max<u64>(cols, p.side_cuts(i * 4, 1))
     }
-    let rows = cuts(down)
-    let cols = cuts(over)
+    // Two triangles stand for a cell whose corners need not lie in a plane, neither where they are nor in their color.
+    let twist = p.twist() / 0.5
+    let steps = if s.table.is_empty() { 1.0 } else { STEPS.to_f64() }
+    for k in 0..3u64 { twist = std.num.max<f64>(twist, std.f64.abs(p.c[0][k] - p.c[1][k] + p.c[2][k] - p.c[3][k]) * steps * 0.25) }
+    while (rows * cols).to_f64() < twist && (rows < 64 || cols < 64) { if rows < cols && rows < 64 || cols == 64 { rows *= 2 } else { cols *= 2 } }
     // Neighbors share a side but not how finely they are cut, so each side is cut as its own length asks.
     let left = p.side_cuts(0, 4)
     let right = p.side_cuts(3, 4)
@@ -243,21 +239,29 @@ priv fn draw_patch(s: Shading, mut canvas: svg.Canvas, at: Px, given: Patch, pla
     }
 }
 
-/// How many pieces a curve of `length` pixels is cut into: a power of two, so that finer cuts keep the coarser points.
-priv fn cuts(length: f64) -> u64 {
+/// The pieces the side whose control points start at `from` and lie `step` apart is cut into, none of them further than
+/// a fifth of a pixel from the curve: a power of two, so that finer cuts keep the coarser points.
+priv fn Patch.side_cuts(p: Patch, from: u64, step: u64) -> u64 {
+    let bend: f64 = 0.0
+    for k in 0..2u64 {
+        let i = from + k * step
+        bend = std.num.max<f64>(bend, std.f64.hypot(p.xs[i] - 2.0 * p.xs[i + step] + p.xs[i + 2 * step], p.ys[i] - 2.0 * p.ys[i + step] + p.ys[i + 2 * step]))
+    }
     let n: u64 = 1
-    while n < 64 && n.to_f64() * 4.0 < length { n *= 2 }
+    while n < 64 && (n * n).to_f64() < bend * 3.75 { n *= 2 }
     n
 }
 
-/// The cuts of the side whose control points start at `from` and lie `step` apart.
-priv fn Patch.side_cuts(p: Patch, from: u64, step: u64) -> u64 {
-    let d: f64 = 0.0
-    for k in 0..3u64 {
-        let i = from + k * step
-        d += std.f64.hypot(p.xs[i + step] - p.xs[i], p.ys[i + step] - p.ys[i])
+/// The most the patch turns from being flat, in pixels: a cell of a patch cut into `n` cells is at most an `n`th of it off.
+priv fn Patch.twist(p: Patch) -> f64 {
+    let most: f64 = 0.0
+    for j in 0..3u64 {
+        for i in 0..3u64 {
+            let k = j * 4 + i
+            most = std.num.max<f64>(most, std.f64.hypot(p.xs[k] - p.xs[k + 1] - p.xs[k + 4] + p.xs[k + 5], p.ys[k] - p.ys[k + 1] - p.ys[k + 4] + p.ys[k + 5]))
+        }
     }
-    cuts(d)
+    most * 9.0 / 4.0
 }
 
 priv fn Patch.point(p: Patch, u: f64, v: f64) -> Corner {
@@ -322,6 +326,7 @@ priv fn draw_triangle(s: Shading, mut canvas: svg.Canvas, at: Px, a0: Corner, b0
         dx[k] = ((b.c[k] - a.c[k]) * (c.y - a.y) - (c.c[k] - a.c[k]) * (b.y - a.y)) * per
         dy[k] = ((c.c[k] - a.c[k]) * (b.x - a.x) - (b.c[k] - a.c[k]) * (c.x - a.x)) * per
     }
+    let eight: [f32; 3] = [(dx[0] * 8.0).to_f32(), (dx[1] * 8.0).to_f32(), (dx[2] * 8.0).to_f32()]
     let long = lean(a, c)
     let top = if b.y > a.y { lean(a, b) } else { 0.0 }
     let low = if c.y > b.y { lean(b, c) } else { 0.0 }
@@ -344,7 +349,25 @@ priv fn draw_triangle(s: Shading, mut canvas: svg.Canvas, at: Px, a0: Corner, b0
         }
         let v1 = a.c[1] + ex * dx[1] + ey * dy[1]
         let v2 = a.c[2] + ex * dx[2] + ey * dy[2]
-        for _ in x0..x1 {
+        let x = x0
+        let c0 = v0.to_f32()
+        let c1 = v1.to_f32()
+        let c2 = v2.to_f32()
+        // Eight at a time, the last ones too wherever there is room to put back what lies past the end.
+        while x < x1 && to + 32 <= pixels.len {
+            let v = toned_8(c0, dx[0]) | (toned_8(c1, dx[1]) << 8i32) | (toned_8(c2, dx[2]) << 16i32) | std.simd.i32x8.splat(-0x0100_0000)
+            if x1 - x >= 8 { std.simd.i32x8.store(v, mut pixels, to) } else {
+                let inside = std.simd.i32x8.splat((x1 - x).to_i32()) > std.simd.i32x8.from_array([0, 1, 2, 3, 4, 5, 6, 7])
+                std.simd.i32x8.store(std.simd.i32x8.select(inside, v, std.simd.i32x8.load(pixels, to)), mut pixels, to)
+            }
+            c0 += eight[0]; c1 += eight[1]; c2 += eight[2]
+            to += 32
+            x += 8
+        }
+        if x >= x1 { continue }
+        let on = (x - x0).to_f64()
+        v0 += on * dx[0]; v1 += on * dx[1]; v2 += on * dx[2]
+        for _ in x..x1 {
             std.bytes.store_u32_le_slice(mut pixels, to, 0xff00_0000u32 | (tone(v2) << 16) | (tone(v1) << 8) | tone(v0))
             v0 += dx[0]; v1 += dx[1]; v2 += dx[2]
             to += 4
@@ -353,4 +376,9 @@ priv fn draw_triangle(s: Shading, mut canvas: svg.Canvas, at: Px, a0: Corner, b0
 }
 
 @inline
+priv fn toned_8(v: f32, step: f64) -> simd<i32, 8> {
+    let at = std.simd.f32x8.splat(v) + std.simd.f32x8.from_array(RAMP) * std.simd.f32x8.splat(step.to_f32())
+    fp_round_8(hold_8(at, std.simd.f32x8.splat(0.0f32), std.simd.f32x8.splat(255.0f32)))
+}
+
 priv fn tone(v: f64) -> u32 { (hold(v, 0.0, 255.0) + 0.5).to_u32() }

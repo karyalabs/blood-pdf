@@ -1,0 +1,334 @@
+/// Values: what they are as text and numbers, and what objects hold.
+namespace script
+
+/// The most text one value turns into.
+priv const MAX_TEXT: u64 = 8 * 1024 * 1024
+
+/// A number written in a script or in text. NaN when it is none.
+priv fn js_number(s: str) -> f64 {
+    let t = s.trim()
+    if t.is_empty() { return 0.0 }
+    if t.len() > 2 && (t.starts_with("0x") || t.starts_with("0X")) {
+        let v: f64 = 0.0
+        for i in 2..t.len() { if hex_value(t.byte(i)) > 15 { return std.f64.NAN }; v = v * 16.0 + hex_value(t.byte(i)).to_f64() }
+        return v
+    }
+    if t == "Infinity" || t == "+Infinity" { return std.f64.INFINITY }
+    if t == "-Infinity" { return std.f64.NEG_INFINITY }
+    let end = number_end(t)
+    if end != t.len() { std.f64.NAN } else { digits_number(t) }
+}
+
+/// The value of text that `number_end` took whole.
+priv fn digits_number(t: str) -> f64 {
+    let s = t.clone()
+    let minus = s.starts_with("-")
+    if minus || s.starts_with("+") { s = s[1..s.len()].clone() }
+    if s.starts_with(".") { s = "0$s" }
+    s = s.replace(".e", "e").replace(".E", "e")
+    if s.ends_with(".") { s = s[0..(s.len() - 1)].clone() }
+    let v = std.num.parse_f64(s) catch { std.Malformed { .. } => std.f64.NAN }
+    if minus { 0.0 - v } else { v }
+}
+
+/// How much of the start of `t` is a decimal number.
+priv fn number_end(t: str) -> u64 {
+    let i: u64 = 0
+    if i < t.len() && (t.byte(i) == '-' || t.byte(i) == '+') { i += 1 }
+    let from = i
+    let digits: u64 = 0
+    while i < t.len() && is_digit(t.byte(i)) { i += 1; digits += 1 }
+    if i < t.len() && t.byte(i) == '.' { i += 1; while i < t.len() && is_digit(t.byte(i)) { i += 1; digits += 1 } }
+    if digits == 0 { return 0 }
+    if i < t.len() && (t.byte(i) | 32) == 'e' && i > from {
+        let k = i + 1
+        if k < t.len() && (t.byte(k) == '-' || t.byte(k) == '+') { k += 1 }
+        if k < t.len() && is_digit(t.byte(k)) { while k < t.len() && is_digit(t.byte(k)) { k += 1 }; i = k }
+    }
+    i
+}
+
+priv fn plain_number(vm: Vm, v: Val) -> f64 {
+    match v { .Undef => std.f64.NAN, .Null => 0.0, .Bool(b) => if b { 1.0 } else { 0.0 }, .Num(n) => n, .Str(s) => js_number(vm.strs[s.to_u64()]), .Obj(_) => js_number(to_text(vm, v)) }
+}
+
+priv fn number_of(mut vm: Vm, mut w: World, v: Val) -> f64 fails { Stop } {
+    if v is .Num(n) { return n }
+    if v is .Obj(o) && vm.objs[o.to_u64()].class is .Date { return vm.objs[o.to_u64()].num }
+    let p = primitive(mut vm, mut w, v)?
+    plain_number(vm, p)
+}
+
+/// Runs a script's own `valueOf` or `toString`, or takes what an object stands for.
+priv fn primitive(mut vm: Vm, mut w: World, v: Val) -> Val fails { Stop } {
+    let .Obj(o) = v else { return v }
+    let i = o.to_u64()
+    if vm.objs[i].class is .Wrapped { return vm.objs[i].held }
+    for key in ["valueOf", "toString"] {
+        let name = atom(mut vm, key)
+        if own_value(mut vm, v, name) is .Some(f) && f is .Obj(g) && vm.objs[g.to_u64()].class is .Func {
+            let out = invoke(mut vm, mut w, g.to_u64(), v, [])?
+            if !(out is .Obj(_)) { return out }
+        }
+    }
+    new_str(mut vm, to_text(vm, v))?
+}
+
+priv fn text_of(mut vm: Vm, mut w: World, v: Val) -> str fails { Stop } { let p = primitive(mut vm, mut w, v)?; to_text(vm, p) }
+
+/// `v` as text, without running anything.
+priv fn to_text(vm: Vm, v: Val) -> str { let out = ""; put_val(vm, v, 0, mut out); out }
+
+priv fn put_val(vm: Vm, v: Val, depth: u64, mut out: str) {
+    match v {
+        .Undef => out.push("undefined"), .Null => out.push("null"), .Bool(b) => out.push(if b { "true" } else { "false" }), .Num(n) => out.push(number_text(n)), .Str(s) => out.push(vm.strs[s.to_u64()]),
+        .Obj(o) => {
+            let it = vm.objs[o.to_u64()]
+            match it.class {
+                .Array => if depth < 8 {
+                    for i in 0..it.items.len() {
+                        if i > 0 { out.push(",") }
+                        if out.len() > MAX_TEXT { return }
+                        if !(it.items[i] is .Undef | .Null) { put_val(vm, it.items[i], depth + 1, mut out) }
+                    }
+                },
+                .Date => out.push(if std.f64.is_nan(it.num) { "Invalid Date" } else { date_text("ddd mmm dd yyyy HH:MM:ss", it.num) }),
+                .Error => { put_val(vm, prop(vm, it, "name"), depth + 1, mut out); out.push(": "); put_val(vm, prop(vm, it, "message"), depth + 1, mut out) },
+                .Regex => { out.push("/"); out.push(vm.names[it.code.to_u64()]); out.push("/"); out.push(vm.names[it.scope.to_u64()]) },
+                .Func | .Native => out.push("function () {}"),
+                .Wrapped => put_val(vm, it.held, depth + 1, mut out),
+                .Field => out.push("[object Field]"),
+                .Doc => out.push("[object Doc]"),
+                _ => out.push("[object Object]"),
+            }
+        },
+    }
+}
+
+/// The property `key` that `o` itself has, by its text.
+priv fn prop(vm: Vm, o: Obj, key: str) -> Val { for p in o.props { if vm.names[p.0.to_u64()] == key { return p.1 } }; .Undef }
+
+/// What a script put on `on` or on what it is made after.
+priv fn own_value(mut vm: Vm, on: Val, name: u32) -> Option<Val> {
+    let at: u64 = match on { .Obj(o) => o.to_u64(), .Str(_) => vm.protos[P_STRING].to_u64(), .Num(_) => vm.protos[P_NUMBER].to_u64(), _ => return .None }
+    for _ in 0..64u64 {
+        let n = vm.objs[at].props.len()
+        for i in 0..n { if vm.objs[at].props[i].0 == name { vm.steps += i / 8; return .Some(vm.objs[at].props[i].1) } }
+        vm.steps += n / 8
+        at = vm.objs[at].proto.to_u64()
+        if at == 0 { return .None }
+    }
+    .None
+}
+
+priv fn set_prop(mut vm: Vm, o: u32, name: u32, v: Val) fails { Stop } {
+    let at = o.to_u64()
+    let n = vm.objs[at].props.len()
+    tick(mut vm, n / 8)?
+    for i in 0..n { if vm.objs[at].props[i].0 == name { vm.objs[at].props[i].1 = v; return } }
+    charge(mut vm, 32)?
+    vm.objs[at].props.push((name, v))
+}
+
+priv fn remove_own(mut vm: Vm, on: Val, name: u32) {
+    let .Obj(o) = on else { return }
+    let at = o.to_u64()
+    for i in 0..vm.objs[at].props.len() { if vm.objs[at].props[i].0 == name { let _ = try vm.objs[at].props.remove(i); return } }
+    if vm.objs[at].class is .Array && index_of(vm.names[name.to_u64()]) is .Some(i) && i < vm.objs[at].items.len() { vm.objs[at].items[i] = .Undef }
+}
+
+/// Text that is a place in a list.
+priv fn index_of(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 9 || (s.len() > 1 && s.byte(0) == '0') { return .None }
+    let v: u64 = 0
+    for i in 0..s.len() { if !is_digit(s.byte(i)) { return .None }; v = v * 10 + (s.byte(i) - '0').to_u64() }
+    .Some(v)
+}
+
+priv fn keys_of(vm: Vm, v: Val) -> Vec<str> {
+    let out: Vec<str> = []
+    match v {
+        .Str(s) => for i in 0..char_count(vm.strs[s.to_u64()]) { out.push("$i") },
+        .Obj(o) => {
+            for i in 0..vm.objs[o.to_u64()].items.len() { out.push("$i") }
+            let at = o.to_u64()
+            for _ in 0..64u64 {
+                for p in vm.objs[at].props { let k = vm.names[p.0.to_u64()].clone(); if !(k == "constructor" || out.contains(k)) { out.push(k) } }
+                at = vm.objs[at].proto.to_u64()
+                if at == 0 || at < 9 { break }
+            }
+        },
+        _ => {},
+    }
+    out
+}
+
+priv fn is_ascii(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return false } }; true }
+
+priv fn char_count(s: str) -> u64 { let n: u64 = 0; for i in 0..s.len() { if s.byte(i) & 0xc0 != 0x80 { n += 1 } }; n }
+
+priv fn char_at(mut vm: Vm, s: u32, i: u64) -> Option<str> {
+    let t = vm.strs[s.to_u64()].clone()
+    vm.steps += t.len() / 64
+    if is_ascii(t) { return if i < t.len() { .Some(t[i..(i + 1)].clone()) } else { .None } }
+    vm.steps += t.len() / 8
+    let n: u64 = 0
+    for c: u32 in t.chars() { if n == i { return .Some(std.text.from_scalar(c)) }; n += 1 }
+    .None
+}
+
+/// Which set of methods a value has.
+priv fn prefix_of(vm: Vm, v: Val) -> u8 {
+    match v {
+        .Str(_) => 's', .Num(_) => 'n', .Obj(o) => match vm.objs[o.to_u64()].class {
+            .Array => 'a', .Func | .Native => 'f', .Date => 'd', .Regex => 'r', .Field => 'F', .Doc => 'D', .App => 'A', .Util => 'U', .Console => 'C', .Event => 'E', .Math => 'M',
+            .Plain if o > 0 && o < 9 => std.bytes.of_str("oafsndro")[(o - 1).to_u64()],
+            .Wrapped => if vm.objs[o.to_u64()].held is .Str(_) { 's' } else { 'n' }, _ => 'o',
+        },
+        .Bool(_) => 'n', _ => '-',
+    }
+}
+
+priv fn get_member(mut vm: Vm, mut w: World, on: Val, name: u32) -> Val fails { Stop } {
+    if on is .Undef | .Null {
+        let s = vm.names[name.to_u64()].clone()
+        return raise<Val>(mut vm, "TypeError", "$s of ${if on is .Null { "null" } else { "undefined" }}")?
+    }
+    if own_value(mut vm, on, name) is .Some(v) { return v }
+    let s = vm.names[name.to_u64()].clone()
+    let inside = if on is .Obj(o) && vm.objs[o.to_u64()].class is .Wrapped { vm.objs[o.to_u64()].held } else { on }
+    if inside is .Str(t) {
+        if s == "length" { return .Num(char_count(vm.strs[t.to_u64()]).to_f64()) }
+        if index_of(s) is .Some(i) { return if char_at(mut vm, t, i) is .Some(c) { new_str(mut vm, c)? } else { .Undef } }
+    }
+    if on is .Obj(o) {
+        let at = o.to_u64()
+        match vm.objs[at].class {
+            .Array => {
+                if s == "length" { return .Num(vm.objs[at].items.len().to_f64()) }
+                if index_of(s) is .Some(i) { return if i < vm.objs[at].items.len() { vm.objs[at].items[i] } else { .Undef } }
+            },
+            .Func | .Native => if function_value(mut vm, o, s)? is .Some(v) { return v },
+            .Regex => match s {
+                "source" => { let t = vm.names[vm.objs[at].code.to_u64()].clone(); return new_str(mut vm, t)? },
+                "global" => return .Bool(vm.names[vm.objs[at].scope.to_u64()].contains("g")),
+                "lastIndex" => return .Num(vm.objs[at].num),
+                _ => {},
+            },
+            .Math => if math_value(s) is .Some(v) { return .Num(v) },
+            .Field | .Doc | .App | .Event => if host_value(mut vm, mut w, o, s)? is .Some(v) { return v },
+            _ => {},
+        }
+    }
+    let k = prefix_of(vm, on)
+    if has_method(k, s) { return native(mut vm, "${std.text.from_scalar(k.to_u32())}:$s")? }
+    .Undef
+}
+
+priv fn get_at(mut vm: Vm, mut w: World, on: Val, key: Val) -> Val fails { Stop } {
+    if key is .Num(n) && n >= 0.0 && n == n.trunc() && n < 1.0e9 {
+        let i = n.to_u64()
+        if on is .Obj(o) && vm.objs[o.to_u64()].class is .Array { return if i < vm.objs[o.to_u64()].items.len() { vm.objs[o.to_u64()].items[i] } else { .Undef } }
+        if on is .Str(s) { return if char_at(mut vm, s, i) is .Some(c) { new_str(mut vm, c)? } else { .Undef } }
+    }
+    let s = text_of(mut vm, mut w, key)?
+    charge(mut vm, s.len())?
+    let name = atom(mut vm, s)
+    get_member(mut vm, mut w, on, name)?
+}
+
+priv fn set_item(mut vm: Vm, o: u32, i: u64, v: Val) fails { Stop } {
+    let at = o.to_u64()
+    let n = vm.objs[at].items.len()
+    if i < n { vm.objs[at].items[i] = v; return }
+    if i > n + 1_000_000 { fail Stop.Limit }
+    charge(mut vm, (i + 1 - n) * 16)?
+    while vm.objs[at].items.len() < i { vm.objs[at].items.push(.Undef) }
+    vm.objs[at].items.push(v)
+}
+
+priv fn set_at(mut vm: Vm, mut w: World, on: Val, key: Val, v: Val) fails { Stop } {
+    if key is .Num(n) && n >= 0.0 && n == n.trunc() && n < 1.0e9 && on is .Obj(o) && vm.objs[o.to_u64()].class is .Array { return set_item(mut vm, o, n.to_u64(), v)? }
+    let s = text_of(mut vm, mut w, key)?
+    charge(mut vm, s.len())?
+    let name = atom(mut vm, s)
+    set_member(mut vm, mut w, on, name, v)?
+}
+
+priv fn set_member(mut vm: Vm, mut w: World, on: Val, name: u32, v: Val) fails { Stop } {
+    if on is .Undef | .Null { let s = vm.names[name.to_u64()].clone(); return raise<()>(mut vm, "TypeError", "$s of ${if on is .Null { "null" } else { "undefined" }}")? }
+    let .Obj(o) = on else { return }
+    let at = o.to_u64()
+    let s = vm.names[name.to_u64()].clone()
+    match vm.objs[at].class {
+        .Array => {
+            if index_of(s) is .Some(i) { return set_item(mut vm, o, i, v)? }
+            if s == "length" {
+                let n = number_of(mut vm, mut w, v)?
+                if n >= 0.0 && n < vm.objs[at].items.len().to_f64() { vm.objs[at].items.truncate(n.to_u64()) } else if n >= 1.0 && n <= 1.0e6 { set_item(mut vm, o, n.to_u64() - 1, .Undef)? }
+                return
+            }
+        },
+        .Regex => if s == "lastIndex" { vm.objs[at].num = number_of(mut vm, mut w, v)?; return },
+        .Doc => { if !set_doc(mut vm, mut w, s, v)? { assign_name(mut vm, 0, name, v) }; return },
+        .Field => if set_field_value(mut vm, mut w, o, s, v)? { return },
+        .Event => if set_event(mut vm, mut w, s, v)? { return },
+        _ => {},
+    }
+    set_prop(mut vm, o, name, v)?
+}
+
+priv fn function_value(mut vm: Vm, o: u32, s: str) -> Option<Val> fails { Stop } {
+    let at = o.to_u64()
+    if vm.objs[at].class is .Func {
+        if s == "prototype" {
+            let p = new_plain(mut vm)?
+            let (key, back) = (atom(mut vm, "prototype"), atom(mut vm, "constructor"))
+            set_prop(mut vm, p, back, .Obj(o))?
+            set_prop(mut vm, o, key, .Obj(p))?
+            return .Some(.Obj(p))
+        }
+        let code = vm.objs[at].code.to_u64()
+        if s == "length" { return .Some(.Num(vm.codes[code].params.len().to_f64())) }
+        if s == "name" { let n = vm.names[vm.codes[code].name.to_u64()].clone(); return .Some(new_str(mut vm, n)?) }
+        return .None
+    }
+    let name = vm.names[vm.objs[at].code.to_u64()].clone()
+    if s == "prototype" {
+        let i: u64 = match name { "Object" => P_OBJECT, "Array" => P_ARRAY, "Function" => P_FUNCTION, "String" => P_STRING, "Number" => P_NUMBER, "Date" => P_DATE, "RegExp" => P_REGEX, "Error" => P_ERROR, _ => return .None }
+        return .Some(.Obj(vm.protos[i]))
+    }
+    if name == "Number" {
+        match s { "MAX_VALUE" => return .Some(.Num(std.f64.MAX)), "MIN_VALUE" => return .Some(.Num(5.0e-324)), "NaN" => return .Some(.Num(std.f64.NAN)), "POSITIVE_INFINITY" => return .Some(.Num(std.f64.INFINITY)), "NEGATIVE_INFINITY" => return .Some(.Num(std.f64.NEG_INFINITY)), "MAX_SAFE_INTEGER" => return .Some(.Num(9007199254740991.0)), "EPSILON" => return .Some(.Num(std.f64.EPSILON)), _ => {} }
+    }
+    if is_global_function("$name.$s") { .Some(native(mut vm, "$name.$s")?) } else { .None }
+}
+
+priv fn is_instance(mut vm: Vm, mut w: World, v: Val, f: Val) -> bool fails { Stop } {
+    let .Obj(o) = v else { return false }
+    if f is .Obj(g) && vm.objs[g.to_u64()].class is .Native && vm.names[vm.objs[g.to_u64()].code.to_u64()] == "Object" { return true }
+    if f is .Obj(g) && vm.objs[g.to_u64()].class is .Native && vm.objs[o.to_u64()].class is .Error {
+        let kind = vm.names[vm.objs[g.to_u64()].code.to_u64()].clone()
+        return kind == "Error" || prop(vm, vm.objs[o.to_u64()], "name") is .Str(n) && vm.strs[n.to_u64()] == kind
+    }
+    let key = atom(mut vm, "prototype")
+    let proto = get_member(mut vm, mut w, f, key)?
+    let at = vm.objs[o.to_u64()].proto
+    for _ in 0..64u64 { if at == 0 { return false }; if proto is .Obj(p) && p == at { return true }; at = vm.objs[at.to_u64()].proto }
+    false
+}
+
+priv fn new_regex(mut vm: Vm, source: str, flags: str) -> Val fails { Stop } {
+    let key = "/$source/$flags"
+    if !vm.pattern_of.contains(key) {
+        let .Some(p) = compile_pattern(source, flags) else { return raise<Val>(mut vm, "SyntaxError", "a pattern that cannot be read: /$source/")? }
+        charge(mut vm, p.code.len() * 24)?
+        vm.patterns.push(move p)
+        vm.pattern_of.insert(key.clone(), vm.patterns.len() - 1)
+    }
+    let o = blank(.Regex, vm.protos[P_REGEX])
+    o.code = atom(mut vm, source)
+    o.scope = atom(mut vm, flags)
+    o.items = [.Num((vm.pattern_of.get_cloned(key) ?? 0).to_f64())]
+    .Obj(add_obj(mut vm, move o)?)
+}

@@ -609,6 +609,46 @@ fn printing_checks_the_pages_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_text_is_read_without_its_pages(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(sample(), cx);
+    cx.simulate_keystrokes(command!("8"));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.is_reading()));
+    cx.simulate_accessibility_activation();
+    let tree = |cx: &mut VisualTestContext| {
+        for _ in 0..3 { view.update(cx, |_, cx| cx.notify()); cx.run_until_parked(); }
+        cx.update(|window, _| window.debug_a11y_tree_json()).unwrap()
+    };
+    let shown = tree(cx);
+    for text in ["Hello big World", "Second", "hello again"] { assert!(shown.contains(text), "{text} is not in {shown}"); }
+    // Zooming makes the text larger and leaves the pages alone.
+    let zoom = view.read_with(cx, |v, _| v.zoom());
+    cx.simulate_keystrokes(command!("="));
+    assert_eq!(view.read_with(cx, |v, _| v.zoom()), zoom);
+    // The first link leads to the third page.
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert!(tree(cx).contains("Page 2"));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.can_go_back()) && events.borrow().contains(&PdfEvent::PageChanged(2)));
+    cx.simulate_keystrokes(command!("8"));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| !v.is_reading() && v.drawing.is_empty()));
+}
+
+#[gpui::test]
+fn tables_and_figures_are_read_too(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(tagged(), cx);
+    view.update(cx, |v, cx| v.set_reading(true, cx));
+    cx.run_until_parked();
+    cx.simulate_accessibility_activation();
+    for _ in 0..3 { view.update(cx, |_, cx| cx.notify()); cx.run_until_parked(); }
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    for part in ["Title", "Heading", "A paragraph with a link.", "ColumnHeader", "Value", "A black square"] { assert!(tree.contains(part), "{part} is not in {tree}"); }
+}
+
+#[gpui::test]
 fn tools_move_zoom_and_take_pictures(cx: &mut TestAppContext) {
     let (view, events, cx) = show(sample(), cx);
     let drag = |cx: &mut VisualTestContext, button, from, to| {

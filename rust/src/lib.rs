@@ -354,7 +354,7 @@ impl Document {
 
     /// Like [`Document::render_tile`], with `threads` threads, this one among them, each drawing strips of the tile. Every thread
     /// reads the page for itself, so this pays off on large bitmaps of pages that take long, and less on plain text. The first
-    /// time, each of them also opens the document and decodes its fonts and images.
+    /// time, each of them also opens the document and decodes its fonts, its images, and of large JPEG and JPEG 2000 images its part.
     pub fn render_tile_parallel(&self, page: usize, scale: f64, tile: Tile, threads: usize) -> Result<Bitmap, Error> {
         let Tile { x, y, width, height } = tile;
         let threads = threads.min(height as usize / 64);
@@ -362,8 +362,8 @@ impl Document {
         let len = u64::from(width) * u64::from(height) * 4;
         if len == 0 || len > 256 * 1024 * 1024 { return Err(Error::TooLarge); }
         let mut rgba = vec![0u8; len as usize];
-        // Some parts of a page take longer than others, so there are more strips than threads.
-        let rows = (height as usize).div_ceil(threads * 2);
+        // One strip for each thread: every strip costs a pass over the page's content, and one over a large image's data.
+        let rows = (height as usize).div_ceil(threads);
         let strips = Mutex::new(rgba.chunks_mut(rows * width as usize * 4).enumerate());
         let work = || loop {
             let next = strips.lock().unwrap_or_else(|e| e.into_inner()).next();
