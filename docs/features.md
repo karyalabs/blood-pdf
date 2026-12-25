@@ -87,9 +87,9 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 
 | Feature | Who has it | Ours | Order |
 | --- | --- | --- | --- |
-| Reorder, turn, delete, insert pages | X J P M | yes: GPUI view; inserting by calls | 1 |
-| Merge files, take pages out into a new one | X J P M | yes, by calls and the command line; taking pages out in the GPUI view | 1 |
-| Attached files: list, save, add | A X F O P M | yes; adding by calls | 1 |
+| Reorder, turn, delete, insert pages | X J P M | yes: GPUI view | 1 |
+| Merge files, take pages out into a new one | X J P M | yes, in the GPUI view and by the command line | 1 |
+| Attached files: list, save, add | A X F O P M | yes, in the GPUI view | 1 |
 | Save without changing the original's bytes | X (A) M | yes | |
 | Page as a picture, text as a file | X (F O) P M | yes, by calls | |
 | Edit text and pictures on the page | X P M | no | 4 |
