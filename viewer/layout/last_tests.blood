@@ -1,0 +1,21 @@
+namespace viewer.layout
+
+test "the last place of a file is kept and found" {
+    let kept = with_place("", "aa", Mark { page: 6, x: 3.0, y: 120.7 })
+    assert(kept == "aa 7 120\n")
+    kept = with_place(kept, "bb", Mark { page: 0, x: 0.0, y: 30.0 })
+    assert(kept == "bb 1 30\naa 7 120\n")
+    if last_place(kept, "aa", 10) is .Some(m) { assert(m.page == 6 && m.y == 120.0) } else { assert(false) }
+    if last_place(kept, "bb", 10) is .Some(m) { assert(m.page == 0 && m.y == 30.0) } else { assert(false) }
+    assert(last_place(kept, "aa", 6) is .None && last_place(kept, "cc", 10) is .None)
+    // The newest comes first, once, and the very start is not worth a line.
+    assert(with_place(kept, "aa", Mark { page: 1, x: 0.0, y: -4.0 }) == "aa 2 0\nbb 1 30\n")
+    assert(with_place(kept, "aa", Mark { page: 0, x: 0.0, y: 0.0 }) == "bb 1 30\n")
+    assert(last_place("aa x 1\nnoise\n", "aa", 10) is .None)
+}
+
+test "only so many places are kept" {
+    let kept: str = ""
+    for i in 0..510u64 { kept = with_place(kept, "k$i", Mark { page: 1, x: 0.0, y: 0.0 }) }
+    assert(kept.split("\n").len() == 501 && last_place(kept, "k509", 9).is_some() && last_place(kept, "k9", 9) is .None)
+}
