@@ -29,6 +29,7 @@ mod form;
 mod input;
 mod layout;
 mod paint;
+pub mod printer;
 mod sidebar;
 mod view;
 mod words;

@@ -1,6 +1,7 @@
 //! The view's state, and the work it hands to other threads.
 
 mod look;
+mod print;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -9,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blood_pdf::{find_with, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Rect, Target, Tile};
+use blood_pdf::{find_with, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Permissions, Rect, Target, Tile};
 use gpui::{
     div, prelude::*, px, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, Pixels,
     RenderImage, SharedString, Subscription, Task, Window,
@@ -36,7 +37,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, EndPresentation, NextPaper, MatchCase, WholeWords,
+            Present, Print, EndPresentation, NextPaper, MatchCase, WholeWords,
         ]
     );
 }
@@ -63,6 +64,7 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(command!("r"), TurnRight, view),
         KeyBinding::new(command!("shift-r"), TurnLeft, view),
         KeyBinding::new(command!("shift-d"), NextPaper, view),
+        KeyBinding::new(command!("p"), Print, view),
         KeyBinding::new("f5", Present, view),
         KeyBinding::new("pagedown", ScreenDown, view),
         KeyBinding::new("pageup", ScreenUp, view),
@@ -99,6 +101,8 @@ pub enum PdfEvent {
     ZoomChanged,
     /// A presentation began or ended. Hide what is around the view while there is one.
     Presenting(bool),
+    /// The document went to the printer that the reader chose.
+    Printed,
     /// The reader filled in a field. [`PdfView::save`] gives the new file.
     Edited,
     /// A field did not take what the reader put in.
@@ -191,6 +195,7 @@ struct Opened {
     info: Info,
     layers: Vec<Layer>,
     asked: Option<Opening>,
+    rights: Permissions,
 }
 
 impl Opened {
@@ -199,7 +204,8 @@ impl Opened {
         let sizes = (0..doc.page_count()).map(|i| doc.page_size(i).unwrap_or((612.0, 792.0))).collect();
         let (labels, outline, info) = (doc.page_labels().unwrap_or_default(), doc.outline().unwrap_or_default(), doc.info().unwrap_or_default());
         let (layers, asked) = (doc.layers().unwrap_or_default(), doc.opening().ok());
-        Self { doc, sizes, labels, outline, info, layers, asked }
+        let rights = doc.permissions().unwrap_or(Permissions::ALL);
+        Self { doc, sizes, labels, outline, info, layers, asked, rights }
     }
 }
 
@@ -298,6 +304,8 @@ pub struct PdfView {
     /// The pages were turned, and their new sizes are still to come.
     turning: bool,
     before: Option<look::Before>,
+    rights: Permissions,
+    print: Option<print::PrintBox>,
     push: look::Push,
     thumbs: HashMap<usize, Drawn>,
     thumbs_wanted: (Range<usize>, f64, f64),
@@ -401,6 +409,8 @@ impl PdfView {
             info: Info::default(),
             layers: Vec::new(),
             asked: None,
+            rights: Permissions::ALL,
+            print: None,
             start: None,
             flow: Flow::default(),
             paper: Paper::default(),
@@ -475,6 +485,7 @@ impl PdfView {
                 self.clear();
                 self.plain = vec![None; o.sizes.len()];
                 self.layout = Layout::new(o.sizes);
+                self.rights = o.rights;
                 (self.labels, self.outline, self.info, self.layers, self.asked) = (o.labels, o.outline, o.info, o.layers, o.asked);
                 self.begin();
                 self.state = State::Open(o.doc);
@@ -509,6 +520,8 @@ impl PdfView {
         self.start = None;
         self.layers.clear();
         self.asked = None;
+        self.rights = Permissions::ALL;
+        self.print = None;
         self.drawing.clear();
         self.reading.clear();
         self.failed.clear();
@@ -1097,6 +1110,7 @@ impl PdfView {
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.print.is_some() { return self.close_print(window, cx); }
         if self.form.open.is_some() { return self.drop_field(window, cx); }
         if self.finding { return self.close_search(window, cx); }
         if self.presenting() { return self.end_presentation(window, cx); }
@@ -1250,6 +1264,7 @@ impl Render for PdfView {
             }))
             .on_action(cx.listener(|v, _: &Present, window, cx| if v.presenting() { v.end_presentation(window, cx) } else { v.present(window, cx) }))
             .on_action(cx.listener(|v, _: &EndPresentation, window, cx| v.end_presentation(window, cx)))
+            .on_action(cx.listener(|v, _: &Print, window, cx| v.show_print(window, cx)))
             .on_action(cx.listener(|v, _: &Dismiss, window, cx| v.dismiss(window, cx)))
             .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|v, _, _, cx| v.go_back(cx)))
             .when(self.finding && self.document().is_some(), |d| d.child(self.search_bar(cx)))
@@ -1262,6 +1277,7 @@ impl Render for PdfView {
                     .child(div().absolute().size_full().key_context("PdfPages").track_focus(&self.focus).child(pages(cx.entity())))
                     .children(self.field_box(cx))
                     .children(self.notice(cx))
+                    .children(self.print_box(cx))
                     .children(self.hint().map(|hint| {
                         div()
                             .absolute()
