@@ -103,7 +103,7 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Tagged text and reading order | A X F P M | yes | 1 |
 | Screen readers | A F (J) | GPUI view; text and its kinds in the Blood viewer on a Mac; neither tried with a real one | 1 |
 | Links and fields by keyboard | A (X F O J) | yes | 2 |
-| Read aloud | A F (X O) | no | 3 |
+| Read aloud | A F (X O) | GPUI view, with the system's voices; heard on Linux only | 3 |
 
 ## Drawing
 

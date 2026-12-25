@@ -1280,3 +1280,166 @@ fn a_signature_is_typed_or_a_picture(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     assert!(!view.read_with(cx, |v, _| v.showing_handwriting()));
 }
+
+/// What it was told to say, and how to tell that it was heard. Dropped speeches leave no way to tell.
+#[derive(Clone, Default)]
+struct Pretend(Arc<std::sync::Mutex<Heard>>);
+
+#[derive(Default)]
+struct Heard {
+    said: Vec<crate::voices::Speech>,
+    done: Option<Box<dyn FnOnce(Result<(), String>) + Send>>,
+    cut: usize,
+}
+
+struct Mouth(Pretend);
+
+impl crate::voices::Speaking for Mouth {}
+
+impl Drop for Mouth {
+    fn drop(&mut self) { self.0 .0.lock().unwrap().cut += 1; }
+}
+
+impl crate::voices::Speaker for Pretend {
+    fn voices(&self) -> Vec<crate::voices::Voice> {
+        [("Ann", "en-US"), ("Lekha", "hi-IN")].map(|v| crate::voices::Voice { name: v.0.into(), lang: v.1.into() }).to_vec()
+    }
+
+    fn speak(&self, speech: crate::voices::Speech, done: Box<dyn FnOnce(Result<(), String>) + Send>) -> Box<dyn crate::voices::Speaking> {
+        let mut heard = self.0.lock().unwrap();
+        heard.said.push(speech);
+        heard.done = Some(done);
+        Box::new(Mouth(self.clone()))
+    }
+}
+
+impl Pretend {
+    fn last(&self) -> String { self.0.lock().unwrap().said.last().map(|s| s.text.clone()).unwrap_or_default() }
+
+    fn count(&self) -> usize { self.0.lock().unwrap().said.len() }
+
+    fn end(&self, how: Result<(), String>, cx: &mut VisualTestContext) {
+        let done = self.0.lock().unwrap().done.take().unwrap();
+        done(how);
+        cx.run_until_parked();
+    }
+}
+
+/// Four pages: two paragraphs, nothing, one, and one out of sight at the bottom.
+fn spoken_sample() -> Vec<u8> {
+    pdf(
+        &[
+            ("BT /F 12 Tf 10 180 Td (One is here. Two goes) Tj 0 -14 Td (on below.) Tj 0 -60 Td (Three.) Tj ET", ""),
+            ("0 0 10 10 re f", ""),
+            ("BT /F 12 Tf 10 150 Td (Four.) Tj ET", ""),
+            ("BT /F 12 Tf 10 20 Td (Five.) Tj ET", ""),
+        ],
+        "",
+    )
+}
+
+fn press(id: &'static str, cx: &mut VisualTestContext) {
+    let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}")).center();
+    click(cx, at);
+}
+
+#[gpui::test]
+fn it_reads_aloud_from_page_to_page(cx: &mut TestAppContext) {
+    let (view, events, cx) = show(spoken_sample(), cx);
+    let voice = Pretend::default();
+    view.update(cx, |v, cx| v.set_speaker(voice.clone(), cx));
+    cx.simulate_keystrokes(command!("shift-y"));
+    cx.run_until_parked();
+    assert_eq!(voice.last(), "One is here.");
+    let marked = |cx: &mut VisualTestContext, page| view.read_with(cx, |v, _| v.highlights(page).len());
+    assert_eq!(marked(cx, 0), 1);
+    voice.end(Ok(()), cx);
+    assert_eq!((voice.last().as_str(), marked(cx, 0)), ("Two goes on below.", 2));
+    // The page without text is passed over, and the last sentence is brought into view.
+    for next in ["Three.", "Four.", "Five."] {
+        voice.end(Ok(()), cx);
+        assert_eq!(voice.last(), next);
+    }
+    assert_eq!((view.read_with(cx, |v, _| v.current_page()), marked(cx, 0), marked(cx, 3)), (3, 0, 1));
+    let shown = on_page(&view, cx, 3, 10.0, 180.0).y;
+    assert!(shown > px(0.0) && shown < px(300.0), "{shown:?}");
+    voice.end(Ok(()), cx);
+    assert!(!view.read_with(cx, |v, _| v.reading_aloud()) && voice.count() == 5 && marked(cx, 3) == 0);
+    assert_eq!(events.borrow().last(), Some(&PdfEvent::AloudChanged));
+}
+
+#[gpui::test]
+fn the_bar_pauses_skips_and_sets_how_it_reads(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(spoken_sample(), cx);
+    let voice = Pretend::default();
+    view.update(cx, |v, cx| { v.set_speaker(voice.clone(), cx); v.read_aloud(cx) });
+    cx.run_until_parked();
+    press("aloud-play", cx);
+    assert!(view.read_with(cx, |v, _| v.aloud_paused()) && voice.0.lock().unwrap().cut == 1);
+    // What was cut off and still says that it is done changes nothing.
+    voice.end(Ok(()), cx);
+    assert_eq!(voice.count(), 1);
+    press("aloud-next", cx);
+    assert_eq!((voice.count(), view.read_with(cx, |v, _| v.aloud_sentence().map(|s| s.2.to_string()))), (1, Some("Two goes on below.".into())));
+    press("aloud-play", cx);
+    assert_eq!(voice.last(), "Two goes on below.");
+    press("aloud-next", cx);
+    press("aloud-next", cx);
+    assert_eq!(voice.last(), "Four.");
+    press("aloud-previous", cx);
+    assert_eq!(voice.last(), "Three.");
+    press("aloud-faster", cx);
+    press("aloud-voice", cx);
+    press("voice-1", cx);
+    assert_eq!(voice.0.lock().unwrap().said.last().map(|s| (s.speed, s.voice.clone(), s.text.clone())), Some((1.25, Some("Ann".into()), "Three.".into())));
+    voice.end(Err("no sound".into()), cx);
+    assert_eq!(view.read_with(cx, |v, _| (v.aloud_trouble(), v.aloud_paused())), (Some("Not read aloud: no sound".into()), true));
+    press("aloud-play", cx);
+    assert!(view.read_with(cx, |v, _| v.aloud_trouble().is_none()));
+    // Escape closes the list first, then ends it. The choices stay for the next time.
+    press("aloud-voice", cx);
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |v, _| v.reading_aloud()) && cx.debug_bounds("voice-1").is_none());
+    let cut = voice.0.lock().unwrap().cut;
+    cx.simulate_keystrokes("escape");
+    assert!(!view.read_with(cx, |v, _| v.reading_aloud()) && voice.0.lock().unwrap().cut == cut + 1);
+    assert_eq!(view.read_with(cx, |v, _| (v.aloud_speed(), v.aloud_voice().map(str::to_string))), (1.25, Some("Ann".into())));
+}
+
+#[gpui::test]
+fn reading_aloud_begins_with_what_is_selected_or_shown(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(spoken_sample(), cx);
+    let voice = Pretend::default();
+    view.update(cx, |v, cx| v.set_speaker(voice.clone(), cx));
+    // Two clicks take a word of the second sentence.
+    let at = on_page(&view, cx, 0, 15.0, 30.0);
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.simulate_event(gpui::MouseDownEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::none(), click_count: 2, first_mouse: false });
+    cx.simulate_event(gpui::MouseUpEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::none(), click_count: 2 });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.has_selection()));
+    view.update(cx, |v, cx| v.read_aloud(cx));
+    cx.run_until_parked();
+    assert_eq!(voice.last(), "Two goes on below.");
+    // Scrolled past the first two.
+    view.update(cx, |v, cx| { v.stop_aloud(cx); v.scroll_points(0.0, 90.0, cx); v.read_aloud(cx) });
+    cx.run_until_parked();
+    assert_eq!(voice.last(), "Three.");
+    // Turned pages keep the sentence and its place in the text.
+    view.update(cx, |v, cx| v.turn(1, cx));
+    cx.run_until_parked();
+    assert_eq!((voice.count(), view.read_with(cx, |v, _| v.highlights(0).len())), (2, 1));
+    // Without its pages, the text shows the sentence too, and another file ends it.
+    view.update(cx, |v, cx| { v.set_reading(true, cx); v.skip_aloud(false, cx) });
+    cx.run_until_parked();
+    assert_eq!(voice.last(), "Two goes on below.");
+    view.update(cx, |v, cx| v.open(sample(), cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| !v.reading_aloud()));
+    let bare = pdf(&[("0 0 10 10 re f", "")], "");
+    view.update(cx, |v, cx| v.open(bare, cx));
+    cx.run_until_parked();
+    view.update(cx, |v, cx| v.read_aloud(cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.aloud_trouble()), Some("There is no text to read from here on.".into()));
+}
