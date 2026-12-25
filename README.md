@@ -44,6 +44,7 @@ To see the window in the picture:
 ```sh
 cd rust/gpui
 cargo run --release --example viewer -- FILE.pdf
+cargo run --release --example viewer -- OLD.pdf NEW.pdf   # what is different
 ```
 
 On Linux that needs the development packages of xkbcommon and a Vulkan driver (on Debian and Ubuntu:

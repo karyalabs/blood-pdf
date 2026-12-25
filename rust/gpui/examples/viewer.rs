@@ -1,12 +1,14 @@
 //! cargo run --release --example viewer -- FILE.pdf
 //!
+//! With a second file, the two are compared: OLD.pdf NEW.pdf.
+//!
 //! A window with a toolbar and a sidebar around a `PdfView`. What was changed is saved next to the file, as "FILE (edited).pdf".
 
 use std::path::PathBuf;
 
-use blood_pdf_gpui::{blood_pdf::{Request, Source}, actions, Across, Flow, Paper, PdfEvent, PdfSidebar, PdfTheme, PdfView, Tool};
+use blood_pdf_gpui::{blood_pdf::{Request, Source}, actions, Across, Flow, Paper, CompareWords, PdfCompare, PdfEvent, PdfSidebar, PdfTheme, PdfView, Tool};
 use gpui::{
-    div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyBinding, SharedString, Subscription,
+    div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyBinding, SharedString, Subscription, Task,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 
@@ -223,20 +225,31 @@ impl Render for Viewer {
     }
 }
 
+/// Two files side by side.
+fn compared(old: (Source, SharedString), new: (Source, SharedString), window: &mut Window, cx: &mut Context<PdfCompare>) -> PdfCompare {
+    let words = CompareWords { old: old.1, new: new.1, ..CompareWords::default() };
+    let [old, new] = [old.0, new.0].map(|bytes| cx.new(|cx| PdfView::new(bytes, window, cx)));
+    window.focus(&new.focus_handle(cx), cx);
+    let mut compare = PdfCompare::new(old, new, cx);
+    compare.set_words(words, cx);
+    compare
+}
+
 fn main() {
-    let Some(path) = std::env::args().nth(1) else {
-        eprintln!("usage: viewer FILE.pdf");
-        std::process::exit(2);
-    };
-    let bytes = match Source::file(&path) {
-        Ok(bytes) => bytes,
+    let mut files = std::env::args().skip(1).map(|path| match Source::file(&path) {
+        Ok(bytes) => (bytes, PathBuf::from(path)),
         Err(e) => {
             eprintln!("{path}: {e}");
             std::process::exit(1);
         }
+    });
+    let Some((bytes, path)) = files.next() else {
+        eprintln!("usage: viewer FILE.pdf [NEW.pdf]");
+        std::process::exit(2);
     };
-    let path = PathBuf::from(path);
-    let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let other = files.next();
+    let name = |path: &PathBuf| SharedString::from(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let file = name(&path);
     gpui_platform::application().run(move |cx: &mut App| {
         blood_pdf_gpui::init(cx);
         cx.bind_keys([KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None), KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, Save, None), KeyBinding::new("n", actions::NextPage, Some("PdfPages")), KeyBinding::new("p", actions::PreviousPage, Some("PdfPages"))]);
@@ -244,10 +257,20 @@ fn main() {
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(80.0), px(80.0)), size: size(px(1200.0), px(800.0)) })),
-            titlebar: Some(TitlebarOptions { title: Some(file.into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some(file.clone()), ..Default::default() }),
             ..Default::default()
         };
-        let window = cx.open_window(options, |window, cx| cx.new(|cx| Viewer::new(bytes, path, window, cx)));
+        let window: Task<Result<(), String>> = match other {
+            Some((other, new)) => {
+                let new = (other, name(&new));
+                let window = cx.open_window(options, |window, cx| cx.new(|cx| compared((bytes, file), new, window, cx)));
+                cx.spawn(async move |_| window.await.map(|_| ()).map_err(|e| e.to_string()))
+            }
+            None => {
+                let window = cx.open_window(options, |window, cx| cx.new(|cx| Viewer::new(bytes, path, window, cx)));
+                cx.spawn(async move |_| window.await.map(|_| ()).map_err(|e| e.to_string()))
+            }
+        };
         cx.spawn(async move |cx| {
             if let Err(e) = window.await {
                 eprintln!("no window: {e}");

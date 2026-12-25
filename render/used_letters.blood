@@ -173,7 +173,9 @@ priv fn load_lettered(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Option<L
     }
     let font = (try load_font(data, mut doc, dict)).ok()?
     if font.program.is_none() || font.kind is .Type3 { return .None }
-    let mapped = font.kind is .Simple || raw_entry(data, doc, dict, "ToUnicode").is_none() || !(font.codes.kind is .Identity | .Ranges)
+    // Without a ToUnicode that says anything, the program's own table of characters tells the text.
+    read_meanings(data, mut doc, mut font)
+    let mapped = font.kind is .Simple || font.unicode.at.len() == 0 || !(font.codes.kind is .Identity | .Ranges)
     .Some(Lettered { dict, holder, descriptor, program: program?, font: move font, mapped, codes: [], known: Set.new(), whole: false })
 }
 

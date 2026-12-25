@@ -6,7 +6,7 @@ use gpui::{point, size, Modifiers, Point, ScrollDelta, ScrollEvent, TestAppConte
 
 /// A PDF with a page for each of `pages`: its content and its annotations. Pages are 200 by 200 points and have Helvetica
 /// as `/F`; object 3 + i is page i.
-fn pdf(pages: &[(&str, &str)], trailer: &str) -> Vec<u8> { pdf_of(pages, "", &[], trailer) }
+pub(crate) fn pdf(pages: &[(&str, &str)], trailer: &str) -> Vec<u8> { pdf_of(pages, "", &[], trailer) }
 
 /// Like `pdf`, with more in its catalog and `more` objects, numbered from 3 + 2 * pages.
 fn pdf_of(pages: &[(&str, &str)], catalog: &str, more: &[&str], trailer: &str) -> Vec<u8> {

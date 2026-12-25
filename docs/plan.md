@@ -392,6 +392,32 @@ on Linux, where it is left out; nobody has listened to it yet.
 Left out for now: signing and links to other files. The text without its pages (`prose.blood`, Ctrl or Cmd with `T`) shows one page's
 text at a time, with figures drawn from the page; its links, bold and italic words, and the marks of a search are still to come.
 
+## Comparing two files
+
+`blood_pdf::compare` (`rust/src/compare.rs`) says what is different between two files. It is Rust and only uses what every host can call, so
+the engine is no larger for it, and C and the Blood viewer do not have it. `PdfCompare` in `rust/gpui/src/compare.rs` shows two `PdfView`s
+side by side with a list of the differences; F8 and Shift+F8 go through them, and scrolling one version takes the other along, line by line.
+`cargo run --release --example compare -- OLD.pdf NEW.pdf` prints them, `cargo run --release --example viewer -- OLD.pdf NEW.pdf` in
+`rust/gpui` shows them.
+
+- **Words** (`compare/words.rs`) are compared across all pages at once, so a passage put in at the front is one change however far it pushes
+  the rest. Runs of six, three and then single words that are once in both files hold the texts together, and what is between them is
+  compared exactly. Line ends, hyphens at them, ligatures and curly quotes do not count. Lines that come back at the edges of at least
+  three pages are compared page by page, without numbers that are another one on each page; the same change on many pages is one.
+- **Pages** belong together when they share the most words, in the order of both files; pages without words go by their place.
+- **Looks** (`compare/look.rs`): both pages are drawn at 2 pixels a point. A word that both have looks different when its size, its ink, its
+  color or what is behind it is. Everything else is compared in cells of 8 pixels, each also where the words around it moved to and where a
+  drawing of the same size is on the other page, so that a picture pushed down by new text is no change.
+
+What it does not see: a face that is as wide and as black as another, such as some italics; colors that are nearly the same on an even area
+(under 10 of 255); drawings on pages that have no partner; what other pictures show under a changed word. A scan has no words, so there only the pixels
+count, and one scanned anew is different all over. Annotations and fields count as drawings.
+
+`tools/check_compare.py` compares each file of a folder with itself, with a smaller copy, with a box drawn on it and with a word taken out.
+On the 1,134 files of pdf.js, 13 of which do not open, all 1,121 are the same as themselves and as the smaller copy; the box is found in all 1,090 that show one, as a
+single difference in 1,060; and a missing word in 513 of 514, the last having its own text for copying that stays. Two texts of 667 pages
+take 0.6 s on four threads, and 8 s with the looks.
+
 ## GPUI view
 
 `rust/gpui` is a crate of its own, `blood-pdf-gpui`, so that `blood-pdf` stays free of GPUI. `PdfView` is a GPUI view that fills the
