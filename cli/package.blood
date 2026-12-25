@@ -5,7 +5,7 @@ Package {
     entry: "cli.main"
     caps: [.Fs, .Env, .Stdio]
     deps: [
-        Dep { name: "pdf", source: .Blood }
+        Dep { name: "pdf" }
         Dep { name: "svg", source: .Blood }
         Dep { name: "pdfrender" }
         Dep { name: "hostfonts", caps: [.Fs, .Env] }

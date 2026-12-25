@@ -1,0 +1,260 @@
+/// The page tree. A long document's pages are looked up through the counts in the tree, one at a time; a short one's are all
+/// found at once, and so are those of a tree whose counts do not add up.
+namespace pdf
+
+/// Files with fewer objects have their whole tree walked.
+priv const LAZY_PAGES: u64 = 4096
+
+@derive(Copy, Eq, Show)
+pub struct PageInfo {
+    pub obj_num: u32,
+    pub gen: u16,
+    /// The page's own attributes, or else those it takes from the nodes above it.
+    pub inh_mediabox: Option<ObjId>,
+    pub inh_cropbox: Option<ObjId>,
+    pub inh_resources: Option<ObjId>,
+    pub inh_rotate: Option<i64>,
+}
+
+@derive(Copy, Eq, Show)
+priv struct InheritedAttrs {
+    priv mediabox: Option<ObjId>,
+    priv cropbox: Option<ObjId>,
+    priv resources: Option<ObjId>,
+    priv rotate: Option<i64>,
+}
+
+/// A node of the tree, with the attributes in force there.
+@derive(Copy)
+priv struct Node {
+    priv page: bool,
+    priv attrs: InheritedAttrs,
+    /// Its kids among the arena's items.
+    priv start: u64,
+    priv kids: u64,
+    /// The pages below it, as it says; 1 for a page.
+    priv count: Option<u64>,
+}
+
+/// The node above the page looked up last, where the next one mostly is too.
+@derive(Copy)
+priv struct Level {
+    priv node: Node,
+    /// The first page below the node, and how many there are.
+    priv first: u64,
+    priv count: u64,
+    /// Kid number `kid` starts at page `at`.
+    priv kid: u64,
+    priv at: u64,
+}
+
+pub struct Pages {
+    priv count: u64,
+    /// The whole tree was walked, and `all` has its pages.
+    priv walked: bool,
+    priv all: Vec<PageInfo>,
+    priv last: Option<Level>,
+}
+
+/// The root of the tree.
+priv fn tree_root(data: [u8], mut doc: Doc) -> (u32, u16) fails { Error } {
+    let .Some((root_num, root_gen)) = doc.root_ref else { fail .InvalidTrailer }
+    if !xref_gen_matches(data, doc, root_num, root_gen)? { fail .ObjectNotFound { obj_num: root_num.to_u64() } }
+    let root = get_obj(data, mut doc, root_num)?
+    let os = doc.objstm_pool.view_of()
+    let .Some(tid) = dict_get(data, doc.arena, os, root, "Type") else { fail .InvalidPageTree { msg: "/Root missing /Type" } }
+    if !obj_is_name(data, doc.arena, os, tid, "Catalog") { fail .InvalidPageTree { msg: "/Root is not a /Catalog" } }
+    let .Some(pages) = dict_get(data, doc.arena, os, root, "Pages") else { fail .InvalidPageTree { msg: "/Catalog missing /Pages" } }
+    let .Ref { num, gen } = arena_get(doc.arena, pages) else { fail .InvalidPageTree { msg: "/Pages must be an indirect reference" } }
+    if num == root_num { fail .CycleDetected { obj_num: num.to_u64() } }
+    (num, gen)
+}
+
+/// Entry `id` unless it is null.
+priv fn present(data: [u8], mut doc: Doc, id: Option<ObjId>) -> Option<ObjId> fails { Error } {
+    let .Some(one) = id else { return .None }
+    let to = resolve_obj(data, mut doc, one)?
+    if arena_get(doc.arena, to) is .Null { .None } else { .Some(one) }
+}
+
+priv fn either<T: std.Copy>(a: Option<T>, b: Option<T>) -> Option<T> { if a is .Some(_) { a } else { b } }
+
+priv fn read_node(data: [u8], mut doc: Doc, num: u32, gen: u16, above: InheritedAttrs) -> Node fails { Error } {
+    if !xref_gen_matches(data, doc, num, gen)? { fail .ObjectNotFound { obj_num: num.to_u64() } }
+    let id = get_obj(data, mut doc, num)?
+    let .Dict { start, len } = arena_get(doc.arena, id) else { fail .InvalidPageTree { msg: "page tree node is not a dictionary" } }
+    let kind: Option<ObjId> = .None; let kids: Option<ObjId> = .None; let count: Option<ObjId> = .None; let rotate: Option<ObjId> = .None
+    let mediabox: Option<ObjId> = .None; let cropbox: Option<ObjId> = .None; let resources: Option<ObjId> = .None
+    {
+        let os = doc.objstm_pool.view_of()
+        let pool = doc.arena.pool.view_of()
+        for i in start.to_u64()..(start.to_u64() + len.to_u64()) {
+            let e = doc.arena.entries[i]
+            match e.key.len {
+                4 => if kind is .None && span_eq(data, pool, os, e.key, "Type") { kind = .Some(e.val) }
+                    else if kids is .None && span_eq(data, pool, os, e.key, "Kids") { kids = .Some(e.val) },
+                5 => if count is .None && span_eq(data, pool, os, e.key, "Count") { count = .Some(e.val) },
+                6 => if rotate is .None && span_eq(data, pool, os, e.key, "Rotate") { rotate = .Some(e.val) },
+                7 => if cropbox is .None && span_eq(data, pool, os, e.key, "CropBox") { cropbox = .Some(e.val) },
+                8 => if mediabox is .None && span_eq(data, pool, os, e.key, "MediaBox") { mediabox = .Some(e.val) },
+                9 => if resources is .None && span_eq(data, pool, os, e.key, "Resources") { resources = .Some(e.val) },
+                _ => {},
+            }
+        }
+    }
+    let .Some(kind) = kind else { fail .InvalidPageTree { msg: "page tree node missing /Type" } }
+    let turn: Option<i64> = .None
+    if rotate is .Some(r) {
+        let to = resolve_obj(data, mut doc, r)?
+        match arena_get(doc.arena, to) {
+            .Int(v) => turn = .Some(v),
+            .Null => {},
+            _ => fail .InvalidPageTree { msg: "invalid /Rotate value" },
+        }
+    }
+    let attrs = InheritedAttrs {
+        mediabox: either(present(data, mut doc, mediabox)?, above.mediabox),
+        cropbox: either(present(data, mut doc, cropbox)?, above.cropbox),
+        resources: either(present(data, mut doc, resources)?, above.resources),
+        rotate: either(turn, above.rotate),
+    }
+    let os = doc.objstm_pool.view_of()
+    if obj_is_name(data, doc.arena, os, kind, "Page") { return Node { page: true, attrs, start: 0, kids: 0, count: .Some(1) } }
+    if !obj_is_name(data, doc.arena, os, kind, "Pages") { fail .InvalidPageTree { msg: "unexpected /Type in page tree" } }
+    let .Some(kids) = kids else { fail .InvalidPageTree { msg: "/Pages node missing /Kids" } }
+    let to = resolve_obj(data, mut doc, kids)?
+    let .Array { start: first, len: n } = arena_get(doc.arena, to) else { fail .InvalidPageTree { msg: "/Kids is not an array" } }
+    let said: Option<u64> = .None
+    if count is .Some(c) {
+        let v = resolve_obj(data, mut doc, c)?
+        if arena_get(doc.arena, v) is .Int(v) { if v >= 0 && v.to_u64() <= MAX_PAGES { said = .Some(v.to_u64()) } }
+    }
+    Node { page: false, attrs, start: first.to_u64(), kids: n.to_u64(), count: said }
+}
+
+priv fn kid_ref(doc: Doc, n: Node, k: u64) -> (u32, u16) fails { Error } {
+    let .Ref { num, gen } = arena_get(doc.arena, doc.arena.items[n.start + k]) else { fail .InvalidPageTree { msg: "/Kids entry is not an indirect reference" } }
+    (num, gen)
+}
+
+priv const NO_ATTRS: InheritedAttrs = InheritedAttrs { mediabox: .None, cropbox: .None, resources: .None, rotate: .None }
+
+/// How many pages kid `k` of `n` says it has.
+priv fn weight(data: [u8], mut doc: Doc, n: Node, k: u64) -> u64 fails { Error } {
+    let (num, gen) = kid_ref(doc, n, k)?
+    read_node(data, mut doc, num, gen, NO_ATTRS)?.count ?? bad_counts()?
+}
+
+priv fn bad_counts() -> u64 fails { Error } { fail .InvalidPageTree { msg: "/Count does not match the pages" } }
+
+/// Every page, found by walking the whole tree.
+priv fn collect_pages(data: [u8], mut doc: Doc) -> Vec<PageInfo> fails { Error } {
+    let (num, gen) = tree_root(data, mut doc)?
+    let visited: Vec<u8> = Vec.filled(doc.numbers, 0u8)
+    let out: Vec<PageInfo> = []
+    walk_node(data, mut doc, num, gen, NO_ATTRS, mut visited, mut out, 0)?
+    out
+}
+
+priv fn walk_node(data: [u8], mut doc: Doc, num: u32, gen: u16, above: InheritedAttrs, mut visited: Vec<u8>, mut out: Vec<PageInfo>, depth: u64) fails { Error } {
+    if depth > MAX_DEPTH { fail .DepthLimitExceeded }
+    let at = num.to_u64()
+    if at >= visited.len() { fail .ObjectNotFound { obj_num: at } }
+    if visited[at] != 0 { fail .CycleDetected { obj_num: at } }
+    visited[at] = 1
+    let n = read_node(data, mut doc, num, gen, above)?
+    if n.page {
+        if depth == 0 { fail .InvalidPageTree { msg: "/Pages root is not /Type /Pages" } }
+        if out.len() >= MAX_PAGES { fail .LimitExceeded { what: "page count" } }
+        out.push(page_info(num, gen, n))
+        return
+    }
+    for k in 0..n.kids {
+        let (kid, kid_gen) = kid_ref(doc, n, k)?
+        walk_node(data, mut doc, kid, kid_gen, n.attrs, mut visited, mut out, depth + 1)?
+    }
+}
+
+priv fn page_info(num: u32, gen: u16, n: Node) -> PageInfo {
+    PageInfo { obj_num: num, gen, inh_mediabox: n.attrs.mediabox, inh_cropbox: n.attrs.cropbox, inh_resources: n.attrs.resources, inh_rotate: n.attrs.rotate }
+}
+
+/// Finds out how many pages there are.
+pub fn Pages.open(data: [u8], mut doc: Doc) -> Pages fails { Error } {
+    if doc.numbers >= LAZY_PAGES {
+        if move (try count_pages(data, mut doc)).ok() is .Some(count) { return Pages { count, walked: false, all: [], last: .None } }
+    }
+    let all = collect_pages(data, mut doc)?
+    Pages { count: all.len(), walked: true, all: move all, last: .None }
+}
+
+/// The number of pages by the counts at the top of the tree, checked against each other.
+priv fn count_pages(data: [u8], mut doc: Doc) -> u64 fails { Error } {
+    let (num, gen) = tree_root(data, mut doc)?
+    let top = read_node(data, mut doc, num, gen, NO_ATTRS)?
+    let count = top.count ?? bad_counts()?
+    if top.page || count == 0 || top.kids == 0 { let _ = bad_counts()? }
+    let sum: u64 = 0
+    if top.kids == count {
+        if weight(data, mut doc, top, 0)? == 1 && weight(data, mut doc, top, count - 1)? == 1 { sum = count }
+    } else {
+        for k in 0..top.kids { sum += weight(data, mut doc, top, k)? }
+    }
+    if sum == count { count } else { bad_counts()? }
+}
+
+pub fn Pages.len(p: Pages) -> u64 { p.count }
+
+/// Page `i`, which must be below `len`. Should the counts turn out wrong here, all pages are found first, and `len` may change.
+pub fn Pages.at(mut p: Pages, data: [u8], mut doc: Doc, i: u64) -> PageInfo fails { Error } {
+    if !p.walked {
+        if (try p.find(data, mut doc, i)).ok() is .Some(found) { return found }
+        p.walk(data, mut doc)?
+    }
+    if i < p.all.len() { return p.all[i] }
+    fail .InvalidPageTree { msg: "no such page" }
+}
+
+/// Finds all pages.
+pub fn Pages.walk(mut p: Pages, data: [u8], mut doc: Doc) fails { Error } {
+    if p.walked { return }
+    let all = collect_pages(data, mut doc)?
+    p.count = all.len()
+    p.all = move all
+    p.walked = true
+}
+
+/// All pages. Empty before `walk`.
+pub fn Pages.list(p: Pages) -> [PageInfo] from { p } { p.all.view_of() }
+
+priv fn Pages.find(mut p: Pages, data: [u8], mut doc: Doc, i: u64) -> PageInfo fails { Error } {
+    let level = p.last
+    if level is .Some(l) { if i < l.at || i >= l.first + l.count { level = .None } }
+    if level is .None {
+        let (num, gen) = tree_root(data, mut doc)?
+        let top = read_node(data, mut doc, num, gen, NO_ATTRS)?
+        level = .Some(Level { node: top, first: 0, count: p.count, kid: 0, at: 0 })
+    }
+    for _ in 0..MAX_DEPTH {
+        let .Some(l) = level else { break }
+        // With as many kids as pages, each kid is one.
+        let even = l.node.kids == l.count
+        if even { l.kid = i - l.first; l.at = i }
+        while l.kid < l.node.kids {
+            let (num, gen) = kid_ref(doc, l.node, l.kid)?
+            let n = read_node(data, mut doc, num, gen, l.node.attrs)?
+            let count = n.count ?? bad_counts()?
+            if even && count != 1 { let _ = bad_counts()? }
+            if i < l.at + count {
+                if n.page { p.last = .Some(l); return page_info(num, gen, n) }
+                level = .Some(Level { node: n, first: l.at, count, kid: 0, at: l.at })
+                break
+            }
+            l.at += count
+            l.kid += 1
+        }
+        if l.kid >= l.node.kids { break }
+    }
+    let _ = bad_counts()?
+    fail .DepthLimitExceeded
+}

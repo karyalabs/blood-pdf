@@ -5,7 +5,7 @@ Package {
     version: "0.0.1"
     caps: []
     deps: [
-        Dep { name: "pdf", source: .Blood }
+        Dep { name: "pdf" }
         Dep { name: "svg", source: .Blood }
         Dep { name: "image", source: .Blood }
         Dep { name: "brotli", source: .Blood }
