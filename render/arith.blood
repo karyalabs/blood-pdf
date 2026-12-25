@@ -113,6 +113,15 @@ priv fn mq_more(s: [u8], at: u64, end: u64, c: i64, next: i64, over: u32) -> MqM
     q
 }
 
+/// How many bits in a row, up to `most`, come out as 0 in a context that holds `word`, each at the cost of one subtraction.
+@inline(always)
+priv fn mq_likely(q: Mq, word: u32, most: u64) -> u64 {
+    if word & 1 != 0 || most == 0 || q.room < 0 { return 0 }
+    let room = (q.room >> MQ_LOW).to_u64()
+    let chance = (word >> 16).to_u64()
+    if chance * most <= room { most } else { room / chance }
+}
+
 /// The next bit in context `i` of `contexts`.
 @inline(always)
 @overflow(wrap)

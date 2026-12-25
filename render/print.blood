@@ -44,7 +44,7 @@ pub fn Document.print_copy(mut d: Document, data: [u8]) -> Vec<u8> fails { pdf.E
     let out = bytes.to_vec()
     if !d.is_changed() { return move out }
     need_form(mut d.form, bytes, mut d.doc)
-    let end = saved_end(mut d.r, bytes, mut d.doc, d.form, d.marks, d.pages, .None, bytes)?
+    let end = saved_end(mut d.r, bytes, mut d.doc, d.form, d.marks, mut d.pages, .None, bytes)?
     if d.r.fonts.wanted.is_some() { return [] }
     out.push_bytes(end.view_of())
     move out

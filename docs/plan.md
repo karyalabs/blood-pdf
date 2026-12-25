@@ -27,6 +27,19 @@ by Poppler as reference, pixel difference and text match per file.
    page at 2x at or under hayro on the same machine: met with two threads, and about level with one (36 ms
    against 36 on the Linux VM; not yet timed again on a Mac). See "Speed" in `docs/evaluation.md`.
 
+## Opening files
+
+`pdf/` is a changed copy of the reading half of Blood's `pkg/pdf`. A part of the cross-reference table with 1,024 rows or more stays
+where it is, and a row is read when its object is asked for (`pdf/xref.blood`). In a file with 4,096 objects or more, a page is found through the
+`/Count`s of the tree, which are checked at the top when the file is opened; when they turn out wrong the whole tree is walked
+(`pdf/pages.blood`). So a file with damage in a page nobody looks at opens, and the damage is mended when that page is asked for.
+Links, the outline and form fields still walk the whole tree the first time.
+
+The command line tool maps the file, so only what a page needs is read from the disk. Files may be larger than 512 MB; copies made to mend or
+decrypt one may not. Once 64 MB of objects are held, the next page starts over with an empty store (`Document.slim`).
+
+`tools/make_big_pdfs.py` writes the large files that the numbers in `docs/evaluation.md` come from.
+
 ## Text
 
 `render/pdffont.blood` finds the glyph, width and text of each character code. Glyphs are paths,
@@ -218,6 +231,15 @@ asked over the network. RSA is in `sign/rsa.blood`, because Blood's `pkg/tls` ha
 vectors that `tools/wycheproof.py` runs. The elliptic curves P-256 and P-384 are Blood's own, and so are Ed25519 and the digests. None of
 this has been audited.
 
+Signing adds to the file, so signatures it already has stay valid. `sign/keys.blood` reads a key with its certificates from `.p12` or PEM,
+also the old Triple DES and RC2 forms that a Mac's keychain writes. `render/sign_place.blood` writes the field, what it shows, and a
+gap; `sign/make.blood` fills the gap with a PAdES baseline (B-B) signature, after it has checked that signature itself. Signing is refused with a certificate that ran out or
+does not fit the key, and for a document that was certified as final. It puts no timestamp in, because that takes the network.
+
+`tools/check_signatures.py` makes throwaway certificates and compares both directions with pyHanko and pdfsig: 28 files that pyHanko
+signed, changed and tampered with, and 20 that blood-pdf signed, among them encrypted, turned, compressed and already signed ones. Poppler 24.02 cannot check
+Ed25519, and pyHanko calls a note added later a forbidden change where we say "unsure".
+
 Left out: other curves such as P-521 and Brainpool, limits on names in certificates, changes to encrypted files after signing (reported
 as not known), and several signers in one signature.
 
@@ -263,6 +285,11 @@ Pages sit in rows of one or two, and `layout.rs` places the rows. Shown one at a
 its own, at least as high as the view, so the same code scrolls, draws and hits both. Going on past the end of a page turns it.
 `view/look.rs` has what changes the looks and not the file: rows, turned pages, paper colors, layers, presentation, and small pictures of pages for a
 list. A file's own wish for a layout and a first page is followed, but not its zoom.
+
+`view/host.rs` has what a host such as Matty sets or takes over. `set_words` puts the view's texts in another language. With
+`set_host_controls` the host draws the search and password boxes with its own controls and feeds them through `search_for`, `search_summary`,
+`unlock` and `notice`. `set_time_limit` gives up a file that keeps a thread busy for too long: a thread cannot be stopped, so the view leaves it
+behind and drops the document, unless something was filled in. Memory has no such limit. Escape and Find go on to the host when the view has no use for them.
 
 Left out for now: reaching links without a pointer, screen readers, and what the Blood viewer leaves out of forms.
 

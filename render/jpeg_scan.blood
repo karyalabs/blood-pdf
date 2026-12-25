@@ -135,8 +135,12 @@ priv fn long_entry(r: ScanReader, t: ScanCodes, is_dc: bool) -> u32 {
 
 /// Reads one block into `to`, in reading order. Answers with the place in zigzag order after its last coefficient, or
 /// 0 when the data makes no sense.
+@inline(never)
 @overflow(wrap)
-priv fn read_block(mut r: ScanReader, s: [u8], dc: ScanCodes, ac: ScanCodes, mut level: i32, mut to: [i16; 64]) -> u64 {
+priv fn read_block(mut reader: ScanReader, s: [u8], dc: ScanCodes, ac: ScanCodes, mut level: i32, mut to: [i16; 64]) -> u64 {
+    // A copy, which can stay in registers.
+    let r = reader
+    let quick = ac.fast.view_of()[0..(1u64 << PEEK)]
     to = [0; 64]
     r.fill(s)
     let first = dc.fast[r.hold >> (64 - PEEK)]
@@ -153,14 +157,14 @@ priv fn read_block(mut r: ScanReader, s: [u8], dc: ScanCodes, ac: ScanCodes, mut
     let last: u64 = 1
     while k < 64 {
         r.fill(s)
-        let e = ac.fast[r.hold >> (64 - PEEK)]
+        let e = quick[r.hold >> (64 - PEEK)]
         if e == 0 {
             e = long_entry(r, ac, false)
             if e == 0 { return 0 }
         }
         r.take((e & 31).to_u64())
         let what = (e >> 5) & 7
-        if what == END_OF_BLOCK { return last }
+        if what == END_OF_BLOCK { reader = r; return last }
         if what == SIXTEEN_ZEROS { k += 16; continue }
         k += ((e >> 8) & 15).to_u64()
         if k > 63 { return 0 }
@@ -174,6 +178,7 @@ priv fn read_block(mut r: ScanReader, s: [u8], dc: ScanCodes, ac: ScanCodes, mut
         k += 1
         last = k
     }
+    reader = r
     if k > 64 { 0 } else { last }
 }
 
@@ -206,8 +211,14 @@ priv fn lanes(v: i32) -> simd<i32, 8> { std.simd.i32x8.splat(v) }
 
 /// Turns the coefficients of a block into `size` by `size` samples at `at`, the same ones libjpeg makes.
 @overflow(wrap)
-priv fn draw_block(c: [i16; 64], q: [i32], last: u64, size: u64, mut to: [u8], at: u64, row: u64) {
-    if size == 8 { image.jpeg.idct8_slice(c[0..64], 0, q, .Pillow, mut to, at, row); return }
+priv fn draw_block(c: [i16; 64], q: [i32], q16: [i16], last: u64, size: u64, mut to: [u8], at: u64, row: u64) {
+    if size == 8 {
+        if last == 1 {
+            let v = level_byte((c[0].to_i32() * q[0] + 4) >> 3).to_u64() * 0x0101_0101_0101_0101
+            for y in 0..8u64 { std.bytes.store_u64_be_slice(mut to, at + y * row, v) }
+        } else { draw_eight(c, q16, last <= 10, mut to, at, row) }
+        return
+    }
     if last == 1 || size == 1 {
         let v = level_byte((c[0].to_i32() * q[0] + 4) >> 3)
         for y in 0..size { for x in 0..size { to[at + y * row + x] = v } }
@@ -238,14 +249,11 @@ priv fn draw_block(c: [i16; 64], q: [i32], last: u64, size: u64, mut to: [u8], a
     }
 }
 
-/// Line `y` of a plane that has half the lines, half the columns, or both, at full size: three parts of the nearest
-/// sample and one of the next nearest, rounded as libjpeg does.
+/// Line `y` of a channel that has half the lines, half the columns, or both, at full size: three parts of the nearest
+/// sample and one of the next nearest, rounded as libjpeg does. `a` is the nearest line and `b` the next.
 @overflow(wrap)
-priv fn grow_line(plane: [u8], row: u64, w: u64, h: u64, across: bool, down: bool, smooth: bool, y: u64, mut sums: Vec<i16>, mut to: [u8]) {
-    let near = std.num.min<u64>(if down { y / 2 } else { y }, h - 1)
-    let far = if !down { near } else if y % 2 == 0 { near.saturating_sub(1) } else { std.num.min<u64>(near + 1, h - 1) }
-    let a = plane[(near * row)..(near * row + w)]
-    let b = plane[(far * row)..(far * row + w)]
+priv fn grow_line(a: [u8], b: [u8], across: bool, down: bool, smooth: bool, y: u64, mut sums: Vec<i16>, mut to: [u8]) {
+    let w = a.len()
     if !smooth {
         for x in 0..to.len() { to[x] = a[std.num.min<u64>(if across { x / 2 } else { x }, w - 1)] }
         return
@@ -259,15 +267,22 @@ priv fn grow_line(plane: [u8], row: u64, w: u64, h: u64, across: bool, down: boo
     // stand in for their missing neighbors.
     let scale: i16 = if down { 3 } else { 1 }
     let other: i16 = if down { 1 } else { 0 }
-    sums.clear()
-    sums.push(a[0].to_i16() * scale + b[0].to_i16() * other)
-    for x in 0..w { sums.push(a[x].to_i16() * scale + b[x].to_i16() * other) }
-    sums.push(sums[w])
+    if sums.len() < w + 2 { sums = Vec.filled<i16>(w + 2, 0) }
+    let x: u64 = 0
+    let put = sums.slice_mut(0, w + 2)
+    while x + 16 <= w {
+        let here = std.simd.i16x16.widen_u8(std.simd.u8x16.load(a, x)) * std.simd.i16x16.splat(scale)
+        (here + std.simd.i16x16.widen_u8(std.simd.u8x16.load(b, x)) * std.simd.i16x16.splat(other)).store_slice(mut put, x + 1)
+        x += 16
+    }
+    while x < w { put[x + 1] = a[x].to_i16() * scale + b[x].to_i16() * other; x += 1 }
+    put[0] = put[1]
+    put[w + 1] = put[w]
     let shift: i16 = if down { 4 } else { 2 }
     let left: i16 = if down { 8 } else { 1 }
     let right: i16 = if down { 7 } else { 2 }
-    let from = sums.view_of()
-    let x: u64 = 0
+    let from = sums.view_of()[0..(w + 2)]
+    x = 0
     while x + 16 <= w && x * 2 + 32 <= to.len() {
         let here = std.simd.i16x16.load_slice(from, x + 1) * std.simd.i16x16.splat(3)
         let even = (here + std.simd.i16x16.load_slice(from, x) + std.simd.i16x16.splat(left)) >> std.simd.i16x16.splat(shift)
@@ -281,20 +296,6 @@ priv fn grow_line(plane: [u8], row: u64, w: u64, h: u64, across: bool, down: boo
         if x * 2 + 1 < to.len() { to[x * 2 + 1] = ((here + from[x + 2] + right) >> shift).to_u8() }
         x += 1
     }
-}
-
-/// Puts eight pixels of three or four channels together, as RGB or as the inks.
-@inline
-@overflow(wrap)
-priv fn join_eight(lines: [Vec<u8>; 4], at: u64, inks: bool, ycc: bool) -> simd<i32, 8> {
-    let p = image.expand8(lines[0].view_of(), at)
-    let q = image.expand8(lines[1].view_of(), at)
-    let r = image.expand8(lines[2].view_of(), at)
-    let color = if ycc { image.jpeg.rgb8(p, q, r) & lanes(0xff_ffff) } else { p | (q << lanes(8)) | (r << lanes(16)) }
-    if !inks { return color | lanes(-0x100_0000) }
-    // Inks are what is left of the color.
-    if ycc { color = color ^ lanes(0xff_ffff) }
-    color | (image.expand8(lines[3].view_of(), at) << lanes(24))
 }
 
 /// What the markers before the scan say.
@@ -406,61 +407,100 @@ priv fn scan_samples(s: [u8], need: u32) -> Option<Samples> {
     if mh > 2 || mv > 2 || head.w < 16 || head.h < 16 || head.w * head.h > image.MAX_RASTER_PIXELS { return .None }
     let across = (head.w + mh * 8 - 1) / (mh * 8)
     let down = (head.h + mv * 8 - 1) / (mv * 8)
-    let planes: Vec<Vec<u8>> = []
     for c in mut head.channels {
         if c.h == 0 || c.v == 0 { return .None }
         c.size = need
         // A channel with half the samples is taken at twice the size when it can be.
         while c.size < 8 && mh * need % (c.h * c.size * 2) == 0 && mv * need % (c.v * c.size * 2) == 0 { c.size *= 2 }
         c.row = across * c.h * c.size
-        planes.push(Vec.filled<u8>(c.row * down * c.v * c.size, 0))
     }
-    if !read_scan(s, head, across, down, mut planes) { return .None }
-    let w = (head.w * need + 7) / 8
-    let h = (head.h * need + 7) / 8
-    if n == 1 { return .Some(Samples { w, h, n: 1, step: 1, bits: 8, row: head.channels[0].row, bytes: std.mem.take(mut planes[0]) }) }
-    let wide = (w + 7) / 8 * 8
-    let lines: [Vec<u8>; 4] = [Vec.filled<u8>(wide, 0), Vec.filled<u8>(wide, 0), Vec.filled<u8>(wide, 0), Vec.filled<u8>(wide, 0)]
-    let out = Vec.filled<u8>(w * h * 4, 0)
-    let last = Vec.filled<u8>(32, 0)
-    let sums: Vec<i16> = []
-    for y in 0..h {
-        for k in 0..n {
-            let c = head.channels[k]
-            let halved = c.h * c.size < mh * need
-            let fewer = c.v * c.size < mv * need
-            let from = planes[k].view_of()
-            if !halved && !fewer {
-                let have = std.num.min<u64>(wide, c.row)
-                let to = lines[k].slice_mut(0, have)
-                to.copy_from(from[(y * c.row)..(y * c.row + have)])
-                continue
-            }
-            let cw = (head.w * c.h * c.size + mh * 8 - 1) / (mh * 8)
-            let ch = (head.h * c.v * c.size + mv * 8 - 1) / (mv * 8)
-            let to = lines[k].slice_mut(0, w)
-            grow_line(from, c.row, cw, ch, halved, fewer, need > 1, y, mut sums, mut to)
-        }
-        let row = out.slice_mut(y * w * 4, (y + 1) * w * 4)
-        let x: u64 = 0
-        while x + 8 <= w { join_eight(lines, x, n == 4, head.ycc).store(mut row, x * 4); x += 8 }
-        if x < w {
-            let end = last.slice_mut(0, 32)
-            join_eight(lines, x, n == 4, head.ycc).store(mut end, 0)
-            for k in 0..((w - x) * 4) { row[x * 4 + k] = end[k] }
-        }
+    let out = JpegLines { w: (head.w * need + 7) / 8, h: (head.h * need + 7) / 8, need, mh, mv, across, down, planes: [], lines: [[], [], [], []], sums: [], line: [], done: 0, bytes: [] }
+    if n == 1 { out.bytes = Vec.filled<u8>(head.channels[0].row * down * need, 0) }
+    else {
+        for c in head.channels { out.planes.push(Vec.filled<u8>(c.row * (1 + c.v * c.size), 0)) }
+        for k in 0..n { out.lines[k] = Vec.filled<u8>(out.w + 32, 0) }
+        out.line = Vec.filled<u8>(out.w * 4 + 64, 0)
+        out.bytes = Vec.with_capacity<u8>(out.w * out.h * 4)
     }
-    .Some(Samples { w, h, n, step: 4, bits: 8, row: w * 4, bytes: move out })
+    if !read_scan(s, head, mut out) { return .None }
+    .Some(Samples { w: out.w, h: out.h, n, step: if n == 1 { 1 } else { 4 }, bits: 8, row: if n == 1 { head.channels[0].row } else { out.w * 4 }, bytes: std.mem.take(mut out.bytes) })
 }
 
-/// Fills the planes. False when the data is damaged or ends early.
-priv fn read_scan(s: [u8], head: ScanHead, across: u64, down: u64, mut planes: Vec<Vec<u8>>) -> bool {
+/// The picture as it is put together, one row of blocks after another, so that the samples of a row are still at hand when
+/// they become colors.
+priv struct JpegLines {
+    priv w: u64,
+    priv h: u64,
+    priv need: u64,
+    priv mh: u64,
+    priv mv: u64,
+    /// How many units the picture has across and down.
+    priv across: u64,
+    priv down: u64,
+    /// The samples of this row of units, after the last line of the row before. Empty for a gray picture, which goes
+    /// straight to `bytes`.
+    priv planes: Vec<Vec<u8>>,
+    priv lines: [Vec<u8>; 4],
+    priv sums: Vec<i16>,
+    priv line: Vec<u8>,
+    /// Lines finished.
+    priv done: u64,
+    priv bytes: Vec<u8>,
+}
+
+/// Finishes the lines that the row of units `my` completes.
+priv fn JpegLines.join(mut j: JpegLines, head: ScanHead, my: u64) {
+    let n = head.channels.len()
+    if n == 1 { return }
+    let fewer_lines = false
+    for c in head.channels { if c.v * c.size < j.mv * j.need { fewer_lines = true } }
+    // The last line may need one of the next row.
+    let end = if my + 1 == j.down { j.h } else { std.num.min<u64>(j.h, (my + 1) * j.mv * j.need - (if fewer_lines { 1 } else { 0 })) }
+    while j.done < end {
+        let y = j.done
+        for k in 0..n {
+            let c = head.channels[k]
+            let halved = c.h * c.size < j.mh * j.need
+            let fewer = c.v * c.size < j.mv * j.need
+            // Line 0 of the plane is the one before this row's first.
+            let before = my * c.v * c.size
+            let from = j.planes[k].view_of()
+            if !halved && !fewer {
+                let at = (y + 1 - before) * c.row
+                std.slice.copy_bytes(mut j.lines[k].slice_mut(0, j.w), from[at..(at + j.w)])
+                continue
+            }
+            let cw = (head.w * c.h * c.size + j.mh * 8 - 1) / (j.mh * 8)
+            let ch = (head.h * c.v * c.size + j.mv * 8 - 1) / (j.mv * 8)
+            let near = std.num.min<u64>(if fewer { y / 2 } else { y }, ch - 1)
+            let far = if !fewer { near } else if y % 2 == 0 { near.saturating_sub(1) } else { std.num.min<u64>(near + 1, ch - 1) }
+            let a = (near + 1 - before) * c.row
+            let b = (far + 1 - before) * c.row
+            grow_line(from[a..(a + cw)], from[b..(b + cw)], halved, fewer, j.need > 1, y, mut j.sums, mut j.lines[k].slice_mut(0, j.w))
+        }
+        join_line(j.lines, j.w, n == 4, head.ycc, mut j.line.slice_mut(0, j.w * 4 + 64))
+        j.bytes.push_bytes(j.line.view_of()[0..(j.w * 4)])
+        j.done += 1
+    }
+    for k in 0..n {
+        let c = head.channels[k]
+        let last = c.v * c.size * c.row
+        std.slice.copy_within(mut j.planes[k].slice_mut(0, last + c.row), 0, last, c.row)
+    }
+}
+
+/// Reads the scan into `j`. False when the data is damaged or ends early.
+@overflow(wrap)
+priv fn read_scan(s: [u8], head: ScanHead, mut j: JpegLines) -> bool {
     let r = ScanReader { at: head.from, hold: 0, held: 0, extra: 0 }
     let levels: [i32; 4] = [0; 4]
     let block: [i16; 64] = [0; 64]
     let done: u64 = 0
-    for my in 0..down {
-        for mx in 0..across {
+    let short: Vec<i16> = []
+    for v in head.quants { short.push(v.to_i16()) }
+    let gray = head.channels.len() == 1
+    for my in 0..j.down {
+        for mx in 0..j.across {
             if head.every > 0 && done > 0 && done % head.every == 0 {
                 if !r.restart(s, (done / head.every - 1) & 7) { return false }
                 levels = [0; 4]
@@ -469,16 +509,18 @@ priv fn read_scan(s: [u8], head: ScanHead, across: u64, down: u64, mut planes: V
             for k in 0..head.channels.len() {
                 let c = head.channels[k]
                 let q = head.quants.view_of()[(c.quant * 64)..(c.quant * 64 + 64)]
+                let q16 = short.view_of()[(c.quant * 64)..(c.quant * 64 + 64)]
                 for b in 0..(c.h * c.v) {
                     let last = read_block(mut r, s, head.dc[c.dc], head.ac[c.ac], mut levels[k], mut block)
                     if last == 0 { return false }
-                    let at = ((my * c.v + b / c.h) * c.row + mx * c.h + b % c.h) * c.size
-                    let to = planes[k].slice_mut(0, planes[k].len())
-                    draw_block(block, q, last, c.size, mut to, at, c.row)
+                    let at = (b / c.h * c.row + mx * c.h + b % c.h) * c.size
+                    if gray { draw_block(block, q, q16, last, c.size, mut j.bytes.slice_mut(0, j.bytes.len()), at + my * c.row * c.size, c.row) }
+                    else { draw_block(block, q, q16, last, c.size, mut j.planes[k].slice_mut(0, j.planes[k].len()), at + c.row, c.row) }
                 }
             }
         }
         if r.extra > r.held { return false }
+        j.join(head, my)
     }
     // More data, such as another scan or lines the header does not count, is for the other decoder to judge.
     while r.at < s.len() && s[r.at] == 0xff && r.at + 1 < s.len() && s[r.at + 1] == 0xff { r.at += 1 }

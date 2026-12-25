@@ -6,7 +6,7 @@ namespace pdfrender
 priv fn arrange_text(mut d: Document, data: [u8], index: u64, mut t: PageText) {
     if d.tags.is_none() {
         let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
-        d.tags = .Some((try load_tags(bytes, mut d.doc, d.pages)).ok() ?? tags_none())
+        d.tags = .Some((try load_tags(bytes, mut d.doc, mut d.pages)).ok() ?? tags_none())
     }
     let f = flow_new()
     let taken: Vec<bool> = std.Vec.filled(t.chars.len(), true)

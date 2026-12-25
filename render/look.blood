@@ -5,17 +5,12 @@ namespace pdfrender
 /// before. Page sizes, text, links, fields and destinations turn along, so a host has only to ask for them again.
 pub fn Document.turn_view(mut d: Document, quarters: i64) {
     d.turned = (d.turned + quarters % 4 + 4) % 4
-    turn_pages(mut d.pages, quarters % 4)
+    d.pages.turned = d.turned
     d.loaded = .None
 }
 
 /// Quarter turns clockwise that `turn_view` has added, 0 to 3. Not part of the file: `save` leaves it out.
 pub fn Document.view_turns(d: Document) -> u64 { d.turned.to_u64() }
-
-priv fn turn_pages(mut pages: Vec<pdf.PageInfo>, quarters: i64) {
-    // Whatever the file has there may be any number, and only what is left of a full turn counts.
-    for i in 0..pages.len() { pages[i].inh_rotate = .Some((pages[i].inh_rotate ?? 0) % 360 + quarters * 90) }
-}
 
 /// Puts opaque RGBA pixels on paper of color `paper`, with `ink` for black, both 0xRRGGBB. When the paper is the darker of the two,
 /// light and dark trade places while red stays red.
@@ -114,17 +109,17 @@ pub fn Document.opening(mut d: Document, data: [u8]) -> Opening fails { pdf.Erro
     let .Some(start) = dict_find(bytes, mut d.doc, root, "OpenAction")? else { return out }
     // An action, or just a place.
     let to = if pdf.arena_get(d.doc.arena, start) is .Dict { .. } {
-        try action_target(bytes, mut d.doc, places, d.pages, start, .None)
+        try action_target(bytes, mut d.doc, places, mut d.pages, start, .None)
     } else {
-        try place_target(bytes, mut d.doc, places, d.pages, start)
+        try place_target(bytes, mut d.doc, places, mut d.pages, start)
     }
     // A start that is broken does not cost the rest.
     out.start = (move to).ok() ?? .Nothing
     out
 }
 
-priv fn place_target(data: [u8], mut doc: pdf.Doc, p: Places, pages: Vec<pdf.PageInfo>, at: pdf.ObjId) -> Target fails { pdf.Error } {
-    if destination(data, mut doc, p, pages, at)? is .Some(to) { .Page(to) } else { .Nothing }
+priv fn place_target(data: [u8], mut doc: pdf.Doc, p: Places, mut pages: pdf.Pages, at: pdf.ObjId) -> Target fails { pdf.Error } {
+    if destination(data, mut doc, p, mut pages, at)? is .Some(to) { .Page(to) } else { .Nothing }
 }
 
 /// A byte for the layout and one for the panel, in the order of `PageLayout` and `SidePanel`, a byte of flags (1 full screen, 2 title,
