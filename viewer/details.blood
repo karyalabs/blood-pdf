@@ -1,0 +1,52 @@
+/// The document's properties: a list under the toolbar.
+namespace viewer
+
+priv const DETAIL_PT: f32 = 22.0
+
+pub struct Details {
+    pub open: bool = false,
+    /// Still to be read. `update` has no document at hand.
+    priv wanted: bool = false,
+    priv rows: Vec<(str, str)> = [],
+}
+
+priv fn read_details(mut a: App, mut doc: pdfrender.Document, data: [u8]) {
+    a.details.wanted = false
+    let all: Vec<(str, str)> = []
+    let path = a.form.path.split("/")
+    all.push(("File", path[path.len() - 1].clone()))
+    if (try doc.info(data)).ok() is .Some(i) {
+        all.push(("Title", i.title.clone()))
+        all.push(("Author", i.author.clone()))
+        all.push(("Subject", i.subject.clone()))
+        all.push(("Keywords", i.keywords.clone()))
+        all.push(("Created", viewer.layout.date_text(i.created)))
+        all.push(("Changed", viewer.layout.date_text(i.modified)))
+        all.push(("Written in", i.creator.clone()))
+        all.push(("Made into a PDF by", i.producer.clone()))
+    }
+    all.push(("Size", viewer.layout.size_text(data.len())))
+    all.push(("Pages", "${a.layout.page_count()}"))
+    let here = a.layout.current()
+    if (try doc.page_size(data, here)).ok() is .Some(z) { all.push(("Page ${a.page_name(here)}", viewer.layout.paper_text(z.0, z.1))) }
+    all.push(("Permissions", viewer.layout.limits_text(doc.permissions())))
+    a.details.rows.clear()
+    for r in all { if r.1.trim() != "" { a.details.rows.push((r.0.clone(), r.1.trim())) } }
+}
+
+pub fn App.details_height(a: App) -> f32 { if a.details.open { a.details.rows.len().to_f32() * DETAIL_PT + 16.0 } else { 0.0 } }
+
+priv fn draw_details(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let look = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.04)), pad: ui.Insets.xy(16.0, 8.0), clip_children: true })
+    let name = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let value = v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.col("details", ui.Box { h: .Fixed { pt: a.details_height() }, style: look }) { mut v =>
+        for i in 0..a.details.rows.len() {
+            v.row_ix(i, ui.Box { h: .Fixed { pt: DETAIL_PT }, align: .Center, gap: 12.0 }) { mut v =>
+                v.text_box("name", a.details.rows[i].0, .Fixed { pt: 150.0 }, .Fixed { pt: 18.0 }, name)
+                v.text_box("value", a.details.rows[i].1, .Fill, .Fixed { pt: 18.0 }, value)
+            }
+        }
+    }
+}

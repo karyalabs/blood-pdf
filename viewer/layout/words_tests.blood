@@ -36,21 +36,21 @@ test "a highlight is one box a line" {
 }
 
 test "search looks past case, line ends, quotes and ligatures" {
-    let runs = find("Ab c\nab", needle("AB").view_of())
+    let runs = find("Ab c\nab", needle("AB", Matching {}).view_of(), Matching {})
     assert(runs.len() == 2 && runs[1] == Run { from: 5, to: 7 })
-    let over = find("Ab c\nab", needle(" c  a ").view_of())
+    let over = find("Ab c\nab", needle(" c  a ", Matching {}).view_of(), Matching {})
     assert(over.len() == 1 && over[0] == Run { from: 3, to: 6 })
-    let lig = find("e\u{fb03}cient it\u{2019}s", needle("ffi").view_of())
+    let lig = find("e\u{fb03}cient it\u{2019}s", needle("ffi", Matching {}).view_of(), Matching {})
     assert(lig.len() == 1 && lig[0] == Run { from: 1, to: 2 })
-    assert(find("it\u{2019}s", needle("it's").view_of()).len() == 1)
-    assert(find("abc", needle("   ").view_of()).len() == 0)
+    assert(find("it\u{2019}s", needle("it's", Matching {}).view_of(), Matching {}).len() == 1)
+    assert(find("abc", needle("   ", Matching {}).view_of(), Matching {}).len() == 0)
     assert(cut("it\u{2019}s so", Run { from: 2, to: 6 }) == "\u{2019}s s")
 }
 
 test "a search starts at the reader's page and goes round" {
     let pages = ["one fish", "no", "red fish fish", "fish"]
     let f = Finder.new()
-    f.start("fish", 2, 4)
+    f.start("fish", 2, 4, Matching {})
     assert(f.search(pages[f.wants() ?? 9]) && f.current() == .Some(Hit { page: 2, run: Run { from: 4, to: 8 } }))
     while f.wants() is .Some(p) { assert(!f.search(pages[p])) }
     assert(f.count() == 4 && f.summary() == "2 of 4")
@@ -59,10 +59,10 @@ test "a search starts at the reader's page and goes round" {
     f.step(false)
     assert(f.summary() == "4 of 4")
     // Typing more keeps the place.
-    f.start("fish f", 0, 4)
+    f.start("fish f", 0, 4, Matching {})
     while f.wants() is .Some(p) { let _ = f.search(pages[p]) }
     assert(f.summary() == "1 of 1")
-    f.start("cat", 0, 4)
+    f.start("cat", 0, 4, Matching {})
     while f.wants() is .Some(p) { let _ = f.search(pages[p]) }
     assert(f.summary() == "No matches" && f.current() is .None)
 }

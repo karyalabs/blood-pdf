@@ -19,7 +19,7 @@ priv fn hear(mut a: App, mut doc: pdfrender.Document, data: [u8]) {
             .Page(p) => { a.leave(); a.layout.go_to(p) },
             .Open(url) => if viewer.layout.may_open(url) { a.form.asking = .Some(Asking { text: "This document wants to open $url", open: url.clone(), keep: [], ending: "" }) } else { a.form.note = "Not opened from here: $url" },
             .Submit { url, format, names, empty } => a.form.asking = send_question(mut doc, data, url, format, names, empty),
-            .Print => a.form.note = "This document asks to be printed.",
+            .Print => { a.open_print(); a.form.note = "This document asks to be printed." },
             _ => {},
         }
     }

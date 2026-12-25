@@ -24,6 +24,8 @@ priv fn keys(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'r' }, ui.Mods { cmd: true, shift: true }, .Looks { msg: .Turn { by: -1 } })
     v.key(.Char { ch: 'd' }, ui.Mods { cmd: true, shift: true }, .Looks { msg: .Paper { to: if a.looks.paper is .White { .Night } else if a.looks.paper is .Night { .Sepia } else { .White } } })
     v.key(.F { n: 5 }, plain, .Looks { msg: .Present })
+    v.key(.Char { ch: 'p' }, cmd, .Print { msg: .Open })
+    v.key(.Char { ch: 'i' }, cmd, .ToggleDetails)
     v.key(.Char { ch: 'w' }, cmd, .Close)
     v.key(.Char { ch: 'q' }, cmd, .Close)
     v.key(.Char { ch: 'f' }, cmd, .Find)
@@ -68,6 +70,7 @@ priv fn keys(a: App, mut v: ui.View<Msg>) {
             v.key(.Enter, shift, .NextHit { forward: false })
         },
         .Page => v.key(.Enter, plain, .GoToTyped),
+        .Print => v.key(.Enter, plain, .Print { msg: .Send }),
         .Form => {},
         .Remark => {
             v.key(.Enter, plain, .Marks { msg: .Done })
@@ -212,16 +215,24 @@ priv fn draw_bar(a: App, mut v: ui.View<Msg>) {
         v.button("whole", "Fit page", .FitPage)
         v.button("looks", "View", .Looks { msg: .Open })
         v.button("search", "Find", .Find)
+        v.button("printing", "Print", .Print { msg: .Open })
+        v.button("about", "Info", .ToggleDetails)
         v.button("annotate", "Annotate", .Marks { msg: .Open })
         if a.form.unsaved { v.button("save", "Save", .Save) }
     }
     if a.marking.open { draw_tools(a, mut v) }
     if a.looks.open { draw_look_bar(a, mut v) }
+    if a.printing.open { draw_print(a, mut v) }
+    if a.details.open { draw_details(a, mut v) }
     if !a.finding { return }
+    let on = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x2563eb, 1.0)), color: .Some(ui.Color.from_rgb(0xffffff, 1.0)), pad: ui.Insets.xy(8.0, 3.0), radius: 5.0, font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let off = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.08)), color: .Some(t.text), pad: ui.Insets.xy(8.0, 3.0), radius: 5.0, font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     v.row("find", ui.Box { h: .Fixed { pt: BAR_PT }, align: .Center, gap: 8.0, style: bar }) { mut v =>
         v.text_field("query", "Find in document", a.query, ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 28.0 }, style: v.style(field_style()) }) { move change => Msg.EditQuery { change } }
         v.button("previous", "‹", .NextHit { forward: false })
         v.button("next", "›", .NextHit { forward: true })
+        v.button_box("exact", "Match case", .Hug, .Fixed { pt: 26.0 }, if a.matching.exact { on } else { off }, .Match { how: viewer.layout.Matching { exact: !a.matching.exact, ..a.matching } })
+        v.button_box("whole", "Whole words", .Hug, .Fixed { pt: 26.0 }, if a.matching.whole { on } else { off }, .Match { how: viewer.layout.Matching { whole: !a.matching.whole, ..a.matching } })
         v.text("count", a.finder.summary(), muted)
         v.spacer("push", .Fill, .Hug)
         v.button("done", "Done", .Escape)
