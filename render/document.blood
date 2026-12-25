@@ -425,7 +425,7 @@ pub fn Document.font_wanted(d: Document) -> Option<u64> { d.r.fonts.wanted }
 
 /// Answers `font_wanted` with the bytes of a font file. Empty bytes say there is none; the text that
 /// needs it is then left out.
-pub fn Document.add_font(mut d: Document, slot: u64, move bytes: Vec<u8>) { add_standin(mut d.r.fonts, slot, move bytes) }
+pub fn Document.add_font(mut d: Document, slot: u64, bytes: [u8]) { add_standin(mut d.r.fonts, slot, bytes) }
 
 priv fn Document.run_loaded(mut d: Document, data: [u8], shift: svg.Transform, scale: f64, mut canvas: [u8], canvas_w: u64) {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
