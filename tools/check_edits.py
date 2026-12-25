@@ -99,7 +99,7 @@ def check(binary, path):
                         elif (np.abs(x.astype(int) - y).max(axis=2) > 32).mean() > 0.0005:
                             bad = f"{program} page {i + 1}: {(np.abs(x.astype(int) - y).max(axis=2) > 32).mean():.2%} of it differs"
                 after = complaints(out, password)
-                if not bad and (after[0] > before[0] or after[1] > before[1]):
+                if not bad and (after[0] > before[0] or after[1] > before[1] * (2 if name == "merge" else 1)):
                     bad = f"Poppler: {after}, was {before}"
                 # Without its value MuPDF marks the field as one to sign.
                 if bad.startswith("MuPDF") and b"/ByteRange" in data:

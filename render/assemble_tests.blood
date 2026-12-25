@@ -190,3 +190,12 @@ test "an encryption dictionary is kept with its parts in place" {
     write_whole(mut out, file.view_of(), mut d.doc, part, 0)
     assert std.bytes.eq(out.view_of(), b"<</StdCF <</CFM /AESV3>>>>")
 }
+
+test "a fraction of a thousand digits is cut" {
+    let nines = ""
+    for _ in 0..1000 { nines.push("9") }
+    let file = nav_file("", ["/Pi 3.$nines"], [])
+    let out = edited(file.view_of(), [Pick { page: 0 }])?
+    let plain = mend(out.view_of())?
+    assert out.len() < 1000 && has_text(plain.view_of(), "/Pi 3.${nines[0..38]}") && !has_text(plain.view_of(), nines[0..39])
+}

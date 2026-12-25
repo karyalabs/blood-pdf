@@ -30,6 +30,9 @@ priv struct Taking {
     priv depth: u64,
 }
 
+/// Bytes of a fraction that are kept.
+priv const LONGEST_REAL: u64 = 40
+
 /// Lists whose items may simply go.
 priv const LISTS: [str; 6] = ["Kids", "Fields", "Annots", "CO", "K", "AF"]
 
@@ -70,7 +73,15 @@ priv fn copy_value(mut out: std.bytes.Bytes, mut n: NewFile, mut t: Taking, data
         .Null | .Stream { .. } => out.push_str(" null"),
         .Bool(b) => out.push_str(if b { " true" } else { " false" }),
         .Int(v) => { out.push_byte(' '); out.push_i64(v) },
-        .Real(s) => { out.push_byte(' '); pdf.push_span(mut out, data, doc.arena.pool(), doc.objstm_pool.view_of(), s) },
+        .Real(s) => {
+            let digits = std.bytes.Bytes.new()
+            pdf.push_span(mut digits, data, doc.arena.pool(), doc.objstm_pool.view_of(), s)
+            let all = digits.view_of()
+            // MuPDF gives up on a number of hundreds of digits, and with it on every object packed along.
+            let end = if std.bytes.find_byte(all, 0, all.len(), '.') < LONGEST_REAL { std.num.min<u64>(all.len(), LONGEST_REAL) } else { all.len() }
+            out.push_byte(' ')
+            out.push_bytes(all[0..end])
+        },
         .Str(_) => {
             let s = string_bytes(data, doc, id)
             if num != 0 && n.seal is .Some(l) {
