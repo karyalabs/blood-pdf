@@ -147,6 +147,10 @@ def build(args):
     print("building", ", ".join(rust))
     with concurrent.futures.ThreadPoolExecutor(len(rust)) as pool:
         list(pool.map(lambda e: sh(["cargo", "build", "-q", "--release", "--locked", "--manifest-path", HERE / f"rust/{e}/Cargo.toml", "--target-dir", work / f"rust-{e}"], env=rust_env), rust))
+    # hayro and pdfboss once more without the fonts and character maps they carry, only to weigh them.
+    small = [e for e in ("hayro", "pdfboss") if e in args.engines]
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda e: sh(["cargo", "build", "-q", "--release", "--locked", "--no-default-features", "--manifest-path", HERE / f"rust/{e}/Cargo.toml", "--target-dir", work / f"rust-{e}-small"], env=rust_env), small))
     cc = ["clang", "-O3", "-I", HERE / "engines"]
     drv, eng = HERE / "engines/driver.c", HERE / "engines"
     tail = [] if MAC else ["-lm", "-lpthread", "-ldl"]
@@ -169,9 +173,9 @@ def build(args):
     if "poppler-cairo" in args.engines:
         glib = ["-I", inc / "cairo", "-I", inc / "glib-2.0", "-I", env / "lib/glib-2.0/include", "-I", inc / "poppler/glib"]
         sh([*cc, *glib, drv, eng / "poppler_cairo.c", "-o", out / "poppler-cairo", *rpath(env / "lib"), "-lpoppler-glib", "-lgobject-2.0", "-lgio-2.0", "-lglib-2.0", "-lcairo", *tail])
-    for e in rust:
+    for e in [*rust, *[f"{e}-small" for e in small]]:
         frameworks = ["-framework", "CoreFoundation", "-framework", "Security"] if MAC else []
-        sh([*cc, drv, work / f"rust-{e}/release/libbench_{e}.a", "-o", out / e, *gc, *frameworks, *tail])
+        sh([*cc, drv, work / f"rust-{e}" / "release" / ("libbench_" + e.replace("-small", "") + ".a"), "-o", out / e, *gc, *frameworks, *tail])
     if MAC:
         apple = ["-fobjc-arc", "-framework", "Foundation", "-framework", "CoreGraphics"]
         if "apple-cg" in args.engines:
@@ -434,7 +438,7 @@ def stripped(path, whole=True):
 def sizes(args):
     base = stripped(args.work / "bin/none")
     out = {}
-    for e in [*args.engines, *(["mupdf-small"] if "mupdf" in args.engines else [])]:
+    for e in [*args.engines, *[f"{e}-small" for e in ("mupdf", "hayro", "pdfboss") if e in args.engines]]:
         if e == "pdfjs":
             root = HERE / "pdfjs/node_modules/pdfjs-dist"
             script = sum((root / "build" / n).stat().st_size for n in ("pdf.min.mjs", "pdf.worker.min.mjs"))
@@ -638,8 +642,10 @@ def report(args, results):
             own = f" ({mb(size['own'])} its own)" if size.get("own", 0) < size["libraries"] and size.get("own") else ""
             cells += [mb(size["program"]), mb(size["libraries"]) + own if size["libraries"] else "none", mb(size["program"] + size["libraries"])]
         say(f"| {NAMES[e]} | " + " | ".join(cells) + " |")
-    if "mupdf-small" in results["sizes"]:
-        say(f"\nMuPDF built for PDF alone, without its fonts for other scripts and without JavaScript: {mb(results['sizes']['mupdf-small']['program'])}.")
+    light = [(NAMES[e], results["sizes"][f"{e}-small"]["program"]) for e in engines if f"{e}-small" in results["sizes"]]
+    if light:
+        say("\nOurs carries no fonts and takes them from the system. Without the fonts and character maps they carry, the others weigh: "
+            + ", ".join(f"{n} {mb(v)}" for n, v in light) + ". MuPDF is then also without its other formats and JavaScript.")
     say("\n## Spread\n")
     say("The middle file's distance between its slowest and fastest round, as a share of the middle one, first draw: "
         + ", ".join(f"{NAMES[e]} {spread(results, e):.0%}" for e in engines) + ".\n")

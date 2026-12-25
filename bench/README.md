@@ -79,6 +79,8 @@ by a program to test one rule, and hayro's own suite.
 
 - These are test suites. They hold more odd files, and fewer long ones, than a person's folder of downloads. Use `--files` for that.
 - An engine that is wrong in the same way as two others counts as right, and one that alone is right counts as wrong.
+- pdf.js reads JBIG2 scans with PDFium's decoder, so on those the two are less independent than they count for.
+- A file that an engine fails or takes longer than the time limit on is listed, and in no ratio. That is kind to the engine that failed.
 - A geometric mean of ratios gives a tiny page the weight of a heavy one. That is why the sums are there too.
 - Poppler comes in conda-forge's build and PDFium in bblanchon's. Building them for one CPU model could make them a little faster. On x86-64 our engine and the two Rust ones
   are built for x86-64-v3 (AVX2), and PDFium, MuPDF and Poppler are not, which favors us there. On a Mac everyone is built for the same arm64.
@@ -91,7 +93,7 @@ by a program to test one rule, and hayro's own suite.
 
 What the engine adds to a small stripped C program that already reads files and prints, unused code dropped where it links statically, plus the shared libraries it needs that the system does not have. The engines don't do the same: MuPDF also opens EPUB
 and other formats and carries fonts for many scripts, PDFium edits, pdf.js needs a browser that is not counted, and ours takes fonts for text without one from the system.
-MuPDF is also weighed without its other formats, extra fonts and JavaScript. conda-forge's Poppler is linked with a network and a certificate library; the report says how much of the sum is Poppler itself.
+So MuPDF, hayro and pdfboss are also weighed without the fonts and character maps they carry, and MuPDF then without its other formats and JavaScript. conda-forge's Poppler is linked with a network and a certificate library; the report says how much of the sum is Poppler itself.
 
 ## Before you publish a number
 
