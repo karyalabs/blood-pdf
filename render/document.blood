@@ -40,6 +40,7 @@ pub struct Document {
     /// The bytes that the C interface hands over in a second call.
     priv held: Vec<u8>,
     priv places: Option<Places>,
+    priv tags: Option<Tags>,
     priv form: Form,
     /// What encrypts the original, unless it had to be mended too.
     priv lock: Option<Lock>,
@@ -119,7 +120,7 @@ priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>, mended: bool) -> Doc
     r.layers = (try load_layers(bytes, mut doc)).ok() ?? layers_none()
     r.overprints = (try made_for_print(bytes, mut doc)).ok() ?? false
     if pages.is_empty() && !mended { fail .InvalidPageTree { msg: "no pages" } }
-    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None, form: form_blank(), lock: .None, locked: false }
+    Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None, tags: .None, form: form_blank(), lock: .None, locked: false }
 }
 
 /// Whether the file is PDF/X. Other viewers show overprint only in those, and many other files ask for it by mistake.
@@ -147,6 +148,7 @@ priv fn Document.repair(mut d: Document, data: [u8]) {
     for i in 0..std.num.min<u64>(d.r.layers.all.len(), new.r.layers.all.len()) { d.r.layers.all[i].shown = new.r.layers.all[i].shown }
     d.loaded = .None
     d.places = .None
+    d.tags = .None
     let old = std.mem.replace(mut d.form, form_blank())
     // Objects keep their numbers, so what was filled in can be filled in again.
     for a in old.answers { let _ = try d.set_field(data, a.id, a.value) }
@@ -258,7 +260,7 @@ priv fn Document.load(mut d: Document, data: [u8], index: u64) fails { pdf.Error
     }
 }
 
-/// The page as text, in the order the page draws it. Like `render`, it may need another font first.
+/// The page as text, in reading order: the document's own when it is tagged, else worked out from the page. Like `render`, it may need another font first.
 pub fn Document.page_text(mut d: Document, data: [u8], index: u64) -> PageText fails { pdf.Error } {
     d.load(data, index)?
     let (w, h) = d.page_size(data, index)?
@@ -268,7 +270,9 @@ pub fn Document.page_text(mut d: Document, data: [u8], index: u64) -> PageText f
     d.run_loaded(data, svg.tf_identity(), 1.0, mut nothing)
     d.r.collect = false
     text_in_reading_order(mut d.r.sink)
-    std.mem.replace(mut d.r.sink, page_text_new(w, h))
+    let t = std.mem.replace(mut d.r.sink, page_text_new(w, h))
+    if d.r.fonts.wanted.is_none() { arrange_text(mut d, data, index, mut t) }
+    t
 }
 
 /// The font that the last `render` or `page_text` stopped for, as a slot for `standin_files`. The PDF

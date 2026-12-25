@@ -1,0 +1,174 @@
+/// Marked content: which text belongs to which element of the document's structure, which is decoration, and text that the
+/// page gives in place of what its glyphs say.
+namespace pdfrender
+
+/// How a character looks, for telling headings, code and lines apart.
+@derive(Copy)
+priv struct Look {
+    /// The size of its font in points.
+    priv em: f32,
+    /// How far down the page its baseline is.
+    priv base: f32,
+    /// `BOLD`, `ITALIC` and `MONO`.
+    priv style: u8,
+    /// The text runs from left to right, or back, along the page's width.
+    priv flat: bool,
+    /// The number of its mark in `PageText.marks`.
+    priv mark: u32,
+}
+
+pub const BOLD: u8 = 1
+pub const ITALIC: u8 = 2
+pub const MONO: u8 = 4
+
+/// Stands for "no number" in a mark.
+priv const NO_MCID: u32 = 0xffff_ffff
+
+/// One stretch of marked content, with what it takes over from those around it.
+priv struct Mark {
+    priv mcid: u32 = 0xffff_ffff,
+    /// The content stream it is in, as `Frame` numbers them.
+    priv content: u64 = 0,
+    /// A running header, a page number or the like, which is not part of the text proper.
+    priv artifact: bool = false,
+    priv actual: Option<Vec<u32>> = .None,
+    /// The first character inside.
+    priv from: u64 = 0,
+}
+
+priv fn look_new() -> Look { Look { em: 0.0, base: 0.0, style: 0, flat: true, mark: 0 } }
+
+/// Bold, italic and fixed-width, as far as a font's name tells.
+priv fn name_style(name: str) -> u8 {
+    let style: u8 = 0
+    for w in ["bold", "black", "heavy", "semibold", "demi", "cmbx", "cmssbx", "sfbx"] { if name.contains(w) { style |= BOLD; break } }
+    for w in ["italic", "oblique", "cmti", "cmsl", "cmbxti", "sfti"] { if name.contains(w) { style |= ITALIC; break } }
+    for w in ["mono", "courier", "consol", "menlo", "cmtt", "sftt", "typewriter", "monaco", "fixed"] { if name.contains(w) { style |= MONO; break } }
+    style
+}
+
+priv fn font_style(mut r: Renderer, fi: u64) -> u8 {
+    while r.sink.styles.len() <= fi { r.sink.styles.push(255) }
+    if r.sink.styles[fi] == 255 { r.sink.styles[fi] = name_style(r.fonts.fonts[fi].name) }
+    r.sink.styles[fi]
+}
+
+/// Follows `BMC`, `BDC` and `EMC` while text is collected. `given` holds the operands.
+priv fn mark_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, given: [u8], op: u8, f: Frame) {
+    if op == 'E' { end_mark(mut r.sink); return }
+    let m = Mark { from: r.sink.chars.len() }
+    let outer = r.sink.now
+    m.mcid = r.sink.marks[outer].mcid
+    m.content = r.sink.marks[outer].content
+    m.artifact = r.sink.marks[outer].artifact
+    let tag: Vec<u8> = []
+    let word: Vec<u8> = []
+    let p: u64 = 0
+    while p < given.len() && given[p] != '/' { p += 1 }
+    if p < given.len() { p = read_name(given, p, mut tag) }
+    if std.bytes.eq(tag.view_of(), "Artifact") { m.artifact = true; m.mcid = NO_MCID }
+    if op == 'D' {
+        while p < given.len() && is_ws(given[p]) { p += 1 }
+        if p < given.len() && given[p] == '/' {
+            let _ = read_name(given, p, mut word)
+            if resource(data, mut doc, f.resources, "Properties", word.view_of()) is .Some(id) { let _ = try mark_entries(data, mut doc, id, mut m, f) }
+        } else { inline_entries(given, p, mut m, f) }
+    }
+    r.sink.marks.push(move m)
+    r.sink.open.push(outer)
+    r.sink.now = r.sink.marks.len() - 1
+}
+
+priv fn mark_entries(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, mut m: Mark, f: Frame) fails { pdf.Error } {
+    if number_at(data, mut doc, id, "MCID")? is .Some(n) { if n >= 0.0 { m.mcid = n.to_u32(); m.content = f.content; m.artifact = false } }
+    if dict_find(data, mut doc, id, "ActualText")? is .Some(t) { m.actual = .Some(text_scalars(string_bytes(data, doc, t).view_of())) }
+}
+
+/// Reads the entries of a dictionary written into the content.
+priv fn inline_entries(s: [u8], p0: u64, mut m: Mark, f: Frame) {
+    let p = p0
+    let key: Vec<u8> = []
+    let text: Vec<u8> = []
+    let depth: u64 = 0
+    while p < s.len() {
+        let c = s[p]
+        if c == '/' { p = read_name(s, p, mut key); continue }
+        if c == '<' && p + 1 < s.len() && s[p + 1] == '<' { depth += 1; p += 2; continue }
+        if c == '>' { if p + 1 < s.len() && s[p + 1] == '>' { p += 1; depth = depth.saturating_sub(1) }; p += 1; continue }
+        if c == '(' || c == '<' {
+            text.clear()
+            p = if c == '(' { read_literal(s, p, mut text) } else { read_hex(s, p, mut text) }
+            if depth == 1 && std.bytes.eq(key.view_of(), "ActualText") { m.actual = .Some(text_scalars(text.view_of())) }
+            key.clear()
+            continue
+        }
+        if (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' {
+            let (v, e) = read_num(s, p)
+            if depth == 1 && v >= 0.0 && std.bytes.eq(key.view_of(), "MCID") { m.mcid = v.to_u32(); m.content = f.content; m.artifact = false }
+            key.clear()
+            p = if e == p { p + 1 } else { e }
+            continue
+        }
+        p += 1
+    }
+}
+
+priv fn end_mark(mut t: PageText) {
+    let .Some(outer) = (try t.open.pop()).ok() else { return }
+    let n = t.now
+    t.now = outer
+    if std.mem.take(mut t.marks[n].actual) is .Some(said) { say_instead(mut t, t.marks[n].from, n.to_u32(), said.view_of()) }
+}
+
+/// Puts `said` in place of the characters from number `from` on, spread over the room they took.
+priv fn say_instead(mut t: PageText, from0: u64, mark: u32, said: [u32]) {
+    let from = from0
+    // The space or line end in front of the first glyph stays.
+    while from < t.chars.len() && t.chars[from].x1 <= t.chars[from].x0 && t.chars[from].y1 <= t.chars[from].y0 { from += 1 }
+    if from >= t.chars.len() { return }
+    let whole = t.chars[from]
+    let look = t.looks[from]
+    look.mark = mark
+    for i in from..t.chars.len() {
+        let c = t.chars[i]
+        // Text over several lines keeps to the first.
+        if c.y0 > whole.y1 { break }
+        whole.x0 = std.num.min<f32>(whole.x0, c.x0)
+        whole.x1 = std.num.max<f32>(whole.x1, c.x1)
+        whole.y0 = std.num.min<f32>(whole.y0, c.y0)
+        whole.y1 = std.num.max<f32>(whole.y1, c.y1)
+    }
+    t.chars.truncate(from)
+    t.scalars.truncate(from)
+    t.glyphs.truncate(from)
+    t.looks.truncate(from)
+    let step = if said.is_empty() { 0.0 } else { (whole.x1 - whole.x0).to_f64() / said.len().to_f64() }
+    for i in 0..said.len() {
+        if said[i] < 32 || (said[i] >= 0xd800 && said[i] < 0xe000) || said[i] > 0x10_ffff { continue }
+        let c = whole
+        c.x0 = (whole.x0.to_f64() + step * i.to_f64()).to_f32()
+        c.x1 = (whole.x0.to_f64() + step * (i + 1).to_f64()).to_f32()
+        t.glyph += 1
+        t.chars.push(c)
+        t.scalars.push(said[i])
+        t.glyphs.push(t.glyph)
+        t.looks.push(look)
+    }
+}
+
+/// Notes where an image is, for the reading order.
+priv fn note_image(mut r: Renderer, tf: svg.Transform) {
+    if r.hidden { return }
+    let b = turned_box(tf, 0.0, 0.0, 1.0, 1.0)
+    if !b.valid { return }
+    r.sink.images.push(PlacedImage { x0: b.min_x, y0: b.min_y, x1: b.max_x, y1: b.max_y, mark: r.sink.now.to_u32() })
+}
+
+@derive(Copy)
+priv struct PlacedImage {
+    priv x0: f64,
+    priv y0: f64,
+    priv x1: f64,
+    priv y1: f64,
+    priv mark: u32,
+}

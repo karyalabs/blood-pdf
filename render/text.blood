@@ -126,7 +126,8 @@ priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
                 y1: if vertical { down.y } else { r.fonts.fonts[fi].ascent },
                 vertical,
             }
-            text_add(mut r.sink, r.scalars.view_of(), space)
+            let style = font_style(mut r, fi)
+            text_add(mut r.sink, r.scalars.view_of(), space, style)
         }
         if canvas.width > 0 && !r.hidden {
             if r.fonts.fonts[fi].kind is .Type3 {

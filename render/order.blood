@@ -1,0 +1,275 @@
+/// Reading order of a page that does not say: pieces of lines are gathered into columns by the white space between them.
+/// `blocks.blood` then makes paragraphs, headings, lists and tables of the lines of each column.
+namespace pdfrender
+
+/// A piece of a line without a wide gap in it, or an image.
+@derive(Copy)
+priv struct TextPiece {
+    priv from: u64,
+    priv to: u64,
+    priv x0: f64,
+    priv y0: f64,
+    priv x1: f64,
+    priv y1: f64,
+    priv em: f64,
+    priv base: f64,
+    priv flat: bool,
+    priv image: bool,
+    priv rtl: bool,
+    /// How many letters and other marks it has, and how many of them are bold and fixed-width.
+    priv marks: u64,
+    priv bold: u64,
+    priv mono: u64,
+}
+
+/// Pieces on one baseline, in reading order.
+priv struct TextLine {
+    priv pieces: Vec<TextPiece>,
+    priv x0: f64,
+    priv x1: f64,
+    priv y0: f64,
+    priv y1: f64,
+    priv base: f64,
+    priv em: f64,
+}
+
+/// A gap this wide, in ems, ends a piece.
+priv const PIECE_GAP: f64 = 1.0
+/// The least width of the space between columns, in ems.
+priv const GUTTER: f64 = 0.7
+priv const MAX_SPLITS: u64 = 12
+
+/// The pieces of the characters that `taken` says yes to.
+priv fn pieces_of(t: PageText, taken: [bool]) -> Vec<TextPiece> {
+    let out: Vec<TextPiece> = []
+    let now: Option<TextPiece> = .None
+    for i in 0..t.chars.len() {
+        if !taken[i] || t.scalars[i] == '\n' { if now is .Some(p) { out.push(p) }; now = .None; continue }
+        if is_blank(t.scalars[i]) { continue }
+        let c = t.chars[i]
+        let k = t.looks[i]
+        let (x0, y0, x1, y1) = (c.x0.to_f64(), c.y0.to_f64(), c.x1.to_f64(), c.y1.to_f64())
+        let bold: u64 = if k.style & BOLD != 0 { 1 } else { 0 }
+        let mono: u64 = if k.style & MONO != 0 { 1 } else { 0 }
+        if now is .Some(p) {
+            let gap = if x0 >= p.x0 { x0 - p.x1 } else { p.x0 - x1 }
+            if k.flat == p.flat && (!p.flat || gap <= std.num.max<f64>(p.em, k.em.to_f64()) * PIECE_GAP) {
+                let q = p
+                q.to = i + 1
+                q.x0 = std.num.min<f64>(p.x0, x0); q.y0 = std.num.min<f64>(p.y0, y0)
+                q.x1 = std.num.max<f64>(p.x1, x1); q.y1 = std.num.max<f64>(p.y1, y1)
+                if k.em.to_f64() > p.em * 1.05 { q.em = k.em.to_f64(); q.base = k.base.to_f64() }
+                q.marks += 1; q.bold += bold; q.mono += mono
+                q.rtl = p.rtl || is_rtl(t.scalars[i])
+                now = .Some(q)
+                continue
+            }
+            out.push(p)
+        }
+        now = .Some(TextPiece { from: i, to: i + 1, x0, y0, x1, y1, em: k.em.to_f64(), base: k.base.to_f64(), flat: k.flat, image: false, rtl: is_rtl(t.scalars[i]), marks: 1, bold, mono })
+    }
+    if now is .Some(p) { out.push(p) }
+    out
+}
+
+/// The images that are pictures in the text rather than backgrounds, rules or scans of the whole page.
+priv fn add_images(t: PageText, mut pieces: Vec<TextPiece>) {
+    let words = pieces.len()
+    for i in 0..std.num.min<u64>(t.images.len(), 500) {
+        let m = t.images[i]
+        if t.marks[m.mark.to_u64()].artifact { continue }
+        let x0 = std.num.max<f64>(m.x0, 0.0)
+        let y0 = std.num.max<f64>(m.y0, 0.0)
+        let x1 = std.num.min<f64>(m.x1, t.w)
+        let y1 = std.num.min<f64>(m.y1, t.h)
+        let size = (x1 - x0) * (y1 - y0)
+        if x1 - x0 < 20.0 || y1 - y0 < 20.0 || size < t.w * t.h * 0.005 || (size > t.w * t.h * 0.7 && words > 0) { continue }
+        let under = false
+        for k in 0..words {
+            let p = pieces[k]
+            let x = (p.x0 + p.x1) / 2.0
+            let y = (p.y0 + p.y1) / 2.0
+            if x > x0 && x < x1 && y > y0 && y < y1 { under = true; break }
+        }
+        if under { continue }
+        pieces.push(TextPiece { from: 0, to: 0, x0, y0, x1, y1, em: 10.0, base: y1, flat: true, image: true, rtl: false, marks: 0, bold: 0, mono: 0 })
+    }
+}
+
+/// How far down a piece reaches, without the room above and below its letters.
+priv fn reach_of(p: TextPiece) -> (f64, f64) { if p.image { (p.y0, p.y1) } else { (p.base - p.em * 0.7, p.base + p.em * 0.1) } }
+
+/// Groups pieces into bands with white space between them that crosses the page, from top to bottom.
+priv fn bands_of(move all: Vec<TextPiece>) -> Vec<Vec<TextPiece>> {
+    all.sort_by { a, b => by_size(reach_of(a).0, reach_of(b).0) }
+    let out: Vec<Vec<TextPiece>> = []
+    let end = -1.0e18
+    for p in all {
+        let (top, bottom) = reach_of(p)
+        if out.is_empty() || top > end { let one: Vec<TextPiece> = [p]; out.push(move one); end = bottom } else {
+            out[out.len() - 1].push(p)
+            end = std.num.max<f64>(end, bottom)
+        }
+    }
+    out
+}
+
+/// Adds a piece's width to `cover`, stretches in order that neither touch nor overlap.
+priv fn cover_with(mut cover: Vec<(f64, f64)>, a: f64, b: f64) {
+    let lo = a
+    let hi = b
+    let next: Vec<(f64, f64)> = []
+    let put = false
+    for c in cover {
+        if c.1 < lo { next.push(c) }
+        else if c.0 > hi { if !put { next.push((lo, hi)); put = true }; next.push(c) }
+        else { lo = std.num.min<f64>(lo, c.0); hi = std.num.max<f64>(hi, c.1) }
+    }
+    if !put { next.push((lo, hi)) }
+    cover = move next
+}
+
+priv fn has_gutter(cover: Vec<(f64, f64)>, least: f64) -> bool {
+    for i in 1..std.num.max<u64>(cover.len(), 1) { if cover[i].0 - cover[i - 1].1 >= least { return true } }
+    false
+}
+
+priv fn usual_em(all: Vec<TextPiece>) -> f64 {
+    let sizes: Vec<(f64, u64)> = []
+    for p in all {
+        if p.image { continue }
+        let found = false
+        for i in 0..sizes.len() { if std.f64.abs(sizes[i].0 - p.em) < 0.3 { sizes[i] = (sizes[i].0, sizes[i].1 + p.marks); found = true; break } }
+        if !found && sizes.len() < 200 { sizes.push((p.em, p.marks)) }
+    }
+    let best: (f64, u64) = (10.0, 0)
+    for s in sizes { if s.1 > best.1 { best = s } }
+    best.0
+}
+
+/// Whether the pieces look like a column of running text: several lines, most of them long.
+priv fn is_prose(all: Vec<TextPiece>, x0: f64, x1: f64) -> bool {
+    let lines = lines_of(all.clone())
+    let count: u64 = 0
+    let full: u64 = 0
+    let marks: u64 = 0
+    for l in lines {
+        let m: u64 = 0
+        for p in l.pieces { m += p.marks }
+        if m == 0 { continue }
+        count += 1
+        marks += m
+        if l.x1 - l.x0 >= (x1 - x0) * 0.6 { full += 1 }
+    }
+    count >= 3 && full * 2 >= count && marks >= count * 14
+}
+
+/// Where running text in columns can be told apart: the middle of the gutter.
+priv fn column_split(all: Vec<TextPiece>, cover: Vec<(f64, f64)>, least: f64) -> Option<f64> {
+    let best: Option<f64> = .None
+    let wide = least
+    for i in 1..std.num.max<u64>(cover.len(), 1) {
+        let gap = cover[i].0 - cover[i - 1].1
+        if gap < wide { continue }
+        let x = (cover[i].0 + cover[i - 1].1) / 2.0
+        let left: Vec<TextPiece> = []
+        let right: Vec<TextPiece> = []
+        for p in all { if p.x1 < x { left.push(p) } else { right.push(p) } }
+        if is_prose(left, cover[0].0, cover[i - 1].1) && is_prose(right, cover[i].0, cover[cover.len() - 1].1) { best = .Some(x); wide = gap }
+    }
+    best
+}
+
+priv fn cover_of(all: Vec<TextPiece>) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for p in all { cover_with(mut out, p.x0, p.x1) }
+    out
+}
+
+/// Appends the regions of `all` to `out`, each to be read from top to bottom.
+priv fn regions_of(move all: Vec<TextPiece>, depth: u64, mut out: Vec<Vec<TextPiece>>) {
+    let least = usual_em(all) * GUTTER
+    let bands = bands_of(move all)
+    let plain: Vec<Vec<TextPiece>> = []
+    let i: u64 = 0
+    while i < bands.len() {
+        let cover = cover_of(bands[i])
+        if depth >= MAX_SPLITS || !has_gutter(cover, least) { plain.push(bands[i].clone()); i += 1; continue }
+        let group = bands[i].clone()
+        let j = i + 1
+        while j < bands.len() {
+            let more = cover.clone()
+            for p in bands[j] { cover_with(mut more, p.x0, p.x1) }
+            if !has_gutter(more, least) { break }
+            cover = move more
+            for p in bands[j] { group.push(p) }
+            j += 1
+        }
+        let .Some(x) = column_split(group, cover, least) else {
+            for k in i..j { plain.push(bands[k].clone()) }
+            i = j
+            continue
+        }
+        // One column may begin above the other.
+        while plain.len() > 0 {
+            let last = plain[plain.len() - 1].clone()
+            let fits = true
+            for p in last { if p.image || (p.x0 < x && p.x1 > x) || p.x0 < cover[0].0 - least || p.x1 > cover[cover.len() - 1].1 + least { fits = false } }
+            if !fits { break }
+            for p in last { group.push(p) }
+            let _ = try plain.pop()
+        }
+        flush_plain(mut plain, mut out)
+        let left: Vec<TextPiece> = []
+        let right: Vec<TextPiece> = []
+        for p in group { if (p.x0 + p.x1) / 2.0 < x { left.push(p) } else { right.push(p) } }
+        let rtl: u64 = 0
+        for p in group { if p.rtl { rtl += 1 } }
+        if rtl * 2 > group.len() { std.mem.swap(mut left, mut right) }
+        regions_of(move left, depth + 1, mut out)
+        regions_of(move right, depth + 1, mut out)
+        i = j
+    }
+    flush_plain(mut plain, mut out)
+}
+
+priv fn flush_plain(mut plain: Vec<Vec<TextPiece>>, mut out: Vec<Vec<TextPiece>>) {
+    if plain.is_empty() { return }
+    let one: Vec<TextPiece> = []
+    for b in plain { for p in b { one.push(p) } }
+    plain.clear()
+    out.push(move one)
+}
+
+/// Puts pieces on lines, from top to bottom. Raised and lowered ones join the line they belong to.
+priv fn lines_of(move all: Vec<TextPiece>) -> Vec<TextLine> {
+    all.sort_by { a, b => by_size(a.base, b.base) }
+    let out: Vec<TextLine> = []
+    for p in all {
+        let n = out.len()
+        let joins = false
+        if n > 0 && !p.image {
+            let l = out[n - 1].em
+            let em = std.num.max<f64>(l, p.em)
+            let off = p.base - out[n - 1].base
+            joins = out[n - 1].pieces[0].image == false && off < em * 0.45
+            // Lines set very close stay apart when one would cover the other.
+            if joins && off > em * 0.25 { for q in out[n - 1].pieces { if p.x0 < q.x1 - em * 0.2 && p.x1 > q.x0 + em * 0.2 { joins = false; break } } }
+        }
+        if !joins { let one: Vec<TextPiece> = [p]; out.push(TextLine { pieces: move one, x0: p.x0, x1: p.x1, y0: p.y0, y1: p.y1, base: p.base, em: p.em }); continue }
+        out[n - 1].pieces.push(p)
+        out[n - 1].x0 = std.num.min<f64>(out[n - 1].x0, p.x0)
+        out[n - 1].x1 = std.num.max<f64>(out[n - 1].x1, p.x1)
+        out[n - 1].y0 = std.num.min<f64>(out[n - 1].y0, p.y0)
+        out[n - 1].y1 = std.num.max<f64>(out[n - 1].y1, p.y1)
+        if p.em > out[n - 1].em * 1.05 { out[n - 1].em = p.em; out[n - 1].base = p.base }
+    }
+    for l in mut out {
+        let rtl: u64 = 0
+        for p in l.pieces { if p.rtl { rtl += 1 } }
+        if rtl * 2 > l.pieces.len() { l.pieces.sort_by { a, b => by_size(b.x0, a.x0) } } else { l.pieces.sort_by { a, b => by_size(a.x0, b.x0) } }
+    }
+    out
+}
+
+priv fn by_size(a: f64, b: f64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }

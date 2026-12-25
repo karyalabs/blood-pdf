@@ -1,0 +1,148 @@
+/// Puts a page's text in reading order: that of the document's structure when it is tagged, else one worked out from where
+/// things are.
+namespace pdfrender
+
+/// Arranges `t`, the text of page `index` as it was drawn.
+priv fn arrange_text(mut d: Document, data: [u8], index: u64, mut t: PageText) {
+    if d.tags.is_none() {
+        let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+        d.tags = .Some((try load_tags(bytes, mut d.doc, d.pages)).ok() ?? tags_none())
+    }
+    let f = flow_new()
+    let taken: Vec<bool> = std.Vec.filled(t.chars.len(), true)
+    if d.tags is .Some(tags) {
+        let (from, to) = parts_of(tags, index)
+        if from < to { put_tagged(mut f, t, tags, from, to, d.r.content_ids, mut taken) }
+    }
+    let left = false
+    for i in 0..taken.len() { if taken[i] && !is_blank(t.scalars[i]) { left = true; break } }
+    if f.nodes.is_empty() || left { put_unmarked(mut f, t, taken, f.nodes.is_empty()) }
+    finish_flow(mut f, mut t)
+}
+
+/// Adds the page's tagged content and takes its characters out of `taken`. Leaves everything alone when the tags leave out
+/// much of the page.
+priv fn put_tagged(mut f: Flow, t: PageText, tags: Tags, from: u64, to: u64, contents: Map<pdf.ObjId, u64>, mut taken: Vec<bool>) {
+    // The runs of characters of each marked piece of content.
+    let runs: Vec<(u64, u64)> = []
+    let by_mark: Map<(u64, u32), Vec<u64>> = Map.new()
+    let i: u64 = 0
+    let text: u64 = 0
+    while i < t.chars.len() {
+        let m = t.looks[i].mark
+        let first = i
+        while i < t.chars.len() && t.looks[i].mark == m { if !is_blank(t.scalars[i]) && !t.marks[m.to_u64()].artifact { text += 1 }; i += 1 }
+        let k = (t.marks[m.to_u64()].content, t.marks[m.to_u64()].mcid)
+        if k.1 == NO_MCID { continue }
+        runs.push((first, i))
+        let all = by_mark.remove(k) ?? []
+        all.push(runs.len() - 1)
+        by_mark.insert(k, move all)
+    }
+    let found: u64 = 0
+    let kept: Vec<Vec<u64>> = []
+    for p in from..to {
+        let part = tags.parts[p]
+        let content: u64 = if part.stream is .Some(id) { contents.get_cloned(id) ?? NOT_YET } else { 0 }
+        // Content numbers count from 0, and 0 is the page itself.
+        let mine = if part.mcid == NO_MCID { [] } else { by_mark.remove((if part.stream.is_some() && content != NOT_YET { content + 1 } else { content }, part.mcid)) ?? [] }
+        for r in mine { for k in runs[r].0..runs[r].1 { if !is_blank(t.scalars[k]) { found += 1 } } }
+        kept.push(move mine)
+    }
+    if found * 10 < text * 7 { return }
+
+    let open: Vec<u32> = []
+    let said: Set<u32> = Set.new()
+    for p in from..to {
+        let part = tags.parts[p]
+        let path: Vec<u32> = []
+        let up = part.tag
+        while up != NO_TAG { path.push(up); up = tags.all[up.to_u64()].parent }
+        // `path` runs from the innermost element out.
+        let same: u64 = 0
+        while same < open.len() && same < path.len() && open[same] == path[path.len() - 1 - same] { same += 1 }
+        while open.len() > same { if (try open.pop()).ok() is .Some(n) { if !(tags.all[n.to_u64()].role is .Group) { close_node(mut f) } } }
+        let instead: Option<u32> = .None
+        for k in 0..path.len() {
+            let n = path[path.len() - 1 - k]
+            if instead.is_none() && tags.all[n.to_u64()].actual.is_some() { instead = .Some(n) }
+            if k < same { continue }
+            open.push(n)
+            if tags.all[n.to_u64()].role is .Group { continue }
+            open_node(mut f, tag_node(tags, n))
+        }
+        let code = false
+        for n in path { if tags.all[n.to_u64()].role is .Code { code = true } }
+        let mine = kept[p - from]
+        for r in mine { for k in runs[r].0..runs[r].1 { taken[k] = false } }
+        if instead is .Some(n) {
+            if said.insert(n) { if tags.all[n.to_u64()].actual is .Some(words) { put_said(mut f, t, runs, mine, words) } }
+            continue
+        }
+        for r in mine { put_run(mut f, t, runs[r].0, runs[r].1, if code { BREAK_LINE } else { BREAK_WRAP }) }
+    }
+    while !open.is_empty() { if (try open.pop()).ok() is .Some(n) { if !(tags.all[n.to_u64()].role is .Group) { close_node(mut f) } } }
+    place_figures(mut f, t, tags, from, to)
+}
+
+priv fn tag_node(tags: Tags, n: u32) -> Node {
+    let tag = tags.all[n.to_u64()]
+    let out = node_new(tag.role, tag.level)
+    out.alt = tag.alt.clone()
+    out.lang = if tag.lang.is_empty() { tags.lang.clone() } else { tag.lang.clone() }
+    out.columns = tag.columns
+    out.rows = tag.rows
+    out
+}
+
+/// Adds a run of marked content that may go on where the last one ended.
+priv fn put_run(mut f: Flow, t: PageText, from: u64, to: u64, wrap: u8) {
+    let i = from
+    while i < to && is_blank(t.scalars[i]) { i += 1 }
+    if i == to { if i > from { need_break(mut f, BREAK_SPACE) }; return }
+    let n = f.chars.len()
+    if n > 0 && f.want == BREAK_NONE {
+        // Marked content need not say what separates it from what came before.
+        let a = f.chars[n - 1]
+        let b = t.chars[i]
+        let em = std.num.max<f64>(t.looks[i].em.to_f64(), f.looks[n - 1].em.to_f64())
+        let off = std.f64.abs(t.looks[i].base.to_f64() - f.looks[n - 1].base.to_f64())
+        let gap = (b.x0 - a.x1).to_f64()
+        if off > em * LINE_STEP || gap < em * -1.5 { need_break(mut f, wrap) } else if gap > em * WORD_GAP || i > from { need_break(mut f, BREAK_SPACE) }
+    }
+    put_range(mut f, t, i, to, wrap)
+}
+
+/// Adds the text an element gives in place of its own, over the room its content takes.
+priv fn put_said(mut f: Flow, t: PageText, runs: Vec<(u64, u64)>, mine: Vec<u64>, words: Vec<u32>) {
+    let area = no_area()
+    let look = look_new()
+    for r in mine {
+        for k in runs[r].0..runs[r].1 {
+            let c = t.chars[k]
+            if !(c.x1 > c.x0) { continue }
+            if !(area.x1 > area.x0) { look = t.looks[k] }
+            area = join_areas(area, Area { x0: c.x0.to_f64(), y0: c.y0.to_f64(), x1: c.x1.to_f64(), y1: c.y1.to_f64() })
+        }
+    }
+    let step = if words.is_empty() { 0.0 } else { (area.x1 - area.x0) / words.len().to_f64() }
+    for i in 0..words.len() {
+        let c = words[i]
+        if c < 32 || (c >= 0xd800 && c < 0xe000) || c > 0x10_ffff { continue }
+        let x = area.x0 + step * i.to_f64()
+        put_scalar(mut f, c, TextChar { offset: 0, len: 1, x0: x.to_f32(), y0: area.y0.to_f32(), x1: (x + step).to_f32(), y1: area.y1.to_f32() }, look)
+    }
+}
+
+/// Gives figures without text the place of their image.
+priv fn place_figures(mut f: Flow, t: PageText, tags: Tags, from: u64, to: u64) {
+    let next: u64 = 0
+    for i in 0..f.nodes.len() {
+        if !(f.nodes[i].role is .Figure) || f.nodes[i].area.x1 > f.nodes[i].area.x0 { continue }
+        while next < t.images.len() && t.marks[t.images[next].mark.to_u64()].artifact { next += 1 }
+        if next >= t.images.len() { return }
+        let m = t.images[next]
+        next += 1
+        f.nodes[i].area = Area { x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1 }
+    }
+}
