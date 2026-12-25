@@ -48,7 +48,10 @@ priv fn next_line(mut r: Renderer, x: f64, y: f64) {
 
 /// Moves the pen by `d` in unscaled text space, along the line.
 priv fn move_pen(mut r: Renderer, t: TextState, vertical: bool, d: f64) {
-    r.pen = svg.tf_mul(r.pen, if vertical { svg.tf_translate(0.0, d) } else { svg.tf_translate(d * t.stretch, 0.0) })
+    let x = if vertical { 0.0 } else { d * t.stretch }
+    let y = if vertical { d } else { 0.0 }
+    r.pen.e = r.pen.a * x + r.pen.c * y + r.pen.e
+    r.pen.f = r.pen.b * x + r.pen.d * y + r.pen.f
 }
 
 /// Runs a text operator, `op` being its name.
@@ -96,7 +99,7 @@ priv fn font_named(mut r: Renderer, data: [u8], mut doc: pdf.Doc, f: Frame) -> u
 
 /// Shows the operands of a text-showing operator.
 priv fn show_items(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame) {
-    if gs.text.font == 0 { return }
+    if gs.text.font == 0 || r.measuring { return }
     let vertical = r.fonts.fonts[gs.text.font - 1].kind is .Composite && r.fonts.fonts[gs.text.font - 1].codes.vertical
     // A Type 3 glyph runs content of its own, which reuses these buffers.
     let items = std.mem.take(mut r.items)
@@ -126,8 +129,7 @@ priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
         // From ems to user space.
         let place = svg.tf_mul(r.pen, if vertical { svg.tf_mul(sized, svg.tf_translate(0.0 - down.x, 0.0 - down.y)) } else { sized })
         if r.collect && !r.hidden {
-            r.scalars.clear()
-            if !code_text(r.fonts.fonts[fi], c, mut r.scalars) { r.scalars.push(0xfffd) }
+            glyph_text(mut r.fonts.fonts[fi], g, c, mut r.scalars)
             let space = GlyphSpace {
                 tf: svg.tf_mul(gs.ctm, place),
                 x1: width,
@@ -136,7 +138,8 @@ priv fn show_text(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg
                 vertical,
             }
             let style = font_style(mut r, fi)
-            text_add(mut r.sink, r.scalars.view_of(), space, style)
+            let said = r.fonts.fonts[fi].glyphs[g]
+            text_add(mut r.sink, r.fonts.fonts[fi].said.view_of()[said.said.to_u64()..(said.said + said.said_len).to_u64()], space, style)
         }
         if canvas.width > 0 && !r.hidden {
             if r.fonts.fonts[fi].kind is .Type3 {

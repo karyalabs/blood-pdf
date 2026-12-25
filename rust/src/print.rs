@@ -21,10 +21,18 @@ pub struct Permissions {
 
 impl Permissions {
     pub const ALL: Self = Self::of(u32::MAX);
+    pub const NONE: Self = Self::of(0);
 
     const fn of(bits: u32) -> Self {
         let has = [bits & 4 != 0, bits & 2048 != 0, bits & 8 != 0, bits & 16 != 0, bits & 32 != 0, bits & 256 != 0, bits & 1024 != 0];
         Self { print: has[0], print_well: has[1], change: has[2], copy: has[3], annotate: has[4], fill_in: has[5], assemble: has[6] }
+    }
+
+    pub(crate) fn bits(self) -> u32 {
+        let given = [
+            (self.print, 4), (self.print_well, 2048), (self.change, 8), (self.copy, 16), (self.annotate, 32), (self.fill_in, 256), (self.assemble, 1024),
+        ];
+        given.iter().filter(|(on, _)| *on).map(|(_, bits)| bits).sum()
     }
 }
 

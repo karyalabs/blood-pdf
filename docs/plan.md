@@ -208,6 +208,25 @@ written, since the viewer does not ask for a name.
 
 Left out for now: attaching files, pictures as stamps, rich text, callouts, and cloudy borders.
 
+## Changing pages
+
+`render/newfile.blood` writes a new file from pages of others, for reordering, deleting, turning, inserting, extracting, splitting and merging.
+Unlike `Document.save`, which adds to the original, it starts from nothing: `assemble.blood` copies only what the taken pages reach, so a deleted
+page is gone from the file. The first document gives the details, layers and settings; later ones add their outline, fields and attachments.
+Fields of the same name get a new one. Streams that are the same are stored once, and small objects are packed together. Neither original changes.
+
+`attach.blood` lists, reads, adds and leaves out attachments, `details.blood` sets the document's details and outline, and `relock.blood` its password
+(AES, 256 bits). A file keeps the password it had unless told otherwise. `shrink.blood` makes a smaller copy by compressing again, and on request
+brings color images down to a resolution, as JPEGs, but only when that is smaller. C has these as `pdfr_edit_*` (`edit_cabi.blood`), Rust as `NewFile`, and the command
+line as `edit`. The random bytes a password needs come from the caller, since `render/` has no way to ask the system.
+
+A signature can't hold in a file that is written anew, so its value is left out and the field stays. So is the XML copy of a form.
+What was filled in or annotated has to be saved first; `NewFile` in Rust does that by itself.
+
+`tools/check_edits.py` puts files through eight edits, compares pages with the original as PDFium and MuPDF draw them, and has Poppler read the result.
+
+Left out for now: files both damaged and encrypted keep no password, and fonts are not cut down to the letters used.
+
 ## Encryption
 
 `pkg/pdf` refuses encrypted files. `render/unlock.blood` makes a decrypted copy that it accepts: the
@@ -296,7 +315,15 @@ list. A file's own wish for a layout and a first page is followed, but not its z
 `unlock` and `notice`. `set_time_limit` gives up a file that keeps a thread busy for too long: a thread cannot be stopped, so the view leaves it
 behind and drops the document, unless something was filled in. Memory has no such limit. Escape and Find go on to the host when the view has no use for them.
 
-Left out for now: reaching links without a pointer, screen readers, and what the Blood viewer leaves out of forms.
+`stops.rs` reaches links with the keyboard: Tab goes to the next link or field on any page, Enter follows a link, Escape leaves it, and past
+the last one the keyboard goes on to what follows the view. In a field, Tab stays with the fields.
+
+`access.rs` lays a node over each part of the pages around the view for screen readers: headings with their level, paragraphs, lists, tables
+with rows and columns, figures with their description, links and fields. They come from `Document::structure`, off the main thread, and only
+once something has asked the window for them. Page numbers and other decoration are left out. The tree is tested; it has not been tried with
+VoiceOver, NVDA or Orca.
+
+Left out for now: what the Blood viewer leaves out of forms.
 
 ## Structure and reading order
 
