@@ -77,8 +77,8 @@ priv fn put_scaled(from: [f32], mut to: [f32], at: u64, k: f32) {
 }
 
 /// Undoes one level into `w` by `h` samples from `x0`, `y0`: `low` is the smaller picture, `right`, `below` and `both` the detail across,
-/// down and in both directions.
-priv fn wave_up(low: [f32], right: [f32], below: [f32], both: [f32], x0: u64, y0: u64, w: u64, h: u64, whole: bool) -> Vec<f32> {
+/// down and in both directions. Only the lines from `from` to `to` are sure to be right; those further from them stay empty.
+priv fn wave_up(low: [f32], right: [f32], below: [f32], both: [f32], x0: u64, y0: u64, w: u64, h: u64, whole: bool, from: u64, to: u64) -> Vec<f32> {
     let out = Vec.filled<f32>(w * h, 0.0)
     if w == 0 || h == 0 { return out }
     let steps: u64 = if whole { 2 } else { 4 }
@@ -94,11 +94,15 @@ priv fn wave_up(low: [f32], right: [f32], below: [f32], both: [f32], x0: u64, y0
     let next: [u64; 2] = [0, 0]
     // The steps down the columns follow the lines closely, each step a line behind the one before, so that all they need is
     // still in the cache.
-    for turn in 0..(h + steps) {
-        if turn < h {
+    // A line depends on the four on either side.
+    let first = from.saturating_sub(4)
+    let last = std.num.min<u64>(to + 4, h)
+    for turn in 0..std.num.min<u64>(h + steps, last + steps) {
+        if turn < last {
             let high = (y0 + turn) & 1
             let line = next[high]
             next[high] = line + 1
+            if turn < first { continue }
             let left = if high == 0 { low } else { below }
             let more = if high == 0 { right } else { both }
             // The scales for lines and columns together. A single line, or column, has none.
@@ -126,7 +130,7 @@ priv fn wave_up(low: [f32], right: [f32], below: [f32], both: [f32], x0: u64, y0
         for step in 0..steps {
             if turn < step + 1 { break }
             let y = turn - step - 1
-            if y >= h || (y0 + y + step) & 1 == 1 { continue }
+            if y >= last || y < first || (y0 + y + step) & 1 == 1 { continue }
             let above = if y > 0 { y - 1 } else { 1 }
             let under = if y + 1 < h { y + 1 } else { h - 2 }
             wave_step(mut out.slice_mut(0, w * h), above * w, under * w, y * w, w, step, whole)

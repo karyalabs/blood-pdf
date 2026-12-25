@@ -82,11 +82,16 @@ pub fn Trust.add(mut t: Trust, der: [u8]) -> bool {
 /// Trusts neither this certificate nor any that it vouches for.
 pub fn Trust.deny(mut t: Trust, der: [u8]) { t.denied.push(der.to_vec()) }
 
-/// Trusts all certificates of a PEM file, or a single one in DER. Tells how many could be read.
+/// Trusts all certificates of a PEM file, or those in DER, one after the other. Tells how many could be read.
 pub fn Trust.add_file(mut t: Trust, file: [u8]) -> u64 {
     let count: u64 = 0
     for (kind, der) in pem_parts(file) { if kind == "CERTIFICATE" || kind == "TRUSTED CERTIFICATE" || kind == "X509 CERTIFICATE" { if t.add(der.view_of()) { count += 1 } } }
-    if count == 0 && t.add(file) { count = 1 }
+    let at: u64 = 0
+    while at < file.len() && file[at] == SEQUENCE {
+        let n = node_at(file, at, file.len()) catch { _ => break }
+        if t.add(n.whole(file)) { count += 1 }
+        at = n.to
+    }
     count
 }
 

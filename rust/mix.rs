@@ -47,20 +47,24 @@ fn sections(b: &[u8]) -> Option<Vec<Section>> {
     }).collect()
 }
 
-/// Calls `each` with the place and name of every symbol that an object defines for others to use.
-fn defined(b: &[u8], mut each: impl FnMut(usize, &str)) -> Option<()> {
+/// Calls `each` with the place and name of every symbol that an object defines for others to use, also those that may give way to another
+/// object's when `weak`.
+fn symbols(b: &[u8], weak: bool, mut each: impl FnMut(usize, &str)) -> Option<()> {
     let all = sections(b)?;
     for table in all.iter().filter(|s| s.kind == SYMTAB) {
         let names = all[table.link].at;
         for at in (table.at..table.at + table.size).step_by(24) {
             let (bind, section) = (b[at + 4] >> 4, u16_at(b, at + 6));
-            if bind != 1 || section == 0 || section >= 0xff00 { continue }
+            let wanted = if weak { matches!(bind, 1 | 2) && section != 0 } else { bind == 1 && section != 0 && section < 0xff00 };
+            if !wanted { continue }
             let name = &b[names + u32_at(b, at)..];
             each(at, std::str::from_utf8(&name[..name.iter().position(|c| *c == 0)?]).ok()?);
         }
     }
     Some(())
 }
+
+fn defined(b: &[u8], each: impl FnMut(usize, &str)) -> Option<()> { symbols(b, false, each) }
 
 /// Makes the symbols that `gone` picks undefined. The jump tables of an object's functions lie together in one section, which would keep
 /// every one of them, so those of the functions that go are cut loose.
@@ -116,14 +120,26 @@ pub fn mix(fast: &[u8], small: &[u8], cold: &str) -> Option<Vec<u8>> {
     for m in &mut small { undefine(&mut m.data, |name| in_fast.contains(name) && !from_small(name))? }
 
     let (mut long, mut body) = (Vec::new(), Vec::new());
+    // The index of which member has which symbol. GNU ld refuses an archive without one.
+    let (mut places, mut index) = (Vec::new(), Vec::new());
     for (tag, m) in fast.iter().map(|m| ("f", m)).chain(small.iter().map(|m| ("s", m))) {
+        symbols(&m.data, true, |_, name| {
+            places.push(body.len());
+            index.extend_from_slice(name.as_bytes());
+            index.push(0);
+        })?;
         body.extend_from_slice(header(&format!("/{}", long.len()), m.data.len()).as_bytes());
         body.extend_from_slice(&m.data);
         if m.data.len() % 2 == 1 { body.push(b'\n') }
         long.extend_from_slice(format!("{tag}{}/\n", m.name).as_bytes());
     }
     if long.len() % 2 == 1 { long.push(b'\n') }
-    Some([b"!<arch>\n", header("//", long.len()).as_bytes(), &long, &body].concat())
+    if index.len() % 2 == 1 { index.push(0) }
+    let size = 4 + places.len() * 4 + index.len();
+    let start = 8 + 60 + size + 60 + long.len();
+    let mut table = u32::try_from(places.len()).ok()?.to_be_bytes().to_vec();
+    for place in places { table.extend_from_slice(&u32::try_from(start + place).ok()?.to_be_bytes()) }
+    Some([b"!<arch>\n", header("/", size).as_bytes(), &table, &index, header("//", long.len()).as_bytes(), &long, &body].concat())
 }
 
 fn header(name: &str, size: usize) -> String { format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n", 0, 0, 0, 644) }

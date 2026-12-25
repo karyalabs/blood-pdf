@@ -71,6 +71,12 @@ func nativeDeleteAnnotation(handle uint64, data []byte, id uint64) int64 {
 	})
 }
 
+func nativeExport(handle uint64, data []byte, fromValue uint64, to uint64, format uint32) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_export(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(fromValue), C.uint64_t(to), C.uint32_t(format))
+	})
+}
+
 func nativeFields(handle uint64, data []byte, index uint64) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_fields(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index))
@@ -137,6 +143,18 @@ func nativePageSize(handle uint64, data []byte, index uint64, size []float64) in
 	})
 }
 
+func nativePermissions(handle uint64, data []byte) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_permissions(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)))
+	})
+}
+
+func nativePrintCopy(handle uint64, data []byte) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_print_copy(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)))
+	})
+}
+
 func nativeRecolor(pixels []byte, paper uint32, ink uint32) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_recolor((*C.uint8_t)(unsafe.SliceData(pixels)), C.size_t(len(pixels)), C.uint32_t(paper), C.uint32_t(ink))
@@ -176,6 +194,12 @@ func nativeSetText(handle uint64, data []byte, id uint64, text []byte) int64 {
 func nativeShowLayer(handle uint64, data []byte, i uint64, shown uint32) int64 {
 	return native(func() C.int64_t {
 		return C.pdfr_show_layer(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(i), C.uint32_t(shown))
+	})
+}
+
+func nativeStructure(handle uint64, data []byte, index uint64) int64 {
+	return native(func() C.int64_t {
+		return C.pdfr_structure(C.uint64_t(handle), (*C.uint8_t)(unsafe.SliceData(data)), C.size_t(len(data)), C.uint64_t(index))
 	})
 }
 

@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use blood_pdf_gpui::{actions, Across, Flow, Paper, PdfEvent, PdfSidebar, PdfTheme, PdfView, Tool};
+use blood_pdf_gpui::{blood_pdf::Source, actions, Across, Flow, Paper, PdfEvent, PdfSidebar, PdfTheme, PdfView, Tool};
 use gpui::{
     div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyBinding, SharedString, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -26,7 +26,7 @@ struct Viewer {
 }
 
 impl Viewer {
-    fn new(bytes: Vec<u8>, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(bytes: Source, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pdf = cx.new(|cx| PdfView::new(bytes, window, cx));
         window.focus(&pdf.focus_handle(cx), cx);
         let events = cx.subscribe_in(&pdf, window, |viewer, pdf, event, window, cx| {
@@ -139,6 +139,7 @@ impl Render for Viewer {
                             p.set_paper(next, cx);
                         });
                     }))
+                    .child(self.button("text", "Text only", cx, |v, _, cx| v.pdf.update(cx, |p, cx| p.set_reading(!p.is_reading(), cx))))
                     .child(self.button("present", "Present", cx, |v, window, cx| v.pdf.update(cx, |p, cx| p.present(window, cx))))
                     .child(self.button("tool", tool, cx, |v, _, cx| {
                         v.pdf.update(cx, |p, cx| {
@@ -174,7 +175,7 @@ fn main() {
         eprintln!("usage: viewer FILE.pdf");
         std::process::exit(2);
     };
-    let bytes = match std::fs::read(&path) {
+    let bytes = match Source::file(&path) {
         Ok(bytes) => bytes,
         Err(e) => {
             eprintln!("{path}: {e}");

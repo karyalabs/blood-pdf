@@ -11,7 +11,6 @@
 - Every rendering change reports corpus numbers against Poppler (pixel difference per file).
 - Blood does not take outside pull requests. Offer upstream work (for example the font
   engine, or `pkg/pdf` filters) as an issue on anomalyco/blood that links this repository.
-- Do not lecture about Blood being pre-alpha; the owner knows and chose it.
 - This is a Karya Labs repo: CI, releases and process follow `karyalabs/matty`
   `docs/engineering-process.md`. Keep CI minimal and fast.
 - Keep the engine small. Run `python3 tools/size.py` before and after a feature, and give both numbers in the pull request.
@@ -19,6 +18,6 @@
 - A feature that many apps can do without (a codec, a big table) becomes an optional part: add a function to
   `render/parts.blood`, start the code's one entrance with `if !has_part() { fail ... }`, and add the feature to `PARTS` in
   `rust/build.rs`, both `Cargo.toml` files under `rust/`, and the table in the README. It stays on by default.
-- On Linux the Rust crate takes the functions listed in `rust/cold.txt` from a second build, for size (`rust/mix.rs`). Code that is not listed is built for
+- On x86-64 Linux the Rust crate takes the functions listed in `rust/cold.txt` from a second build, for size (`rust/mix.rs`). Code that is not listed is built for
   speed, so nothing needs doing for new code; `python3 tools/cold.py` writes the list anew. If a page is slow only through the crate, try
   `BLOOD_PDF_MIX=0`, and keep the function out with `ALWAYS_FAST` in `tools/cold.py`.

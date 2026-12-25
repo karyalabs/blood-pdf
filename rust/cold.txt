@@ -19,7 +19,6 @@ font_font.hex_scalar
 font_font.hmtx_advance
 font_font.index_item
 font_font.left_bearing
-font_font.pen_curve_by
 font_font.pick_cmaps
 font_font.post_name
 font_font.private_parse
@@ -47,7 +46,6 @@ pdf_pdf.lex_lit_str_from
 pdf_pdf.lex_number_slow
 pdf_pdf.load_xref_stream
 pdf_pdf.parse_doc
-pdf_pdf.take_dec_buf
 pdf_pdf.tree_root
 pdf_pdf.unpack_xref_stream
 pdf_pdf.walk_node
@@ -65,7 +63,7 @@ pdfrender_pdfrender.Document.slim
 pdfrender_pdfrender.MeshReader.color
 pdfrender_pdfrender.MeshReader.point
 pdfrender_pdfrender.PageText.reserve
-pdfrender_pdfrender.Patch.side_cuts
+pdfrender_pdfrender.Patch.twist
 pdfrender_pdfrender.Renderer.new
 pdfrender_pdfrender.Tiles.clear
 pdfrender_pdfrender.Tiles.keep
@@ -83,6 +81,7 @@ pdfrender_pdfrender.add_indexed
 pdfrender_pdfrender.add_matrixed
 pdfrender_pdfrender.annotation_from
 pdfrender_pdfrender.annotation_of
+pdfrender_pdfrender.answer_for
 pdfrender_pdfrender.answer_new
 pdfrender_pdfrender.appearance_of
 pdfrender_pdfrender.append_path
@@ -95,6 +94,7 @@ pdfrender_pdfrender.bits_for
 pdfrender_pdfrender.bits_from
 pdfrender_pdfrender.black_inks
 pdfrender_pdfrender.blend_named
+pdfrender_pdfrender.blends_alone
 pdfrender_pdfrender.body_end
 pdfrender_pdfrender.border_of
 pdfrender_pdfrender.br_block_size
@@ -115,8 +115,8 @@ pdfrender_pdfrender.calculation_order
 pdfrender_pdfrender.chosen_values
 pdfrender_pdfrender.clip_to
 pdfrender_pdfrender.cmap_named
+pdfrender_pdfrender.cmap_pair
 pdfrender_pdfrender.cmap_parse
-pdfrender_pdfrender.cmap_target
 pdfrender_pdfrender.code_kind
 pdfrender_pdfrender.code_name
 pdfrender_pdfrender.code_slot
@@ -126,6 +126,7 @@ pdfrender_pdfrender.color_op
 pdfrender_pdfrender.column_edges
 pdfrender_pdfrender.column_split
 pdfrender_pdfrender.compile_block
+pdfrender_pdfrender.count_at
 pdfrender_pdfrender.crypt
 pdfrender_pdfrender.curve_number
 pdfrender_pdfrender.curve_of
@@ -137,6 +138,7 @@ pdfrender_pdfrender.device_space
 pdfrender_pdfrender.dict_values
 pdfrender_pdfrender.do_image
 pdfrender_pdfrender.draw_mesh
+pdfrender_pdfrender.draw_picture
 pdfrender_pdfrender.draw_tile
 pdfrender_pdfrender.end_block
 pdfrender_pdfrender.ends_at
@@ -147,6 +149,7 @@ pdfrender_pdfrender.fax_parms
 pdfrender_pdfrender.field_content
 pdfrender_pdfrender.field_frame
 pdfrender_pdfrender.field_place
+pdfrender_pdfrender.file_name
 pdfrender_pdfrender.find_pieces
 pdfrender_pdfrender.find_widgets
 pdfrender_pdfrender.finish
@@ -161,6 +164,7 @@ pdfrender_pdfrender.free_text
 pdfrender_pdfrender.grouping
 pdfrender_pdfrender.has_program
 pdfrender_pdfrender.has_type
+pdfrender_pdfrender.holds_text
 pdfrender_pdfrender.huff_custom
 pdfrender_pdfrender.huff_next
 pdfrender_pdfrender.icon
@@ -202,7 +206,7 @@ pdfrender_pdfrender.lay_type3
 pdfrender_pdfrender.layer_shows
 pdfrender_pdfrender.legacy_char
 pdfrender_pdfrender.letters
-pdfrender_pdfrender.letters_width
+pdfrender_pdfrender.library_scripts
 pdfrender_pdfrender.line_at
 pdfrender_pdfrender.line_content
 pdfrender_pdfrender.line_end
@@ -228,6 +232,7 @@ pdfrender_pdfrender.mark_text
 pdfrender_pdfrender.marks_moved
 pdfrender_pdfrender.marks_on
 pdfrender_pdfrender.markup_content
+pdfrender_pdfrender.markup_place
 pdfrender_pdfrender.mask_number
 pdfrender_pdfrender.matrix_at
 pdfrender_pdfrender.may_blend
@@ -236,6 +241,7 @@ pdfrender_pdfrender.name_bytes
 pdfrender_pdfrender.name_pairs
 pdfrender_pdfrender.name_style
 pdfrender_pdfrender.named_space
+pdfrender_pdfrender.names_any
 pdfrender_pdfrender.need_work
 pdfrender_pdfrender.next_part
 pdfrender_pdfrender.node_count
@@ -260,6 +266,8 @@ pdfrender_pdfrender.page_contents
 pdfrender_pdfrender.parm
 pdfrender_pdfrender.pattern_paint
 pdfrender_pdfrender.picked_rows
+pdfrender_pdfrender.picture_number
+pdfrender_pdfrender.place_again
 pdfrender_pdfrender.place_array
 pdfrender_pdfrender.placed_stream
 pdfrender_pdfrender.places_new
@@ -291,7 +299,6 @@ pdfrender_pdfrender.put_table
 pdfrender_pdfrender.put_tagged
 pdfrender_pdfrender.put_unmarked
 pdfrender_pdfrender.put_value
-pdfrender_pdfrender.quadding
 pdfrender_pdfrender.read_form
 pdfrender_pdfrender.read_free
 pdfrender_pdfrender.read_free_triangles
@@ -300,7 +307,6 @@ pdfrender_pdfrender.read_kids
 pdfrender_pdfrender.read_lattice
 pdfrender_pdfrender.read_named
 pdfrender_pdfrender.regions_of
-pdfrender_pdfrender.resampled
 pdfrender_pdfrender.rule_shows
 pdfrender_pdfrender.run_group
 pdfrender_pdfrender.run_nested
@@ -316,6 +322,7 @@ pdfrender_pdfrender.script_of_char
 pdfrender_pdfrender.script_of_ordering
 pdfrender_pdfrender.seems_cut
 pdfrender_pdfrender.set_space
+pdfrender_pdfrender.settle
 pdfrender_pdfrender.shading_number
 pdfrender_pdfrender.show_type3
 pdfrender_pdfrender.sound_page
@@ -329,6 +336,7 @@ pdfrender_pdfrender.stamp
 pdfrender_pdfrender.standard_width
 pdfrender_pdfrender.standin_slot
 pdfrender_pdfrender.state_of
+pdfrender_pdfrender.stays_upright
 pdfrender_pdfrender.stencil_reach
 pdfrender_pdfrender.stream_bytes
 pdfrender_pdfrender.stream_cipher
@@ -339,7 +347,6 @@ pdfrender_pdfrender.take_int
 pdfrender_pdfrender.text_bytes
 pdfrender_pdfrender.text_marks
 pdfrender_pdfrender.through
-pdfrender_pdfrender.trigger_action
 pdfrender_pdfrender.unpredict
 pdfrender_pdfrender.upright_about
 pdfrender_pdfrender.usual_em
@@ -360,6 +367,7 @@ pdfrender_pdfrender.written
 priv._own.f1be60935971c434704b8cdd2b11d826b7deb550fb0f670a9c8566
 script_script.Plain.arg
 script_script.Plain.skip
+script_script.World.under
 script_script.calculate
 script_script.count_arg
 script_script.date_in
@@ -398,11 +406,11 @@ std.bytes.count_byte
 std.bytes.find_byte2
 std.bytes.rfind
 std.bytes.rfind_byte
-std.bytes.starts_with
 std.find_byte2_far
 std.find_byte_far
 std.find_pair_slice
 std.join_slow
+std.locate_slot
 std.map_init_first
 std.map_place_vacant
 std.merge_u8_by

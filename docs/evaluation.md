@@ -2,7 +2,7 @@
 
 Blood 0.0.22 can carry a small, fast-to-open PDF backend that Rust and GPUI call through a
 static library. A 430-line spike parsed all 9 test files and drew vector pages that match
-Poppler. Full write-up: https://claude.ai/artifact/AWEuN6GMwEbnXLcC1rsJwj
+Poppler.
 
 ## What Blood ships
 
@@ -177,8 +177,15 @@ takes 41 and 86 ms.
 | 12-megapixel JPEG (`perf_images_jpeg_large`) | 32 ms | 17 ms | 10 ms |
 | `tracemonkey.pdf`, page 1 | 3.1 ms | 3.2 ms | 2.6 ms |
 
-The first time, every thread opens the file and decodes the page's images for itself, so a page with a large JPEG gains
-nothing then.
+The first time, every thread opens the file and decodes the page's fonts and images for itself, but of a large JPEG or JPEG 2000
+image only the lines its strip shows. First drawing with 4 threads at 2.7 pixels per point, on the 4-core VM, median of 3:
+
+| Page | Before | After |
+| --- | --- | --- |
+| `issue5481` (JPEG 2000) | 166 ms | 71 ms |
+| `issue5567` (JPEG 2000) | 421 ms | 220 ms |
+| `perf_codecs_jpx` | 186 ms | 70 ms |
+| `perf_images_jpeg_large` | 78 ms | 46 ms |
 
 The tiles of patterns are now kept once drawn, and a pattern that comes back is laid only where a shape needs it. On one
 thread at 2x, with hayro on the same VM, and the mean difference from Poppler at 1x:
@@ -232,15 +239,24 @@ the engine asks its host for those a PDF does not carry.
 | A small Brotli reader of our own with a packed dictionary (190 to 75 KB) | 2.20 MB | 2.15 MB |
 | Without the optional parts (README, "Leaving parts out") | 1.92 MB | |
 | Editing annotations and a lazy file reader landed (without the optional parts: 2.20 MB) | 2.48 MB | 2.47 MB |
-| More features landed (tags, export, page editing) | 2.61 MB | |
-| Rarely run functions built for size | 2.45 MB | |
+| Tags, export, form scripts, page editing and more landed | 2.90 MB | 3.09 MB |
+| Rarely run functions built for size (without the optional parts: 2.43 MB) | 2.70 MB | not done |
 
 Page 1 of all 1,274 corpus files draws the same pixels and reads the same text as before each step. Built for size throughout (`--opt s`)
 the engine would be another 0.42 MB smaller, but draws up to 26% slower.
 
-So on Linux the Rust crate builds only what takes no time for size: 426 functions that `tools/cold.py` found by counting how often each block of code runs over the
-corpus. Against a build for speed throughout, page 1 of 1,274 files draws the same pixels, and so do its text, its form filled in and the file saved. All of them together draw
-in the same time within 0.5% (7.53 against 7.54 s the first time, 4.17 against 4.18 s again), and open and give their text in 1% more (0.2 s for all).
+So on x86-64 Linux the Rust crate takes 434 functions that hardly ever run from a build for size, and the rest from one for speed.
+`tools/cold.py` finds them by counting how often each block of code runs over the corpus. Compared with everything built for speed, page 1 of
+all 1,274 files gives the same pixels at 1x and 2x, the same text, and the same file after filling in its form. Times for the 1,252 files that
+open, one after the other, best of two runs:
+
+| | All for speed | Mixed | Typical file |
+| --- | --- | --- | --- |
+| Open | 174 ms | 176 ms | 2.2% slower |
+| Draw the first time | 7,290 ms | 7,292 ms | 0.3% slower |
+| Draw again | 3,923 ms | 3,923 ms | 0.1% faster |
+| Read the text | 209 ms | 212 ms | 3.2% slower |
+
 The command line tool, the shared library and other systems do not have this yet.
 
 The Brotli reader gives the same bytes as Blood's `pkg/brotli` on 3,990 streams of many settings. On 159,600 broken copies the two
