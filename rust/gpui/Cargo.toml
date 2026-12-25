@@ -10,7 +10,7 @@ license = "MIT"
 blood-pdf = { path = ".." }
 futures-channel = "0.3"
 gpui = { version = "0.3.0", default-features = false }
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 unicode-segmentation = "1"
 
 [dev-dependencies]
