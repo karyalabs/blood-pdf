@@ -68,9 +68,10 @@ priv fn load_content(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<Cont
 
 /// Runs content `n` from state `inner`, and leaves `outer` as it was.
 priv fn run_nested(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, n: u64, outer: Gs, inner: Gs, f: Frame) {
-    if f.depth > MAX_NESTING || r.contents[n].body.is_empty() { return }
+    if f.depth > MAX_NESTING { r.eraser.lost = true; return }
+    if r.contents[n].body.is_empty() { return }
     r.nested += r.contents[n].body.len()
-    if r.nested > MAX_NESTED_BYTES { return }
+    if r.nested > MAX_NESTED_BYTES { r.eraser.lost = true; return }
     let body = std.mem.take(mut r.contents[n].body)
     r.stack.push(outer)
     let floor = r.stack.len()
@@ -85,14 +86,23 @@ priv fn run_nested(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: sv
 /// Draws the XObject the last name operand names, a form or an image.
 priv fn do_xobject(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, gs: Gs, f: Frame) {
     let .Some(id) = resource(data, mut doc, f.resources, "XObject", r.name.view_of()) else { return }
-    if r.hidden || switched_off(r.layers, data, mut doc, id) { return }
+    if !r.erasing && (r.hidden || switched_off(r.layers, data, mut doc, id)) { return }
     let kind = (try dict_find(data, mut doc, id, "Subtype")).ok() ?? .None
-    if kind is .Some(k) && pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), k, "Image") { if r.collect && !r.measuring { note_image(mut r, gs.ctm); return }; do_image(mut r, data, mut doc, mut canvas, id, gs, f); return }
+    if kind is .Some(k) && pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), k, "Image") {
+        if r.erasing { erase_image(mut r, data, mut doc, id, gs, f); return }
+        if r.collect && !r.measuring { note_image(mut r, gs.ctm); return }
+        do_image(mut r, data, mut doc, mut canvas, id, gs, f)
+        return
+    }
     do_form(mut r, data, mut doc, mut canvas, id, gs, f)
 }
 
 /// Draws form `id` in the space of `gs.ctm`.
 priv fn do_form(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, id: pdf.ObjId, gs: Gs, f: Frame) {
+    if r.erasing { erase_do(mut r, data, mut doc, mut canvas, id, gs, f) } else { run_form(mut r, data, mut doc, mut canvas, id, gs, f) }
+}
+
+priv fn run_form(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: svg.Canvas, id: pdf.ObjId, gs: Gs, f: Frame) {
     let .Some(n) = content_number(mut r, data, mut doc, id) else { return }
     let inner = gs
     inner.ctm = svg.tf_mul(gs.ctm, r.contents[n].matrix)

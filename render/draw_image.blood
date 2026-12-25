@@ -200,6 +200,18 @@ priv fn inline_image(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: 
     }
     let end = inline_end(s, scan)
     let after = std.num.min<u64>(end + 2, s.len())
+    if r.erasing {
+        r.eraser.to = after
+        let b = turned_box(gs.ctm, 0.0, 0.0, 1.0, 1.0)
+        if !r.eraser.margin && is_marked(r.eraser, b, 0.0) {
+            if gs.fill.pattern > 0 { drop_pattern(mut r.eraser, gs.fill, b) }
+            let made: Option<Picture> = if known && !is_buried(r.eraser, b) { (try inline_picture(r.spaces, i, s[from..std.num.max<u64>(end, from)])).ok() ?? .None } else { .None }
+            let wiped: Option<NewImage> = if move made is .Some(p) { wiped_image(r.eraser, move p, gs.ctm, false) } else { .None }
+            keep_image(mut r, data, mut doc, .None, move wiped, f)
+        }
+        if space.names.len() > 1 && i.space.is_some() { r.spaces.all.truncate(r.spaces.all.len() - 1) }
+        return after
+    }
     let shown = canvas.width > 0 && square_shows(r.paint, gs.clip, gs.ctm)
     if held is .None && !shown {
         // Another tile may show it, so nothing is kept.

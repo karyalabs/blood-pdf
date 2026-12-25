@@ -1094,3 +1094,45 @@ fn annotations_stay_when_pages_change(cx: &mut TestAppContext) {
     assert_eq!(doc.annotations(3).unwrap().iter().map(|a| a.kind).collect::<Vec<_>>(), [blood_pdf::AnnotationKind::Rectangle]);
     assert!(doc.annotations(0).unwrap().is_empty());
 }
+
+#[gpui::test]
+fn marked_content_is_removed_for_good(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    let was = view.read_with(cx, |v, _| v.document().unwrap().text(0).unwrap());
+    let letter = was.chars().find(|c| c.1.x1 > c.1.x0).unwrap();
+    let area = letter.1;
+    view.update(cx, |v, cx| v.set_tool(Tool::Redact, cx));
+    let drag = |from: (f32, f32), to: (f32, f32), cx: &mut VisualTestContext| {
+        let (spot, k) = view.read_with(cx, |v, _| (v.layout.page_spot(0), v.layout.scale()));
+        let on = |p: (f32, f32)| (spot.x + f64::from(p.0) * k, spot.y + f64::from(p.1) * k);
+        let (a, b) = (on(from), on(to));
+        cx.update(|window, cx| view.update(cx, |v, cx| { v.press(a.0, a.1, 1, false, window, cx); v.point(b.0, b.1, true, cx); v.release(window, cx) }));
+    };
+    // Drawn from any corner; a click takes a mark back.
+    drag((area.x1 + 40.0, area.y1 + 1.0), (area.x0 - 3.0, area.y0 - 1.0), cx);
+    let middle = (area.x0 + 1.0, (area.y0 + area.y1) / 2.0);
+    assert_eq!(view.read_with(cx, |v, _| v.redaction_marks().len()), 1);
+    drag(middle, middle, cx);
+    assert!(view.read_with(cx, |v, _| v.redaction_marks().is_empty()));
+    // The page still has it all until the marks are applied.
+    drag((area.x0 - 3.0, area.y0 - 1.0), (area.x1 + 40.0, area.y1 + 1.0), cx);
+    assert_eq!(view.read_with(cx, |v, _| v.document().unwrap().text(0).unwrap().text), was.text);
+    cx.update(|window, cx| view.update(cx, |v, cx| v.apply_redactions(Some(0), window, cx)));
+    cx.run_until_parked();
+    let now = view.read_with(cx, |v, _| v.document().unwrap().text(0).unwrap());
+    assert!(now.text.len() < was.text.len());
+    let (x, y) = ((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0);
+    assert!(!now.chars().any(|(_, r)| r.x0 < x && r.x1 > x && r.y0 < y && r.y1 > y));
+    assert!(view.read_with(cx, |v, _| v.redaction_marks().is_empty() && v.can_undo_pages()));
+}
+
+#[gpui::test]
+fn selected_and_found_text_is_marked(cx: &mut TestAppContext) {
+    let (view, _, cx) = show(sample(), cx);
+    view.update(cx, |v, cx| { v.select_all(cx); v.mark_selection_for_redaction(cx) });
+    cx.run_until_parked();
+    let all = view.read_with(cx, |v, _| v.redaction_marks().len());
+    assert!(all > 0);
+    view.update(cx, |v, cx| v.clear_redaction_marks(cx));
+    assert!(view.read_with(cx, |v, _| v.redaction_marks().is_empty()));
+}

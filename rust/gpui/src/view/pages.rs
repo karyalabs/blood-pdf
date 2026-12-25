@@ -150,7 +150,7 @@ impl PdfView {
     }
 
     /// Shows the file that `make` makes of the document, which can be undone.
-    fn rearrange(
+    pub(super) fn rearrange(
         &mut self, make: impl FnOnce(&Document) -> NewFile + Send + 'static, chosen: BTreeSet<usize>, page: usize, window: &mut Window, cx: &mut Context<Self>,
     ) {
         if !self.can_change_pages() || self.rearranging.making.is_some() { return; }

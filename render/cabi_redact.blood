@@ -1,0 +1,18 @@
+/// The part of the C interface for taking content out of pages for good.
+namespace pdfrender.cabi
+
+/// Marks what lies in `areas` of page `index` to be left out when a new file takes that page, as `Document.redact` says. `areas` has four
+/// numbers for each: left, top, right and bottom in points. `color` is 0xRRGGBB, or negative to paint nothing there. Returns -8 when
+/// it needs a font first, like `pdfr_render`.
+@export("pdfr_redact")
+pub fn c_redact(handle: u64, data: [u8], index: u64, areas: [f64], color: i64) -> i64 {
+    let list: Vec<pdfrender.Area> = []
+    for i in 0..(areas.len() / 4) { list.push(pdfrender.Area { x0: areas[i * 4], y0: areas[i * 4 + 1], x1: areas[i * 4 + 2], y1: areas[i * 4 + 3] }) }
+    with_doc(handle, data) { mut d =>
+        try {
+            if index >= d.page_count() { fail pdf.Error.InvalidPageRange { msg: "no such page" } }
+            d.redact(data, index, list.view_of(), if color < 0 { .None } else { .Some((color & 0xff_ffff).to_u32()) })?
+            if d.font_wanted().is_some() { FONT_WANTED } else { 0 }
+        } catch { e => code_of(e) }
+    }
+}

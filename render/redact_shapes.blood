@@ -1,0 +1,327 @@
+/// Cuts areas out of drawings: fills, strokes and clips keep what lies outside, as geometry that no longer knows of the inside.
+namespace pdfrender
+
+/// A run of a path in points of the page.
+priv struct Shard {
+    priv path: svg.PathBuf,
+    /// The same with its curves as short lines.
+    priv pts: Vec<svg.Pt>,
+    priv closed: bool,
+    priv box: svg.BBox,
+}
+
+priv const CURVE_STEPS: u64 = 24
+
+priv fn end_shard(mut out: Vec<Shard>, mut p: Shard) {
+    let done = std.mem.replace(mut p, shard_new())
+    if done.pts.is_empty() { return }
+    done.box = svg.bbox_empty()
+    // The corners a curve is drawn towards are part of what it tells.
+    let own = svg.path_bbox(done.path)
+    for q in done.pts { svg.bbox_include(mut done.box, q.x, q.y) }
+    if own.valid { svg.bbox_include(mut done.box, own.min_x, own.min_y); svg.bbox_include(mut done.box, own.max_x, own.max_y) }
+    out.push(move done)
+}
+
+priv fn shard_new() -> Shard { Shard { path: svg.path_buf_new(8), pts: [], closed: false, box: svg.bbox_empty() } }
+
+/// The runs of `path` after `tf`. All are closed when `closed` says that the operator closes the last one.
+priv fn shards_of(path: svg.PathBuf, tf: svg.Transform, closed: bool) -> Vec<Shard> {
+    let out: Vec<Shard> = []
+    let p = shard_new()
+    let now = svg.Pt { x: 0.0, y: 0.0 }
+    let start = now
+    for s in path.cmds {
+        // What follows a closed run without a move starts where that did.
+        let resumes = p.closed
+        if resumes { end_shard(mut out, mut p) }
+        if s is .Move { x, y } {
+            end_shard(mut out, mut p)
+            now = tf.apply(x, y)
+            start = now
+            p.path.move_to(now.x, now.y)
+            p.pts.push(now)
+            continue
+        }
+        if s is .Close { p.closed = true; p.path.close(); now = start; continue }
+        if p.pts.is_empty() { p.path.move_to(start.x, start.y); p.pts.push(start); now = start }
+        match s {
+            .Line { x, y } => { now = tf.apply(x, y); p.path.line_to(now.x, now.y); p.pts.push(now) },
+            .Quad { cx, cy, x, y } => {
+                let k = tf.apply(cx, cy)
+                let to = tf.apply(x, y)
+                let a = svg.Pt { x: (now.x + k.x * 2.0) / 3.0, y: (now.y + k.y * 2.0) / 3.0 }
+                let b = svg.Pt { x: (to.x + k.x * 2.0) / 3.0, y: (to.y + k.y * 2.0) / 3.0 }
+                bend(mut p, now, a, b, to)
+                now = to
+            },
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let to = tf.apply(x, y)
+                bend(mut p, now, tf.apply(c1x, c1y), tf.apply(c2x, c2y), to)
+                now = to
+            },
+            _ => {},
+        }
+    }
+    if closed && !p.pts.is_empty() && !p.closed { p.closed = true; p.path.close() }
+    end_shard(mut out, mut p)
+    out
+}
+
+priv fn bend(mut p: Shard, a: svg.Pt, b: svg.Pt, c: svg.Pt, d: svg.Pt) {
+    p.path.cubic_to(b.x, b.y, c.x, c.y, d.x, d.y)
+    for i in 1..(CURVE_STEPS + 1) {
+        let t = i.to_f64() / CURVE_STEPS.to_f64()
+        let u = 1.0 - t
+        let (k0, k1, k2, k3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+        p.pts.push(svg.Pt { x: k0 * a.x + k1 * b.x + k2 * c.x + k3 * d.x, y: k0 * a.y + k1 * b.y + k2 * c.y + k3 * d.y })
+    }
+}
+
+priv fn shard_from(pts: [svg.Pt], closed: bool) -> Shard {
+    let p = shard_new()
+    for i in 0..pts.len() {
+        if i == 0 { p.path.move_to(pts[i].x, pts[i].y) } else { p.path.line_to(pts[i].x, pts[i].y) }
+        p.pts.push(pts[i])
+        svg.bbox_include(mut p.box, pts[i].x, pts[i].y)
+    }
+    if closed { p.path.close(); p.closed = true }
+    p
+}
+
+priv fn box_meets(b: svg.BBox, a: Area) -> bool { b.max_x > a.x0 && b.min_x < a.x1 && b.max_y > a.y0 && b.min_y < a.y1 }
+
+/// Whether the piece is an upright rectangle with all of `a` in it. It tells nothing of what is there.
+priv fn is_ground(p: Shard, a: Area) -> bool {
+    let n = p.pts.len()
+    if n < 4 || n > 5 || !(p.box.min_x <= a.x0 && p.box.max_x >= a.x1 && p.box.min_y <= a.y0 && p.box.max_y >= a.y1) { return false }
+    for i in 0..n {
+        let q = p.pts[i]
+        let side = (std.f64.abs(q.x - p.box.min_x) < 1e-6 || std.f64.abs(q.x - p.box.max_x) < 1e-6) && (std.f64.abs(q.y - p.box.min_y) < 1e-6 || std.f64.abs(q.y - p.box.max_y) < 1e-6)
+        let next = p.pts[(i + 1) % n]
+        if !side || (std.f64.abs(q.x - next.x) > 1e-6 && std.f64.abs(q.y - next.y) > 1e-6) { return false }
+    }
+    true
+}
+
+/// The part of a filled outline on one side of a line: where `x` (or `y`, when `level`) is at most `at`, or at least when `above`.
+priv fn half_of(pts: [svg.Pt], level: bool, at: f64, above: bool) -> Vec<svg.Pt> {
+    let out: Vec<svg.Pt> = []
+    for i in 0..pts.len() {
+        let p = pts[i]
+        let q = pts[(i + 1) % pts.len()]
+        let vp = if level { p.y } else { p.x }
+        let vq = if level { q.y } else { q.x }
+        let inp = if above { vp >= at } else { vp <= at }
+        let inq = if above { vq >= at } else { vq <= at }
+        if inp { out.push(p) }
+        if inp != inq {
+            let t = (at - vp) / (vq - vp)
+            out.push(if level { svg.Pt { x: p.x + (q.x - p.x) * t, y: at } } else { svg.Pt { x: at, y: p.y + (q.y - p.y) * t } })
+        }
+    }
+    out
+}
+
+/// Takes the areas out of filled pieces. True when that changed anything.
+priv fn cut_fill(mut all: Vec<Shard>, areas: [Area]) -> bool {
+    let changed = false
+    for a in areas {
+        let next: Vec<Shard> = []
+        for p in std.mem.take(mut all) {
+            if !box_meets(p.box, a) || is_ground(p, a) { next.push(shard_copy(p)); continue }
+            changed = true
+            // Left, right, and what is above and below in between.
+            let left = half_of(p.pts.view_of(), false, a.x0, false)
+            let right = half_of(p.pts.view_of(), false, a.x1, true)
+            let mid = half_of(half_of(p.pts.view_of(), false, a.x0, true).view_of(), false, a.x1, false)
+            let top = half_of(mid.view_of(), true, a.y0, false)
+            let low = half_of(mid.view_of(), true, a.y1, true)
+            for q in [left, right, top, low] { if q.len() > 2 { next.push(shard_from(q.view_of(), true)) } }
+        }
+        all = move next
+    }
+    changed
+}
+
+priv fn shard_copy(p: Shard) -> Shard {
+    let path = svg.path_buf_new(p.path.cmds.len())
+    append_path(mut path, p.path, svg.tf_identity())
+    Shard { path: move path, pts: p.pts.clone(), closed: p.closed, box: p.box }
+}
+
+/// Takes the areas, grown by `reach` on every side, out of lines. True when that changed anything.
+priv fn cut_stroke(mut all: Vec<Shard>, areas: [Area], reach: f64) -> bool {
+    let changed = false
+    for given in areas {
+        let a = Area { x0: given.x0 - reach, y0: given.y0 - reach, x1: given.x1 + reach, y1: given.y1 + reach }
+        let next: Vec<Shard> = []
+        for p in std.mem.take(mut all) {
+            let runs: Vec<Vec<svg.Pt>> = []
+            let run: Vec<svg.Pt> = [p.pts[0]]
+            let hit = false
+            // A single point can be a dot.
+            if p.pts.len() == 1 && box_meets(p.box, a) { hit = true; run.clear() }
+            let count = if p.closed { p.pts.len() } else { p.pts.len() - 1 }
+            for i in 0..count {
+                let u = p.pts[i]
+                let v = p.pts[(i + 1) % p.pts.len()]
+                let (t0, t1) = inside_part(u, v, a)
+                if t0 >= t1 { run.push(v); continue }
+                hit = true
+                if t0 > 0.0 { run.push(point_at(u, v, t0)) } else { run.clear() }
+                if run.len() > 1 { runs.push(move run) }
+                run = []
+                if t1 < 1.0 { run.push(point_at(u, v, t1)); run.push(v) }
+            }
+            if !hit { next.push(shard_copy(p)); continue }
+            changed = true
+            if run.len() > 1 { runs.push(move run) }
+            for q in runs { next.push(shard_from(q.view_of(), false)) }
+        }
+        all = move next
+    }
+    changed
+}
+
+priv fn point_at(u: svg.Pt, v: svg.Pt, t: f64) -> svg.Pt { svg.Pt { x: u.x + (v.x - u.x) * t, y: u.y + (v.y - u.y) * t } }
+
+/// The part of the line from `u` to `v` that is in `a`, as fractions of its length. The first is not below the second when there is none.
+priv fn inside_part(u: svg.Pt, v: svg.Pt, a: Area) -> (f64, f64) {
+    let t0: f64 = 0.0
+    let t1: f64 = 1.0
+    for (p, d, lo, hi) in [(u.x, v.x - u.x, a.x0, a.x1), (u.y, v.y - u.y, a.y0, a.y1)] {
+        if d == 0.0 { if p <= lo || p >= hi { return (1.0, 0.0) }; continue }
+        let s = (lo - p) / d
+        let e = (hi - p) / d
+        t0 = std.num.max<f64>(t0, std.num.min<f64>(s, e))
+        t1 = std.num.min<f64>(t1, std.num.max<f64>(s, e))
+    }
+    (t0, t1)
+}
+
+/// The transform that undoes `t`.
+priv fn undone(t: svg.Transform) -> Option<svg.Transform> {
+    let det = t.a * t.d - t.b * t.c
+    if !(std.f64.abs(det) > 1e-14) || !t.is_finite() { return .None }
+    let i = svg.Transform { a: t.d / det, b: (0.0 - t.b) / det, c: (0.0 - t.c) / det, d: t.a / det, e: 0.0, f: 0.0 }
+    i.e = 0.0 - (i.a * t.e + i.c * t.f)
+    i.f = 0.0 - (i.b * t.e + i.d * t.f)
+    .Some(i)
+}
+
+priv fn put_shards(mut out: std.bytes.Bytes, all: Vec<Shard>, back: svg.Transform) {
+    for p in all {
+        for c in p.path.cmds {
+            match c {
+                .Move { x, y } => { put_spot(mut out, back, x, y); out.push_str("m ") },
+                .Line { x, y } => { put_spot(mut out, back, x, y); out.push_str("l ") },
+                .Cubic { c1x, c1y, c2x, c2y, x, y } => { put_spot(mut out, back, c1x, c1y); put_spot(mut out, back, c2x, c2y); put_spot(mut out, back, x, y); out.push_str("c ") },
+                .Close => out.push_str("h "),
+                _ => {},
+            }
+        }
+    }
+}
+
+priv fn put_spot(mut out: std.bytes.Bytes, back: svg.Transform, x: f64, y: f64) {
+    let p = back.apply(x, y)
+    put_fine(mut out, p.x)
+    put_fine(mut out, p.y)
+}
+
+/// Looks at an operator that ends a path, and has it paint and clip only what lies outside the areas.
+priv fn erase_path(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f: Frame, fill: bool, stroke: bool, close: bool, even: bool) {
+    let shapes = std.mem.take(mut r.eraser.cuts[r.eraser.now].shapes)
+    if r.path.is_empty() { return }
+    let reach = std.num.max<f64>(gs.lw * gs.ctm.max_scale() / 2.0, 0.5)
+    let b = if device_box(r.path, gs.ctm) is .Some(p) { svg.BBox { valid: true, min_x: p.x0, min_y: p.y0, max_x: p.x1, max_y: p.y1 } } else { svg.bbox_empty() }
+    let used: Option<CellPattern> = if fill && gs.fill.pattern > 0 { r.eraser.patterns[gs.fill.pattern - 1].tiles } else { .None }
+    let marked = is_marked(r.eraser, b, if stroke { reach } else { 0.0 })
+    if !marked && !(if used is .Some(t) { r.eraser.doomed.contains(t.id) } else { false }) { return }
+    let clips = r.pending_clip
+    if !fill && !stroke && clips.is_none() {
+        for (from, to) in shapes { swap_text(mut r.eraser, from, to, " ") }
+        return
+    }
+    let areas = r.eraser.areas.clone()
+    let filled = shards_of(r.path, gs.ctm, close)
+    let lines = shards_of(r.path, gs.ctm, close)
+    let cut_filled = (fill || clips.is_some()) && cut_fill(mut filled, areas.view_of())
+    let cut_lines = stroke && cut_stroke(mut lines, areas.view_of(), reach)
+    // Even where the path is all there, the pattern in it was seen through the area.
+    if marked && fill && gs.fill.pattern > 0 { drop_pattern(mut r.eraser, gs.fill, b) }
+    if cut_lines && gs.stroke.pattern > 0 { drop_pattern(mut r.eraser, gs.stroke, b) }
+    let cells: Option<Vec<u8>> = if used is .Some(t) && r.eraser.doomed.contains(t.id) { fill_with_cells(mut r, data, mut doc, gs, f, t, filled, even) } else { .None }
+    if !cut_filled && !cut_lines && cells.is_none() { return }
+    for (from, to) in shapes { swap_text(mut r.eraser, from, to, " ") }
+    let out = std.bytes.Bytes.new()
+    if undone(gs.ctm) is .Some(back) {
+        if cells is .Some(c) { out.push_bytes(c.view_of()) }
+        else if fill && !filled.is_empty() { put_shards(mut out, filled, back); out.push_str(if even { "f* " } else { "f " }) }
+        if stroke && !lines.is_empty() { put_shards(mut out, lines, back); out.push_str("S ") }
+        if clips is .Some(rule) {
+            if filled.is_empty() { out.push_str("0 0 0 0 re ") } else { put_shards(mut out, filled, back) }
+            out.push_str(if rule == .EvenOdd { "W* n" } else { "W n" })
+        }
+    }
+    swap_hit(mut r.eraser, out.view_of())
+}
+
+/// The most cells of a pattern that are drawn one by one.
+priv const MOST_CELLS: f64 = 5000.0
+
+/// Content that fills `shape` with tiles `t` one after the other, each without what lies under the areas. `None` when that is not possible.
+priv fn fill_with_cells(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, f: Frame, t: CellPattern, shape: Vec<Shard>, even: bool) -> Option<Vec<u8>> {
+    let out = std.bytes.Bytes.new()
+    if shape.is_empty() { return .Some([]) }
+    let back = undone(gs.ctm)?
+    let home = undone(t.place)?
+    let n = content_number(mut r, data, mut doc, t.id)?
+    let whole = svg.bbox_empty()
+    for p in shape { svg.bbox_include(mut whole, p.box.min_x, p.box.min_y); svg.bbox_include(mut whole, p.box.max_x, p.box.max_y) }
+    let b = turned_box(home, whole.min_x, whole.min_y, whole.max_x, whole.max_y)
+    let i0 = std.f64.floor((b.min_x - t.box.x1) / t.x_step)
+    let i1 = std.f64.ceil((b.max_x - t.box.x0) / t.x_step)
+    let j0 = std.f64.floor((b.min_y - t.box.y1) / t.y_step)
+    let j1 = std.f64.ceil((b.max_y - t.box.y0) / t.y_step)
+    if !((i1 - i0 + 1.0) * (j1 - j0 + 1.0) <= MOST_CELLS) { return .None }
+    let kept = std.mem.replace(mut r.path, svg.path_buf_new(0))
+    let clips = r.pending_clip
+    out.push_str("q ")
+    put_shards(mut out, shape, back)
+    out.push_str(if even { "W* n " } else { "W n " })
+    let nothing = svg.Canvas { width: 0, height: 0, pixels: [] }
+    let common: Option<str> = .None
+    let done = true
+    for j in j0.to_i64()..=j1.to_i64() {
+        for i in i0.to_i64()..=i1.to_i64() {
+            let to = svg.tf_mul(t.place, svg.tf_translate(i.to_f64() * t.x_step, j.to_f64() * t.y_step))
+            let at = turned_box(to, t.box.x0, t.box.y0, t.box.x1, t.box.y1)
+            if at.max_x <= whole.min_x || at.min_x >= whole.max_x || at.max_y <= whole.min_y || at.min_y >= whole.max_y { continue }
+            let clear = !is_marked(r.eraser, at, 0.0)
+            let name: Option<str> = if clear { common.clone() } else { .None }
+            if name.is_none() {
+                // Going through many large cells could reach the limit for all of the page.
+                if r.nested + r.contents[n].body.len() > MAX_NESTED_BYTES / 2 { done = false; break }
+                let inner = gs
+                inner.ctm = svg.tf_mul(to, t.own)
+                inner.fill = Paint { color: 0xff00_0000u32 }
+                inner.stroke = inner.fill
+                let .Some(c) = erase_form(mut r, data, mut doc, mut nothing, t.id, inner, f) else { done = false; break }
+                let fresh = fresh_name(mut r, data, mut doc, "XObject", f)
+                r.eraser.cuts[r.eraser.now].made.push(Made { kind: .Form, name: fresh.clone(), from: .Some(t.id), cut: c, image: .None })
+                if clear { common = .Some(fresh.clone()) }
+                name = .Some(fresh)
+            }
+            let m = svg.tf_mul(back, to)
+            out.push_str("q ")
+            for v in [m.a, m.b, m.c, m.d, m.e, m.f] { put_fine(mut out, v) }
+            if name is .Some(s) { out.push_str("cm /$s Do Q ") }
+        }
+    }
+    out.push_str("Q ")
+    r.path = move kept
+    r.pending_clip = clips
+    if done { .Some(taken_bytes(move out)) } else { .None }
+}

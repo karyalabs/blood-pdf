@@ -7,6 +7,7 @@ pub(crate) mod look;
 mod motion;
 mod marks;
 mod measure;
+mod redact;
 mod pages;
 mod print;
 mod tool;
@@ -33,6 +34,7 @@ pub use print::PrintWords;
 pub use tool::{PdfPlace, Tool};
 pub use look::Paper;
 pub use measure::Measured;
+pub use redact::RedactWords;
 pub use pages::Choose;
 
 use crate::{
@@ -56,7 +58,7 @@ pub mod actions {
             Copy, SelectAll, Find, FindNext, FindPrevious, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, NextPage, PreviousPage, FirstPage,
             LastPage, LineUp, LineDown, LineLeft, LineRight, ScreenUp, ScreenDown,
             GoBack, NextField, PreviousField, LeaveField, Toggle, Dismiss, OneColumn, TwoColumns, BookColumns, OneAtATime, TurnRight, TurnLeft,
-            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, MagnifyTool, Properties, EndPresentation, NextPaper, Annotate, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow,
+            Present, AutoScroll, MatchAccents, Print, TextTool, HandTool, ZoomTool, PictureTool, MeasureTool, MagnifyTool, RedactTool, Properties, EndPresentation, NextPaper, Annotate, Undo, Redo, DeleteAnnotation, MatchCase, WholeWords, Reflow,
             DeletePages, UndoPages, RedoPages, ChooseAllPages,
         ]
     );
@@ -384,6 +386,7 @@ pub struct PdfView {
     tool: Tool,
     motion: motion::Motion,
     measuring: measure::Measuring,
+    redacting: redact::Redacting,
     lens: lens::Lens,
     /// The box that says what the document is shows.
     about: bool,
@@ -513,6 +516,7 @@ impl PdfView {
             tool: Tool::Text,
             motion: Default::default(),
             measuring: Default::default(),
+            redacting: Default::default(),
             lens: Default::default(),
             about: false,
             fonts: None,
@@ -646,6 +650,7 @@ impl PdfView {
         self.print = None;
         self.marking.forget();
         self.measuring.turned();
+        self.redacting.forget();
         self.drop_lens();
         self.returning = None;
         self.rearranging = pages::Rearranging::default();
@@ -1165,7 +1170,7 @@ impl PdfView {
             return self.moved(cx);
         }
         if self.press_mark(x, y, window, cx) { return self.leave_field(window, cx); }
-        let boxing = matches!(self.tool, Tool::Zoom | Tool::Picture | Tool::Measure) && !self.presenting();
+        let boxing = matches!(self.tool, Tool::Zoom | Tool::Picture | Tool::Measure | Tool::Redact) && !self.presenting();
         let under = if boxing { Over::Nothing } else { self.under(x, y) };
         if let Over::Field { page, i } = under {
             self.selection = None;
@@ -1292,7 +1297,7 @@ impl PdfView {
         if self.finding { return self.close_search(window, cx); }
         if self.presenting() { return self.end_presentation(window, cx); }
         if self.motion_stops(cx) { return; }
-        if self.measuring.forget() { return cx.notify(); }
+        if self.measuring.forget() || self.redacting.forget() { return cx.notify(); }
         if self.tool != Tool::Text { return self.set_tool(Tool::Text, cx); }
         // With nothing of its own to leave, the key is the host's.
         if self.selection.take().is_none() { cx.propagate(); }
@@ -1450,6 +1455,7 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &ZoomTool, _, cx| v.set_tool(Tool::Zoom, cx)))
             .on_action(cx.listener(|v, _: &MeasureTool, _, cx| v.set_tool(Tool::Measure, cx)))
             .on_action(cx.listener(|v, _: &MagnifyTool, _, cx| v.set_tool(Tool::Magnify, cx)))
+            .on_action(cx.listener(|v, _: &RedactTool, _, cx| if v.can_redact() { v.set_tool(Tool::Redact, cx) }))
             .on_action(cx.listener(|v, _: &PictureTool, _, cx| v.set_tool(Tool::Picture, cx)))
             .on_action(cx.listener(|v, _: &Properties, _, cx| if v.host_controls { cx.propagate() } else { v.show_properties(!v.about, cx) }))
             .on_action(cx.listener(|v, _: &Print, window, cx| if v.host_controls { cx.propagate() } else { v.show_print(window, cx) }))
@@ -1461,6 +1467,7 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &Dismiss, window, cx| v.dismiss(window, cx)))
             .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|v, _, _, cx| v.go_back(cx)))
             .when(self.annotating() && !self.host_controls && !self.presenting() && self.document().is_some(), |d| d.child(self.mark_bar(cx)))
+            .when(self.tool == Tool::Redact && !self.host_controls && !self.presenting() && self.document().is_some(), |d| d.child(self.redact_bar(cx)))
             .when(self.finding && !self.host_controls && self.document().is_some(), |d| d.child(self.search_bar(cx)))
             .child(
                 div()

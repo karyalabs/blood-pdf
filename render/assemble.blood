@@ -28,6 +28,8 @@ priv struct Taking {
     /// New names for fields whose own are taken.
     priv renamed: Map<u32, str>,
     priv depth: u64,
+    /// The stream whose dictionary is being copied.
+    priv stream: Option<pdf.ObjId>,
 }
 
 /// Bytes of a fraction that are kept.
@@ -122,19 +124,30 @@ priv fn copy_list(mut out: std.bytes.Bytes, mut n: NewFile, mut t: Taking, data:
 /// Writes the entries of dictionary `id` besides those in `drop`.
 priv fn copy_entries(mut out: std.bytes.Bytes, mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, num: u64, drop: [str]) {
     let .Dict { start, len } = pdf.arena_get(doc.arena, id) else { return }
-    // Later documents bring no names for places, so what leads to one by name has to say where it is.
-    let leads = !t.main && (try name_at(data, mut doc, id, "S")).ok() == .Some("GoTo")
+    // Later documents and cleaned ones bring no names for places, so what leads to one by name has to say where it is.
+    let leads = (!t.main || n.clean) && (try name_at(data, mut doc, id, "S")).ok() == .Some("GoTo")
     for i in 0..len.to_u64() {
         let e = doc.arena.entries()[start.to_u64() + i]
         if (for d in drop { if pdf.span_eq(data, doc.arena.pool(), doc.objstm_pool.view_of(), e.key, d) { break true } } else { false }) { continue }
-        if !t.main {
+        if !t.main || n.clean {
             let is = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), e.key)
             // These lead into the structure tree, which only the first document brings.
-            if is == "StructParents" || is == "StructParent" { continue }
+            if !t.main && (is == "StructParents" || is == "StructParent") { continue }
             if (is == "Dest" || (is == "D" && leads)) && ((try place_array(data, mut doc, t.places, e.val)).ok() ?? .None) is .Some(place) {
                 write_name(mut out, data, doc, e.key)
                 copy_value(mut out, mut n, mut t, data, mut doc, place, num)
                 continue
+            }
+        }
+        if n.clean {
+            if is_telltale(data, doc, e.key) { continue }
+            if pdf.span_eq(data, doc.arena.pool(), doc.objstm_pool.view_of(), e.key, "Resources") {
+                let text = std.bytes.Bytes.new()
+                if put_own_resources(mut text, mut n, mut t, data, mut doc, if num != 0 && t.stream is .Some(s) { s } else { id }, e.val, num) {
+                    out.push_str("/Resources")
+                    out.push_bytes(text.view_of())
+                    continue
+                }
             }
         }
         write_name(mut out, data, doc, e.key)
@@ -149,6 +162,9 @@ priv fn copy_stream(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc,
     let .Stream { dict, data_start, data_len, .. } = pdf.arena_get(doc.arena, id) else { return 0 }
     let open = unsealed(data, doc, data_start)
     let raw = if open.is_empty() { data[data_start..(data_start + data_len)] } else { open.view_of() }
+    let outer = t.stream
+    t.stream = .Some(id)
+    defer t.stream = outer
     let out = std.bytes.Bytes.new()
     let made = repacked(mut n, data, mut doc, id, dict, raw)
     if made is .Some(m) {
@@ -196,11 +212,12 @@ priv fn copy_rest(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc) {
 
 /// The new file has the pages `picks` of `d`, and whatever they need. Returns the number of the first of them for `finish`;
 /// the others follow. Take each document once, with all its pages that are wanted, in any order. Fails when `d` has changes that were
-/// not saved: open what `save` returns instead.
+/// not saved: open what `save` returns instead. After `redact` it can also fail for a font: check `font_wanted` then, and call again.
 pub fn NewFile.take(mut n: NewFile, mut d: Document, data: [u8], picks: [Pick]) -> u64 fails { pdf.Error } {
     if d.is_changed() { fail .Unsupported { what: "taking pages before changes are saved" } }
     make_sound(mut d, data)
     n.sizes = if n.smaller && n.dots > 0.0 { measure_images(mut d, data, picks) } else { Map.new() }
+    let removals = find_removals(mut n, mut d, data, picks)?
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let root = catalog(bytes, mut d.doc)?
     let infos = all_pages(bytes, mut d.doc, mut d.pages)?
@@ -209,7 +226,7 @@ pub fn NewFile.take(mut n: NewFile, mut d: Document, data: [u8], picks: [Pick]) 
     if main { start_file(mut n, d.lock, d.locked, root)? }
     n.started = true
     for (num, entries, body) in std.mem.take(mut n.early) { put_stream(mut n, num, entries.view_of(), body.view_of()) }
-    let t = Taking { main, map: Map.new(), queue: [], places: places_new(bytes, mut d.doc, mut d.pages), renamed: Map.new(), depth: 0 }
+    let t = Taking { main, map: Map.new(), queue: [], places: places_new(bytes, mut d.doc, mut d.pages), renamed: Map.new(), depth: 0, stream: .None }
     let first = n.pages.len()
     let names = names_of_pages(bytes, mut d.doc, d.pages.len(), root)
     let nums: Vec<u64> = []
@@ -221,6 +238,7 @@ pub fn NewFile.take(mut n: NewFile, mut d: Document, data: [u8], picks: [Pick]) 
     }
     let whole = t.map.len() == d.pages.len()
     if !whole { leave_pages(mut t, bytes, mut d.doc, infos, root) }
+    if !removals.is_empty() { drop_marked(mut n, mut t, bytes, mut d.doc, infos, root, removals)? }
     let files = find_enclosed(bytes, mut d.doc, infos)?
     for i in std.mem.take(mut n.left_out) {
         if i >= files.len() { fail .Unsupported { what: "an attachment that is not there" } }
@@ -229,11 +247,21 @@ pub fn NewFile.take(mut n: NewFile, mut d: Document, data: [u8], picks: [Pick]) 
         if num != 0 { t.map.insert(num, 0) }
         files[i].key = []
     }
+    if n.clean {
+        for f in files {
+            t.map.insert(f.annot, 0)
+            let (num, _) = reference_of(d.doc, f.raw)
+            if num != 0 { t.map.insert(num, 0) }
+        }
+        files.clear()
+    }
     for k in 0..picks.len() {
         let info = infos[picks[k].page]
         let view = page_view(bytes, mut d.doc, info)?
+        let shown = view
         view.turns = (view.turns + picks[k].turns) % 4
-        copy_page(mut n, mut t, bytes, mut d.doc, info, view.turns, nums[k])?
+        let removal = for i in 0..removals.len() { if removals[i].redaction.page == picks[k].page { break Option.Some(i) } } else { .None }
+        copy_page(mut n, mut t, bytes, mut d.doc, info, view.turns, nums[k], removal, removals, shown)?
         n.pages.push(NewPage { num: nums[k], view })
         n.page_names.push(names[picks[k].page].clone())
     }
@@ -288,20 +316,23 @@ priv fn names_of_pages(data: [u8], mut doc: pdf.Doc, count: u64, root: pdf.ObjId
     out
 }
 
-priv fn copy_page(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo, turns: u64, num: u64) fails { pdf.Error } {
+priv fn copy_page(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, p: pdf.PageInfo, turns: u64, num: u64, removal: Option<u64>, removals: Vec<Removal>, shown: PageView) fails { pdf.Error } {
     let id = pdf.get_obj(data, mut doc, p.obj_num)?
     let again = t.map.get_cloned(p.obj_num) != .Some(num)
     let drop: Vec<str> = ["Type", "Parent", "Resources", "MediaBox", "CropBox", "Rotate"]
     if n.smaller { drop.push("Thumb"); drop.push("PieceInfo") }
+    if n.clean { drop_all_but(mut drop, data, doc, id, KEPT_IN_PAGE) }
     if again { for key in ["Annots", "StructParents", "B"] { drop.push(key.clone()) } }
     let out = std.bytes.Bytes.new()
     out.push_str("<</Type/Page/Parent $PAGE_TREE 0 R")
     copy_entries(mut out, mut n, mut t, data, mut doc, id, 0, drop.view_of())
     for (key, value) in [("MediaBox", p.inh_mediabox), ("CropBox", p.inh_cropbox), ("Resources", p.inh_resources)] {
+        if n.clean && key == "Resources" { continue }
         if value is .Some(v) { out.push_str("/$key"); copy_value(mut out, mut n, mut t, data, mut doc, v, 0) }
         else if key == "Resources" { out.push_str("/Resources<<>>") }
         else if key == "MediaBox" { out.push_str("/MediaBox[0 0 612 792]") }
     }
+    if n.clean { clean_page(mut out, mut n, mut t, data, mut doc, p, id, removal, removals, shown, again)? }
     if turns != 0 { out.push_str("/Rotate ${turns * 90}") }
     if again && dict_find(data, mut doc, id, "Annots")? is .Some(list) {
         // An annotation belongs to one page, so the copy of a page gets copies of them.
@@ -309,6 +340,7 @@ priv fn copy_page(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, p
         for i in 0..array_len(doc, list) {
             let .Some(a) = (try array_item(data, mut doc, list, i)).ok() ?? .None else { continue }
             if raw_item(doc, list, i) is .Some(raw) && t.map.get_cloned(reference_of(doc, raw).0) == .Some(0) { continue }
+            if removal is .Some(k) && is_under(data, mut doc, shown, removals[k].redaction.areas, a) { continue }
             let one = std.bytes.Bytes.new()
             one.push_str("<<")
             copy_entries(mut one, mut n, mut t, data, mut doc, a, 0, ["P", "Popup", "StructParent", "IRT"])
@@ -422,6 +454,8 @@ priv fn take_outline(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc
         let text = std.bytes.Bytes.new()
         let drop: Vec<str> = ["First", "Last", "Next", "Prev", "Parent", "Count", "SE"]
         if gone { drop.push("Dest"); drop.push("A") }
+        let told = n.clean && tells(n.gone, (try line_at(data, mut doc, id, "Title")).ok() ?? "")
+        if told { drop.push("Title"); text.push_str("/Title(...)") }
         copy_entries(mut text, mut n, mut t, data, mut doc, id, 0, drop.view_of())
         kept.push(Bookmark { depth, open: (((try number_at(data, mut doc, id, "Count")).ok() ?? .None) ?? 0.0) > 0.0, text: taken_bytes(move text) })
         below = depth
@@ -458,7 +492,7 @@ priv fn take_form(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, r
         n.form.text = taken_bytes(move text)
         if shared is .Some(dr) {
             let rest = std.bytes.Bytes.new()
-            copy_entries(mut rest, mut n, mut t, data, mut doc, dr, 0, ["Font"])
+            copy_entries(mut rest, mut n, mut t, data, mut doc, dr, 0, if n.clean { ["Font", "XObject"] } else { ["Font", "Font"] })
             n.form.resources = taken_bytes(move rest)
         }
     }
@@ -519,6 +553,7 @@ priv fn take_layers(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc,
 priv fn take_root(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, mut pages: pdf.Pages, infos: Vec<pdf.PageInfo>, root: pdf.ObjId) fails { pdf.Error } {
     let drop: Vec<str> = ["Type", "Pages", "Outlines", "AcroForm", "Names", "Perms", "DSS", "PageLabels", "OCProperties", "Metadata"]
     if n.smaller { drop.push("PieceInfo") }
+    if n.clean { drop_all_but(mut drop, data, doc, root, KEPT_IN_ROOT) }
     if raw_entry(data, doc, root, "OpenAction") is .Some(raw) && (try pdf.resolve_obj(data, mut doc, raw)).ok() is .Some(open) {
         let place: Option<pdf.ObjId> = if pdf.arena_get(doc.arena, open) is .Dict { .. } { raw_entry(data, doc, open, "D") } else { .Some(open) }
         // The file would open on a page that is not there.
@@ -530,9 +565,9 @@ priv fn take_root(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, m
     if raw_entry(data, doc, root, "Metadata") is .Some(m) {
         let (num, _) = reference_of(doc, m)
         // Changed details make it out of date.
-        if num != 0 && n.details.is_empty() { let to = refer(mut n, mut t, data, mut doc, num); if to != 0 { n.metadata = .Some(to) } }
+        if num != 0 && n.details.is_empty() && !n.clean { let to = refer(mut n, mut t, data, mut doc, num); if to != 0 { n.metadata = .Some(to) } }
     }
-    if dict_find(data, mut doc, root, "Names")? is .Some(names) {
+    if !n.clean && dict_find(data, mut doc, root, "Names")? is .Some(names) {
         let more = std.bytes.Bytes.new()
         copy_entries(mut more, mut n, mut t, data, mut doc, names, 0, ["EmbeddedFiles"])
         n.names_text = taken_bytes(move more)
@@ -542,6 +577,13 @@ priv fn take_root(mut n: NewFile, mut t: Taking, data: [u8], mut doc: pdf.Doc, m
     let about = std.bytes.Bytes.new()
     let changed: Vec<str> = []
     for (key, _) in n.details { changed.push(key.clone()) }
+    if n.clean && pdf.arena_get(doc.arena, info) is .Dict { start, len } {
+        for i in 0..len.to_u64() {
+            let e = doc.arena.entries()[start.to_u64() + i]
+            let key = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), e.key)
+            if tells(n.gone, (try string_at(data, mut doc, info, key)).ok() ?? "") { changed.push(key) }
+        }
+    }
     copy_entries(mut about, mut n, mut t, data, mut doc, info, 0, changed.view_of())
     n.info_text = taken_bytes(move about)
 }

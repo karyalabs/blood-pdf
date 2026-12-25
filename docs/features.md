@@ -81,7 +81,7 @@ Order: 1 is built first. The numbers in the last column are the build order furt
 | Draw or type a signature | (A) X (F) J | no | 2 |
 | Show what the file permits | (A X F O) P | yes, in the properties | 2 |
 | Set or remove a password | X (M) | yes, by calls and the command line | 3 |
-| Take out content for good (redaction) | X M | no | 3 |
+| Take out content for good (redaction) | X M | yes: GPUI view, calls and the command line; not in the Blood viewer | 3 |
 
 ## Pages and files
 
