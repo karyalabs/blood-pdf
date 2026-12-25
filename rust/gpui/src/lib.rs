@@ -24,12 +24,14 @@ macro_rules! word {
     ($key:literal) => { if cfg!(target_os = "macos") { concat!("alt-", $key) } else { concat!("ctrl-", $key) } };
 }
 
+mod access;
 mod finder;
 mod form;
 mod input;
 mod layout;
 mod paint;
 mod sidebar;
+mod stops;
 mod view;
 mod words;
 mod workers;
