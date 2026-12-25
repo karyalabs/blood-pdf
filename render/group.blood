@@ -165,6 +165,55 @@ priv fn backdrop(m: Mixer, canvas: svg.Canvas, at: Px) -> Vec<u8> {
 
 priv fn same_tf(a: svg.Transform, b: svg.Transform) -> bool { a.a == b.a && a.b == b.b && a.c == b.c && a.d == b.d && a.e == b.e && a.f == b.f }
 
+/// From here on, `Gs.mask` counts the masks in `Mixer.later`.
+priv const LATER: u64 = 1 << 32
+
+/// A soft mask as `gs` set it.
+priv struct LaterMask {
+    priv dict: pdf.ObjId,
+    priv ctm: svg.Transform,
+    priv frame: Frame,
+}
+
+/// Notes the soft mask `dict` for when something is painted, and gives the number for `Gs.mask`.
+priv fn mask_later(mut r: Renderer, doc: pdf.Doc, ctm: svg.Transform, dict: pdf.ObjId, f: Frame) -> u64 {
+    if !(pdf.arena_get(doc.arena, dict) is .Dict { .. }) { return 0 }
+    r.paint.mix.later.push(LaterMask { dict, ctm, frame: f })
+    LATER + r.paint.mix.later.len() - 1
+}
+
+/// Whether the operator `s[a..b]` paints with the soft mask, other than `Do`, which looks at what it draws first.
+priv fn paints(s: [u8], a: u64, b: u64) -> bool {
+    let c = s[a]
+    if b - a == 1 { return c == 'f' || c == 'F' || c == 'S' || c == 's' || c == 'B' || c == 'b' || c == '\'' || c == '"' }
+    if b - a != 2 { return false }
+    let d = s[a + 1]
+    (d == '*' && (c == 'f' || c == 'B' || c == 'b')) || c == 'T' || (c == 's' && d == 'h') || (c == 'B' && d == 'I')
+}
+
+/// `gs` with its soft mask drawn, if that had been put off.
+priv fn with_mask(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs) -> Gs {
+    if gs.mask < LATER { return gs }
+    let dict = r.paint.mix.later[gs.mask - LATER].dict
+    let frame = r.paint.mix.later[gs.mask - LATER].frame
+    let as_set = gs
+    as_set.ctm = r.paint.mix.later[gs.mask - LATER].ctm
+    // The operands wait for the operator that paints.
+    let nums = std.mem.take(mut r.nums)
+    let items = std.mem.take(mut r.items)
+    let strs = std.mem.take(mut r.strs)
+    let name = std.mem.take(mut r.name)
+    let tag = std.mem.take(mut r.tag)
+    let now = gs
+    now.mask = (try mask_number(mut r, data, mut doc, as_set, dict, frame)).ok() ?? 0
+    r.nums = move nums
+    r.items = move items
+    r.strs = move strs
+    r.name = move name
+    r.tag = move tag
+    now
+}
+
 /// One past the number of the soft mask `dict` describes, drawn with the transform of `gs`; 0 when it has none.
 priv fn mask_number(mut r: Renderer, data: [u8], mut doc: pdf.Doc, gs: Gs, dict: pdf.ObjId, f: Frame) -> u64 fails { pdf.Error } {
     if !(pdf.arena_get(doc.arena, dict) is .Dict { .. }) { return 0 }
@@ -251,8 +300,8 @@ priv fn mask_cells(pixels: [u8], by_alpha: bool, ground: u32, curve: [u8; 256], 
 /// Empties the masks no graphics state uses. Numbers stay as they are.
 priv fn drop_masks(mut r: Renderer, now: u64) {
     let used = Vec.filled<bool>(r.paint.mix.masks.len() + 1, false)
-    used[now] = true
-    for g in r.stack { used[g.mask] = true }
+    if now < LATER { used[now] = true }
+    for g in r.stack { if g.mask < LATER { used[g.mask] = true } }
     for k in 0..r.paint.mix.masks.len() {
         if used[k + 1] { continue }
         r.paint.mix.mask_bytes -= r.paint.mix.masks[k].cells.len()
@@ -320,7 +369,7 @@ priv fn with_transparency(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut nex
     if curves is .None { curves = dict_find(data, mut doc, state, "TR")? }
     if curves is .Some(id) { next.curve = (try curve_number(mut r, data, mut doc, id)).ok() ?? 0 }
     if r.collect { return }
-    if dict_find(data, mut doc, state, "SMask")? is .Some(m) { next.mask = (try mask_number(mut r, data, mut doc, next, m, f)).ok() ?? 0 }
+    if dict_find(data, mut doc, state, "SMask")? is .Some(m) { next.mask = mask_later(mut r, doc, next.ctm, m, f) }
 }
 
 /// The blend mode for `p`. Ink printed over other ink darkens it, which multiplying comes close to on a screen: it is exact

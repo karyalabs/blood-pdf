@@ -39,7 +39,7 @@ priv struct Ink {
     priv tinted: bool = false,
     priv alpha: u8 = 255,
     priv mode: Blend = .Normal,
-    /// One past the soft mask's number in `Mixer.masks`; 0 is none.
+    /// One past the soft mask's number in `Mixer.masks`; 0 is none. Never one to be drawn later, see `with_mask`.
     priv mask: u64 = 0,
     /// One past the transfer curves' number in `Mixer.curves`; 0 is none.
     priv curve: u64 = 0,
@@ -64,6 +64,8 @@ pub struct Mixer {
     priv cov: Vec<u8>,
     priv dim: Vec<u8>,
     priv masks: Vec<Mask>,
+    /// Soft masks set but not drawn, since nothing has been painted through them yet.
+    priv later: Vec<LaterMask>,
     priv mask_bytes: u64,
     /// Red, green and blue tables of 256 each.
     priv curves: Vec<Vec<u8>>,
@@ -74,7 +76,7 @@ pub struct Mixer {
 }
 
 priv fn mixer_new() -> Mixer {
-    Mixer { view: Px { x0: 0, y0: 0, x1: 0, y1: 0 }, cov: [], dim: [], masks: [], mask_bytes: 0, curves: [], under: [], knockout: false }
+    Mixer { view: Px { x0: 0, y0: 0, x1: 0, y1: 0 }, cov: [], dim: [], masks: [], later: [], mask_bytes: 0, curves: [], under: [], knockout: false }
 }
 
 /// Whether `ink` just covers what is below it.
