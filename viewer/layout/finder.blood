@@ -12,6 +12,7 @@ pub struct Hit {
 
 pub struct Finder {
     priv want: Vec<u32>,
+    priv how: Matching,
     /// Where the search starts: it takes the first hit from here on as the current one.
     priv from: Hit,
     priv pages: u64,
@@ -24,13 +25,14 @@ pub struct Finder {
 }
 
 pub fn Finder.new() -> Finder {
-    Finder { want: [], from: Hit { page: 0, run: Run { from: 0, to: 0 } }, pages: 0, scanned: 0, early: [], late: [], at: .None, full: false }
+    Finder { want: [], how: Matching {}, from: Hit { page: 0, run: Run { from: 0, to: 0 } }, pages: 0, scanned: 0, early: [], late: [], at: .None, full: false }
 }
 
 /// Starts over for what is now typed, from the current hit, or from the top of page `page` when there is none.
-pub fn Finder.start(mut f: Finder, typed: str, page: u64, pages: u64) {
+pub fn Finder.start(mut f: Finder, typed: str, page: u64, pages: u64, how: Matching) {
     f.from = f.at ?? Hit { page, run: Run { from: 0, to: 0 } }
-    f.want = needle(typed)
+    f.want = needle(typed, how)
+    f.how = how
     f.pages = pages
     f.scanned = 0
     f.early.clear()
@@ -48,7 +50,7 @@ pub fn Finder.wants(f: Finder) -> Option<u64> {
 pub fn Finder.search(mut f: Finder, text: str) -> bool {
     let .Some(page) = f.wants() else { return false }
     let first = f.at is .None
-    for run in find(text, f.want.view_of()) {
+    for run in find(text, f.want.view_of(), f.how) {
         let hit = Hit { page, run }
         if f.at is .None && (page != f.from.page || run.from >= f.from.run.from) { f.at = .Some(hit) }
         if page < f.from.page { f.early.push(hit) } else { f.late.push(hit) }

@@ -26,8 +26,12 @@ wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
 | Drag, double click, triple click, Shift with a click | Select letters, words, lines, or up to here |
 | Ctrl with `A` / `C` | Select all / copy |
 | Ctrl with `F`, then Enter or Shift Enter | Find, next match, previous match |
+| "Match case" and "Whole words" beside the search | Find only what is written the same way, or not inside longer words |
+| Ctrl with `P` | Print: choose the printer, pages, copies and sides |
+| Ctrl with `I` | Show or hide the document's properties |
 | Ctrl with `B` | Show or hide the document's outline |
 | Click a link; Ctrl with `[` | Follow it; go back |
+| Ctrl with `T` | Show the text alone, in one column that fits the window, or the pages again; zooming changes its size |
 | Tab, Shift Tab, Enter | Go to the next link or field, the one before; follow the link |
 | Click a field, Tab, Shift Tab | Fill in a form: open a field, the next one, the one before |
 | Enter, Space, arrows up and down in a field | End a line or finish the field; change a check box; pick from a list |

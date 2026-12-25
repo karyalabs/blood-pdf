@@ -313,6 +313,11 @@ presentation, and the list beside the pages with small pictures of them. `viewer
 for layout and side panel is followed when it opens. Blood's `ui` cannot put a window on the whole screen, so a presentation fills the
 window it is in. Changed colors, layers or turns drop every tile and draw them again.
 
+`print.blood` is the print panel. It finds printers with `lpstat` and hands `Document.print_copy` to `lp`, each choice an argument of its own
+(`viewer/layout/printing.blood`, the same rules as `printer.rs` in the GPUI view). A document that does not allow printing gets no button for
+it, and one that asks to be printed only opens the panel. `details.blood` lists the document's properties. A search can match case and take
+whole words only.
+
 A link in a file can name any program's address, so only `http`, `https` and `mailto` ones open. The address goes
 to the system's opener as one argument, never through a shell.
 
@@ -327,7 +332,8 @@ readers the parts of the pages in the window lie under them as unseen text, in r
 or links on a page, so what a part is follows its text as a value, and a link is not told apart. `ui` passes this on on a Mac but not
 on Linux, where it is left out; nobody has listened to it yet.
 
-Left out for now: signing, links to other files, and a reading view like the one of the GPUI view.
+Left out for now: signing and links to other files. The text without its pages (`prose.blood`, Ctrl or Cmd with `T`) shows one page's
+text at a time, with figures drawn from the page; its links, bold and italic words, and the marks of a search are still to come.
 
 ## GPUI view
 

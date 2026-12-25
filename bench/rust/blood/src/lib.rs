@@ -1,5 +1,5 @@
 //! This repository's engine, through the Rust crate that apps use.
-use blood_pdf::{Bitmap as Pixels, Document};
+use blood_pdf::{Bitmap as Pixels, Document, Source};
 
 include!("../../common.rs");
 
@@ -15,7 +15,7 @@ pub struct Doc {
 }
 
 impl Doc {
-    fn open(bytes: &'static [u8]) -> Option<Doc> { Some(Doc { doc: Document::open(bytes).ok()?, last: None }) }
+    fn open(bytes: &'static [u8]) -> Option<Doc> { Some(Doc { doc: Document::open(Source::from_static(bytes)).ok()?, last: None }) }
     fn pages(&mut self) -> usize { self.doc.page_count() }
     fn size(&mut self, page: usize) -> Option<(f64, f64)> { self.doc.page_size(page).ok() }
     fn draw(&mut self, page: usize, scale: f64) -> Option<(&[u8], u32, u32)> {
