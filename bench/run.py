@@ -373,47 +373,100 @@ def check(args, files):
     return out
 
 
-def time_all(args, files, results):
+class Journal:
+    """What a run has measured so far, one line each beside the results, so that a stopped run can go on. The first line says what is run."""
+
+    def __init__(self, args, results):
+        self.path = args.out.with_suffix(".partial.jsonl")
+        plan = {k: results[k] for k in ("machine", "engines", "settings", "versions")} | {"files": [f["blob"] if "blob" in f else f["name"] for f in results["files"]]}
+        plan["programs"] = {e: hashlib.sha256((args.work / "bin" / e).read_bytes()).hexdigest() for e in args.engines if e != "pdfjs"}
+        plan = json.loads(json.dumps(plan))
+        self.checks, self.timed, self.loads, self.spent = None, {}, [], 0
+        lines = self.path.read_text().splitlines(keepends=True) if self.path.exists() else []
+        if lines and lines[-1][-1] != "\n":  # stopped while it was writing
+            lines.pop()
+            self.path.write_text("".join(lines))
+        if lines:
+            first, *rest = map(json.loads, lines)
+            if first["plan"] != plan:
+                sys.exit(f"{self.path} is from another run: other files, settings or programs. Delete it to start over.")
+            results["date"] = first["date"]
+            for line in rest:
+                if "checks" in line:
+                    self.checks = line["checks"]
+                elif "load" in line:
+                    self.loads.append(line["load"])
+                else:
+                    self.timed[line["round"], line["file"]] = line["samples"]
+                    self.spent += line["seconds"]
+            print(f"going on with {self.path}: {len(self.timed)} of {args.rounds * len(results['files'])} timed")
+        else:
+            self.write(date=results["date"], plan=plan)
+
+    def write(self, **line):
+        with self.path.open("a") as f:
+            f.write(json.dumps(line) + "\n")
+
+
+def time_all(args, files, results, journal):
     js, other = PdfJs(args), warm_file(args)
-    cores = args.workers
-    native = [e for e in args.engines if e != "pdfjs"]
     timed = {f["name"]: {e: {"page": [], "warm": [], "doc": [], "docs": []} for e in args.engines} for f in files}
     total = args.rounds * len(files)
-    begin = time.time()
-    # What else the machine was doing, once the check's own work has worn off.
-    results["load"] = os.getloadavg()[0]
+    # What else the machine was doing at each start, once the check's own work has worn off.
+    load = os.getloadavg()[0]
+    journal.write(load=load)
+    results["loads"] = [*journal.loads, load]
     dead = set()
+    begin, done, rounds = time.time(), 0, 0
     # Rounds go over all the files, so a slow spell of the machine falls on everyone and shows in the spread.
     for r in range(args.rounds):
+        # The time limit only decides whether a whole round is started, and never looks at a result.
+        spent = journal.spent + time.time() - begin
+        if args.minutes and r >= 3 and spent * (r + 1) / r > args.minutes * 60:
+            break
         for i, f in enumerate(files):
-            order = args.engines[:]
-            random.Random(f"{args.seed}/{r}/{f['name']}").shuffle(order)
-            for e in order:
-                t = timed[f["name"]][e]
-                if (f["name"], e) in dead:
-                    continue
-                if e == "pdfjs":
-                    page = js.ask(mode="page", file=f["path"], scale=args.scale, redraws=args.redraws)
-                    doc = js.ask(mode="doc", file=f["path"], scale=args.scale, limit=args.max_pages) if page["ok"] else page
-                else:
-                    page = drive(args, e, "page", f["path"], args.scale, args.redraws)
-                    doc = drive(args, e, "doc", f["path"], args.scale, 1, args.max_pages) if page["ok"] else page
-                # pdf.js is always warm.
-                t["warm"].append(page if e == "pdfjs" or not page["ok"] else drive(args, e, "warm", f["path"], args.scale, other))
-                t["page"].append(page)
-                t["doc"].append(doc)
-                if e in native and page["ok"] and doc["ok"] and doc["pages"] > 1:
-                    t["docs"].append(drive(args, e, "doc", f["path"], args.scale, cores, args.max_pages))
+            samples = journal.timed.get((r, f["name"]))
+            if samples is None:
+                start = time.time()
+                samples = time_file(args, js, other, f, r, {e for e in args.engines if (f["name"], e) in dead})
+                journal.write(round=r, file=f["name"], seconds=time.time() - start, samples=samples)
+                done += 1
+                left = (time.time() - begin) / done * (total - (r * len(files) + i + 1))
+                print(f"\rtimed {r * len(files) + i + 1} of {total}, {left / 60:.0f} minutes left ", end="", flush=True)
+            for e, measures in samples.items():
+                for measure, sample in measures.items():
+                    timed[f["name"]][e][measure].append(sample)
                 # What fails or takes too long once is not tried again.
-                if not page["ok"] or not doc["ok"]:
+                if not measures["page"]["ok"] or not measures["doc"]["ok"]:
                     dead.add((f["name"], e))
-            n = r * len(files) + i + 1
-            left = (time.time() - begin) / n * (total - n)
-            print(f"\rtimed {n} of {total}, {left / 60:.0f} minutes left ", end="", flush=True)
+        rounds = r + 1
+    results["planned_rounds"], results["settings"]["rounds"] = args.rounds, rounds
     print()
     results["browser"] = getattr(js, "browser", None)
     js.close()
     return timed
+
+
+def time_file(args, js, other, f, r, dead):
+    """One round of one file: every measure of every engine that has not failed on it, the engines in random order."""
+    order = args.engines[:]
+    random.Random(f"{args.seed}/{r}/{f['name']}").shuffle(order)
+    out = {}
+    for e in order:
+        if e in dead:
+            continue
+        if e == "pdfjs":
+            page = js.ask(mode="page", file=f["path"], scale=args.scale, redraws=args.redraws)
+            doc = js.ask(mode="doc", file=f["path"], scale=args.scale, limit=args.max_pages) if page["ok"] else page
+        else:
+            page = drive(args, e, "page", f["path"], args.scale, args.redraws)
+            doc = drive(args, e, "doc", f["path"], args.scale, 1, args.max_pages) if page["ok"] else page
+        # pdf.js is always warm.
+        warm = page if e == "pdfjs" or not page["ok"] else drive(args, e, "warm", f["path"], args.scale, other)
+        out[e] = {"page": page, "warm": warm, "doc": doc}
+        if e != "pdfjs" and page["ok"] and doc["ok"] and doc["pages"] > 1:
+            out[e]["docs"] = drive(args, e, "doc", f["path"], args.scale, args.workers, args.max_pages)
+    return out
 
 
 # ---------------------------------------------------------------- size
@@ -581,11 +634,16 @@ def report(args, results):
     lines = []
     say = lines.append
     s, m = results["settings"], results["machine"]
+    loads = results.get("loads") or [results["load"]]
     say("# Benchmark results\n")
     say(f"Written by `bench/run.py`. {results['date']}, {m.get('cpu', '?')}, {m['cores']} cores, {m['system']}"
         + (", a virtual machine" if m.get("virtual machine") else "") + f". {len(results['files'])} files, {s['scale']} pixels per point, {s['rounds']} rounds. "
-        f"The machine's load just before was {results['load']:.1f}. Engine versions: " + ", ".join(results["versions"].values()) + ".\n")
-    if results["load"] > m["cores"] / 16 + 0.5:
+        f"The machine's load just before was {loads[0]:.1f}. Engine versions: " + ", ".join(results["versions"].values()) + ".\n")
+    if s["rounds"] < results.get("planned_rounds", 0):
+        say(f"{results['planned_rounds']} rounds were planned. The time limit set before the start, {s['minutes']:g} minutes, left room for {s['rounds']}.\n")
+    if len(loads) > 1:
+        say(f"The timing was stopped and went on later, with a load of " + ", ".join(f"{v:.1f}" for v in loads[1:]) + " just before.\n")
+    if max(loads) > m["cores"] / 16 + 0.5:
         say("**The machine was busy with something else, so these numbers are not for quoting.**\n")
     say("How it is measured, and what is wrong with it, is in [README.md](README.md). Every ratio below is the other engine's time divided by ours: "
         "above 1 we are faster, below 1 we are slower.\n")
@@ -675,6 +733,15 @@ def report(args, results):
     say("\n## Spread\n")
     say("The middle file's distance between its slowest and fastest round, as a share of the middle one, first draw: "
         + ", ".join(f"{NAMES[e]} {spread(results, e):.0%}" for e in engines) + ".\n")
+    if s["rounds"] > 1:
+        say("Does one spell of the machine decide it? The ratios for open and first draw together, all files, from each round alone:\n")
+        say("| Against | " + " | ".join(f"Round {r + 1}" for r in range(s["rounds"])) + " |")
+        say("| --- |" + " --- |" * s["rounds"])
+        start = lambda n, e, r: sum(results["timed"][n][e]["page"][r][k] for k in ("init", "open", "first"))
+        for e in others:
+            both = [n for n in vals if e in page1[n] and "blood" in page1[n] and "start" in vals[n][e] and "start" in vals[n]["blood"]]
+            say(f"| {NAMES[e]} | " + " | ".join(f"{geomean([start(n, e, r) / start(n, 'blood', r) for n in both]):.2f}" if both else "–" for r in range(s["rounds"])) + " |")
+        say("")
     moved = [(n, e) for n, t in results["timed"].items() for e in engines if e != "pdfjs"
              for p in t[e]["page"][:1] if p.get("ok") and checks[n]["hash"].get(e) and p["hash"] != checks[n]["hash"][e]]
     say(f"The picture that was timed was the picture that was checked in all but {len(moved)} of {sum(1 for t in results['timed'].values() for e in engines if e != 'pdfjs' and t[e]['page'][0].get('ok'))} cases"
@@ -744,6 +811,7 @@ def main():
     p.add_argument("--per-source", type=int, default=25, help="0 takes every file")
     p.add_argument("--seed", default="blood-pdf")
     p.add_argument("--rounds", type=int, default=5)
+    p.add_argument("--minutes", type=float, default=0, help="start no round after the third that would not end within this time")
     p.add_argument("--redraws", type=int, default=5)
     p.add_argument("--scale", type=float, default=2.0)
     p.add_argument("--max-pages", type=int, default=50, help="of a document")
@@ -777,20 +845,24 @@ def main():
         sys.exit("no PDF files")
     results = {
         "date": time.strftime("%Y-%m-%d"), "machine": machine(), "engines": args.engines, "files": files,
-        "settings": {k: getattr(args, k) for k in ("per_source", "seed", "rounds", "redraws", "scale", "max_pages", "workers", "timeout")},
+        "settings": {k: getattr(args, k) for k in ("per_source", "seed", "rounds", "redraws", "scale", "max_pages", "workers", "timeout", "minutes")},
         "versions": {e: output([args.work / "bin" / e, "version"]).strip() for e in args.engines if e != "pdfjs"},
     }
-    results["checks"] = check(args, files)
+    journal = Journal(args, results) if args.step != "check" else None
+    results["checks"] = journal.checks if journal and journal.checks else check(args, files)
     save(args, results)
     if args.step == "check":
         return
-    # Let the machine calm down after the check, which uses every core.
-    time.sleep(90)
-    results["timed"] = time_all(args, files, results)
+    if not journal.checks:
+        journal.write(checks=results["checks"])
+        # Let the machine calm down after the check, which uses every core.
+        time.sleep(90)
+    results["timed"] = time_all(args, files, results, journal)
     if "pdfjs" in args.engines:
         results["versions"]["pdfjs"] = "pdf.js " + json.loads((HERE / "pdfjs/node_modules/pdfjs-dist/package.json").read_text())["version"] + f" in Chromium {results['browser']}"
     results["sizes"] = sizes(args)
     save(args, results)
+    journal.path.unlink()
     report(args, results)
 
 
