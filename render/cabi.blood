@@ -220,9 +220,47 @@ pub fn c_save(handle: u64, data: [u8]) -> i64 {
     }
 }
 
+/// Like `pdfr_links`, for the files the document carries and `attachments_record`.
+@export("pdfr_attachments")
+pub fn c_attachments(handle: u64, data: [u8]) -> i64 {
+    with_doc(handle, data) { mut d => try { d.hold(pdfrender.attachments_record(d.attachments(data)?)).to_i64() } catch { e => code_of(e) } }
+}
+
+/// Keeps the bytes of attachment `index` for `pdfr_copy`, and returns how many there are.
+@export("pdfr_attachment")
+pub fn c_attachment(handle: u64, data: [u8], index: u64) -> i64 {
+    with_doc(handle, data) { mut d => try { d.hold(d.attachment(data, index)?).to_i64() } catch { e => code_of(e) } }
+}
+
 /// Copies out what the last call that keeps something for it found. Returns 0, or -3 when `out` is too
 /// short.
 @export("pdfr_copy")
 pub fn c_copy(handle: u64, data: [u8], mut out: [u8]) -> i64 {
     with_doc(handle, data) { mut d => if d.copy_held(mut out) { 0 } else { OUT_TOO_SMALL } }
+}
+
+/// Like `pdfr_links`, for the parts of page `index`, such as headings, paragraphs and tables, and `structure_record`. Their
+/// positions are in the text that `pdfr_text` finds. -8 asks for a font.
+@export("pdfr_structure")
+pub fn c_structure(handle: u64, data: [u8], index: u64) -> i64 {
+    with_doc(handle, data) { mut d =>
+        if index >= d.page_count() { NO_SUCH_PAGE } else {
+            try {
+                let t = d.page_text(data, index)?
+                if d.font_wanted().is_some() { FONT_WANTED } else { d.hold(pdfrender.structure_record(t)).to_i64() }
+            } catch { e => code_of(e) }
+        }
+    }
+}
+
+/// Like `pdfr_links`, for pages `from` up to `to`, which is left out, as UTF-8 text: `format` is 0 for plain text, 1 for Markdown
+/// and 2 for HTML. -8 asks for a font.
+@export("pdfr_export")
+pub fn c_export(handle: u64, data: [u8], from: u64, to: u64, format: u32) -> i64 {
+    with_doc(handle, data) { mut d =>
+        try {
+            let s = d.export(data, from, to, if format == 1 { .Markdown } else if format == 2 { .Html } else { .Plain })?
+            if d.font_wanted().is_some() { FONT_WANTED } else { d.hold(std.bytes.of_str(s)).to_i64() }
+        } catch { e => code_of(e) }
+    }
 }

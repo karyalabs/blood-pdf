@@ -6,7 +6,7 @@ Package {
     caps: [.Fs]
     ffi: Ffi { symbols: ["pdfr_signatures", "pdfr_sign", "pdfr_refusal"] }
     deps: [
-        Dep { name: "pdf", source: .Blood }
+        Dep { name: "pdf" }
         Dep { name: "pdfrender" }
         Dep { name: "pdfsign", caps: [.Fs] }
     ]
