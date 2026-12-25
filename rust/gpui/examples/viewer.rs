@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use blood_pdf_gpui::{blood_pdf::Source, actions, Across, Flow, Paper, PdfEvent, PdfSidebar, PdfTheme, PdfView, Tool};
+use blood_pdf_gpui::{blood_pdf::{Request, Source}, actions, Across, Flow, Paper, PdfEvent, PdfSidebar, PdfTheme, PdfView, Tool};
 use gpui::{
     div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyBinding, SharedString, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -53,6 +53,10 @@ impl Viewer {
                 PdfEvent::Edited => viewer.note = "".into(),
                 PdfEvent::NotAnnotated(e) => viewer.note = format!("The annotation did not change: {e}").into(),
                 PdfEvent::NotFilled(e) => viewer.note = format!("The field did not take that: {e}").into(),
+                PdfEvent::Asked(Request::Alert(s)) => viewer.note = s.clone().into(),
+                PdfEvent::Asked(Request::Open(url)) => viewer.note = format!("The form wants to open {url}").into(),
+                PdfEvent::Asked(Request::Submit(s)) => viewer.note = format!("The form wants to send {} fields to {}", s.fields.len(), s.url).into(),
+                PdfEvent::Asked(Request::Print) => viewer.note = "The form wants to be printed".into(),
                 PdfEvent::Failed(e) => eprintln!("{}: {e}", viewer.file),
                 PdfEvent::FileLink { path, .. } => eprintln!("a link leads to another file: {path}"),
                 _ => {}

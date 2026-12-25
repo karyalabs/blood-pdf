@@ -8,11 +8,12 @@ links = "pdfrender"
 
 # Parts an app can leave out; see "Leaving parts out" in the README.
 [features]
-default = ["jpeg2000", "jbig2", "brotli", "east-asian"]
+default = ["jpeg2000", "jbig2", "brotli", "east-asian", "scripts"]
 jpeg2000 = []
 jbig2 = []
 brotli = []
 east-asian = []
+scripts = []
 # Checking signatures, and signing. Not there by default.
 signatures = ["dep:rustls-native-certs"]
 

@@ -111,6 +111,36 @@ pub fn fields_record(fields: Vec<Field>) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move out)
 }
 
+/// A count of requests; for each a byte for the kind (0 a message for the reader, 1 a beep, 2 a page to show, 3 to be printed, 4 an address
+/// to open, 5 to be sent, 6 a field to go to), a number `u32` (the page, or 1 for sending fields without a value too), the text of the
+/// message, address or field, the format to send as (`HTML`, `FDF`, `XFDF` or `PDF`), and the names of the fields to send.
+pub fn requests_record(all: Vec<script.Request>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(all.len().to_u32())
+    for r in all {
+        let (kind, number, text, format) = (0u8, 0u32, "", "")
+        let list: Vec<str> = []
+        match r {
+            .Alert(s) => text = s.clone(),
+            .Beep => kind = 1,
+            .Page(p) => { kind = 2; number = p.to_u32() },
+            .Print => kind = 3,
+            .Open(s) => { kind = 4; text = s.clone() },
+            .Submit { url, format: f, names, empty } => { kind = 5; number = if empty { 1 } else { 0 }; text = url.clone(); format = f.clone(); list = names.clone() },
+            .Focus(s) => { kind = 6; text = s.clone() },
+            // The form does this one itself.
+            .Reset(_) => kind = 1,
+        }
+        out.push_byte(kind)
+        out.push_u32_le(number)
+        put_str(mut out, text)
+        put_str(mut out, format)
+        out.push_u32_le(list.len().to_u32())
+        for s in list { put_str(mut out, s) }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
 /// Title, author, subject, keywords, creator, producer, created and modified, each a string.
 pub fn info_record(move d: DocumentInfo) -> Vec<u8> {
     let out = std.bytes.Bytes.new()

@@ -290,6 +290,7 @@ impl PdfView {
             FieldKind::Radio => Role::RadioButton,
             FieldKind::List => Role::ListBox,
             FieldKind::Combo => Role::ComboBox,
+            FieldKind::Button => Role::Button,
             _ if field.password => Role::PasswordInput,
             _ if field.multiline => Role::MultilineTextInput,
             _ => Role::TextInput,
