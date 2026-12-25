@@ -34,6 +34,8 @@ priv struct Stage {
     /// JPEG's ColorTransform; `None` leaves it to the file.
     priv transform: Option<u64> = .None,
     priv fax: FaxParms = FaxParms {},
+    /// The bytes it should come to, when known.
+    priv size: u64 = 0,
     /// The stream of segments that a JBIG2 image shares with others.
     priv shared: Option<pdf.ObjId> = .None,
 }
@@ -144,7 +146,7 @@ priv fn run_stages(stages: [Stage], raw: [u8], limit: u64) -> Vec<u8> fails { pd
 
 priv fn apply_stage(st: Stage, raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
     match st.filter {
-        .Flate => unpredict(st, flate_decode(raw, limit)?)?,
+        .Flate => unpredict(st, flate_decode(raw, limit, st.size)?)?,
         .Lzw => unpredict(st, lzw_decode(raw, st.early != 0, limit)?)?,
         .Ascii85 => ascii85_decode(raw, limit)?,
         .AsciiHex => asciihex_decode(raw, limit)?,
@@ -157,9 +159,19 @@ priv fn apply_stage(st: Stage, raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Err
 
 priv fn too_large() -> pdf.Error { .LimitExceeded { what: "decoded stream size" } }
 
-priv fn flate_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
+/// `size` is what the data should come to, or 0.
+priv fn flate_decode(raw: [u8], limit: u64, size: u64) -> Vec<u8> fails { pdf.Error } {
     let opts = std.compress.deflate.Options { max_out: limit, max_blocks: pdf.MAX_DEFLATE_BLOCKS }
     let out: Vec<u8> = []
+    // Most data is whole, and this is the fastest way to read that. It leaves the checksum alone, since data that fails it is taken
+    // as it is too. Whatever else is wrong shows below.
+    if raw.len() > 2 && raw[0] & 15 == 8 && (raw[0].to_u32() * 256 + raw[1].to_u32()) % 31 == 0 && raw[1] & 32 == 0 {
+        // A little more than it needs lets the decoder run without looking for the end. A byte gives 1032 at most.
+        opts.size_hint = std.num.min<u64>(if size > 0 { std.num.min<u64>(size + 4096, raw.len() * 1040) } else { raw.len() * 4 }, limit)
+        if (try std.compress.deflate.inflate_consumed_into(raw[2..raw.len()], opts, 32768, mut out)).is_ok() { return out }
+        opts.size_hint = 0
+        out.clear()
+    }
     let status = try { std.compress.deflate.inflate_zlib_prefix_into(raw, opts, mut out)? } catch {
         // A bad header or checksum: take the deflate data behind the two header bytes on its own.
         _ => {
@@ -286,15 +298,59 @@ priv fn runlength_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
     out
 }
 
-priv fn paeth(a: u8, b: u8, c: u8) -> u8 {
-    let ia = a.to_i32()
-    let ib = b.to_i32()
-    let ic = c.to_i32()
-    let pa = std.num.max<i32>(ib - ic, ic - ib)
-    let pb = std.num.max<i32>(ia - ic, ic - ia)
-    let s = ia + ib - 2 * ic
-    let pc = if s < 0 { 0 - s } else { s }
-    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+/// Bytes past a line that `undo_line` may read and write.
+priv const LINE_ROOM: u64 = 32
+
+/// PNG's guess from the left, the upper and the upper left neighbor, for 16 bytes at once.
+@inline(always)
+priv fn paeth(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> {
+    // How far the guess `a + b - c` is from `a`, from `b` and from `c`. When `a` and `b` are on the same side of `c` the last is
+    // the sum of the others, so never the least; else it is their difference.
+    let up = std.simd.u8x16.sat_sub(b, c)
+    let down = std.simd.u8x16.sat_sub(c, b)
+    let right = std.simd.u8x16.sat_sub(a, c)
+    let left = std.simd.u8x16.sat_sub(c, a)
+    let pa = up | down
+    let pb = right | left
+    let between = std.simd.u8x16.sat_sub(pa, pb) | std.simd.u8x16.sat_sub(pb, pa)
+    let zero = std.simd.u8x16.splat(0)
+    let apart = std.simd.u8x16.min(up, right) | std.simd.u8x16.min(down, left)
+    let pc = std.simd.u8x16.select(apart == zero, between, std.simd.u8x16.splat(255))
+    let of_b = std.simd.u8x16.select(pb <= pc, b, c)
+    std.simd.u8x16.select(std.simd.u8x16.max(pa, std.simd.u8x16.min(pb, pc)) == std.simd.u8x16.min(pb, pc), a, of_b)
+}
+
+/// Undoes PNG filter `kind` for the `n` bytes of `line`, with `bpp` bytes, up to 16, for a pixel. All three have `LINE_ROOM` more.
+@overflow(wrap)
+priv fn undo_line(kind: u8, line: [u8], prior: [u8], mut cur: [u8], n: u64, bpp: u64) {
+    let i: u64 = 0
+    if kind == 2 {
+        while i < n { std.simd.u8x32.store(std.simd.u8x32.load(line, i) + std.simd.u8x32.load(prior, i), mut cur, i); i += 32 }
+        return
+    }
+    let a = std.simd.u8x16.splat(0)
+    let c = a
+    match kind {
+        1 => while i < n {
+            a = a + std.simd.u8x16.load(line, i)
+            a.store(mut cur, i)
+            i += bpp
+        },
+        3 => while i < n {
+            let b = std.simd.u8x16.load(prior, i)
+            a = (a & b) + ((a ^ b) >> std.simd.u8x16.splat(1)) + std.simd.u8x16.load(line, i)
+            a.store(mut cur, i)
+            i += bpp
+        },
+        4 => while i < n {
+            let b = std.simd.u8x16.load(prior, i)
+            a = paeth(a, b, c) + std.simd.u8x16.load(line, i)
+            a.store(mut cur, i)
+            c = b
+            i += bpp
+        },
+        _ => { let _ = std.slice.copy_bytes(mut cur, line) },
+    }
 }
 
 /// Undoes the PNG (10 and up) or TIFF (2) predictor.
@@ -307,32 +363,42 @@ priv fn unpredict(st: Stage, move src: Vec<u8>) -> Vec<u8> fails { pdf.Error } {
     let row = (st.colors * st.bits * st.columns + 7) / 8
     let bpp = std.num.max<u64>(st.colors * st.bits / 8, 1)
     if st.predictor == 2 { return tiff_unpredict(st, move src, row, bpp)? }
-    let out = Vec.with_capacity<u8>(src.len())
-    let prior = Vec.filled<u8>(row, 0)
-    let cur = Vec.filled<u8>(row, 0)
+    // Lines move up over the kinds between them.
+    let line = Vec.filled<u8>(std.num.min<u64>(row, src.len()) + LINE_ROOM, 0)
+    let prior = line.clone()
+    let cur = line.clone()
     let p: u64 = 0
+    let to: u64 = 0
     while p + 1 < src.len() {
         let kind = src[p]
         p += 1
         let n = std.num.min<u64>(row, src.len() - p)
-        for i in 0..n {
-            let x = src[p + i]
-            let a: u8 = if i >= bpp { cur[i - bpp] } else { 0 }
-            let b = prior[i]
-            let c: u8 = if i >= bpp { prior[i - bpp] } else { 0 }
-            cur[i] = match kind {
-                1 => x.wrapping_add(a),
-                2 => x.wrapping_add(b),
-                3 => x.wrapping_add(((a.to_u32() + b.to_u32()) / 2).to_u8()),
-                4 => x.wrapping_add(paeth(a, b, c)),
-                _ => x,
-            }
-        }
-        out.push_bytes(cur.view_of()[0..n])
+        let _ = std.slice.copy_bytes(mut line.slice_mut(0, n), src.view_of()[p..(p + n)])
+        if bpp <= 16 { undo_line(kind, line.view_of(), prior.view_of(), mut cur.slice_mut(0, cur.len()), n, bpp) }
+        else { undo_wide(kind, line.view_of(), prior.view_of(), mut cur, n, bpp) }
+        let _ = std.slice.copy_bytes(mut src.slice_mut(to, to + n), cur.view_of()[0..n])
         std.mem.swap(mut prior, mut cur)
         p += n
+        to += n
     }
-    out
+    src.truncate(to)
+    src
+}
+
+/// `undo_line` byte by byte, for pixels of more than 16 bytes.
+priv fn undo_wide(kind: u8, line: [u8], prior: [u8], mut cur: Vec<u8>, n: u64, bpp: u64) {
+    for i in 0..n {
+        let a: u8 = if i >= bpp { cur[i - bpp] } else { 0 }
+        let b = prior[i]
+        let c: u8 = if i >= bpp { prior[i - bpp] } else { 0 }
+        cur[i] = line[i].wrapping_add(match kind {
+            1 => a,
+            2 => b,
+            3 => ((a.to_u32() + b.to_u32()) / 2).to_u8(),
+            4 => std.simd.u8x16.lane(paeth(std.simd.u8x16.splat(a), std.simd.u8x16.splat(b), std.simd.u8x16.splat(c)), 0),
+            _ => 0,
+        })
+    }
 }
 
 priv fn tiff_unpredict(st: Stage, move src: Vec<u8>, row: u64, bpp: u64) -> Vec<u8> fails { pdf.Error } {

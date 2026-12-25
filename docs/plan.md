@@ -174,6 +174,22 @@ A typed number may have the marks and the currency its field shows, which Acroba
 
 Left out for now: rich text styles, cloudy borders, icons on push buttons, signing, and saving a file that was both damaged and encrypted.
 
+## Changing annotations
+
+`Document.annotations` lists the comments of a page, and `add_annotation`, `change_annotation`, `delete_annotation` and `undo_annotation`
+change them, by the same names in Rust. `render/marks.blood` keeps a list for each page that changed, beside the parsed file: a changed
+annotation is a new dictionary in memory, drawn like one that brings no stream, and undoing puts the page's old list back. `marks_save.blood`
+writes them down. Moving keeps the drawing that a file brings, anything that shows gets a new one, and entries that this does not know
+stay as they are. Answers (`IRT`) go when what they answer goes.
+
+Every saved annotation has a drawing, so programs that make none show it too. Letters that only a font of the host's has are saved as
+shapes, since no font is embedded. `rust/examples/annotate.rs` puts one of each kind on a page; PDFium, MuPDF and Poppler show that
+page as we do. Its copies of the pdf.js and PDFBox test files open in qpdf and PDFium with all their annotations.
+
+Handles number what is added in order, so the Rust crate brings each thread's handle up to date by making the same changes again.
+
+Left out for now: attaching files, pictures as stamps, rich text, callouts, and cloudy borders.
+
 ## Encryption
 
 `pkg/pdf` refuses encrypted files. `render/unlock.blood` makes a decrypted copy that it accepts: the

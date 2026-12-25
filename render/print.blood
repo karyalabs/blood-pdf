@@ -36,14 +36,15 @@ priv fn rights_with(i: LockInfo, version: u64, password: [u8]) -> u32 {
     if user { rights } else { MAY_ALL }
 }
 
-/// The document as it is now, for a program that prints: with what was filled in, and without encryption, which printing systems do not
+/// The document as it is now, for a program that prints: with everything filled in and added, and without encryption, which printing systems do not
 /// open. Ask `permissions` first, and do not keep the copy. As with `save`, a font may be wanted before it can be written.
 pub fn Document.print_copy(mut d: Document, data: [u8]) -> Vec<u8> fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     d.r.fonts.wanted = .None
     let out = bytes.to_vec()
     if !d.is_changed() { return move out }
-    let end = saved_end(mut d.r, bytes, mut d.doc, d.form, .None, bytes)?
+    need_form(mut d.form, bytes, mut d.doc)
+    let end = saved_end(mut d.r, bytes, mut d.doc, d.form, d.marks, d.pages, .None, bytes)?
     if d.r.fonts.wanted.is_some() { return [] }
     out.push_bytes(end.view_of())
     move out
