@@ -28,7 +28,10 @@ priv fn sfnt_file(tables: [(str, Vec<u8>)]) -> Vec<u8> {
 
 /// Three glyphs: empty, a triangle, and two triangles made of components. `cmap` has 'A' and 'B'
 /// in format 4.
-priv fn tiny_truetype() -> Vec<u8> {
+priv fn tiny_truetype() -> Vec<u8> { truetype_with(0) }
+
+/// The same with a table of `unused` bytes that nothing here reads.
+priv fn truetype_with(unused: u64) -> Vec<u8> {
     let head = u16s([0i64; 27])
     head[18] = 0x08
     let hhea = u16s([1, 0, 800, 0 - 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2])
@@ -48,6 +51,7 @@ priv fn tiny_truetype() -> Vec<u8> {
         4, 32, 0, 4, 0, 0, 0, 0x42, 0 - 1, 0, 0x41, 0 - 1, 1 - 0x41, 1, 0, 0,
     ])
     sfnt_file([
+        ("GPOS", Vec.filled(unused, 1u8)),
         ("cmap", move cmap),
         ("glyf", move glyf),
         ("head", move head),
@@ -88,6 +92,14 @@ test "a TrueType font: metrics, cmap and outlines" {
     assert two[4] == .Move { x: 205.0, y: 7.0 } && two[5] == .Line { x: 255.0, y: 7.0 }
     let missing = try drawn(f, 3)
     assert missing is .Err(e) && e == .NoGlyph
+}
+
+test "a copy of a font keeps what drawing needs and nothing else" {
+    let file = truetype_with(5000)
+    let (a, b) = (Font.parse(tiny_truetype())?, Font.parse_copy(file.view_of())?)
+    assert file.len() > 5000 && b.data.len() < 500
+    assert b.glyph_count() == a.glyph_count() && b.ascent == a.ascent && b.glyph_for_char(0x42) == a.glyph_for_char(0x42)
+    for g in 0u32..3 { assert drawn(a, g)? == drawn(b, g)? && a.advance(g) == b.advance(g) }
 }
 
 test "a contour with no point on the curve starts between two" {

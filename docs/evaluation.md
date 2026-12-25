@@ -316,6 +316,10 @@ Encrypted files are read where they are too. Opening and page 1 in the same way,
 Our process takes 13 to 14 MB for each, before 158 to 193. With AES-256 nearly all of the opening is the password's hash, which is made to be slow.
 All 36 encrypted test files and 12 more draw and read as they did, and so do 240 randomly broken copies of them.
 
+Text whose font the file does not carry needs one of the system's, and those for East Asian text are large. The host maps the file now and the engine copies
+only the first font's tables that drawing needs. With a 17 MB font collection the first page of `issue3521` in a new process, through the Rust crate, went from 14 to 7 ms
+and from 38 to 28 MB. The outlines, 11 MB of it, are still copied whole.
+
 ## Drawing in the host's buffer
 
 A page is drawn in the buffer the host gives, not on a canvas of the engine's that is copied there after. On the Linux VM, page 1 at 2x through
