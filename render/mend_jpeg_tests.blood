@@ -39,3 +39,16 @@ test "JPEGs with any byte wrong neither trap nor hang" {
     }
     assert at.channels == 3
 }
+
+test "blocks without detail take the place of damaged ones, as in a mended file" {
+    let whole = two_bands()?
+    let at = jpeg_layout(whole.view_of())?
+    for k in 1..20u64 {
+        let bad = whole.view_of()[0..(at.scan + (whole.len() - at.scan) * k / 20)].to_vec()
+        if bad.len() < at.scan + 40 { continue }
+        bad.push_bytes([0xff, 0xd9])
+        let theirs = image.jpeg_decode_with(mend_jpeg(bad.view_of())?.view_of(), JPEG_CAPS, image.JpegOptions { scale: 8 }) catch { _ => fail bad_jpeg() }
+        let .Some(mine) = scan_samples(bad.view_of(), 8, PictureSlice {}, true) else { assert false; return }
+        assert mine.bytes.view_of().eq(theirs.pixels.view_of())
+    }
+}
