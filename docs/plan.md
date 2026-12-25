@@ -23,8 +23,8 @@ by Poppler as reference, pixel difference and text match per file.
    Gate: corpus pass rate at or above hayro's on the same files.
 6. **Speed** (under way). `render/raster.blood` fills shapes and clips straight into coverage, with no layer in
    between, `render/letters.blood` keeps the coverage of each letter, and `render/waiting.blood` gathers plain
-   shapes on large pages to draw them strip by strip. Next: JPEGs, multi-threaded tiles. Gate: dense vector
-   page at 2x at or under hayro on the same machine. See "Speed" in `docs/evaluation.md`.
+   shapes on large pages to draw them strip by strip. The Rust crate draws a page on several threads. Next: JPEGs. Gate: dense vector
+   page at 2x at or under hayro on the same machine: met with two threads, not yet with one. See "Speed" in `docs/evaluation.md`.
 
 ## Text
 

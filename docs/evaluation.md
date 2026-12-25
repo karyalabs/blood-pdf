@@ -165,5 +165,19 @@ The rasterizer now works an edge out for eight rows at once, and on pages past 1
 and drawn strip by strip. The dense vector page went from 65 to 57 ms at 2x and from 198 to 142 ms at 4x, where hayro
 takes 41 and 86 ms.
 
+`Document::render_tile_parallel` in the Rust crate cuts a page into strips for several threads. Drawn again at 2x with
+`cargo run --release --example time -- FILE PAGE SCALE THREADS`, while hayro took 49 ms for the dense vector page:
+
+| Page | 1 thread | 2 | 4 |
+| --- | --- | --- | --- |
+| Dense vector A4 page | 77 ms | 43 ms | 28 ms |
+| `perf_patterns_tiling_images` | 847 ms | 359 ms | 164 ms |
+| `perf_paths_curves` | 321 ms | 158 ms | 102 ms |
+| 12-megapixel JPEG (`perf_images_jpeg_large`) | 32 ms | 17 ms | 10 ms |
+| `tracemonkey.pdf`, page 1 | 3.1 ms | 3.2 ms | 2.6 ms |
+
+The first time, every thread opens the file and decodes the page's images for itself, so a page with a large JPEG gains
+nothing then.
+
 This VM is slower than the one of the trial, where the dense page took
 57 ms and hayro 26 ms.

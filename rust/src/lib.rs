@@ -261,14 +261,48 @@ impl Document {
         let len = u64::from(width) * u64::from(height) * 4;
         if len == 0 || len > 256 * 1024 * 1024 { return Err(Error::TooLarge); }
         let mut rgba = vec![0u8; len as usize];
-        let bytes = &self.0.bytes;
-        // SAFETY: `rgba` is exclusively borrowed and exactly sized; the input slice is read-only.
-        self.0.with_handle(|h| unsafe {
-            ffi::pdfr_render(
-                h, bytes.as_ptr(), bytes.len(), page as u64, scale, x, y, width, height, rgba.as_mut_ptr(), rgba.len(),
-            )
+        self.render_into(page, scale, Tile { x, y, width, height }, &mut rgba)?;
+        Ok(Bitmap { width, height, rgba })
+    }
+
+    /// Like [`Document::render_tile`], with `threads` threads, this one among them, each drawing strips of the tile. Every thread
+    /// reads the page for itself, so this pays off on large bitmaps of pages that take long, and less on plain text. The first
+    /// time, each of them also opens the document and decodes its fonts and images.
+    pub fn render_tile_parallel(&self, page: usize, scale: f64, tile: Tile, threads: usize) -> Result<Bitmap, Error> {
+        let Tile { x, y, width, height } = tile;
+        let threads = threads.min(height as usize / 64);
+        if threads < 2 { return self.render_tile(page, scale, tile); }
+        let len = u64::from(width) * u64::from(height) * 4;
+        if len == 0 || len > 256 * 1024 * 1024 { return Err(Error::TooLarge); }
+        let mut rgba = vec![0u8; len as usize];
+        // Some parts of a page take longer than others, so there are more strips than threads.
+        let rows = (height as usize).div_ceil(threads * 2);
+        let strips = Mutex::new(rgba.chunks_mut(rows * width as usize * 4).enumerate());
+        let work = || loop {
+            let next = strips.lock().unwrap_or_else(|e| e.into_inner()).next();
+            let Some((i, out)) = next else { return Ok(()) };
+            let strip = Tile { x, y: y.saturating_add((i * rows) as u32), width, height: (out.len() / 4 / width as usize) as u32 };
+            self.render_into(page, scale, strip, out)?;
+        };
+        std::thread::scope(|s| {
+            let others: Vec<_> = (1..threads).map(|_| s.spawn(work)).collect();
+            let mine = work();
+            others.into_iter().map(|t| t.join().unwrap_or(Err(Error::Internal))).fold(mine, Result::and)
         })?;
         Ok(Bitmap { width, height, rgba })
+    }
+
+    /// Draws `tile` into `out`, which holds just its pixels.
+    fn render_into(&self, page: usize, scale: f64, tile: Tile, out: &mut [u8]) -> Result<(), Error> {
+        let Tile { x, y, width, height } = tile;
+        let bytes = &self.0.bytes;
+        // SAFETY: `out` is exclusively borrowed, and its length is checked on the other side; the input slice is read-only.
+        self.0.with_handle(|h| unsafe {
+            ffi::pdfr_render(
+                h, bytes.as_ptr(), bytes.len(), page as u64, scale, x, y, width, height, out.as_mut_ptr(), out.len(),
+            )
+        })?;
+        Ok(())
     }
 
     /// The text of `page`, with a box for each character.
@@ -366,6 +400,20 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strips_drawn_in_parallel_make_the_same_page() {
+        let doc = Document::open(one_page("0.2 0.5 0.9 rg 10 10 m 90 20 l 40 95 l h f BT /F 12 Tf 10 50 Td (Letters) Tj ET 3 w 5 5 m 95 60 l S")).unwrap();
+        let tile = Tile { x: 30, y: 10, width: 300, height: 500 };
+        let whole = doc.render_tile(0, 5.0, tile).unwrap();
+        for threads in [0, 1, 3, 64] {
+            let parts = doc.render_tile_parallel(0, 5.0, tile, threads).unwrap();
+            assert_eq!((parts.width, parts.height), (300, 500));
+            let most = whole.rgba.iter().zip(&parts.rgba).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(most <= Some(1), "{most:?} with {threads} threads");
+        }
+        assert_eq!(doc.render_tile_parallel(3, 5.0, tile, 4).err(), Some(Error::NoSuchPage));
+    }
 
     /// A one-page PDF with two shapes, one of them clipped.
     fn sample() -> Vec<u8> {
