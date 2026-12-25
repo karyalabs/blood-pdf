@@ -10,6 +10,7 @@ export const attachments = (e, handle, data) => Number(e.pdfr_attachments(BigInt
 export const canUndo = (e, handle, data) => Number(e.pdfr_can_undo(BigInt(handle), data.ptr, data.len));
 export const changeAnnotation = (e, handle, data, record) => Number(e.pdfr_change_annotation(BigInt(handle), data.ptr, data.len, record.ptr, record.len));
 export const changeLine = (e, handle, data, index, line, was, text) => Number(e.pdfr_change_line(BigInt(handle), data.ptr, data.len, BigInt(index), BigInt(line), was.ptr, was.len, text.ptr, text.len));
+export const changePicture = (e, handle, data, index, number, areas, w, h, bytes) => Number(e.pdfr_change_picture(BigInt(handle), data.ptr, data.len, BigInt(index), BigInt(number), areas.ptr, areas.len, BigInt(w), BigInt(h), bytes.ptr, bytes.len));
 export const close = (e, handle) => Number(e.pdfr_close(BigInt(handle)));
 export const copy = (e, handle, data, out) => Number(e.pdfr_copy(BigInt(handle), data.ptr, data.len, out.ptr, out.len));
 export const deleteAnnotation = (e, handle, data, id) => Number(e.pdfr_delete_annotation(BigInt(handle), data.ptr, data.len, BigInt(id)));
@@ -43,6 +44,7 @@ export const pageLabels = (e, handle, data) => Number(e.pdfr_page_labels(BigInt(
 export const pageSize = (e, handle, data, index, size) => Number(e.pdfr_page_size(BigInt(handle), data.ptr, data.len, BigInt(index), size.ptr, size.len));
 export const pageTime = (e, handle, data, index) => Number(e.pdfr_page_time(BigInt(handle), data.ptr, data.len, BigInt(index)));
 export const permissions = (e, handle, data) => Number(e.pdfr_permissions(BigInt(handle), data.ptr, data.len));
+export const pictures = (e, handle, data, index) => Number(e.pdfr_pictures(BigInt(handle), data.ptr, data.len, BigInt(index)));
 export const press = (e, handle, data, id) => Number(e.pdfr_press(BigInt(handle), data.ptr, data.len, BigInt(id)));
 export const printCopy = (e, handle, data) => Number(e.pdfr_print_copy(BigInt(handle), data.ptr, data.len));
 export const recolor = (e, pixels, paper, ink) => Number(e.pdfr_recolor(pixels.ptr, pixels.len, paper, ink));

@@ -771,13 +771,20 @@ priv fn OpWriter.show(mut w: OpWriter, c: Code) {
 /// Makes `cuts`, which are in order, in the content of page `index`, and has the marked content in `spots` no longer say what it shows.
 priv fn retype(mut d: Document, data: [u8], index: u64, t: Typist, move cuts: Vec<Splice>, spots: Set<u64>) fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
-    let page = d.pages.at(bytes, mut d.doc, index)?.obj_num
     let body: Vec<u8> = if d.loaded is .Some(l) { l.content.clone() } else { [] }
     for k in 0..t.spots.len() {
         let s = t.spots[k]
         if !spots.contains(k) || s.content != 0 { continue }
         cuts.push(Splice { from: s.from, to: s.to, old: [], new: plain_mark(bytes, mut d.doc, d.loaded, body.view_of()[s.from..s.to]) })
     }
+    splice_page(mut d, data, index, move cuts)?
+}
+
+/// Makes `cuts`, whose `old` is not filled in yet, in the content of page `index`, which is loaded.
+priv fn splice_page(mut d: Document, data: [u8], index: u64, move cuts: Vec<Splice>) fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let page = d.pages.at(bytes, mut d.doc, index)?.obj_num
+    let body: Vec<u8> = if d.loaded is .Some(l) { l.content.clone() } else { [] }
     pdf.arrange(mut cuts) { a, b => a.from.cmp(b.from) }
     // From where they are before to where they are after.
     let grown: u64 = 0

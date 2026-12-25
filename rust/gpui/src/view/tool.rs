@@ -26,6 +26,8 @@ pub enum Tool {
     Redact,
     /// Opens a box with the text of the line that is clicked, to change it. Letters that the line's font does not have cannot come in.
     EditText,
+    /// Picks the picture that is clicked, to move it, resize it by its corners, replace or delete it. With Shift a corner changes its shape.
+    EditPicture,
 }
 
 /// Where a reader is in a document and how it shows, for the host to keep and give back to [`PdfView::go_to_place`].
@@ -60,6 +62,7 @@ impl PdfView {
         self.drop_lens();
         self.commit_line(cx);
         self.retyping.forget();
+        self.placing.forget();
         self.over = Over::Nothing;
         cx.notify();
     }
@@ -74,7 +77,7 @@ impl PdfView {
     /// Begins what the tool does. Returns false when it is selecting text.
     pub(super) fn use_tool(&mut self, x: f64, y: f64, clicks: usize, back: bool, cx: &mut Context<Self>) -> bool {
         self.drag = match self.tool {
-            Tool::Text | Tool::EditText => return false,
+            Tool::Text | Tool::EditText | Tool::EditPicture => return false,
             Tool::Hand | Tool::Magnify => Drag::Pan { x, y },
             Tool::Measure => {
                 self.measure_at(x, y, clicks, cx);
@@ -164,6 +167,12 @@ impl PdfView {
             (_, Over::Link { .. } | Over::Field { .. }, Tool::Text | Tool::Hand) => CursorStyle::PointingHand,
             (_, _, Tool::Magnify) => CursorStyle::Crosshair,
             (_, Over::Bar, _) => CursorStyle::Arrow,
+            (_, _, Tool::EditPicture) => match self.over_corner() {
+                Some(true) => CursorStyle::ResizeUpLeftDownRight,
+                Some(false) => CursorStyle::ResizeUpRightDownLeft,
+                None if self.over_picture() => CursorStyle::PointingHand,
+                None => CursorStyle::Arrow,
+            },
             (_, _, Tool::Hand) => CursorStyle::OpenHand,
             (_, _, Tool::Zoom | Tool::Picture | Tool::Measure | Tool::Redact) => CursorStyle::Crosshair,
             (_, Over::Text, Tool::Text | Tool::EditText) => CursorStyle::IBeam,

@@ -1,0 +1,334 @@
+/// Moving, resizing, replacing and deleting the pictures that a page shows. Each keeps what made it look as it did, a cut around it among
+/// that, and is drawn anew where it goes. As with the words of a page, the parsed file stays as it is; see `text_lines.blood`.
+namespace pdfrender
+
+@derive(Eq, Show)
+pub struct PagePicture {
+    /// The part of the page as shown that it fills, in points from the top left corner. What a cut around it hides does not count.
+    pub area: Area,
+    /// It is part of a drawing that other places may use too, and cannot change.
+    pub shared: bool,
+}
+
+/// The picture that takes the place of one on a page: pixels as `add_picture` has them, or a JPEG file when `w` is 0.
+pub struct NewPicture { pub w: u64, pub h: u64, pub bytes: [u8] }
+
+@derive(Copy, Eq)
+priv enum HeldKind { State, Space, Color, Cut }
+
+/// An operator whose effect is in force.
+@derive(Copy)
+priv struct Held {
+    priv kind: HeldKind,
+    /// Where it is in the content, with its operands or its path.
+    priv from: u64,
+    priv to: u64,
+    priv ctm: svg.Transform,
+    /// How many `q` were open.
+    priv level: u64,
+    /// The box around a cut, on the page as shown.
+    priv box: svg.BBox,
+}
+
+/// Where the content goes on with less in force.
+@derive(Copy)
+priv struct WayOut { priv level: u64, priv at: u64, priv ctm: svg.Transform }
+
+priv struct ShownPicture {
+    priv from: u64,
+    priv to: u64,
+    priv ctm: svg.Transform,
+    /// One past the number of the content that it is in; 0 is the page.
+    priv content: u64,
+    priv level: u64,
+    priv held: Vec<Held>,
+    priv exits: Vec<WayOut>,
+}
+
+/// Writes down the pictures of a page while it runs.
+priv struct Picker {
+    priv held: Vec<Held>,
+    /// How many of `held` there were at each `q`.
+    priv floors: Vec<u64>,
+    priv shown: Vec<ShownPicture>,
+    /// The operator that runs, with its operands.
+    priv from: u64,
+    priv to: u64,
+    /// Where the path that is being made starts.
+    priv path: Option<u64>,
+}
+
+/// What a page has that its file does not: pictures, by the names in its content.
+priv struct PageExtras {
+    /// The page's own resources, and those with the pictures.
+    priv base: Option<pdf.ObjId>,
+    priv all: pdf.ObjId,
+    priv names: Vec<str>,
+    priv images: Vec<pdf.ObjId>,
+}
+
+priv fn picker_new() -> Picker { Picker { held: [], floors: [], shown: [], from: 0, to: 0, path: .None } }
+
+priv fn no_picture() -> pdf.Error { .Unsupported { what: "this change to a picture" } }
+
+/// Looks at operator `s[a..b]`, with its operands from `given` on, before it runs.
+priv fn pick_op(mut r: Renderer, gs: Gs, s: [u8], given: u64, a: u64, b: u64, f: Frame) {
+    r.picker.from = given
+    r.picker.to = b
+    if f.content != 0 { return }
+    let len = b - a
+    let o = s[a]
+    let level = r.picker.floors.len()
+    let kind: Option<HeldKind> = .None
+    if len == 1 {
+        if o == 'q' { r.picker.floors.push(r.picker.held.len()) }
+        else if o == 'Q' {
+            if r.stack.len() <= f.floor { return }
+            let n = r.picker.floors.pop() catch { std.NotFound { .. } => return }
+            r.picker.held.truncate(n)
+            let ctm = r.stack[r.stack.len() - 1].ctm
+            for back in 1..=r.picker.shown.len() {
+                let i = r.picker.shown.len() - back
+                if r.picker.shown[i].level == 0 { break }
+                if r.picker.shown[i].level >= level && r.picker.shown[i].content == 0 { r.picker.shown[i].exits.push(WayOut { level: level - 1, at: b, ctm }); r.picker.shown[i].level = level - 1 }
+            }
+        }
+        else if o == 'm' && r.picker.path.is_none() { r.picker.path = .Some(given) }
+        else if o == 'W' { note_cut(mut r, gs, b) }
+        else if o == 'g' || o == 'k' { kind = .Some(.Color) }
+        else if o == 'n' || o == 'f' || o == 'F' || o == 'S' || o == 's' || o == 'B' || o == 'b' { r.picker.path = .None }
+    } else if op_is(s, a, b, "re") { if r.picker.path.is_none() { r.picker.path = .Some(given) } }
+    else if op_is(s, a, b, "W*") { note_cut(mut r, gs, b) }
+    else if op_is(s, a, b, "f*") || op_is(s, a, b, "B*") || op_is(s, a, b, "b*") { r.picker.path = .None }
+    else if op_is(s, a, b, "gs") { kind = .Some(.State) }
+    else if op_is(s, a, b, "cs") { kind = .Some(.Space) }
+    else if op_is(s, a, b, "rg") || op_is(s, a, b, "sc") || op_is(s, a, b, "scn") { kind = .Some(.Color) }
+    let .Some(kind) = kind else { return }
+    // One color takes the place of another; states can say different things.
+    if kind != .State {
+        let n = r.picker.held.len()
+        let floor = if level > 0 { r.picker.floors[level - 1] } else { 0 }
+        while n > floor {
+            n -= 1
+            if r.picker.held[n].kind == kind { let _ = try r.picker.held.remove(n); break }
+        }
+    } else if r.picker.held.len() > MOST_HELD { return }
+    r.picker.held.push(Held { kind, from: given, to: b, ctm: gs.ctm, level, box: svg.bbox_empty() })
+}
+
+priv const MOST_HELD: u64 = 1024
+
+/// The path so far, up to `to`, cuts what follows.
+priv fn note_cut(mut r: Renderer, gs: Gs, to: u64) {
+    let .Some(from) = r.picker.path else { return }
+    if r.picker.held.len() > MOST_HELD { return }
+    let box = svg.bbox_empty()
+    for c in r.path.cmds {
+        match c {
+            .Move { x, y } | .Line { x, y } => include_through(mut box, gs.ctm, x, y),
+            .Quad { cx, cy, x, y } => { include_through(mut box, gs.ctm, cx, cy); include_through(mut box, gs.ctm, x, y) },
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                include_through(mut box, gs.ctm, c1x, c1y)
+                include_through(mut box, gs.ctm, c2x, c2y)
+                include_through(mut box, gs.ctm, x, y)
+            },
+            .Close => {},
+        }
+    }
+    r.picker.held.push(Held { kind: .Cut, from, to, ctm: gs.ctm, level: r.picker.floors.len(), box })
+}
+
+priv fn include_through(mut b: svg.BBox, t: svg.Transform, x: f64, y: f64) { let p = t.apply(x, y); svg.bbox_include(mut b, p.x, p.y) }
+
+/// Writes down a picture that the operator up to `to` shows.
+priv fn note_picture(mut r: Renderer, gs: Gs, to: u64, f: Frame) {
+    if r.hidden || !gs.ctm.is_finite() { return }
+    let held: Vec<Held> = if f.content == 0 { r.picker.held.clone() } else { [] }
+    r.picker.shown.push(ShownPicture { from: r.picker.from, to, ctm: gs.ctm, content: f.content, level: r.picker.floors.len(), held: move held, exits: [] })
+}
+
+/// Whether cut `c` belongs to a picture in `b`: one that goes around more than the picture is for others as well.
+priv fn is_own_cut(c: svg.BBox, b: svg.BBox) -> bool {
+    if !c.valid { return false }
+    let (dx, dy) = (1.0 + (b.max_x - b.min_x) * 0.02, 1.0 + (b.max_y - b.min_y) * 0.02)
+    c.min_x >= b.min_x - dx && c.max_x <= b.max_x + dx && c.min_y >= b.min_y - dy && c.max_y <= b.max_y + dy
+}
+
+/// The part of the page that `p` fills, if that is any.
+priv fn picture_area(p: ShownPicture) -> Option<Area> {
+    let b = turned_box(p.ctm, 0.0, 0.0, 1.0, 1.0)
+    if !b.valid { return .None }
+    let seen = b
+    for h in p.held {
+        if h.kind != .Cut || !h.box.valid || !is_own_cut(h.box, b) { continue }
+        seen.min_x = std.num.max<f64>(seen.min_x, h.box.min_x)
+        seen.min_y = std.num.max<f64>(seen.min_y, h.box.min_y)
+        seen.max_x = std.num.min<f64>(seen.max_x, h.box.max_x)
+        seen.max_y = std.num.min<f64>(seen.max_y, h.box.max_y)
+    }
+    if !(seen.max_x - seen.min_x > 1e-3) || !(seen.max_y - seen.min_y > 1e-3) { return .None }
+    .Some(Area { x0: seen.min_x, y0: seen.min_y, x1: seen.max_x, y1: seen.max_y })
+}
+
+/// Runs page `index` for the pictures on it.
+priv fn picked_page(mut d: Document, data: [u8], index: u64) -> Vec<ShownPicture> fails { pdf.Error } {
+    load_page(mut d, data, index)?
+    d.r[0].picker = picker_new()
+    d.r[0].sink = page_text_new(1.0, 1.0)
+    d.r[0].collect = true
+    d.r[0].picking = true
+    let nothing: [u8; 0] = []
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    if d.loaded is .Some(l) { run_page(mut d.r[0], bytes, mut d.doc, l.content.view_of(), l.resources, [], d.form, l.view.transform(1.0), mut nothing, 0) }
+    d.r[0].collect = false
+    d.r[0].picking = false
+    d.r[0].sink = page_text_new(1.0, 1.0)
+    let p = std.mem.replace(mut d.r[0].picker, picker_new())
+    let out: Vec<ShownPicture> = []
+    for one in p.shown { if picture_area(one).is_some() { out.push(one.clone()) } }
+    out
+}
+
+/// The pictures on page `index` in drawing order, for `change_picture`.
+pub fn Document.pictures(mut d: Document, data: [u8], index: u64) -> Vec<PagePicture> fails { pdf.Error } {
+    let out: Vec<PagePicture> = []
+    for p in picked_page(mut d, data, index)? { if picture_area(p) is .Some(area) { out.push(PagePicture { area, shared: p.content != 0 }) } }
+    out
+}
+
+/// Has picture `number` of `pictures` fill `to`, or takes it off the page when that is `None`. `was` is the area it fills now, so that a page
+/// that changed since is noticed. With `new`, that is shown in its place, upright on the page as shown. A picture that something in the content would cut where it goes
+/// is drawn after that ends, or before it starts when it does not end. Ask `permissions` first; `undo_annotation` takes the change back.
+///
+/// A picture that goes away is still in the file that `save` writes, whose first part is the original. `redact` takes one out for good.
+pub fn Document.change_picture(mut d: Document, data: [u8], index: u64, number: u64, was: Area, to: Option<Area>, new: Option<NewPicture>) fails { pdf.Error } {
+    make_sound(mut d, data)
+    let all = picked_page(mut d, data, index)?
+    if number >= all.len() || all[number].content != 0 { fail no_picture() }
+    let .Some(now) = picture_area(all[number]) else { fail no_picture() }
+    if !same_area(now, was) { fail no_picture() }
+    let p = std.mem.replace(mut all[number], ShownPicture { from: 0, to: 0, ctm: svg.tf_identity(), content: 0, level: 0, held: [], exits: [] })
+    let .Some(to) = to else { splice_page(mut d, data, index, [Splice { from: p.from, to: p.to, old: [], new: [' '] }])?; return }
+    let (w, h) = (to.x1 - to.x0, to.y1 - to.y0)
+    if !(w > 1e-3 && h > 1e-3 && w < 1.0e6 && h < 1.0e6 && std.f64.abs(to.x0) < 1.0e6 && std.f64.abs(to.y0) < 1.0e6) { fail no_picture() }
+    let name = if new is .Some(n) { add_extra(mut d, data, index, n)? } else { "" }
+    let body: Vec<u8> = if d.loaded is .Some(l) { l.content.clone() } else { [] }
+    let (sx, sy) = (w / (now.x1 - now.x0), h / (now.y1 - now.y0))
+    let by = svg.Transform { a: sx, b: 0.0, c: 0.0, d: sy, e: to.x0 - now.x0 * sx, f: to.y0 - now.y0 * sy }
+    let around = turned_box(p.ctm, 0.0, 0.0, 1.0, 1.0)
+    // The first cut that it has to be outside of.
+    let bound: Option<Held> = .None
+    for c in p.held {
+        if c.kind != .Cut || bound.is_some() { continue }
+        let holds = c.box.valid && to.x0 >= c.box.min_x - 0.5 && to.x1 <= c.box.max_x + 0.5 && to.y0 >= c.box.min_y - 0.5 && to.y1 <= c.box.max_y + 0.5
+        if is_own_cut(c.box, around) || !holds { bound = .Some(c) }
+    }
+    let (at, ctm, moved) = (p.from, p.ctm, false)
+    if bound is .Some(c) {
+        moved = true
+        at = c.from
+        ctm = c.ctm
+        for e in p.exits { if e.level < c.level { at = e.at; ctm = e.ctm; break } }
+    }
+    let o = std.bytes.Bytes.new()
+    o.push_str(" q ")
+    if moved {
+        for h in p.held {
+            if h.kind == .Cut && (!name.is_empty() || !is_own_cut(h.box, around)) { continue }
+            if h.kind == .Cut || h.kind == .State { go_to_space(mut o, mut ctm, svg.tf_mul(by, h.ctm))? }
+            o.push_byte(' ')
+            o.push_bytes(body.view_of()[h.from..h.to])
+            o.push_str(if h.kind == .Cut { " n " } else { " " })
+        }
+    }
+    if name.is_empty() {
+        go_to_space(mut o, mut ctm, svg.tf_mul(by, p.ctm))?
+        o.push_byte(' ')
+        o.push_bytes(body.view_of()[p.from..p.to])
+    } else {
+        go_to_space(mut o, mut ctm, svg.Transform { a: w, b: 0.0, c: 0.0, d: 0.0 - h, e: to.x0, f: to.y1 })?
+        o.push_str("/$name Do")
+    }
+    o.push_str(" Q ")
+    let made = std.bytes.Bytes.into_vec(move o)
+    if moved { splice_page(mut d, data, index, [Splice { from: p.from, to: p.to, old: [], new: [' '] }, Splice { from: at, to: at, old: [], new: move made }])? }
+    else { splice_page(mut d, data, index, [Splice { from: p.from, to: p.to, old: [], new: move made }])? }
+}
+
+/// Goes from the space `now` to the space `to`.
+priv fn go_to_space(mut o: std.bytes.Bytes, mut now: svg.Transform, to: svg.Transform) fails { pdf.Error } {
+    let .Some(back) = now.invert() else { fail no_picture() }
+    let m = svg.tf_mul(back, to)
+    if !m.is_finite() { fail no_picture() }
+    now = to
+    if std.f64.abs(m.a - 1.0) + std.f64.abs(m.b) + std.f64.abs(m.c) + std.f64.abs(m.d - 1.0) + std.f64.abs(m.e) + std.f64.abs(m.f) < 1e-7 { return }
+    o.push_byte(' ')
+    for v in [m.a, m.b, m.c, m.d, m.e, m.f] { put_fine(mut o, v) }
+    o.push_str("cm ")
+}
+
+/// Puts `n` among what page `index` can show, and answers its name.
+priv fn add_extra(mut d: Document, data: [u8], index: u64, n: NewPicture) -> str fails { pdf.Error } {
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let page = d.pages.at(bytes, mut d.doc, index)?.obj_num
+    let image = if n.w == 0 { jpeg_object(bytes, mut d.doc, n.bytes)? } else { picture_object(bytes, mut d.doc, n.w, n.h, n.bytes, 256)? }
+    let shown: Option<pdf.ObjId> = if d.loaded is .Some(l) { l.resources } else { .None }
+    let x = d.marks.extras.remove(page) ?? PageExtras { base: shown, all: image, names: [], images: [] }
+    let k = x.names.len() + 1
+    while resource(bytes, mut d.doc, shown, "XObject", std.bytes.of_str("Added$k").view_of()).is_some() { k += 1 }
+    x.names.push("Added$k")
+    x.images.push(image)
+    let text = std.bytes.Bytes.new()
+    let entries = std.bytes.Bytes.new()
+    for one in x.names { entries.push_str("/$one 0") }
+    put_with_extras(mut text, bytes, mut d.doc, .None, x.base, 0, 0, entries.view_of())?
+    x.all = made_object(bytes, mut d.doc, text.view_of())?
+    if dict_find(bytes, mut d.doc, x.all, "XObject")? is .Some(list) { for i in 0..x.names.len() { set_entry(bytes, mut d.doc, list, x.names[i], x.images[i]) } }
+    d.marks.extras.insert(page, move x)
+    "Added$k"
+}
+
+/// Writes resources `base` with `entries` more among their XObjects.
+priv fn put_with_extras(mut out: std.bytes.Bytes, data: [u8], mut doc: pdf.Doc, seal: Option<Lock>, base: Option<pdf.ObjId>, num: u64, gen: u64, entries: [u8]) fails { pdf.Error } {
+    let old: Option<pdf.ObjId> = if base is .Some(b) { .Some(pdf.resolve_obj(data, mut doc, b)?) } else { .None }
+    let list = std.bytes.Bytes.new()
+    list.push_str("/XObject")
+    let had: Option<pdf.ObjId> = if old is .Some(b) { dict_find(data, mut doc, b, "XObject")? } else { .None }
+    if had is .Some(x) { write_dict_with(mut list, data, mut doc, lock_for(seal, x), x, num, gen, [], entries) } else { list.push_str("<<"); list.push_bytes(entries); list.push_str(">>") }
+    if old is .Some(b) { write_dict_with(mut out, data, mut doc, lock_for(seal, b), b, num, gen, ["XObject"], list.view_of()) } else { out.push_str("<<"); out.push_bytes(list.view_of()); out.push_str(">>") }
+}
+
+priv fn lock_for(seal: Option<Lock>, id: pdf.ObjId) -> Lock { if seal is .Some(l) { same_lock(l, l.dict) } else { no_lock(id) } }
+
+/// The image in JPEG file `s`, which stays as it is.
+priv fn jpeg_object(data: [u8], mut doc: pdf.Doc, s: [u8]) -> pdf.ObjId fails { pdf.Error } {
+    if s.len() < 4 || s[0] != 0xff || s[1] != 0xd8 { fail no_picture() }
+    let at = jpeg_layout(s)?
+    let (h, w) = (std.bytes.load_u16_be(s, at.frame + 1).to_u64(), std.bytes.load_u16_be(s, at.frame + 3).to_u64())
+    if s[at.frame] != 8 || w == 0 || h == 0 { fail no_picture() }
+    let space = match at.channels { 1 => "Gray", 3 => "RGB", 4 => "CMYK", _ => fail no_picture() }
+    // Adobe's programs write such ones with 0 for full ink.
+    let turned = if at.channels == 4 && at.adobe.is_some() { "/Decode[1 0 1 0 1 0 1 0]" } else { "" }
+    made_stream(data, mut doc, "<</Type/XObject/Subtype/Image/Width $w/Height $h/BitsPerComponent 8/ColorSpace/Device$space$turned/Filter/DCTDecode>>", s)?
+}
+
+/// Writes the pictures that `body`, the content of page `num`, shows of `x`, and answers the page's resources with them.
+priv fn save_extras(mut t: Tail, data: [u8], mut doc: pdf.Doc, seal: Lock, x: PageExtras, body: [u8], num: u64, gen: u64) -> Option<std.bytes.Bytes> fails { pdf.Error } {
+    let entries = std.bytes.Bytes.new()
+    for i in 0..x.names.len() { if find_text(body, 0, "/${x.names[i]} Do") < body.len() { entries.push_str("/${x.names[i]} ${save_image(mut t, data, mut doc, seal, x.images[i])?} 0 R") } }
+    if entries.is_empty() { return .None }
+    let out = std.bytes.Bytes.new()
+    put_with_extras(mut out, data, mut doc, .Some(same_lock(seal, seal.dict)), x.base, num, gen, entries.view_of())?
+    .Some(move out)
+}
+
+/// Pictures as the C interface has them; see `pdfr_pictures`.
+pub fn pictures_record(all: Vec<PagePicture>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(all.len().to_u32())
+    for p in all {
+        for v in [p.area.x0, p.area.y0, p.area.x1, p.area.y1] { put_f32(mut out, v) }
+        out.push_byte(if p.shared { 1 } else { 0 })
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

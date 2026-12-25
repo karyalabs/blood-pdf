@@ -77,7 +77,7 @@ blood_pdf_gpui::init(cx);
 let view = cx.new(|cx| blood_pdf_gpui::PdfView::new(bytes, window, cx));
 ```
 
-That is a complete viewer: scrolling, zoom, selection, search, links, passwords, forms, annotating and printing. The host adds a toolbar if it wants
+That is a complete viewer: scrolling, zoom, selection, search, links, passwords, forms, annotating, changing words and pictures on the page, and printing. The host adds a toolbar if it wants
 one, and can replace the colors and every text. [`rust/gpui/examples/viewer.rs`](rust/gpui/examples/viewer.rs) is the window in the picture.
 The example compiles GPUI's shaders when it starts (`runtime_shaders`), so on a Mac it builds without Xcode's Metal toolchain; your own
 app needs that feature of `gpui_platform` or the toolchain.
