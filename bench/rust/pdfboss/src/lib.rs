@@ -8,6 +8,9 @@ include!("../../common.rs");
 const NAME: &std::ffi::CStr = c"pdfboss";
 const VERSION: &std::ffi::CStr = c"2.18.0";
 
+/// There is nothing to start.
+fn start() {}
+
 pub struct Doc {
     doc: Document,
     options: RenderOptions,

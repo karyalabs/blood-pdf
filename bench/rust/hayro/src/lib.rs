@@ -9,6 +9,9 @@ include!("../../common.rs");
 const NAME: &std::ffi::CStr = c"hayro";
 const VERSION: &std::ffi::CStr = c"0.10.0";
 
+/// There is nothing to start.
+fn start() {}
+
 pub struct Doc {
     pdf: &'static Pdf,
     cache: RenderCache<'static>,

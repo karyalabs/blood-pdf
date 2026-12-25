@@ -1,5 +1,5 @@
-// The C side of `engines/engine.h` for an engine written in Rust. The including crate defines `Doc` with `open`, `pages`,
-// `size` and `draw`. A panic counts as a failure, not as a crash.
+// The C side of `engines/engine.h` for an engine written in Rust. The including crate defines `start` and `Doc` with `open`,
+// `pages`, `size` and `draw`. A panic counts as a failure, not as a crash.
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 #[repr(C)]
@@ -22,7 +22,10 @@ pub extern "C" fn engine_version() -> *const std::ffi::c_char { VERSION.as_ptr()
 #[no_mangle]
 pub extern "C" fn engine_wants_threads() -> i32 { 0 }
 #[no_mangle]
-pub extern "C" fn engine_init() { std::panic::set_hook(Box::new(|_| {})); }
+pub extern "C" fn engine_init() {
+    std::panic::set_hook(Box::new(|_| {}));
+    start();
+}
 
 /// # Safety
 /// `bytes` holds `len` bytes that outlive the document.
