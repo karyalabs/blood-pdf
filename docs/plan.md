@@ -313,6 +313,11 @@ presentation, and the list beside the pages with small pictures of them. `viewer
 for layout and side panel is followed when it opens. Blood's `ui` cannot put a window on the whole screen, so a presentation fills the
 window it is in. Changed colors, layers or turns drop every tile and draw them again.
 
+`print.blood` is the print panel. It finds printers with `lpstat` and hands `Document.print_copy` to `lp`, each choice an argument of its own
+(`viewer/layout/printing.blood`, the same rules as `printer.rs` in the GPUI view). A document that does not allow printing gets no button for
+it, and one that asks to be printed only opens the panel. `details.blood` lists the document's properties. A search can match case and take
+whole words only.
+
 A link in a file can name any program's address, so only `http`, `https` and `mailto` ones open. The address goes
 to the system's opener as one argument, never through a shell.
 
@@ -370,6 +375,11 @@ page they were on. Not there yet: selecting text, scrolling to a hit within its 
 with rows and columns, figures with their description, links and fields. They come from `Document::structure`, off the main thread, and only
 once something has asked the window for them. Page numbers and other decoration are left out. The tree is tested; it has not been tried with
 VoiceOver, NVDA or Orca.
+
+`view/tool.rs` and `view/measure.rs` have what the pointer does besides selecting text: moving pages, zooming to a box, copying a box as a picture,
+and measuring from click to click. `render/measure.blood` reads the scales a drawing states for parts of its pages (`Document.scales`); a page
+without one is measured in millimeters of paper, and a host can set a scale of its own. Maps with coordinates are not read.
+`view/motion.rs` scrolls the pages by themselves and times the slides of a presentation.
 
 Left out for now: what the Blood viewer leaves out of forms.
 

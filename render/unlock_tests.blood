@@ -127,3 +127,12 @@ test "a wrong or missing password is told apart from other failures" {
 test "a password in UTF-8 is narrowed for the older revisions" {
     assert narrow(hex("70c3a47377c3b67274").view_of()) == hex("70e47377f67274")
 }
+
+test "a file that locks nothing opens, however short its keys are" {
+    for keys in ["/O<ab>/U<cd>", "/O<>/U<>", "/O<2a2f0a1990192c60114730bdcd39f37828a53c89a340dd473c85299dc5258e1c>/U<0123>"] {
+        // The content as it is: no filter is named, so none is locked.
+        let file = sealed_page("312030203020726720302030203230203230207265206620", "/Filter/Standard/V 4/R 4/Length 128/P -44$keys")
+        let d = Document.open(file.view_of())?
+        assert dot(d.render(file.view_of(), 0, 1.0, Tile { x: 0, y: 0, w: 20, h: 20 })?, 10, 10) == 0xff0000
+    }
+}

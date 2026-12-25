@@ -5,6 +5,7 @@ mod edit;
 mod fonts;
 mod form;
 mod look;
+mod measure;
 mod navigate;
 mod print;
 #[cfg(feature = "signatures")]
@@ -17,6 +18,7 @@ pub use annotate::{Annotation, AnnotationId, AnnotationKind, LineEnd};
 pub use edit::{Attachment, Detail, NewFile, Pick};
 pub use form::{Field, FieldId, FieldKind, FieldValue};
 pub use look::{Layer, Opening, PageLayout, SidePanel};
+pub use measure::Scale;
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
 pub use print::Permissions;
 #[cfg(feature = "signatures")]
@@ -65,6 +67,7 @@ mod ffi {
         pub fn pdfr_layers(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_show_layer(handle: u64, p: *const u8, n: usize, i: u64, shown: u32) -> i64;
         pub fn pdfr_turn_view(handle: u64, p: *const u8, n: usize, quarters: i32) -> i64;
+        pub fn pdfr_scales(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
         pub fn pdfr_opening(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_recolor(pixels: *mut u8, len: usize, paper: u32, ink: u32) -> i64;
         pub fn pdfr_annotations(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
@@ -725,6 +728,19 @@ pub(crate) mod tests {
         assert_eq!(s.copied(0..s.text.len()), "One paragraph here.\n\nTwo.");
         assert_eq!(doc.export(0..1, Format::Markdown).unwrap(), "One paragraph here.\n\nTwo.\n");
         assert!(doc.export(0..1, Format::Html).unwrap().contains("<p>One paragraph here.</p>"));
+    }
+
+    #[test]
+    fn a_drawing_states_its_scale() {
+        let doc = Document::open(file_of(&[
+            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/VP[<</BBox[0 0 50 100]/Measure<</R(1:2)/X[<</U(m)/C 2>>]>>>>]>>".to_string(),
+        ])).unwrap();
+        let area = Rect { x0: 0.0, y0: 0.0, x1: 50.0, y1: 100.0 };
+        let scale = Scale { area, name: "1:2".into(), length: 2.0, length_unit: "m".into(), surface: 4.0, surface_unit: "sq m".into() };
+        assert_eq!(doc.scales(0), Ok(vec![scale]));
+        assert!(doc.scales(1).is_err());
     }
 
     #[test]

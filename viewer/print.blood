@@ -1,0 +1,148 @@
+/// Printing: the choices under the toolbar, and handing the document to `lp`, which macOS and Linux have. Nothing goes through a shell.
+namespace viewer
+
+priv const PRINT_PT: f32 = 76.0
+priv const SHEETS: [u64; 6] = [1, 2, 4, 6, 9, 16]
+/// How long `lpstat` and `lp` may take.
+priv const PRINTER_NS: u64 = 20_000_000_000
+
+pub enum PrintMsg {
+    Open
+    /// The next printer there is.
+    Printer
+    EditPages { change: ui.FieldChange }
+    Copies { more: bool }
+    Sides
+    Sheet
+    Gray
+    Fit
+    Send
+}
+
+pub struct Printing {
+    pub open: bool = false,
+    priv job: viewer.layout.PrintJob = viewer.layout.PrintJob {},
+    priv printers: Vec<str> = [],
+    /// Which of them, and whether they are still to be asked for.
+    priv at: u64 = 0,
+    priv ask: bool = false,
+    pub pages: ui.TextField = ui.TextField {},
+    /// Ready to be handed over. `update` has no document at hand.
+    priv send: bool = false,
+}
+
+priv fn print_pages_id() -> ui.Id { ui.key("root").child("print").child("how").child("pages") }
+
+/// The pages to print; `None` when what is typed names none.
+pub fn App.typed_pages(a: App) -> Option<str> { viewer.layout.page_list(a.printing.pages.value, a.layout.page_count()) }
+
+pub fn App.open_print(mut a: App) {
+    if a.presenting() { a.toggle_present() }
+    a.printing.open = true
+    a.printing.ask = true
+}
+
+priv fn update_print(mut a: App, move msg: PrintMsg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Open => if a.printing.open { a.printing.open = false; cmds.focus(ui.Id.none()) } else { a.open_print() },
+        .Printer => if a.printing.printers.len() > 0 { a.printing.at = (a.printing.at + 1) % a.printing.printers.len() },
+        .EditPages { change } => { let _ = a.printing.pages.apply_change(change) },
+        .Copies { more } => a.printing.job.copies = std.num.clamp<u64>(if more { a.printing.job.copies + 1 } else { a.printing.job.copies.saturating_sub(1) }, 1, 999),
+        .Sides => a.printing.job.sides = match a.printing.job.sides { .Any => .One, .One => .LongEdge, .LongEdge => .ShortEdge, .ShortEdge => .Any },
+        .Sheet => {
+            let i: u64 = 0
+            while i < 5 && SHEETS[i] != a.printing.job.per_sheet { i += 1 }
+            a.printing.job.per_sheet = SHEETS[(i + 1) % 6]
+        },
+        .Gray => a.printing.job.gray = !a.printing.job.gray,
+        .Fit => a.printing.job.fit = !a.printing.job.fit,
+        .Send => if a.typed_pages() is .Some(_) && a.printing.printers.len() > 0 {
+            // What is being typed belongs on the paper too.
+            a.end_remark(true)
+            a.leave_field()
+            a.printing.send = true
+        },
+    }
+}
+
+/// Runs a program and returns what it printed, or nothing.
+priv fn told(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let c = std.sys.command("/usr/bin/env")
+    // The default printer comes in a sentence, which has to be in English.
+    for a in ["LC_ALL=C", program.clone()] { std.sys.arg(mut c, a) }
+    for a in args { std.sys.arg(mut c, a) }
+    c.timeout_ns = PRINTER_NS
+    let out = std.sys.run_batch([c], 1) catch { std.sys.IoError { .. } => return "" }
+    if out.len() == 1 { out[0].stdout.clone() } else { "" }
+}
+
+priv fn find_printers(mut a: App) needs { std.sys.Process } {
+    a.printing.ask = false
+    a.printing.printers = viewer.layout.printers_listed(told("lpstat", ["-e"]), told("lpstat", ["-d"]))
+    a.printing.at = 0
+}
+
+/// Hands a PDF to the queue. Returns what went wrong; empty when nothing did.
+priv fn hand_over(job: viewer.layout.PrintJob, pdf_bytes: [u8]) -> str needs { std.sys.Process } {
+    let c = std.sys.command("lp")
+    for a in job.arguments() { std.sys.arg(mut c, a) }
+    c.timeout_ns = PRINTER_NS
+    std.sys.Process.ignore_sigpipe()
+    let child = std.sys.spawn_stdin(c) catch { std.sys.IoError { .. } => return "This system has no lp to print with." }
+    // One that refuses may do so before it has read everything; what it says matters more than the broken pipe.
+    let written = (try child.write_all(pdf_bytes)).ok().is_some()
+    let out = child.close() catch { std.sys.IoError { .. } => return "The printing system did not answer." }
+    if out.status is std.sys.Exit.Code { code: 0 } { return if written { "" } else { "The printing system stopped reading." } }
+    let said: str = out.stderr.trim().split("\n")[0].clone()
+    if said.starts_with("lp: ") { said = said[4..said.len].clone() }
+    if said == "" { "The printing system refused it." } else { said.clone() }
+}
+
+priv fn print_now(mut a: App, mut doc: pdfrender.Document, data: [u8], mut fonts: hostfonts.HostFonts) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    a.printing.send = false
+    let .Some(pages) = a.typed_pages() else { return }
+    if a.printing.at >= a.printing.printers.len() { return }
+    a.printing.job.pages = move pages
+    a.printing.job.title = a.title.clone()
+    a.printing.job.printer = a.printing.printers[a.printing.at].clone()
+    try {
+        let bytes = doc.print_copy(data)?
+        while fonts.supply(mut doc) { bytes = doc.print_copy(data)? }
+        let wrong = hand_over(a.printing.job, bytes.view_of())
+        if wrong == "" { a.form.note = "Sent to ${a.printing.job.printer}"; a.printing.open = false } else { a.form.note = "Can't print: $wrong" }
+    } catch { e => a.form.note = "Can't print: ${pdf.format_pdf_error(e)}" }
+}
+
+priv fn draw_print(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let p = a.printing
+    let on = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x2563eb, 1.0)), color: .Some(ui.Color.from_rgb(0xffffff, 1.0)), pad: ui.Insets.xy(8.0, 3.0), radius: 5.0, font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let off = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.08)), color: .Some(t.text), pad: ui.Insets.xy(8.0, 3.0), radius: 5.0, font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let muted = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.col("print", ui.Box { h: .Fixed { pt: PRINT_PT }, style: v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(12.0, 0.0) }) }) { mut v =>
+        v.row("where", ui.Box { h: .Fixed { pt: PRINT_PT / 2.0 }, align: .Center, gap: 8.0 }) { mut v =>
+            if !a.may_print { v.text("no", "The author of this document does not allow printing.", muted) }
+            else if p.ask { v.text("wait", "Looking for printers", muted) }
+            else if p.printers.is_empty() { v.text("none", if std.os.target() is .Windows { "Printing does not work on Windows yet." } else { "No printer is set up on this computer." }, muted) }
+            else {
+                v.text("to", "Printer", muted)
+                v.button_box("printer", p.printers[p.at], .Hug, .Fixed { pt: 26.0 }, off, .Print { msg: .Printer })
+                if p.printers.len() > 1 { v.text("which", "${p.at + 1} of ${p.printers.len()}", muted) }
+            }
+            v.spacer("push", .Fill, .Hug)
+            if a.may_print && p.printers.len() > 0 { v.button_box("send", if a.typed_pages().is_some() { "Print" } else { "No such pages" }, .Hug, .Fixed { pt: 26.0 }, if a.typed_pages().is_some() { on } else { off }, .Print { msg: .Send }) }
+            v.button_box("done", "Close", .Hug, .Fixed { pt: 26.0 }, off, .Print { msg: .Open })
+        }
+        v.row("how", ui.Box { h: .Fixed { pt: PRINT_PT / 2.0 }, align: .Center, gap: 8.0 }) { mut v =>
+            v.text("which", "Pages", muted)
+            v.text_field("pages", "All, or 1-3, 7", p.pages, ui.FieldSpec { w: .Fixed { pt: 130.0 }, h: .Fixed { pt: 28.0 }, style: v.style(field_style()) }) { move change => Msg.Print { msg: .EditPages { change } } }
+            v.button_box("fewer", "−", .Hug, .Fixed { pt: 26.0 }, off, .Print { msg: .Copies { more: false } })
+            v.text("copies", if p.job.copies == 1 { "1 copy" } else { "${p.job.copies} copies" }, muted)
+            v.button_box("more", "+", .Hug, .Fixed { pt: 26.0 }, off, .Print { msg: .Copies { more: true } })
+            v.button_box("sides", match p.job.sides { .Any => "Sides as set up", .One => "One side", .LongEdge => "Both sides", .ShortEdge => "Both sides, turned up" }, .Hug, .Fixed { pt: 26.0 }, if p.job.sides is .Any { off } else { on }, .Print { msg: .Sides })
+            v.button_box("sheet", if p.job.per_sheet == 1 { "1 page a side" } else { "${p.job.per_sheet} pages a side" }, .Hug, .Fixed { pt: 26.0 }, if p.job.per_sheet == 1 { off } else { on }, .Print { msg: .Sheet })
+            v.button_box("gray", "Gray", .Hug, .Fixed { pt: 26.0 }, if p.job.gray { on } else { off }, .Print { msg: .Gray })
+            v.button_box("fit", "Fit to paper", .Hug, .Fixed { pt: 26.0 }, if p.job.fit { on } else { off }, .Print { msg: .Fit })
+        }
+    }
+}

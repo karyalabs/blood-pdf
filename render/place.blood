@@ -351,10 +351,11 @@ priv struct Placed {
     priv scaler: Scaler,
     /// The last few large pictures as they were scaled, for a page that draws one again and again.
     priv kept: Vec<ScaledCopy>,
-    priv next: u64,
+    /// Those too large to keep before they come again, the oldest first.
+    priv seen: Vec<ScaledKey>,
 }
 
-priv fn placed_new() -> Placed { Placed { colors: [], cover: [], tones: [], spare: [], scaler: scaler_new(), kept: [], next: 0 } }
+priv fn placed_new() -> Placed { Placed { colors: [], cover: [], tones: [], spare: [], scaler: scaler_new(), kept: [], seen: [] } }
 
 /// What a scaled picture depends on: which one it is, its sides counted from the corner of the pixels shown, and those.
 @derive(Copy)
@@ -371,14 +372,38 @@ priv struct ScaledCopy {
     priv px: Vec<u8>,
 }
 
-/// Copies kept and the most bytes each may have, and the fewest samples that make keeping one worth it.
+/// Copies kept, the most bytes each may have when it is kept at once, and the most all may have together. A larger one is
+/// kept when it comes a second time, so that a page drawn once does not pay for it. Then the fewest samples that make
+/// keeping one worth it.
 priv const SCALED_COPIES: u64 = 8
 priv const SCALED_BYTES: u64 = 1 << 18
+priv const SCALED_TOTAL: u64 = 1 << 23
 priv const SCALED_FROM: u64 = 1 << 16
 
 priv fn ScaledKey.same(a: ScaledKey, b: ScaledKey) -> bool {
     a.mark == b.mark && a.part == b.part && a.w == b.w && a.h == b.h && a.u.turned == b.u.turned &&
         a.u.x0 == b.u.x0 && a.u.x1 == b.u.x1 && a.u.y0 == b.u.y0 && a.u.y1 == b.u.y1
+}
+
+/// Whether to keep the scaled picture `key` of `bytes` bytes now.
+priv fn Placed.worth(mut t: Placed, key: ScaledKey, bytes: u64) -> bool {
+    if bytes <= SCALED_BYTES { return true }
+    if bytes > SCALED_TOTAL { return false }
+    for k in t.seen { if k.same(key) { return true } }
+    if t.seen.len() >= SCALED_COPIES { let _ = try t.seen.remove(0) }
+    t.seen.push(key)
+    false
+}
+
+/// Keeps `copy`, in place of the oldest when there are too many or they take too much room.
+priv fn Placed.keep(mut t: Placed, move copy: ScaledCopy) {
+    let bytes = copy.px.len()
+    for k in t.kept { bytes += k.px.len() }
+    while t.kept.len() > 0 && (bytes > SCALED_TOTAL || t.kept.len() >= SCALED_COPIES) {
+        bytes -= t.kept[0].px.len()
+        let _ = try t.kept.remove(0)
+    }
+    t.kept.push(move copy)
 }
 
 /// `place_upright`, or a copy of what it gave before. `part` tells the picture's colors, 0, from its alpha, 1, and `cover` whether it says how much
@@ -391,10 +416,7 @@ priv fn place_again(mut t: Placed, mark: u64, part: u8, src: [u8], w: u64, h: u6
     for k in t.kept { if k.key.same(key) { out.clear(); out.push_bytes(k.px.view_of()); found = true; break } }
     if !found {
         place_upright(mut t.scaler, src, w, h, ch, u, at, smooth, mut out, mut t.spare)
-        if w * h >= SCALED_FROM && out.len() <= SCALED_BYTES {
-            let copy = ScaledCopy { key, px: out.view_of().to_vec() }
-            if t.kept.len() < SCALED_COPIES { t.kept.push(move copy) } else { t.kept[t.next % SCALED_COPIES] = move copy; t.next += 1 }
-        }
+        if w * h >= SCALED_FROM && t.worth(key, out.len()) { t.keep(ScaledCopy { key, px: out.view_of().to_vec() }) }
     }
     if cover { t.cover = move out } else if ch == PACKED || ch == 1 { t.tones = move out } else { t.colors = move out }
 }
