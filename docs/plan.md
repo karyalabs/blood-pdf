@@ -156,8 +156,23 @@ signed. The copy of an encrypted file is encrypted with the same key. A form's s
 because programs that prefer it would show the old values. Text that only a stand-in font has makes the saved form ask for redrawing,
 since no font is embedded.
 
-Left out for now: rich text styles, cloudy borders, icons on push buttons, running a file's scripts (so sums and formats do not
-follow what is filled in), signing, and saving a file that was both damaged and encrypted.
+### Forms that work things out
+
+`script/` holds what forms compute, over a copy of the fields, so nothing in it can reach the document, a file or the network. `helpers.blood`
+has Acrobat's standard functions (`AFNumber_Format`, `AFSimple_Calculate`, `AFDate_KeystrokeEx`, `AFRange_Validate` and so on) written in
+Blood, with `number.blood` and `date.blood`. `plain.blood` runs scripts that only call those, which most forms do, without an interpreter.
+
+`render/work.blood` connects them to the form. `set_field` runs a field's keystroke and validation scripts, keeps the value, works out the
+fields in the form's calculation order, and sets the text each field shows. A refusal carries the reason the form gives. `Document.press` does what a
+click on a button asks for: clear the form, hide or show fields, go to a page. Sending the form, printing and opening an address are only
+requests (`take_requests`): the host asks the reader first. `take_changed` names the fields to draw again.
+
+`render/submit.blood` makes the data of a form as HTML, FDF, XFDF or the whole PDF, for a host to send. The Blood viewer has no network: after
+a yes from the reader it opens the address with short HTML data in the browser, and keeps anything else in a file next to the original.
+
+A typed number may have the marks and the currency its field shows, which Acrobat refuses. An empty field counts as 0 in a sum or an average.
+
+Left out for now: rich text styles, cloudy borders, icons on push buttons, signing, and saving a file that was both damaged and encrypted.
 
 ## Encryption
 
@@ -189,7 +204,7 @@ Lists open a list of rows. A value goes into the document when the reader leaves
 fields of that name are drawn again. Tab follows the order the fields have in the file. The copy goes next to the original under
 a name that is free, because `ui` has no save dialog on Linux.
 
-Left out for now: push buttons, signing, sums and formats that a file's scripts would work out, links to other files, and reaching links without a pointer.
+Left out for now: signing, links to other files, and reaching links without a pointer.
 
 ## GPUI view
 
@@ -208,6 +223,11 @@ In tests, jobs run at once on the test's thread, because GPUI's test scheduler r
 bar, choices from a list of rows, Tab to the next field on any page. Edits queue up and go into the document in order; saving first puts in
 what still waits. The view hands the host the bytes of the new file, and the host stores them.
 
+Pages sit in rows of one or two, and `layout.rs` places the rows. Shown one at a time, each row gets a stretch of the scrolling column of
+its own, at least as high as the view, so the same code scrolls, draws and hits both. Going on past the end of a page turns it.
+`view/look.rs` has what changes the looks and not the file: rows, turned pages, paper colors, layers, presentation, and small pictures of pages for a
+list. A file's own wish for a layout and a first page is followed, but not its zoom.
+
 Left out for now: reaching links without a pointer, screen readers, and what the Blood viewer leaves out of forms.
 
 ## Damaged files
@@ -224,8 +244,16 @@ read the document goes over to a clean copy, once.
 
 `render/layers.blood` reads which layers (optional content) the document switches on, and skips marked content, forms, images and
 annotations of the ones that are off, in the text layer too. Membership dictionaries and visibility expressions work.
-`Document.layers` lists the layers and `Document.show_layer` switches one. The C interface, the Rust crate and the viewer do not
-offer that yet.
+`Document.layers` lists the layers and `Document.show_layer` switches one, by the same names in Rust.
+
+## Ways to look at a document
+
+`render/look.blood` holds what changes how pages look but not the file. `Document.turn_view` turns all pages by quarter turns; sizes,
+text, links, fields and destinations follow, so a viewer only asks again and drops its tiles. `recolor` puts drawn pixels on paper
+of another color; with dark paper, light and dark trade places and hues stay. `Document.opening` says how the file asks to be opened:
+layout, side panel, full screen, reading direction, and where to start. In Rust these are `turn_view`, `Bitmap::recolor` and `opening`.
+
+What other viewers can do and we can't yet is listed in `docs/features.md`.
 
 ## Font engine
 

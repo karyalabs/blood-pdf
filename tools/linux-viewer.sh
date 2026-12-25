@@ -19,4 +19,4 @@ find "$work/render" "$work/hostfonts" "$work/viewer" -name package.blood -exec \
     sed -i -E 's/, source: \.Blood//; s/, allow_callbacks: \[[^]]*\]//' {} +
 echo 'Workspace { members: ["font", "render", "hostfonts", "viewer", "viewer/layout", "pkg/**"] }' > "$work/workspace.blood"
 cd "$work"
-BLOOD_CC=${BLOOD_CC:-clang} blood build viewer.main -o "$out"
+BLOOD_CC=${BLOOD_CC:-clang} blood build viewer.main --strip-blame -o "$out"
