@@ -11,6 +11,8 @@ import pathlib, re, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 TRAPPED = -100
+# Words that some of the languages keep for themselves.
+RESERVED = {"from", "in", "is", "type", "range", "func", "fun", "map", "var", "val", "class", "import", "default", "select", "with"}
 NOTE = "Written by bindings/generate.py from the C header. Do not edit."
 CTYPES = {"int64_t": "c_int64", "int32_t": "c_int32", "float": "c_float", "uint64_t": "c_uint64", "uint32_t": "c_uint32", "double": "c_double"}
 GO = {"int64_t": "int64", "int32_t": "int32", "uint64_t": "uint64", "uint32_t": "uint32", "uint8_t": "byte", "double": "float64", "float": "float32"}
@@ -25,6 +27,8 @@ def parse(header):
         args = []
         for param in params.split(", "):
             kind, star, arg = re.fullmatch(r"(?:const )?(\w+) (\*?)(\w+)", param).groups()
+            if arg in RESERVED:
+                arg += "_value"
             if arg.endswith("_len"):
                 assert args[-1][:2] == ("slice", arg[:-4]), param
             elif arg.endswith("_ptr"):
@@ -65,7 +69,7 @@ def node(functions):
         passed = []
         for kind, arg, ctype in args:
             passed.append(f"{arg}.ptr, {arg}.len" if kind == "slice" else f"{arg}.ptr" if kind == "out" else f"BigInt({arg})" if ctype.endswith("int64_t") else arg)
-        lines.append(f"export const {camel(name)} = (e, {', '.join(a for _, a, _ in args)}) => Number(e.pdfr_{name}({', '.join(passed)}));")
+        lines.append(f"export const {'exportPages' if name == 'export' else camel(name)} = (e, {', '.join(a for _, a, _ in args)}) => Number(e.pdfr_{name}({', '.join(passed)}));")
     return "\n".join(lines) + "\n"
 
 
