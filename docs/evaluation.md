@@ -231,3 +231,19 @@ the engine asks its host for those a PDF does not carry.
 
 Page 1 of all 1,274 corpus files draws the same pixels and reads the same text as before each step. Built for size throughout (`--opt s`)
 the engine would be another 0.42 MB smaller, but draws up to 26% slower.
+
+## Reading order
+
+2026-12-25, page 1 of the corpus, `tools/compare_text.py`. 419 of 1,274 files have at least 5 words in two or more of the four readers and
+open in all of them. No reader is the truth here. "Words" is the share of the words two of the other readers agree on; "order" is
+how alike the sequence of words is to each of the others', on average.
+
+| Reader | Words | Order | Files with 99% of the words | Files with order above 95% |
+| --- | --- | --- | --- | --- |
+| MuPDF | 95.2% | 82.5% | 352 | 203 |
+| Blood PDF | 93.9% | 81.7% | 358 | 201 |
+| pdftotext | 91.1% | 78.9% | 302 | 186 |
+| PDFium | 85.6% | 78.3% | 277 | 199 |
+
+Read with care: the files are test cases for odd fonts and damage, not a sample of real documents; PDFium's text comes through
+`get_text_bounded` of pypdfium2, and separators differ between readers. All four export formats were run on every page of every file without a crash.

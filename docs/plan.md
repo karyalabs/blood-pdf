@@ -237,6 +237,15 @@ asked over the network. RSA is in `sign/rsa.blood`, because Blood's `pkg/tls` ha
 vectors that `tools/wycheproof.py` runs. The elliptic curves P-256 and P-384 are Blood's own, and so are Ed25519 and the digests. None of
 this has been audited.
 
+Signing adds to the file, so signatures it already has stay valid. `sign/keys.blood` reads a key with its certificates from `.p12` or PEM,
+also the old Triple DES and RC2 forms that a Mac's keychain writes. `render/sign_place.blood` writes the field, what it shows, and a
+gap; `sign/make.blood` fills the gap with a PAdES baseline (B-B) signature, after it has checked that signature itself. Signing is refused with a certificate that ran out or
+does not fit the key, and for a document that was certified as final. It puts no timestamp in, because that takes the network.
+
+`tools/check_signatures.py` makes throwaway certificates and compares both directions with pyHanko and pdfsig: 28 files that pyHanko
+signed, changed and tampered with, and 20 that blood-pdf signed, among them encrypted, turned, compressed and already signed ones. Poppler 24.02 cannot check
+Ed25519, and pyHanko calls a note added later a forbidden change where we say "unsure".
+
 Left out: other curves such as P-521 and Brainpool, limits on names in certificates, changes to encrypted files after signing (reported
 as not known), and several signers in one signature.
 
@@ -283,7 +292,32 @@ its own, at least as high as the view, so the same code scrolls, draws and hits 
 `view/look.rs` has what changes the looks and not the file: rows, turned pages, paper colors, layers, presentation, and small pictures of pages for a
 list. A file's own wish for a layout and a first page is followed, but not its zoom.
 
+`view/host.rs` has what a host such as Matty sets or takes over. `set_words` puts the view's texts in another language. With
+`set_host_controls` the host draws the search and password boxes with its own controls and feeds them through `search_for`, `search_summary`,
+`unlock` and `notice`. `set_time_limit` gives up a file that keeps a thread busy for too long: a thread cannot be stopped, so the view leaves it
+behind and drops the document, unless something was filled in. Memory has no such limit. Escape and Find go on to the host when the view has no use for them.
+
 Left out for now: reaching links without a pointer, screen readers, and what the Blood viewer leaves out of forms.
+
+## Structure and reading order
+
+`Document.page_text` gives a page in reading order and says what its parts are (`PageText.nodes`): headings, paragraphs, lists,
+tables with rows and cells, figures with their description, code, and decoration such as page numbers. `PageText.breaks` says how
+each space and line end splits the text, so that `copied` can put paragraphs and hyphenated words together again.
+
+In a tagged document `render/tags.blood` reads the structure once and `render/arrange.blood` puts each piece of marked content
+where the structure has it. When the tags cover less than 70% of a page's characters they are not believed. Without
+tags, `render/order.blood` looks for columns: bands of the page that share a gutter and have running text on both sides of it are
+read one column after the other. `render/blocks.blood` then tells headings by size and weight, lists by their bullets and numbers,
+tables by pieces that stand under each other, and paragraphs by spacing, indents and short last lines.
+
+`Document.export` writes pages as plain text, Markdown or HTML, also from C (`pdfr_export`), Rust (`Document::export`) and the command line
+(`blood-pdf FILE 0 markdown`). Links keep only web, mail and phone addresses.
+
+Left out for now: tables told by their ruling lines, headings that keep one level through a whole document without tags, images in
+the exported files, and the header cells that a cell of a tagged table names.
+
+`tools/compare_text.py` compares the words and their order with PDFium, MuPDF and pdftotext.
 
 ## Damaged files
 

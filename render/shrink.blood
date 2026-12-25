@@ -69,7 +69,7 @@ priv fn measure_images(mut d: Document, data: [u8], picks: [Pick]) -> Map<pdf.Ob
 }
 
 /// Notes the size of image `id`, drawn as the square that `m` makes of it.
-priv fn note_image(mut r: Renderer, id: pdf.ObjId, m: svg.Transform) {
+priv fn note_size(mut r: Renderer, id: pdf.ObjId, m: svg.Transform) {
     let w = std.f64.hypot(m.a, m.b)
     let h = std.f64.hypot(m.c, m.d)
     if r.measured.get_cloned(id) is .Some((w0, h0)) { w = std.num.max<f64>(w, w0); h = std.num.max<f64>(h, h0) }

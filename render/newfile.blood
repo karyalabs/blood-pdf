@@ -228,7 +228,7 @@ pub fn NewFile.finish(mut n: NewFile, order: [u64]) -> Vec<u8> fails { pdf.Error
     entries.push_str("><")
     for b in sum { push_hex(mut entries, b) }
     entries.push_str(">]")
-    put_table(mut n, places, entries.view_of())
+    put_places_table(mut n, places, entries.view_of())
     if n.out.len() > pdf.MAX_FILE_SIZE { fail too_large() }
     taken_bytes(std.mem.replace(mut n.out, std.bytes.Bytes.new()))
 }
@@ -261,7 +261,7 @@ priv fn put_packs(mut n: NewFile) -> Vec<(u64, u64, u64)> {
 }
 
 /// Ends the file with its table. The table itself is never encrypted.
-priv fn put_table(mut n: NewFile, places: Vec<(u64, u64, u64)>, entries: [u8]) {
+priv fn put_places_table(mut n: NewFile, places: Vec<(u64, u64, u64)>, entries: [u8]) {
     let own = fresh_number(mut n)
     let start = n.out.len()
     n.table.push((own, start))
