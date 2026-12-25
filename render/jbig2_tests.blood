@@ -70,3 +70,21 @@ test "a few bytes of JBIG2 cannot ask for endless work" {
     let file = hex("0000000030000100000013000000180000000a0000000000000000000000000000012600010000001c0000ffff00007fff0000000000000000000003fffdff02fefefe0000")
     assert (try jbig2_decode(file.view_of(), [], 24, 10)) is .Err(_)
 }
+
+test "symbols laid on a text region cost work, and a few bytes cannot ask for billions" {
+    let shapes: Vec<Bits> = [Bits { w: 8, h: 2, row: 1, px: [0xff, 0x81] }]
+    let stopped: u64 = 0
+    for seed in 1..400u64 {
+        // Arithmetic coding, no refinement, 4,294,967,295 symbols, and then 24 bytes of data.
+        let s: Vec<u8> = [0, 0, 0xff, 0xff, 0xff, 0xff]
+        let v = seed
+        for _ in 0..24u64 { v = (v * 75 + 74) % 65_537; s.push((v & 255).to_u8()) }
+        let left: u64 = 100_000
+        match try jb_text_segment(s.view_of(), 64, 64, shapes.view_of(), [0], [], mut left) {
+            .Err(.LimitExceeded { .. }) => stopped += 1,
+            _ => {},
+        }
+        assert left <= 100_000
+    }
+    assert stopped > 0
+}
