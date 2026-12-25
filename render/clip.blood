@@ -33,6 +33,7 @@ pub struct Painter {
     priv clips: Vec<Clip>,
     priv placed: Placed,
     priv tint: Tint,
+    priv shadings: Vec<Shading>,
     priv letters: Letters,
     priv waiting: Waiting,
 }
@@ -48,6 +49,7 @@ pub fn Painter.new() -> Painter {
         clips: [],
         placed: placed_new(),
         tint: tint_new(),
+        shadings: [],
         letters: letters_new(),
         waiting: waiting_new(),
     }
@@ -264,7 +266,8 @@ priv fn paint_fill(mut p: Painter, mut canvas: svg.Canvas, clip: u64, path: svg.
         p.mix.cov.clear()
         p.mix.cov.push_bytes(p.row.view_of()[a..z])
         if clip > 0 { cut_row(p.clips[clip - 1], y, at.x0 + a, mut p.mix.cov.slice_mut(0, z - a)) }
-        let src = if ink.tinted { p.tint.row(y, at.x0 + a, at.x0 + z) } else { p.flat.view_of()[0..((z - a) * 4)] }
+        if ink.tinted { shade_tint(mut p, y, at.x0 + a, at.x0 + z) }
+        let src = if ink.tinted && p.tint.shade == 0 { p.tint.row(y, at.x0 + a, at.x0 + z) } else { p.flat.view_of()[0..((z - a) * 4)] }
         lay_row(mut p.mix, mut canvas, y, at.x0 + a, at.x0 + z, src, ink)
     }
 }

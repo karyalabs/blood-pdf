@@ -1,0 +1,65 @@
+namespace pdfrender
+
+/// A shading of `kind` whose color table counts up, so that a pixel tells which step it took.
+priv fn counting(kind: ShadeKind, before: bool, after: bool) -> Shading {
+    let table: Vec<u32> = []
+    for i in 0..STEPS { table.push(i.to_u32() + 1) }
+    Shading { kind, plane: [], table: move table, t0: 0.0, t1: 1.0, before, after, background: 0, bbox: .None, mesh: mesh_new() }
+}
+
+/// Colors a row 8 pixels at a time and one by one, and checks that no pixel is more than a step apart.
+priv fn same_either_way(s: Shading, from: svg.Pt, ax: f64, ay: f64) -> bool {
+    let row: [u8; 256] = [0; 256]
+    shade_row(s, from, ax, ay, 0, mut row[0..256])
+    for i in 0..64u64 {
+        let one: [u8; 4] = [0; 4]
+        shade_row(s, svg.Pt { x: from.x + i.to_f64() * ax, y: from.y + i.to_f64() * ay }, ax, ay, 0, mut one[0..4])
+        let a = std.bytes.load_u32_le(row[0..256], i * 4)
+        let b = std.bytes.load_u32_le(one[0..4], 0)
+        if std.num.max<u32>(a, b) - std.num.min<u32>(a, b) > 1 { return false }
+    }
+    true
+}
+
+test "shading 8 pixels at once gives the colors of one at a time" {
+    for before in [false, true] {
+        for after in [false, true] {
+            assert same_either_way(counting(.Axial { x0: 10.0, y0: 3.0, x1: 41.0, y1: 20.0 }, before, after), svg.Pt { x: 0.37, y: 7.0 }, 1.0, 0.03)
+            for r1 in [0.0f64, 9.0, 60.0] {
+                assert same_either_way(counting(.Radial { x0: 30.0, y0: 6.0, r0: 4.0, x1: 34.0, y1: 9.0, r1 }, before, after), svg.Pt { x: 0.37, y: 7.0 }, 1.0, 0.03)
+            }
+        }
+    }
+}
+
+test "every blend mode gives 8 pixels what it gives one" {
+    let src: [u8; 32] = [0; 32]
+    let below: [u8; 32] = [0; 32]
+    // Premultiplied, with all kinds of alpha.
+    for i in 0..8u64 {
+        let a = [255u64, 255, 200, 128, 60, 255, 1, 0][i]
+        let b = [255u64, 128, 255, 77, 0, 255, 255, 255][i]
+        for k in 0..3u64 {
+            src[i * 4 + k] = (a * ((i * 83 + k * 101) % 256) / 255).to_u8()
+            below[i * 4 + k] = (b * ((i * 47 + k * 139 + 20) % 256) / 255).to_u8()
+        }
+        src[i * 4 + 3] = a.to_u8()
+        below[i * 4 + 3] = b.to_u8()
+    }
+    let cov: [u8; 8] = [255; 8]
+    for mode in [Blend.Multiply, Blend.HardLight, Blend.ColorDodge, Blend.ColorBurn, Blend.SoftLight, Blend.Hue, Blend.Saturation, Blend.Color, Blend.Luminosity] {
+        let dst = below
+        mix_row(mode, mut dst[0..32], [], src[0..32], cov[0..8], 8)
+        for i in 0..8u64 {
+            let s = std.bytes.load_u32_le(src[0..32], i * 4)
+            let d = std.bytes.load_u32_le(below[0..32], i * 4)
+            let one = over_px(blend_px(mode, d, s), d)
+            for k in 0..4u32 {
+                let x = (one >> (k * 8)) & 255
+                let y = dst[i * 4 + k.to_u64()].to_u32()
+                // The faint ones round their color before it is blended one by one.
+                assert std.num.max<u32>(x, y) - std.num.min<u32>(x, y) <= 6
+            }
+        }
+    }
+}
