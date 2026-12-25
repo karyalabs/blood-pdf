@@ -39,20 +39,8 @@ priv fn put_entry_text(mut o: Ops, key: str, s: str) {
     put_plain_text(mut o.out, s)
 }
 
-/// `2024-05-31T09:30:00+02:00` as `D:20240531093000+02'00'`.
-priv fn pdf_date(s: str) -> str {
-    let out: str = "D:"
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if c == 'Z' { out.push("Z"); break }
-        if i > 10 && (c == '+' || c == '-') {
-            if i + 6 <= s.len() { out.push(s[i..(i + 3)]); out.push("'"); out.push(s[(i + 4)..(i + 6)]); out.push("'") }
-            break
-        }
-        if is_digit(c) && out.len() < 16 { out.push(s[i..(i + 1)]) }
-    }
-    out
-}
+/// Nothing for what is no date.
+priv fn put_date(mut o: Ops, key: str, s: str) { let d = pdf_date(s); if !d.is_empty() { o.out.push_str("$key($d)") } }
 
 /// Writes the places of `a`, and the box around them.
 priv fn put_places(mut o: Ops, a: Annotation, view: PageView) fails { pdf.Error } {
@@ -140,8 +128,8 @@ priv fn new_mark(a: Annotation, view: PageView, key: u64) -> std.bytes.Bytes fai
     put_said(mut o, a)
     if !a.author.is_empty() { put_entry_text(mut o, "/T", a.author) }
     if !a.subject.is_empty() { put_entry_text(mut o, "/Subj", a.subject) }
-    if !a.created.is_empty() { o.out.push_str("/CreationDate(${pdf_date(a.created)})") }
-    if !a.modified.is_empty() { o.out.push_str("/M(${pdf_date(a.modified)})") }
+    put_date(mut o, "/CreationDate", a.created)
+    put_date(mut o, "/M", a.modified)
     // Text and stamps stand upright on a page that is turned.
     if view.turns != 0 && a.kind is .FreeText | .Stamp { o.out.push_str("/Rotate ${view.turns * 90}") }
     // A name no other annotation of the file has.
@@ -207,7 +195,7 @@ priv fn changed_mark(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, now: Annotatio
         put_flags(mut o, to, (number_at(data, mut doc, id, "F")? ?? 0.0).to_i64())
     }
     if drop.is_empty() { return .None }
-    if !to.modified.is_empty() { drop.push("M"); o.out.push_str("/M(${pdf_date(to.modified)})") }
+    if !to.modified.is_empty() { drop.push("M"); put_date(mut o, "/M", to.modified) }
     if redraw { drop.push("AP"); drop.push("AS") }
     let out = std.bytes.Bytes.new()
     write_dict_with(mut out, data, mut doc, no_lock(id), id, 0, 0, drop.view_of(), o.out.view_of())
@@ -230,9 +218,10 @@ priv fn put_moved(mut o: Ops, data: [u8], mut doc: pdf.Doc, t: svg.Transform, id
 
 /// Adds the annotations that changed to the end of the file, and to `all` the pages whose lists did. Stops when a drawing needs a
 /// font from the host.
-priv fn save_marks(mut t: Tail, mut all: Vec<Rewrite>, mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, seal: Lock, marks: Marks, pages: Vec<pdf.PageInfo>) fails { pdf.Error } {
+priv fn save_marks(mut t: Tail, mut all: Vec<Rewrite>, mut r: Renderer, data: [u8], mut doc: pdf.Doc, form: Form, seal: Lock, marks: Marks, mut pages: pdf.Pages) fails { pdf.Error } {
     if marks.done.is_empty() { return }
-    for p in pages {
+    pages.walk(data, mut doc)?
+    for p in pages.list() {
         let .Some(list) = marks.pages.get_cloned(p.obj_num) else { continue }
         let nums: Map<u64, u64> = Map.new()
         for e in list { nums.insert(e.key, if e.num != 0 { e.num.to_u64() } else if e.changed { new_number(mut t, data, mut doc) } else { 0 }) }

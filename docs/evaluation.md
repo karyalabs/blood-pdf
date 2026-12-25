@@ -228,6 +228,30 @@ the engine asks its host for those a PDF does not carry.
 | 25 December, before | 2.52 MB | 2.48 MB |
 | Without source positions in the messages of traps (`--strip-blame`) | 2.26 MB | 2.22 MB |
 | Glyph names by hash (78 to 26 KB), East Asian characters packed (77 to 46 KB), a small SHA-2 (60 to 2 KB) | 2.12 MB | 2.07 MB |
+| Work on forms, page views and JPEG 2000 that landed meanwhile | 2.31 MB | 2.27 MB |
+| A small Brotli reader of our own with a packed dictionary (190 to 75 KB) | 2.20 MB | 2.15 MB |
+| Without the optional parts (README, "Leaving parts out") | 1.92 MB | |
+| Editing annotations and a lazy file reader landed (without the optional parts: 2.20 MB) | 2.48 MB | 2.47 MB |
 
 Page 1 of all 1,274 corpus files draws the same pixels and reads the same text as before each step. Built for size throughout (`--opt s`)
 the engine would be another 0.42 MB smaller, but draws up to 26% slower.
+
+The Brotli reader gives the same bytes as Blood's `pkg/brotli` on 3,990 streams of many settings. On 159,600 broken copies the two
+agree on all but 889, which `pkg/brotli` refuses and ours reads. It is about five times slower on small streams, 0.2 ms each, most of it for
+unpacking the dictionary.
+
+## Reading order
+
+2026-12-25, page 1 of the corpus, `tools/compare_text.py`. 419 of 1,274 files have at least 5 words in two or more of the four readers and
+open in all of them. No reader is the truth here. "Words" is the share of the words two of the other readers agree on; "order" is
+how alike the sequence of words is to each of the others', on average.
+
+| Reader | Words | Order | Files with 99% of the words | Files with order above 95% |
+| --- | --- | --- | --- | --- |
+| MuPDF | 95.2% | 82.5% | 352 | 203 |
+| Blood PDF | 93.9% | 81.7% | 358 | 201 |
+| pdftotext | 91.1% | 78.9% | 302 | 186 |
+| PDFium | 85.6% | 78.3% | 277 | 199 |
+
+Read with care: the files are test cases for odd fonts and damage, not a sample of real documents; PDFium's text comes through
+`get_text_bounded` of pypdfium2, and separators differ between readers. All four export formats were run on every page of every file without a crash.

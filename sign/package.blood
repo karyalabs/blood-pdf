@@ -6,7 +6,7 @@ Package {
     // Nothing here opens files. `tls`, which is here for its elliptic curves, can read the system's certificates.
     caps: [.Fs]
     deps: [
-        Dep { name: "pdf", source: .Blood }
+        Dep { name: "pdf" }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "pdfrender" }
     ]

@@ -6,4 +6,12 @@ description = "Rust binding for the Blood PDF renderer (pdfrender): page count, 
 license = "MIT"
 links = "pdfrender"
 
+# Parts an app can leave out; see "Leaving parts out" in the README.
+[features]
+default = ["jpeg2000", "jbig2", "brotli", "east-asian"]
+jpeg2000 = []
+jbig2 = []
+brotli = []
+east-asian = []
+
 [dependencies]

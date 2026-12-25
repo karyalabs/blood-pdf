@@ -1,0 +1,288 @@
+/// Paragraphs, headings, lists, tables and code, told from how the lines of a page are set.
+namespace pdfrender
+
+/// How a heading is told: its size against the text's, in the order of their levels.
+priv const HEADING_SIZES: [f64; 3] = [1.75, 1.35, 1.12]
+
+/// Puts the characters that `taken` says yes to into the flow, in reading order.
+priv fn put_unmarked(mut f: Flow, t: PageText, taken: [bool], images: bool) {
+    let pieces = pieces_of(t, taken)
+    let turned: u64 = 0
+    let marks: u64 = 0
+    for p in pieces { marks += p.marks; if !p.flat { turned += p.marks } }
+    if turned * 2 > marks {
+        // Text that runs down the page, or sideways, is in the order it was drawn.
+        open_node(mut f, node_new(.Paragraph, 0))
+        for p in pieces { need_break(mut f, BREAK_WRAP); put_range(mut f, t, p.from, p.to, BREAK_WRAP) }
+        close_node(mut f)
+        return
+    }
+    if images { add_images(t, mut pieces) }
+    let body = usual_em(pieces)
+    let level: Vec<TextPiece> = []
+    for p in pieces { if p.flat { level.push(p) } }
+    let regions: Vec<Vec<TextPiece>> = []
+    regions_of(move level, 0, mut regions)
+    for r in regions { put_region(mut f, t, lines_of(r.clone()), body) }
+    for p in pieces {
+        if p.flat { continue }
+        open_node(mut f, node_new(.Paragraph, 0))
+        put_range(mut f, t, p.from, p.to, BREAK_WRAP)
+        close_node(mut f)
+    }
+}
+
+/// Adds a line's pieces, with spaces where the page leaves room.
+priv fn put_pieces(mut f: Flow, t: PageText, pieces: [TextPiece]) {
+    for i in 0..pieces.len() {
+        let p = pieces[i]
+        if i > 0 {
+            let q = pieces[i - 1]
+            let gap = if p.x0 >= q.x0 { p.x0 - q.x1 } else { q.x0 - p.x1 }
+            let em = std.num.max<f64>(p.em, q.em)
+            // One that lies across the other, such as a stamp, is no part of its word.
+            let apart = gap > em * WORD_GAP || gap < em * -0.3 || (q.to < t.scalars.len() && is_blank(t.scalars[q.to]) && t.scalars[q.to] != '\n')
+            if apart { need_break(mut f, BREAK_SPACE) }
+        }
+        put_range(mut f, t, p.from, p.to, BREAK_WRAP)
+    }
+}
+
+@derive(Copy)
+priv struct LineLook {
+    priv marks: u64,
+    priv bold: bool,
+    priv mono: bool,
+    /// Characters of a bullet or number at its start, 0 when it has none.
+    priv label: u64,
+}
+
+priv fn line_look(t: PageText, l: TextLine) -> LineLook {
+    let marks: u64 = 0
+    let bold: u64 = 0
+    let mono: u64 = 0
+    for p in l.pieces { marks += p.marks; bold += p.bold; mono += p.mono }
+    LineLook { marks, bold: marks > 0 && bold * 10 >= marks * 9, mono: marks > 0 && mono * 10 >= marks * 9, label: label_length(t, l) }
+}
+
+/// The length of the bullet or number that starts a line, when there is text after it.
+priv fn label_length(t: PageText, l: TextLine) -> u64 {
+    let p = l.pieces[0]
+    if p.image { return 0 }
+    let s = t.scalars.view_of()[p.from..p.to]
+    let more = l.pieces.len() > 1
+    let c = s[0]
+    let bullet = c == 0x2022 || c == 0x25e6 || c == 0x25aa || c == 0x25cf || c == 0x25cb || c == 0x25a0 || c == 0x25b8 || c == 0x25ba || c == 0x2023 || c == 0x2043 || c == 0xf0b7 || c == 0xf0a7 || c == 0xb7
+    let dash = c == '-' || c == 0x2013 || c == 0x2014 || c == '*'
+    if bullet && (s.len() > 1 || more) { return 1 }
+    if dash && ((s.len() > 1 && is_blank(s[1])) || (s.len() == 1 && more)) { return 1 }
+    // `1.`, `(2)`, `a)`, `iv.`
+    let i: u64 = if c == '(' { 1 } else { 0 }
+    let from = i
+    let digits = i < s.len() && s[i] >= '0' && s[i] <= '9'
+    while i < s.len() && i < from + 4 {
+        let d = s[i]
+        if digits && !(d >= '0' && d <= '9') { break }
+        if !digits && !(d == 'i' || d == 'v' || d == 'x' || (i == from && d >= 'a' && d <= 'z')) { break }
+        i += 1
+    }
+    if i == from || i - from > 3 || i >= s.len() || !(s[i] == ')' || (s[i] == '.' && c != '(')) { return 0 }
+    i += 1
+    if (i < s.len() && is_blank(s[i])) || (i == s.len() && more) { i } else { 0 }
+}
+
+priv fn heading_level(l: TextLine, k: LineLook, body: f64) -> u32 {
+    if k.marks == 0 { return 0 }
+    for i in 0..HEADING_SIZES.len() { if l.em >= body * HEADING_SIZES[i] { return if k.marks >= 3 { i.to_u32() + 1 } else { 0 } } }
+    if k.bold && k.marks >= 3 && l.em >= body * 0.95 { 4 } else { 0 }
+}
+
+/// Whether the last character of the line ends a sentence.
+priv fn ends_sentence(t: PageText, l: TextLine) -> bool {
+    let p = l.pieces[l.pieces.len() - 1]
+    if p.to == 0 { return true }
+    let c = t.scalars[p.to - 1]
+    c == '.' || c == ':' || c == '?' || c == '!' || c == ';' || c == 0x3002 || c == 0x201d
+}
+
+/// The number at the top or bottom of a page.
+priv fn is_page_number(t: PageText, l: TextLine, k: LineLook) -> bool {
+    if k.marks == 0 || k.marks > 5 || l.pieces.len() > 1 || !(l.y0 < t.h * 0.08 || l.y1 > t.h * 0.92) { return false }
+    for i in l.pieces[0].from..l.pieces[0].to {
+        let c = t.scalars[i]
+        if !((c >= '0' && c <= '9') || c == 'i' || c == 'v' || c == 'x' || c == '-' || c == 0x2013 || is_blank(c)) { return false }
+    }
+    true
+}
+
+priv fn put_region(mut f: Flow, t: PageText, lines: Vec<TextLine>, body: f64) {
+    if lines.is_empty() { return }
+    let x0 = 1.0e18
+    let x1 = -1.0e18
+    let looks: Vec<LineLook> = []
+    for l in lines { x0 = std.num.min<f64>(x0, l.x0); x1 = std.num.max<f64>(x1, l.x1); looks.push(line_look(t, l)) }
+    let in_list = false
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = lines[i]
+        let k = looks[i]
+        if l.pieces[0].image {
+            if in_list { close_node(mut f); in_list = false }
+            let n = node_new(.Figure, 0)
+            n.area = Area { x0: l.x0, y0: l.y0, x1: l.x1, y1: l.y1 }
+            open_node(mut f, move n)
+            close_node(mut f)
+            i += 1
+            continue
+        }
+        if is_page_number(t, l, k) {
+            if in_list { close_node(mut f); in_list = false }
+            open_node(mut f, node_new(.Artifact, 0))
+            put_pieces(mut f, t, l.pieces)
+            close_node(mut f)
+            i += 1
+            continue
+        }
+        let rows = table_length(lines, i)
+        if rows > 0 {
+            if in_list { close_node(mut f); in_list = false }
+            put_table(mut f, t, lines, looks, i, i + rows)
+            i += rows
+            continue
+        }
+        let level = heading_level(l, k, body)
+        let item = k.label > 0 && level == 0
+        if in_list && !item { close_node(mut f); in_list = false }
+        if item && !in_list { open_node(mut f, node_new(.List, 0)); in_list = true }
+        open_node(mut f, node_new(if item { .ListItem } else if level > 0 { .Heading } else if k.mono { .Code } else { .Paragraph }, level))
+        put_first(mut f, t, l, if item { k.label } else { 0 })
+        let step: f64 = 0.0
+        let j = i + 1
+        while j < lines.len() {
+            let m = lines[j]
+            let q = looks[j]
+            if m.pieces[0].image || is_page_number(t, m, q) { break }
+            let down = m.base - lines[j - 1].base
+            let em = std.num.max<f64>(l.em, m.em)
+            let most: f64 = if k.mono { 2.6 } else { 2.1 }
+            if down > em * most || (step > 0.0 && down > step * 1.25 + 0.5) { break }
+            if std.f64.abs(m.em - lines[j - 1].em) > em * 0.1 && q.marks > 3 { break }
+            if q.mono != k.mono || (level > 0 && heading_level(m, q, body) != level) || (level == 0 && !item && heading_level(m, q, body) > 0) { break }
+            if q.label > 0 && level == 0 { break }
+            if !k.mono && level == 0 {
+                if table_length(lines, j) > 0 { break }
+                let short = lines[j - 1].x1 < x1 - (x1 - x0) * 0.12
+                let indent = m.x0 - lines[j - 1].x0
+                // A first line set in, after a line that ends early or a sentence.
+                if !item && indent > em * 0.8 && indent < em * 5.0 && (short || ends_sentence(t, lines[j - 1])) && j > i + 1 { break }
+                if short && ends_sentence(t, lines[j - 1]) && (item || std.f64.abs(indent) < em * 0.3) && lines[j - 1].x1 < x1 - (x1 - x0) * 0.25 { break }
+                // Under a list item only what is set in belongs to it.
+                if item && m.x0 < l.x0 + em * 0.3 { break }
+            }
+            if step == 0.0 { step = down }
+            need_break(mut f, if k.mono { BREAK_LINE } else { BREAK_WRAP })
+            put_pieces(mut f, t, m.pieces)
+            j += 1
+        }
+        close_node(mut f)
+        i = j
+    }
+    if in_list { close_node(mut f) }
+}
+
+/// Adds the first line of a block, its first `label` characters as a label of their own.
+priv fn put_first(mut f: Flow, t: PageText, l: TextLine, label: u64) {
+    if label == 0 { put_pieces(mut f, t, l.pieces); return }
+    let p = l.pieces[0]
+    open_node(mut f, node_new(.Label, 0))
+    put_range(mut f, t, p.from, p.from + label, BREAK_WRAP)
+    close_node(mut f)
+    let rest = l.pieces.clone()
+    rest[0].from = p.from + label
+    put_pieces(mut f, t, rest)
+}
+
+/// How many lines from `at` on make up a table: pieces of several lines stand under each other with white space between.
+priv fn table_length(lines: Vec<TextLine>, at: u64) -> u64 {
+    if lines[at].pieces.len() < 2 { return 0 }
+    let cover: Vec<(f64, f64)> = []
+    let em = lines[at].em
+    let least = em * GUTTER
+    let end = at
+    let split: u64 = 0
+    let single: u64 = 0
+    let j = at
+    let marks: u64 = 0
+    let cells: u64 = 0
+    while j < lines.len() {
+        if lines[j].pieces[0].image || (j > at && lines[j].base - lines[j - 1].base > em * 4.0) { break }
+        let more = cover.clone()
+        for p in lines[j].pieces { cover_with(mut more, p.x0, p.x1) }
+        if !has_gutter(more, least) { break }
+        let n = lines[j].pieces.len()
+        if n < 2 { single += 1; if single > 2 { break } } else { single = 0; split += 1 }
+        cover = move more
+        j += 1
+        if n >= 2 { end = j }
+        cells += n
+        for p in lines[j - 1].pieces { marks += p.marks }
+    }
+    let rows = end - at
+    let edges = column_edges(lines, at, end, least)
+    let columns = edges.len() + 1
+    let filled: u64 = 0
+    for i in at..end {
+        let last: u64 = 0
+        for p in lines[i].pieces {
+            let c: u64 = 1
+            while c < columns && p.x0 > edges[c - 1] { c += 1 }
+            if c != last { filled += 1; last = c }
+        }
+    }
+    // A drawing has pieces under each other too, but leaves most places empty.
+    if columns < 2 || filled * 2 < rows * columns || split < 2 || (split < 3 && columns < 3) || split * 2 < rows || marks > cells * 45 { return 0 }
+    rows
+}
+
+/// The middles of the gutters that the lines `from..to` share.
+priv fn column_edges(lines: Vec<TextLine>, from: u64, to: u64, least: f64) -> Vec<f64> {
+    let cover: Vec<(f64, f64)> = []
+    for i in from..to { for p in lines[i].pieces { cover_with(mut cover, p.x0, p.x1) } }
+    let out: Vec<f64> = []
+    for i in 1..std.num.max<u64>(cover.len(), 1) { if cover[i].0 - cover[i - 1].1 >= least { out.push((cover[i].0 + cover[i - 1].1) / 2.0) } }
+    out
+}
+
+priv fn put_table(mut f: Flow, t: PageText, lines: Vec<TextLine>, looks: Vec<LineLook>, from: u64, to: u64) {
+    let edges = column_edges(lines, from, to, lines[from].em * GUTTER)
+    // The pieces of each cell, row by row. A line that leaves the first column empty continues the row above it.
+    let rows: Vec<Vec<Vec<TextPiece>>> = []
+    for i in from..to {
+        let row: Vec<Vec<TextPiece>> = []
+        for _ in 0..(edges.len() + 1) { row.push([]) }
+        for p in lines[i].pieces {
+            let c: u64 = 0
+            while c < edges.len() && p.x0 > edges[c] { c += 1 }
+            row[c].push(p)
+        }
+        let more = i > from && row[0].is_empty() && lines[i].base - lines[i - 1].base < lines[i].em * 1.5
+        if !more { rows.push(move row); continue }
+        let last = rows.len() - 1
+        for c in 0..row.len() { for p in row[c] { rows[last][c].push(p) } }
+    }
+    open_node(mut f, node_new(.Table, 0))
+    for r in 0..rows.len() {
+        open_node(mut f, node_new(.Row, 0))
+        for c in 0..rows[r].len() {
+            open_node(mut f, node_new(if r == 0 && looks[from].bold { .HeaderCell } else { .Cell }, 0))
+            let cell = rows[r][c].clone()
+            for k in 0..cell.len() {
+                if k > 0 { need_break(mut f, if cell[k].base > cell[k - 1].base + cell[k].em * 0.5 { BREAK_WRAP } else { BREAK_SPACE }) }
+                put_range(mut f, t, cell[k].from, cell[k].to, BREAK_WRAP)
+            }
+            close_node(mut f)
+        }
+        close_node(mut f)
+    }
+    close_node(mut f)
+}

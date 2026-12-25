@@ -1,0 +1,178 @@
+/// Text put together in reading order: the characters with what separates them, and the parts they make up.
+namespace pdfrender
+
+/// Nothing: a character of the text itself.
+pub const BREAK_NONE: u8 = 0
+/// A space the page only leaves room for.
+pub const BREAK_SPACE: u8 = 1
+/// The end of a line in the middle of a paragraph.
+pub const BREAK_WRAP: u8 = 2
+/// The same, after a hyphen that is only there because the line ends.
+pub const BREAK_JOIN: u8 = 3
+/// The end of a table cell.
+pub const BREAK_CELL: u8 = 4
+/// The end of a line that has to stay one, such as a table row, a list item or a line of code.
+pub const BREAK_LINE: u8 = 5
+/// The end of a paragraph, heading or the like.
+pub const BREAK_BLOCK: u8 = 6
+
+/// A part of a page. Parts come in reading order, each followed by those in it, which are one or more deeper.
+pub struct Node {
+    pub role: Role,
+    /// 1 to 6 for headings, else 0.
+    pub level: u32,
+    pub depth: u32,
+    /// The characters it holds, by number.
+    pub from: u64,
+    pub to: u64,
+    /// Around its text or its image, in points on the page as shown. Empty when it has neither.
+    pub area: Area,
+    /// What a figure or formula shows, in words.
+    pub alt: str,
+    /// Such as `en-US`; empty when the document does not say.
+    pub lang: str,
+    /// How many columns and rows of a table a cell takes.
+    pub columns: u32,
+    pub rows: u32,
+}
+
+priv const NOT_YET: u64 = 0xffff_ffff_ffff_ffff
+
+priv struct Flow {
+    priv chars: Vec<TextChar>,
+    priv scalars: Vec<u32>,
+    priv looks: Vec<Look>,
+    priv breaks: Vec<u8>,
+    priv nodes: Vec<Node>,
+    /// The nodes open now, by number.
+    priv open: Vec<u64>,
+    /// The break that comes before the next character.
+    priv want: u8,
+}
+
+priv fn flow_new() -> Flow { Flow { chars: [], scalars: [], looks: [], breaks: [], nodes: [], open: [], want: 0 } }
+
+priv fn no_area() -> Area { Area { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } }
+
+priv fn node_new(role: Role, level: u32) -> Node {
+    Node { role, level, depth: 0, from: NOT_YET, to: 0, area: no_area(), alt: "", lang: "", columns: 1, rows: 1 }
+}
+
+priv fn join_areas(a: Area, b: Area) -> Area {
+    if !(a.x1 > a.x0) { return b }
+    if !(b.x1 > b.x0) { return a }
+    Area { x0: std.num.min<f64>(a.x0, b.x0), y0: std.num.min<f64>(a.y0, b.y0), x1: std.num.max<f64>(a.x1, b.x1), y1: std.num.max<f64>(a.y1, b.y1) }
+}
+
+priv fn need_break(mut f: Flow, kind: u8) { if kind > f.want { f.want = kind } }
+
+/// The break between paragraphs where the flow is now: within a cell or a list item they stay together.
+priv fn inner_break(f: Flow) -> u8 {
+    for k in 0..f.open.len() {
+        match f.nodes[f.open[f.open.len() - 1 - k]].role {
+            .Cell | .HeaderCell => return BREAK_WRAP,
+            .ListItem | .ContentsItem => return BREAK_LINE,
+            _ => {},
+        }
+    }
+    BREAK_BLOCK
+}
+
+priv fn open_node(mut f: Flow, move n: Node) {
+    let kind: u8 = match n.role {
+        .Group | .Label => BREAK_NONE,
+        .Row | .ListItem | .ContentsItem => BREAK_LINE,
+        .Cell | .HeaderCell => BREAK_NONE,
+        _ => inner_break(f),
+    }
+    need_break(mut f, kind)
+    n.depth = f.open.len().to_u32()
+    f.nodes.push(move n)
+    f.open.push(f.nodes.len() - 1)
+}
+
+priv fn close_node(mut f: Flow) {
+    let .Some(i) = (try f.open.pop()).ok() else { return }
+    let end = f.chars.len()
+    if f.nodes[i].from == NOT_YET { f.nodes[i].from = end }
+    f.nodes[i].to = end
+    let area = f.nodes[i].area
+    for k in f.nodes[i].from..end {
+        let c = f.chars[k]
+        if c.x1 > c.x0 && c.y1 > c.y0 { area = join_areas(area, Area { x0: c.x0.to_f64(), y0: c.y0.to_f64(), x1: c.x1.to_f64(), y1: c.y1.to_f64() }) }
+    }
+    f.nodes[i].area = area
+    // Around images in it, too.
+    if f.open.len() > 0 && area.x1 > area.x0 {
+        let up = f.open[f.open.len() - 1]
+        f.nodes[up].area = join_areas(f.nodes[up].area, area)
+    }
+    let kind: u8 = match f.nodes[i].role {
+        .Group => BREAK_NONE,
+        .Label => BREAK_SPACE,
+        .Row | .ListItem | .ContentsItem => BREAK_LINE,
+        .Cell | .HeaderCell => BREAK_CELL,
+        _ => inner_break(f),
+    }
+    need_break(mut f, kind)
+}
+
+priv fn is_hyphen(c: u32) -> bool { c == '-' || c == 0xad || c == 0x2010 }
+
+priv fn is_letter(c: u32) -> bool { std.text.is_alphanumeric(std.text.Char.check(c) ?? std.text.Char(' ')) && !(c >= '0' && c <= '9') }
+
+priv fn is_small(c: u32) -> bool { is_letter(c) && (c >= 0x250 || std.text.fold_char(std.text.Char.check(c) ?? std.text.Char(' ')) == c) }
+
+/// Adds one character, after the break that is due.
+priv fn put_scalar(mut f: Flow, scalar: u32, c: TextChar, look: Look) {
+    let n = f.chars.len()
+    if f.want != BREAK_NONE && n > 0 {
+        let kind = f.want
+        if kind == BREAK_WRAP && n > 1 && is_hyphen(f.scalars[n - 1]) && is_letter(f.scalars[n - 2]) && is_small(scalar) { kind = BREAK_JOIN }
+        let last = f.chars[n - 1]
+        if !(kind == BREAK_SPACE && is_blank(f.scalars[n - 1])) {
+            f.chars.push(TextChar { offset: 0, len: 1, x0: last.x1, y0: last.y1, x1: last.x1, y1: last.y1 })
+            f.scalars.push(if kind == BREAK_SPACE { ' ' } else if kind == BREAK_CELL { '\t' } else { '\n' })
+            f.looks.push(f.looks[n - 1])
+            f.breaks.push(kind)
+        }
+    }
+    f.want = BREAK_NONE
+    // The innermost ones that have nothing yet begin here.
+    for k in 0..f.open.len() {
+        let i = f.open[f.open.len() - 1 - k]
+        if f.nodes[i].from != NOT_YET { break }
+        f.nodes[i].from = f.chars.len()
+    }
+    f.chars.push(c)
+    f.scalars.push(scalar)
+    f.looks.push(look)
+    f.breaks.push(BREAK_NONE)
+}
+
+/// Adds the characters `from..to` of `t`, without line ends and with no more than one space in a row.
+priv fn put_range(mut f: Flow, t: PageText, from: u64, to: u64, wrap: u8) {
+    for i in from..to {
+        let c = t.scalars[i]
+        if c == '\n' { need_break(mut f, wrap); continue }
+        if is_blank(c) && (f.chars.is_empty() || f.want != BREAK_NONE) { if f.want == BREAK_NONE { need_break(mut f, BREAK_SPACE) }; continue }
+        put_scalar(mut f, c, t.chars[i], t.looks[i])
+    }
+}
+
+/// Makes the page's text what the flow holds.
+priv fn finish_flow(mut f: Flow, mut t: PageText) {
+    while !f.open.is_empty() { close_node(mut f) }
+    let text = std.bytes.Bytes.with_capacity(f.chars.len() + 16)
+    for i in 0..f.chars.len() {
+        f.chars[i].offset = text.len().to_u32()
+        f.chars[i].len = text.push_scalar(f.scalars[i]).to_u32()
+    }
+    t.text = move text
+    t.chars = std.mem.take(mut f.chars)
+    t.scalars = std.mem.take(mut f.scalars)
+    t.looks = std.mem.take(mut f.looks)
+    t.breaks = std.mem.take(mut f.breaks)
+    t.nodes = std.mem.take(mut f.nodes)
+    t.glyphs.clear()
+}

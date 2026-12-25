@@ -7,19 +7,20 @@ use gpui::{
     Window,
 };
 
-use crate::view::{PdfEvent, PdfView};
+use crate::view::{PdfEvent, PdfView, PdfWords};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel { Pages, Outline, Layers, Hits }
 
 impl Panel {
-    fn title(self) -> &'static str {
+    fn title(self, words: &PdfWords) -> SharedString {
         match self {
-            Panel::Pages => "Pages",
-            Panel::Outline => "Outline",
-            Panel::Layers => "Layers",
-            Panel::Hits => "Results",
+            Panel::Pages => &words.pages,
+            Panel::Outline => &words.outline,
+            Panel::Layers => &words.layers,
+            Panel::Hits => &words.results,
         }
+        .clone()
     }
 }
 
@@ -210,7 +211,7 @@ impl PdfSidebar {
                 .cursor_pointer()
                 .when(pdf.current_hit() == Some(i), |d| d.bg(theme.selection))
                 .hover(|s| s.bg(theme.text.opacity(0.08)))
-                .child(div().text_xs().text_color(theme.text.opacity(0.7)).child(format!("Page {}", pdf.page_name(hit.page))))
+                .child(div().text_xs().text_color(theme.text.opacity(0.7)).child(pdf.words().page(&pdf.page_name(hit.page))))
                 .child(
                     div()
                         .flex()
@@ -264,13 +265,13 @@ impl Render for PdfSidebar {
         let panel = self.panel;
         let tabs = panels.into_iter().map(|p| {
             div()
-                .id(p.title())
+                .id(("panel", p as usize))
                 .px_2()
                 .py_1()
                 .cursor_pointer()
                 .border_b_2()
                 .border_color(if p == panel { theme.text } else { theme.text.opacity(0.0) })
-                .child(p.title())
+                .child(p.title(pdf.words()))
                 .on_click(cx.listener(move |side, _, _, cx| side.show(p, cx)))
         });
         div()
@@ -283,7 +284,7 @@ impl Render for PdfSidebar {
             .child(div().flex().flex_none().border_b_1().border_color(theme.border).children(tabs))
             .child(
                 uniform_list(
-                    panel.title(),
+                    ("list", panel as usize),
                     count,
                     cx.processor(move |side: &mut Self, rows, window, cx| match panel {
                         Panel::Pages => side.page_rows(rows, window, cx),

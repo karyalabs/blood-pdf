@@ -1,0 +1,214 @@
+/// Turns the coefficients of JPEG blocks into samples, and channels into colors, eight and sixteen at a time.
+namespace pdfrender
+
+/// The same bits as sixteen halves, the lower one of each lane first.
+@inline(always)
+priv fn halves(v: simd<i32, 8>) -> simd<i16, 16> {
+    let b: [u8; 32] = [0; 32]
+    v.store(mut b[0..32], 0)
+    std.simd.i16x16.load(b[0..32], 0)
+}
+
+@inline(always)
+priv fn wholes(v: simd<i16, 16>) -> simd<i32, 8> {
+    let b: [u8; 32] = [0; 32]
+    v.store(mut b[0..32], 0)
+    std.simd.i32x8.load(b[0..32], 0)
+}
+
+/// `a` in the lower half of each lane and `b` in the upper.
+@inline(always)
+@overflow(wrap)
+priv fn paired(a: simd<i32, 8>, b: simd<i32, 8>) -> simd<i16, 16> { halves((a & lanes(0xffff)) | (b << lanes(16))) }
+
+@inline(always)
+priv fn two_rows(c: [i16], q: [i16], a: u64, b: u64) -> simd<i16, 16> {
+    let x = times_row(c, q, a).to_array()
+    let y = times_row(c, q, b).to_array()
+    std.simd.i16x16.from_array([x[0], y[0], x[1], y[1], x[2], y[2], x[3], y[3], x[4], y[4], x[5], y[5], x[6], y[6], x[7], y[7]])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn times_row(c: [i16], q: [i16], row: u64) -> simd<i16, 8> { std.simd.i16x8.load_slice(c, row * 8) * std.simd.i16x8.load_slice(q, row * 8) }
+
+/// `a` times the lower halves plus `b` times the upper ones.
+@inline(always)
+@overflow(wrap)
+priv fn blend_pair(p: simd<i16, 16>, a: i16, b: i16) -> simd<i32, 8> {
+    std.simd.i16x16.madd(p, std.simd.i16x16.from_array([a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b]))
+}
+
+/// One direction of the transform, over rows 0 and 4, 2 and 6, 1 and 3, 5 and 7. The factors are libjpeg's, with its sums
+/// multiplied out. `few` says that rows 4 to 7 are zero.
+@inline(always)
+@overflow(wrap)
+priv fn full_pass(p04: simd<i16, 16>, p26: simd<i16, 16>, p13: simd<i16, 16>, p57: simd<i16, 16>, few: bool, shift: i32) -> [simd<i32, 8>; 8] {
+    let n = lanes(shift)
+    let e0 = blend_pair(p04, 8192, 8192) + lanes(1i32 << (shift - 1))
+    let e1 = if few { e0 } else { blend_pair(p04, 8192, -8192) + lanes(1i32 << (shift - 1)) }
+    let t3 = blend_pair(p26, 10703, 4433)
+    let t2 = blend_pair(p26, 4433, -10704)
+    let o3 = blend_pair(p13, 11363, 9633)
+    let o2 = blend_pair(p13, 9633, -2259)
+    let o1 = blend_pair(p13, 6437, -11362)
+    let o0 = blend_pair(p13, 2260, -6436)
+    if !few {
+        o3 = o3 + blend_pair(p57, 6437, 2260)
+        o2 = o2 + blend_pair(p57, -11362, -6436)
+        o1 = o1 + blend_pair(p57, 2261, 9633)
+        o0 = o0 + blend_pair(p57, 9633, -11363)
+    }
+    let a0 = e0 + t3
+    let a1 = e1 + t2
+    let a2 = e1 - t2
+    let a3 = e0 - t3
+    [(a0 + o3) >> n, (a1 + o2) >> n, (a2 + o1) >> n, (a3 + o0) >> n, (a3 - o0) >> n, (a2 - o1) >> n, (a1 - o2) >> n, (a0 - o3) >> n]
+}
+
+@inline(always)
+priv fn join_lo1(x: simd<i32, 8>, y: simd<i32, 8>) -> simd<i32, 8> {
+    let a = x.to_array()
+    let b = y.to_array()
+    std.simd.i32x8.from_array([a[0], b[0], a[1], b[1], a[4], b[4], a[5], b[5]])
+}
+
+@inline(always)
+priv fn join_hi1(x: simd<i32, 8>, y: simd<i32, 8>) -> simd<i32, 8> {
+    let a = x.to_array()
+    let b = y.to_array()
+    std.simd.i32x8.from_array([a[2], b[2], a[3], b[3], a[6], b[6], a[7], b[7]])
+}
+
+@inline(always)
+priv fn join_lo2(x: simd<i32, 8>, y: simd<i32, 8>) -> simd<i32, 8> {
+    let a = x.to_array()
+    let b = y.to_array()
+    std.simd.i32x8.from_array([a[0], a[1], b[0], b[1], a[4], a[5], b[4], b[5]])
+}
+
+@inline(always)
+priv fn join_hi2(x: simd<i32, 8>, y: simd<i32, 8>) -> simd<i32, 8> {
+    let a = x.to_array()
+    let b = y.to_array()
+    std.simd.i32x8.from_array([a[2], a[3], b[2], b[3], a[6], a[7], b[6], b[7]])
+}
+
+@inline(always)
+priv fn join_lo3(x: simd<i32, 8>, y: simd<i32, 8>) -> simd<i32, 8> {
+    let a = x.to_array()
+    let b = y.to_array()
+    std.simd.i32x8.from_array([a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]])
+}
+
+@inline(always)
+priv fn join_hi3(x: simd<i32, 8>, y: simd<i32, 8>) -> simd<i32, 8> {
+    let a = x.to_array()
+    let b = y.to_array()
+    std.simd.i32x8.from_array([a[4], a[5], a[6], a[7], b[4], b[5], b[6], b[7]])
+}
+
+@inline(always)
+priv fn held_byte(v: simd<i32, 8>) -> simd<i32, 8> {
+    let w = v + lanes(128)
+    let x = std.simd.i32x8.select(w > lanes(0), w, lanes(0))
+    std.simd.i32x8.select(x < lanes(255), x, lanes(255))
+}
+
+/// Draws a block at full size.
+@inline(never)
+@overflow(wrap)
+priv fn draw_eight(c: [i16], q: [i16], few: bool, mut to: [u8], at: u64, row: u64) {
+    let none = std.simd.i16x16.splat(0)
+    // Whether only the first four rows and columns of the block hold anything.
+    let v = if few { full_pass(two_rows(c, q, 0, 4), two_rows(c, q, 2, 6), two_rows(c, q, 1, 3), none, true, 11) }
+        else { full_pass(two_rows(c, q, 0, 4), two_rows(c, q, 2, 6), two_rows(c, q, 1, 3), two_rows(c, q, 5, 7), false, 11) }
+    // Columns 0, 1, 2, 3 in the lower halves, and 4 to 7 in the upper, of rows 0 to 3 and 4 to 7.
+    let t0 = join_lo1(v[0], v[1])
+    let t1 = join_hi1(v[0], v[1])
+    let t2 = join_lo1(v[2], v[3])
+    let t3 = join_hi1(v[2], v[3])
+    let t4 = join_lo1(v[4], v[5])
+    let t5 = join_hi1(v[4], v[5])
+    let t6 = join_lo1(v[6], v[7])
+    let t7 = join_hi1(v[6], v[7])
+    let u0 = join_lo2(t0, t2)
+    let u1 = join_hi2(t0, t2)
+    let u2 = join_lo2(t1, t3)
+    let u3 = join_hi2(t1, t3)
+    let u4 = join_lo2(t4, t6)
+    let u5 = join_hi2(t4, t6)
+    let u6 = join_lo2(t5, t7)
+    let u7 = join_hi2(t5, t7)
+    let c0 = join_lo3(u0, u4)
+    let c1 = join_lo3(u1, u5)
+    let c2 = join_lo3(u2, u6)
+    let c3 = join_lo3(u3, u7)
+    let p = if few { full_pass(halves(c0 & lanes(0xffff)), halves(c2 & lanes(0xffff)), paired(c1, c3), none, true, 18) }
+        else { full_pass(paired(c0, join_hi3(u0, u4)), paired(c2, join_hi3(u2, u6)), paired(c1, c3), paired(join_hi3(u1, u5), join_hi3(u3, u7)), false, 18) }
+    let left = (held_byte(p[0]) | (held_byte(p[1]) << lanes(8)) | (held_byte(p[2]) << lanes(16)) | (held_byte(p[3]) << lanes(24)))
+    let right = (held_byte(p[4]) | (held_byte(p[5]) << lanes(8)) | (held_byte(p[6]) << lanes(16)) | (held_byte(p[7]) << lanes(24)))
+    let a = left.to_array()
+    let b = right.to_array()
+    for y in 0..8u64 {
+        std.bytes.store_u32_le_slice(mut to, at + y * row, a[y].to_u32())
+        std.bytes.store_u32_le_slice(mut to, at + y * row + 4, b[y].to_u32())
+    }
+}
+
+/// `v` times `k`, divided by 65,536 and rounded.
+@inline(always)
+@overflow(wrap)
+priv fn scaled_by(v: simd<i16, 16>, k: i16) -> simd<i16, 16> { high_halves(blend_pair(v, k, 0), blend_pair(v, 0, k)) }
+
+@inline(always)
+@overflow(wrap)
+priv fn high_halves(even: simd<i32, 8>, odd: simd<i32, 8>) -> simd<i16, 16> {
+    let round = lanes(32768)
+    halves((((even + round) >> lanes(16)) & lanes(0xffff)) | ((odd + round) & lanes(-65536)))
+}
+
+@inline(always)
+priv fn held_half(v: simd<i16, 16>) -> simd<i16, 16> {
+    let none = std.simd.i16x16.splat(0)
+    let most = std.simd.i16x16.splat(255)
+    let x = std.simd.i16x16.select(v > none, v, none)
+    std.simd.i16x16.select(x < most, x, most)
+}
+
+/// Puts the channels of `w` pixels together, as RGB or as the inks. `to` has room for sixteen pixels more, and so have the
+/// lines for sixteen samples.
+@inline(never)
+@overflow(wrap)
+priv fn join_line(lines: [Vec<u8>; 4], w: u64, inks: bool, ycc: bool, mut to: [u8]) {
+    let l0 = lines[0].view_of()
+    let l1 = lines[1].view_of()
+    let l2 = lines[2].view_of()
+    let l3 = if inks { lines[3].view_of() } else { l0 }
+    let full = std.simd.i16x16.splat(255)
+    let x: u64 = 0
+    while x < w {
+        let r = std.simd.i16x16.widen_u8(std.simd.u8x16.load(l0, x))
+        let g = std.simd.i16x16.widen_u8(std.simd.u8x16.load(l1, x))
+        let b = std.simd.i16x16.widen_u8(std.simd.u8x16.load(l2, x))
+        if ycc {
+            let y = r
+            let cb = g - std.simd.i16x16.splat(128)
+            let cr = b - std.simd.i16x16.splat(128)
+            // libjpeg's factors, of 65,536 parts, less what is whole.
+            r = held_half(y + cr + scaled_by(cr, 26345))
+            let even = paired(wholes(cb), wholes(cr))
+            let odd = halves(((wholes(cb) >> lanes(16)) & lanes(0xffff)) | (wholes(cr) & lanes(-65536)))
+            g = held_half(y - cr + high_halves(blend_pair(even, -22554, 18734), blend_pair(odd, -22554, 18734)))
+            b = held_half(y + cb + cb + scaled_by(cb, -14942))
+            // Inks are what is left of the color.
+            if inks { r = full - r; g = full - g; b = full - b }
+        }
+        let a = if inks { std.simd.i16x16.widen_u8(std.simd.u8x16.load(l3, x)) } else { full }
+        let p = (r | (g << std.simd.i16x16.splat(8))).to_array()
+        let q = (b | (a << std.simd.i16x16.splat(8))).to_array()
+        std.simd.i16x16.from_array([p[0], q[0], p[1], q[1], p[2], q[2], p[3], q[3], p[4], q[4], p[5], q[5], p[6], q[6], p[7], q[7]]).store(mut to, x * 4)
+        std.simd.i16x16.from_array([p[8], q[8], p[9], q[9], p[10], q[10], p[11], q[11], p[12], q[12], p[13], q[13], p[14], q[14], p[15], q[15]]).store(mut to, x * 4 + 32)
+        x += 16
+    }
+}

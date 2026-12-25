@@ -132,9 +132,10 @@ priv fn on_text(k: AnnotationKind) -> bool { k is .Highlight | .Underline | .Squ
 /// fields and what this module cannot write are left out.
 pub fn Document.annotations(mut d: Document, data: [u8], index: u64) -> Vec<Annotation> fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
-    let view = page_view(bytes, mut d.doc, d.pages[index])?
+    let info = d.pages.at(bytes, mut d.doc, index)?
+    let view = page_view(bytes, mut d.doc, info)?
     let out: Vec<Annotation> = []
-    for e in marks_on(bytes, mut d.doc, d.marks, d.pages[index]) {
+    for e in marks_on(bytes, mut d.doc, d.marks, info) {
         if move ((try annotation_of(bytes, mut d.doc, e, view)).ok() ?? .None) is .Some(a) { out.push(move a) }
     }
     out
@@ -253,8 +254,9 @@ priv fn da_parts(da: str) -> (f64, Option<u32>) {
 /// Puts `a` on page `index`, above what is there, and answers its number. Fails for a kind that needs points and has none.
 pub fn Document.add_annotation(mut d: Document, data: [u8], index: u64, a: Annotation) -> u64 fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
-    let view = page_view(bytes, mut d.doc, d.pages[index])?
-    let before = marks_on(bytes, mut d.doc, d.marks, d.pages[index])
+    let info = d.pages.at(bytes, mut d.doc, index)?
+    let view = page_view(bytes, mut d.doc, info)?
+    let before = marks_on(bytes, mut d.doc, d.marks, info)
     if a.reply_to != 0 && find_mark(before.view_of(), a.reply_to).is_none() { fail no_annotation() }
     let key = ADDED_KEYS + d.marks.added
     let text = new_mark(a, view, key)?
@@ -271,8 +273,9 @@ pub fn Document.add_annotation(mut d: Document, data: [u8], index: u64, a: Annot
 pub fn Document.change_annotation(mut d: Document, data: [u8], a: Annotation) fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let (index, i) = d.find_annotation(data, a.id)?
-    let view = page_view(bytes, mut d.doc, d.pages[index])?
-    let before = marks_on(bytes, mut d.doc, d.marks, d.pages[index])
+    let info = d.pages.at(bytes, mut d.doc, index)?
+    let view = page_view(bytes, mut d.doc, info)?
+    let before = marks_on(bytes, mut d.doc, d.marks, info)
     let .Some(now) = annotation_of(bytes, mut d.doc, before[i], view)? else { fail no_annotation() }
     let .Some(text) = changed_mark(bytes, mut d.doc, before[i].id, now, a, view)? else { return }
     let after = before.clone()
@@ -285,7 +288,8 @@ pub fn Document.change_annotation(mut d: Document, data: [u8], a: Annotation) fa
 pub fn Document.delete_annotation(mut d: Document, data: [u8], id: u64) fails { pdf.Error } {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     let (index, _) = d.find_annotation(data, id)?
-    let before = marks_on(bytes, mut d.doc, d.marks, d.pages[index])
+    let info = d.pages.at(bytes, mut d.doc, index)?
+    let before = marks_on(bytes, mut d.doc, d.marks, info)
     let gone: Set<u64> = Set.new()
     gone.insert(id)
     // An answer can stand before what it answers.
@@ -311,7 +315,10 @@ pub fn Document.undo_annotation(mut d: Document, data: [u8], redo: bool) -> Opti
     let page = step.page
     d.marks.pages.insert(page, if redo { step.after.clone() } else { step.before.clone() })
     if redo { d.marks.done.push(move step) } else { d.marks.undone.push(move step) }
-    let index = for i in 0..d.pages.len() { if d.pages[i].obj_num == page { break Option<u64>.Some(i) } } else { .None }
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let _ = try d.pages.walk(bytes, mut d.doc)
+    let all = d.pages.list()
+    let index = for i in 0..all.len() { if all[i].obj_num == page { break Option<u64>.Some(i) } } else { .None }
     if index is .Some(i) { d.show_marks(data, i) }
     index
 }
@@ -333,7 +340,8 @@ priv fn Document.find_annotation(mut d: Document, data: [u8], id: u64) -> (u64, 
     let first = if d.loaded is .Some(l) { l.index } else { 0 }
     for k in 0..d.pages.len() {
         let index = (first + k) % d.pages.len()
-        let list = marks_on(bytes, mut d.doc, d.marks, d.pages[index])
+        let info = d.pages.at(bytes, mut d.doc, index)?
+        let list = marks_on(bytes, mut d.doc, d.marks, info)
         let .Some(i) = find_mark(list.view_of(), id) else { continue }
         if mark_kind(bytes, mut d.doc, list[i].id) is .Other { break }
         return (index, i)
@@ -342,7 +350,9 @@ priv fn Document.find_annotation(mut d: Document, data: [u8], id: u64) -> (u64, 
 }
 
 priv fn Document.change_marks(mut d: Document, data: [u8], index: u64, move before: Vec<MarkEntry>, move after: Vec<MarkEntry>) {
-    let page = d.pages[index].obj_num
+    let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
+    let .Some(info) = (try d.pages.at(bytes, mut d.doc, index)).ok() else { return }
+    let page = info.obj_num
     d.marks.pages.insert(page, after.clone())
     d.marks.undone.clear()
     d.marks.done.push(MarkStep { page, before: move before, after: move after })
@@ -354,7 +364,8 @@ priv fn Document.show_marks(mut d: Document, data: [u8], index: u64) {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     if d.loaded is .Some(l) { if l.index != index { return } } else { return }
     need_form(mut d.form, bytes, mut d.doc)
-    let annots = page_appearances(bytes, mut d.doc, d.form, d.marks, d.pages[index], d.r.layers)
+    let .Some(info) = (try d.pages.at(bytes, mut d.doc, index)).ok() else { return }
+    let annots = page_appearances(bytes, mut d.doc, d.form, d.marks, info, d.r.layers)
     if move std.mem.take(mut d.loaded) is .Some(l) { l.annots = move annots; d.loaded = .Some(move l) }
 }
 

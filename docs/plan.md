@@ -27,6 +27,19 @@ by Poppler as reference, pixel difference and text match per file.
    page at 2x at or under hayro on the same machine: met with two threads, and about level with one (36 ms
    against 36 on the Linux VM; not yet timed again on a Mac). See "Speed" in `docs/evaluation.md`.
 
+## Opening files
+
+`pdf/` is a changed copy of the reading half of Blood's `pkg/pdf`. A part of the cross-reference table with 1,024 rows or more stays
+where it is, and a row is read when its object is asked for (`pdf/xref.blood`). In a file with 4,096 objects or more, a page is found through the
+`/Count`s of the tree, which are checked at the top when the file is opened; when they turn out wrong the whole tree is walked
+(`pdf/pages.blood`). So a file with damage in a page nobody looks at opens, and the damage is mended when that page is asked for.
+Links, the outline and form fields still walk the whole tree the first time.
+
+The command line tool maps the file, so only what a page needs is read from the disk. Files may be larger than 512 MB; copies made to mend or
+decrypt one may not. Once 64 MB of objects are held, the next page starts over with an empty store (`Document.slim`).
+
+`tools/make_big_pdfs.py` writes the large files that the numbers in `docs/evaluation.md` come from.
+
 ## Text
 
 `render/pdffont.blood` finds the glyph, width and text of each character code. Glyphs are paths,
@@ -188,7 +201,31 @@ page as we do. Its copies of the pdf.js and PDFBox test files open in qpdf and P
 
 Handles number what is added in order, so the Rust crate brings each thread's handle up to date by making the same changes again.
 
+In the viewer, `viewer/marking.blood` has the tools, the picked annotation, the box for its text and the list of comments, and
+`viewer/layout/marks.blood` the geometry, tested without a window. A drag only draws an outline; the document changes once, when the button
+comes up, and the tiles under what changed are drawn again. Marking uses the text selection, so it follows words and lines. No author is
+written, since the viewer does not ask for a name.
+
 Left out for now: attaching files, pictures as stamps, rich text, callouts, and cloudy borders.
+
+## Changing pages
+
+`render/newfile.blood` writes a new file from pages of others, for reordering, deleting, turning, inserting, extracting, splitting and merging.
+Unlike `Document.save`, which adds to the original, it starts from nothing: `assemble.blood` copies only what the taken pages reach, so a deleted
+page is gone from the file. The first document gives the details, layers and settings; later ones add their outline, fields and attachments.
+Fields of the same name get a new one. Streams that are the same are stored once, and small objects are packed together. Neither original changes.
+
+`attach.blood` lists, reads, adds and leaves out attachments, `details.blood` sets the document's details and outline, and `relock.blood` its password
+(AES, 256 bits). A file keeps the password it had unless told otherwise. `shrink.blood` makes a smaller copy by compressing again, and on request
+brings color images down to a resolution, as JPEGs, but only when that is smaller. C has these as `pdfr_edit_*` (`edit_cabi.blood`), Rust as `NewFile`, and the command
+line as `edit`. The random bytes a password needs come from the caller, since `render/` has no way to ask the system.
+
+A signature can't hold in a file that is written anew, so its value is left out and the field stays. So is the XML copy of a form.
+What was filled in or annotated has to be saved first; `NewFile` in Rust does that by itself.
+
+`tools/check_edits.py` puts files through eight edits, compares pages with the original as PDFium and MuPDF draw them, and has Poppler read the result.
+
+Left out for now: files both damaged and encrypted keep no password, and fonts are not cut down to the letters used.
 
 ## Encryption
 
@@ -217,6 +254,15 @@ Trust and the time come from the host (`hosttrust/`): the system's certificates,
 asked over the network. RSA is in `sign/rsa.blood`, because Blood's `pkg/tls` has it only as TLS allows it; it passes the 1,349 Wycheproof
 vectors that `tools/wycheproof.py` runs. The elliptic curves P-256 and P-384 are Blood's own, and so are Ed25519 and the digests. None of
 this has been audited.
+
+Signing adds to the file, so signatures it already has stay valid. `sign/keys.blood` reads a key with its certificates from `.p12` or PEM,
+also the old Triple DES and RC2 forms that a Mac's keychain writes. `render/sign_place.blood` writes the field, what it shows, and a
+gap; `sign/make.blood` fills the gap with a PAdES baseline (B-B) signature, after it has checked that signature itself. Signing is refused with a certificate that ran out or
+does not fit the key, and for a document that was certified as final. It puts no timestamp in, because that takes the network.
+
+`tools/check_signatures.py` makes throwaway certificates and compares both directions with pyHanko and pdfsig: 28 files that pyHanko
+signed, changed and tampered with, and 20 that blood-pdf signed, among them encrypted, turned, compressed and already signed ones. Poppler 24.02 cannot check
+Ed25519, and pyHanko calls a note added later a forbidden change where we say "unsure".
 
 Left out: other curves such as P-521 and Brainpool, limits on names in certificates, changes to encrypted files after signing (reported
 as not known), and several signers in one signature.
@@ -264,7 +310,40 @@ its own, at least as high as the view, so the same code scrolls, draws and hits 
 `view/look.rs` has what changes the looks and not the file: rows, turned pages, paper colors, layers, presentation, and small pictures of pages for a
 list. A file's own wish for a layout and a first page is followed, but not its zoom.
 
-Left out for now: reaching links without a pointer, screen readers, and what the Blood viewer leaves out of forms.
+`view/host.rs` has what a host such as Matty sets or takes over. `set_words` puts the view's texts in another language. With
+`set_host_controls` the host draws the search and password boxes with its own controls and feeds them through `search_for`, `search_summary`,
+`unlock` and `notice`. `set_time_limit` gives up a file that keeps a thread busy for too long: a thread cannot be stopped, so the view leaves it
+behind and drops the document, unless something was filled in. Memory has no such limit. Escape and Find go on to the host when the view has no use for them.
+
+`stops.rs` reaches links with the keyboard: Tab goes to the next link or field on any page, Enter follows a link, Escape leaves it, and past
+the last one the keyboard goes on to what follows the view. In a field, Tab stays with the fields.
+
+`access.rs` lays a node over each part of the pages around the view for screen readers: headings with their level, paragraphs, lists, tables
+with rows and columns, figures with their description, links and fields. They come from `Document::structure`, off the main thread, and only
+once something has asked the window for them. Page numbers and other decoration are left out. The tree is tested; it has not been tried with
+VoiceOver, NVDA or Orca.
+
+Left out for now: what the Blood viewer leaves out of forms.
+
+## Structure and reading order
+
+`Document.page_text` gives a page in reading order and says what its parts are (`PageText.nodes`): headings, paragraphs, lists,
+tables with rows and cells, figures with their description, code, and decoration such as page numbers. `PageText.breaks` says how
+each space and line end splits the text, so that `copied` can put paragraphs and hyphenated words together again.
+
+In a tagged document `render/tags.blood` reads the structure once and `render/arrange.blood` puts each piece of marked content
+where the structure has it. When the tags cover less than 70% of a page's characters they are not believed. Without
+tags, `render/order.blood` looks for columns: bands of the page that share a gutter and have running text on both sides of it are
+read one column after the other. `render/blocks.blood` then tells headings by size and weight, lists by their bullets and numbers,
+tables by pieces that stand under each other, and paragraphs by spacing, indents and short last lines.
+
+`Document.export` writes pages as plain text, Markdown or HTML, also from C (`pdfr_export`), Rust (`Document::export`) and the command line
+(`blood-pdf FILE 0 markdown`). Links keep only web, mail and phone addresses.
+
+Left out for now: tables told by their ruling lines, headings that keep one level through a whole document without tags, images in
+the exported files, and the header cells that a cell of a tagged table names.
+
+`tools/compare_text.py` compares the words and their order with PDFium, MuPDF and pdftotext.
 
 ## Damaged files
 
@@ -288,6 +367,11 @@ annotations of the ones that are off, in the text layer too. Membership dictiona
 text, links, fields and destinations follow, so a viewer only asks again and drops its tiles. `recolor` puts drawn pixels on paper
 of another color; with dark paper, light and dark trade places and hues stay. `Document.opening` says how the file asks to be opened:
 layout, side panel, full screen, reading direction, and where to start. In Rust these are `turn_view`, `Bitmap::recolor` and `opening`.
+
+`render/print.blood` holds what printing needs. `Document.permissions` is what the author allows: everything once the owner's password
+opened the file. `Document.print_copy` is the file as it is now without its encryption, since CUPS opens no encrypted PDF. In the GPUI view,
+`printer.rs` hands that copy to `lp`, with each choice as an argument of its own and never through a shell. Windows has no `lp`, so printing
+there is still to do. A file that allows printing only for drafts prints like any other.
 
 What other viewers can do and we can't yet is listed in `docs/features.md`.
 

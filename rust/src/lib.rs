@@ -1,16 +1,22 @@
 //! Safe Rust API over the Blood PDF renderer. All `unsafe` lives in this file.
 
 mod annotate;
+mod edit;
 mod fonts;
 mod form;
 mod look;
 mod navigate;
+mod print;
+mod structure;
 mod text;
 
 pub use annotate::{Annotation, AnnotationId, AnnotationKind, LineEnd};
+pub use edit::{Attachment, Detail, NewFile, Pick};
 pub use form::{Field, FieldId, FieldKind, FieldValue};
 pub use look::{Layer, Opening, PageLayout, SidePanel};
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
+pub use print::Permissions;
+pub use structure::{Break, Format, Part, Role, Structure, Style};
 pub use text::{find, find_with, FindOptions, PageText, Rect};
 
 use std::sync::{Arc, Mutex};
@@ -35,6 +41,8 @@ mod ffi {
             offsets: *mut u32, offsets_len: usize, boxes: *mut f32, boxes_len: usize,
         ) -> i64;
         pub fn pdfr_links(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
+        pub fn pdfr_structure(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
+        pub fn pdfr_export(handle: u64, p: *const u8, n: usize, from: u64, to: u64, format: u32) -> i64;
         pub fn pdfr_outline(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_page_labels(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_info(handle: u64, p: *const u8, n: usize) -> i64;
@@ -44,6 +52,8 @@ mod ffi {
         pub fn pdfr_set_picked(handle: u64, p: *const u8, n: usize, id: u64, rows: *const u32, rows_len: usize) -> i64;
         pub fn pdfr_save(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_copy(handle: u64, p: *const u8, n: usize, out: *mut u8, out_len: usize) -> i64;
+        pub fn pdfr_permissions(handle: u64, p: *const u8, n: usize) -> i64;
+        pub fn pdfr_print_copy(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_layers(handle: u64, p: *const u8, n: usize) -> i64;
         pub fn pdfr_show_layer(handle: u64, p: *const u8, n: usize, i: u64, shown: u32) -> i64;
         pub fn pdfr_turn_view(handle: u64, p: *const u8, n: usize, quarters: i32) -> i64;
@@ -391,6 +401,21 @@ impl Document {
         Ok(PageText { chars: chars.collect(), text: String::from_utf8(text).map_err(|_| Error::Internal)? })
     }
 
+    /// The parts of `page` in reading order: headings, paragraphs, lists, tables and figures. They are the document's own when it
+    /// is tagged, and worked out from the page when it is not. The text is that of [`Document::text`].
+    pub fn structure(&self, page: usize) -> Result<Structure, Error> {
+        // SAFETY: as in `links`.
+        let record = self.record(|h, p, n| unsafe { ffi::pdfr_structure(h, p, n, page as u64) })?;
+        structure::read(&record).ok_or(Error::Internal)
+    }
+
+    /// Some pages as plain text, Markdown or an HTML page. Paragraphs that a page's end cuts are put together.
+    pub fn export(&self, pages: std::ops::Range<usize>, format: Format) -> Result<String, Error> {
+        // SAFETY: as in `links`.
+        let text = self.record(|h, p, n| unsafe { ffi::pdfr_export(h, p, n, pages.start as u64, pages.end as u64, format as u32) })?;
+        String::from_utf8(text).map_err(|_| Error::Internal)
+    }
+
     /// The links of `page`. Where two overlap, the later one is on top.
     pub fn links(&self, page: usize) -> Result<Vec<Link>, Error> {
         // SAFETY: the document's bytes are valid for the call and read-only.
@@ -520,8 +545,15 @@ impl Document {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_without_a_password_may_be_printed_as_it_is() {
+        let doc = Document::open(sample()).unwrap();
+        assert_eq!(doc.permissions(), Ok(Permissions::ALL));
+        assert_eq!(doc.print_copy(), Ok(sample()));
+    }
 
     #[test]
     fn strips_drawn_in_parallel_make_the_same_page() {
@@ -553,7 +585,7 @@ mod tests {
         file_of(&objects)
     }
 
-    fn file_of(objects: &[String]) -> Vec<u8> {
+    pub(crate) fn file_of(objects: &[String]) -> Vec<u8> {
         let mut out = String::from("%PDF-1.4\n");
         let mut offsets = Vec::new();
         for (i, o) in objects.iter().enumerate() {
@@ -610,6 +642,18 @@ mod tests {
         assert!((r.x0 - 50.0).abs() < 0.01 && r.x1 > 80.0 && r.y0 < 45.0 && r.y1 > 60.0 && r.y1 < 70.0, "{r:?}");
         assert_eq!(t.offset_at(r.x0 + 1.0, 55.0), Some(10));
         assert_eq!(doc.text(1).err(), Some(Error::NoSuchPage));
+    }
+
+    #[test]
+    fn parts_copy_whole_words_and_export() {
+        let line = |y: i32, s: &str| format!("BT /F 10 Tf 10 {y} Td ({s}) Tj ET ");
+        let doc = Document::open(one_page(&(line(80, "One para-") + &line(68, "graph here.") + &line(30, "Two.")))).unwrap();
+        let s = doc.structure(0).unwrap();
+        assert_eq!(s.text, doc.text(0).unwrap().text);
+        assert_eq!(s.parts.iter().map(|p| p.role).collect::<Vec<_>>(), [Role::Paragraph, Role::Paragraph]);
+        assert_eq!(s.copied(0..s.text.len()), "One paragraph here.\n\nTwo.");
+        assert_eq!(doc.export(0..1, Format::Markdown).unwrap(), "One paragraph here.\n\nTwo.\n");
+        assert!(doc.export(0..1, Format::Html).unwrap().contains("<p>One paragraph here.</p>"));
     }
 
     #[test]

@@ -59,6 +59,7 @@ priv fn legacy_size(kind: CodeKind, lead: u8) -> u64 {
 /// `chars[row][cell]` of a set of 94 by 94, both counted from 0. None when nothing is there.
 /// Reads one of the tables of `cjk_data.blood`.
 priv fn unpack_chars(packed: [u8]) -> Vec<u16> {
+    if !has_east_asian() { return [] }
     let steps = std.compress.deflate.inflate_raw(packed, 65536) catch { _ => return [] }
     let out: Vec<u16> = []
     let last: i32 = 0
