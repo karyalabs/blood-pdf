@@ -6,7 +6,7 @@ python3 bench/run.py
 
 One command: it downloads the other engines, builds a driver around each, downloads the test files, checks who draws what
 right, times everything, and writes `bench/work/report.md` and `results.json` with every single sample. It needs git, make,
-clang, Python 3.9 or newer, Rust, Blood 0.0.22 and Node. It takes about an hour at the default size; `--per-source 5 --rounds 3` is a
+clang, Python 3.9 or newer, Rust, Blood 0.0.22 and Node. It takes a few hours at the default size; `--per-source 5 --rounds 3` is a
 short run. The latest report is in [RESULTS.md](RESULTS.md).
 
 Do you think the files were picked to suit us? `--seed anything-you-like` draws others from the same sources, `--per-source 0`
@@ -73,7 +73,8 @@ It lists every file with every engine's time, and the pages we get wrong.
 
 12 test suites of projects that read PDFs, at fixed commits. From each, `run.py` takes the 25 files whose path has the lowest SHA-256 with the seed, so
 nobody chose them. pdf.js's and PDFBox's files are reported apart, because we tuned on them; so did hayro's author. The other ten we never
-tuned on. A file that is in both groups counts as tuned on. Left out: veraPDF's 2,906 and iText's 7,116 files, nearly all of them tiny pages made
+tuned on. A file that is in both groups counts as tuned on. So does every file whose result we have read, because we then went on to fix
+what it showed: [looked-at.txt](looked-at.txt) lists them, and they are measured on top of the 25. Left out: veraPDF's 2,906 and iText's 7,116 files, nearly all of them tiny pages made
 by a program to test one rule, and hayro's own suite.
 
 ## What is wrong with it
