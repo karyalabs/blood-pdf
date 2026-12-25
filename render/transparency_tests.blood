@@ -70,6 +70,31 @@ test "in a knockout group each object replaces the one before" {
     }
 }
 
+test "a large group looks the same in strips as drawn whole" {
+    let body = "1 0 0 rg 1 1 17 18 re f q 3 2 12 15 re W n 0 0.6 0 rg 0 0 m 20 9 l 4 20 l h f Q 0 0 1 RG 2 w 2 18 m 18 3 l S"
+    for (entries, state) in [("/K true", "/ca 0.5"), ("", "/ca 0.7/BM/Multiply"), ("/I true", "/BM/Difference")] {
+        let seen: Vec<Vec<u8>> = []
+        // A name anywhere in the content keeps it in one piece.
+        for more in ["", " /Whole gs"] {
+            let file = page_with("/ExtGState<</G<<$state>>>>/XObject<</F 5 0 R>>", "0.9 0.8 0.2 rg 0 0 20 12 re f /G gs /F Do 0 g 9 9 2 2 re f", [form("/Group<</S/Transparency$entries>>", "$body$more")])
+            let d = Document.open(file.view_of())?
+            let c = d.render(file.view_of(), 0, 60.0, Tile { x: 0, y: 0, w: 1200, h: 1200 })?
+            seen.push(c.pixels.clone())
+        }
+        assert strip_rows(Px { x0: 0, y0: 0, x1: 1200, y1: 1200 }, body.len()) < 1200
+        let most: u64 = 0
+        let many: u64 = 0
+        for i in 0..seen[0].len() {
+            let (a, b) = (seen[0][i], seen[1][i])
+            let by = (if a > b { a - b } else { b - a }).to_u64()
+            if by > most { most = by }
+            if by > 0 { many += 1 }
+        }
+        // Where a slanted edge starts counting from differs, and with it now and then the last bit.
+        assert most <= 1 && many < 600
+    }
+}
+
 test "blending sees nothing where the page is blank" {
     // The second entry closes the resources and gives the page itself a group. Every page is one, with or without it.
     for more in ["", ">>/Group<</S/Transparency"] {

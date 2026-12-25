@@ -307,7 +307,7 @@ priv fn new_hash(revision: u64, password: [u8], salt: [u8], user: [u8]) -> Vec<u
     let round: u64 = 0
     let last: u64 = 0
     while round < 64 || last + 32 > round {
-        let text: Vec<u8> = []
+        let text = Vec.with_capacity<u8>((password.len() + k.len() + user.len()) * 64)
         for _ in 0..64 { text.push_bytes(password); text.push_bytes(k.view_of()); text.push_bytes(user) }
         let e = pdf.cbc_encrypt(k.view_of()[0..16], pdf.load_block(k.view_of(), 16), text.view_of())
         let sum: u64 = 0

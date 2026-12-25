@@ -113,6 +113,24 @@ priv fn grouping(r: Renderer, n: u64, gs: Gs) -> Option<GroupInfo> {
     .Some(g)
 }
 
+/// Bytes of pixels in a strip of a group.
+priv const GROUP_STRIP: u64 = 1024 * 1024
+
+/// Whether content only sets colors and draws paths. All else needs a name, a string or a dictionary.
+priv fn only_paths(body: [u8]) -> bool {
+    for c in body { if c == '/' || c == '(' || c == '<' { return false } }
+    true
+}
+
+/// How many rows of a group over `at` to draw at once. Running short content again for every strip costs less than fresh memory
+/// for all of a large group.
+priv fn strip_rows(at: Px, body: u64) -> u64 {
+    let bytes = at.area() * 4
+    let rows = std.num.max<u64>(GROUP_STRIP / ((at.x1 - at.x0) * 4) / BAND, 1) * BAND
+    let all = at.y1 - at.y0
+    if bytes < GROUP_STRIP * 2 || (all / rows + 1) * body > bytes / 16 { all } else { rows }
+}
+
 /// Runs content `n` as the group `g`: on a canvas of its own, which then joins `canvas` as one object.
 priv fn run_group(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], canvas_w: u64, n: u64, g: GroupInfo, outer: Gs, inner: Gs, f: Frame) {
     let at = r.paint.bounds(inner.clip)
@@ -121,28 +139,37 @@ priv fn run_group(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8
     r.paint.settle(mut canvas, canvas_w)
     let waits = r.paint.waiting.open
     r.paint.waiting.open = false
-    let layer = clear_canvas(at)
+    let simple = only_paths(r.contents[n].body.view_of())
+    let rows = if simple { strip_rows(at, r.contents[n].body.len()) } else { at.y1 - at.y0 }
+    let layer = clear_canvas(Px { x0: at.x0, y0: at.y0, x1: at.x1, y1: at.y0 + rows })
     let view = r.paint.mix.view
-    let behind: Vec<u8> = if !g.isolated && r.contents[n].blends { backdrop(r.paint.mix, canvas, canvas_w, at) } else { [] }
-    let under = std.mem.replace(mut r.paint.mix.under, move behind)
+    let behind: Vec<u8> = if !simple && !g.isolated && r.contents[n].blends { backdrop(r.paint.mix, canvas, canvas_w, at) } else { [] }
     let knockout = r.paint.mix.knockout
     let held = at.area() * 8
     r.open += held
-    r.paint.mix.view = at
-    r.paint.mix.knockout = g.knockout
     let within = inner
     within.fill_alpha = 255
     within.stroke_alpha = 255
     within.mode = .Normal
     within.mask = 0
-    run_nested(mut r, data, mut doc, mut layer.pixels, layer.width, n, outer, within, f)
+    // Between strips the clip to the group's box has to stay.
+    let more = outer
+    more.clip = inner.clip
+    for k in 0..(at.y1 - at.y0 + rows - 1) / rows {
+        let part = Px { x0: at.x0, y0: at.y0 + k * rows, x1: at.x1, y1: std.num.min<u64>(at.y0 + (k + 1) * rows, at.y1) }
+        if k > 0 { let n = layer.pixels.len(); layer.pixels.clear(); layer.pixels.resize_u8(n, 0) }
+        r.paint.mix.view = part
+        r.paint.mix.knockout = g.knockout
+        std.mem.swap(mut r.paint.mix.under, mut behind)
+        run_nested(mut r, data, mut doc, mut layer.pixels, layer.width, n, if part.y1 < at.y1 { more } else { outer }, within, f)
+        std.mem.swap(mut r.paint.mix.under, mut behind)
+        r.paint.mix.view = view
+        r.paint.mix.knockout = knockout
+        // The clip has cut every object of the group already.
+        lay_canvas(mut r.paint, mut canvas, canvas_w, 0, layer, part, ink)
+    }
     r.open -= held
-    r.paint.mix.view = view
-    r.paint.mix.under = move under
-    r.paint.mix.knockout = knockout
     r.paint.waiting.open = waits
-    // The clip has cut every object of the group already.
-    lay_canvas(mut r.paint, mut canvas, canvas_w, 0, layer, at, ink)
 }
 
 /// The pixels of `at` as they look so far, with everything behind the group being drawn.
