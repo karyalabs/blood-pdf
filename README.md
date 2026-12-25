@@ -32,6 +32,25 @@ python3 tools/check_fonts.py /usr/share/fonts   # every glyph against FreeType
 cd rust && cargo run --release --example render -- /tmp/pdfs/vector.pdf
 ```
 
+### Leaving parts out
+
+An app that will never meet some kinds of file can be smaller. Everything is in by default; the Rust crate (and `blood-pdf-gpui`) has a Cargo
+feature for each part, so list the ones to keep:
+
+```toml
+blood-pdf = { path = "...", default-features = false, features = ["jbig2", "jpeg2000"] }
+```
+
+| Feature | Saves about | Without it |
+| --- | --- | --- |
+| `jpeg2000` | 100 KB | JPEG 2000 images are left out |
+| `brotli` | 75 KB | Brotli streams (new in 2025) are not read |
+| `jbig2` | 70 KB | JBIG2 scans are left out |
+| `east-asian` | 40 KB | Text in Shift-JIS, EUC, GBK, Big5 and UHC draws and copies only if its font and text map are in the file |
+
+Without the crate, set the same parts to `false` in `render/parts.blood`. Functions of the crate that an app does not call, such as filling in forms,
+are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.
+
 ### In a GPUI app
 
 ```sh
