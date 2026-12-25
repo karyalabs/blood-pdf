@@ -77,7 +77,8 @@ pub struct Doc {
     pub guard: Option<Guard>,
     /// The encrypted streams met so far, by where their data starts.
     pub seals: Map<u64, Seal>,
-    priv inf_scratch: std.compress.deflate.InflateScratch,
+    /// Empty until a stream is decoded: it takes 6 KB, and a small file may have none to decode.
+    priv inf_scratch: Vec<std.compress.deflate.InflateScratch>,
     priv dec_buf: Vec<u8>,
     priv dec_buf_hi: u64,
 }
@@ -106,7 +107,7 @@ priv fn empty_doc(file_size: u64) -> Doc {
         takes_locked: false,
         guard: .None,
         seals: Map.new(),
-        inf_scratch: std.compress.deflate.InflateScratch.new(),
+        inf_scratch: [],
         dec_buf: [],
         dec_buf_hi: 0u64,
     }
@@ -116,16 +117,16 @@ priv fn empty_doc(file_size: u64) -> Doc {
 /// Tracked purely without `Vec.cap()` so `parse_doc` callers remain in the `Pure` test tier.
 priv const DEC_BUF_RETAIN_LEN: u64 = 524_288u64
 
-priv fn take_dec_buf(mut doc: Doc) -> (std.compress.deflate.InflateScratch, Vec<u8>, u64) {
+priv fn take_dec_buf(mut doc: Doc) -> (Vec<std.compress.deflate.InflateScratch>, Vec<u8>, u64) {
     let hi = doc.dec_buf_hi; doc.dec_buf_hi = 0u64
-    (std.mem.replace(mut doc.inf_scratch, std.compress.deflate.InflateScratch.new()), std.mem.replace(mut doc.dec_buf, []), hi)
+    (std.mem.take(mut doc.inf_scratch), std.mem.replace(mut doc.dec_buf, []), hi)
 }
 
 priv fn note_dec_hi(hi: u64, kind: u8, dlen: u64) -> u64 {
     if kind == 1u8 { hi } else if kind == 2u8 { std.u64.MAX } else { std.num.max<u64>(hi, dlen) }
 }
 
-priv fn return_decode_scratch(mut doc: Doc, move scratch: std.compress.deflate.InflateScratch, move buf: Vec<u8>, hi: u64) {
+priv fn return_decode_scratch(mut doc: Doc, move scratch: Vec<std.compress.deflate.InflateScratch>, move buf: Vec<u8>, hi: u64) {
     doc.inf_scratch = move scratch
     if hi > 0u64 && hi <= DEC_BUF_RETAIN_LEN && (doc.dec_buf_hi > DEC_BUF_RETAIN_LEN || hi > doc.dec_buf_hi) {
         buf.clear(); doc.dec_buf = move buf; doc.dec_buf_hi = hi
@@ -186,7 +187,6 @@ priv fn parse_file(data: [u8], takes_locked: bool) -> Doc fails { Error } {
     }
     let n = doc.numbers
     doc.obj_cache = Vec.filled(n, 0u32)
-    doc.objstm_map = Vec.filled(n, 0u32)
     doc
 }
 
@@ -594,6 +594,7 @@ priv fn ensure_objstm_loaded(data: [u8], mut doc: Doc, stm_num: u32, depth: u64)
     if stm_num.to_u64() >= doc.numbers {
         fail .ObjectNotFound { obj_num: stm_num.to_u64() }
     }
+    if doc.objstm_map.is_empty() { doc.objstm_map = Vec.filled(doc.numbers, 0u32) }
     let existing = doc.objstm_map[stm_num.to_u64()]
     if existing != 0 {
         return (existing - 1).to_u64()

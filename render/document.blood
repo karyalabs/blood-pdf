@@ -33,7 +33,8 @@ pub struct Document {
     priv length: u64,
     priv doc: pdf.Doc,
     priv pages: pdf.Pages,
-    priv r: Renderer,
+    /// One, once something is drawn: it takes 4 KB, and many files are opened only to be listed or counted.
+    priv r: Vec<Renderer>,
     priv loaded: Option<LoadedPage>,
     /// What `page_text` last returned to the C interface, which hands it over in a second call.
     priv held_text: PageText,
@@ -145,11 +146,24 @@ priv fn open_fixed(data: [u8], move fixed: Option<Vec<u8>>, mended: bool) -> Doc
 priv fn open_doc(data: [u8], move fixed: Option<Vec<u8>>, mended: bool, move doc: pdf.Doc) -> Document fails { pdf.Error } {
     let bytes = if fixed is .Some(f) { f.view_of() } else { data }
     let pages = pdf.Pages.open(bytes, mut doc)?
-    let r = Renderer.new()
-    r.layers = (try load_layers(bytes, mut doc)).ok() ?? layers_none()
-    r.overprints = (try made_for_print(bytes, mut doc)).ok() ?? false
+    let layers = (try load_layers(bytes, mut doc)).ok() ?? layers_none()
+    let overprints = (try made_for_print(bytes, mut doc)).ok() ?? false
+    let r: Vec<Renderer> = []
+    if overprints || !layers.all.is_empty() {
+        need_renderer(mut r)
+        r[0].layers = move layers
+        r[0].overprints = overprints
+    }
     if pages.len() == 0 && !mended { fail .InvalidPageTree { msg: "no pages" } }
     Document { fixed: move fixed, mended, length: data.len(), doc: move doc, pages: move pages, r: move r, loaded: .None, held_text: page_text_new(0.0, 0.0), held: [], places: .None, tags: .None, form: form_blank(), marks: marks_new(), lock: .None, locked: false, rights: MAY_ALL, turned: 0 }
+}
+
+priv fn need_renderer(mut r: Vec<Renderer>) { if r.is_empty() { r.push(Renderer.new()) } }
+
+/// Shows and hides the layers of `to` as those of `from`, for two readings of one file.
+priv fn keep_shown(from: Vec<Renderer>, mut to: Vec<Renderer>) {
+    if from.is_empty() || to.is_empty() { return }
+    for i in 0..std.num.min<u64>(from[0].layers.all.len(), to[0].layers.all.len()) { to[0].layers.all[i].shown = from[0].layers.all[i].shown }
 }
 
 /// Whether the file is PDF/X. Other viewers show overprint only in those, and many other files ask for it by mistake.
@@ -191,7 +205,7 @@ priv fn Document.take_copy(mut d: Document, data: [u8], move copy: Vec<u8>) {
     std.mem.swap(mut d.r, mut new.r)
     d.pages.turned = d.turned
     // The reader may have switched some already.
-    for i in 0..std.num.min<u64>(d.r.layers.all.len(), new.r.layers.all.len()) { d.r.layers.all[i].shown = new.r.layers.all[i].shown }
+    keep_shown(new.r, mut d.r)
     d.loaded = .None
     d.places = .None
     d.tags = .None
@@ -201,7 +215,7 @@ priv fn Document.take_copy(mut d: Document, data: [u8], move copy: Vec<u8>) {
     need_work(mut d.form, bytes, mut d.doc, mut d.pages)
     for a in old.answers { if move (try answer_new(bytes, mut d.doc, d.form, a.id, a.value, true)).ok() is .Some(again) { place_answer(mut d.form, move again) } }
     d.form.now = old.now
-    d.form.work = work_blank()
+    d.form.work = []
 }
 
 /// Goes over to a clean copy when any object cannot be read.
@@ -215,16 +229,16 @@ priv fn make_sound(mut d: Document, data: [u8]) {
 /// Runs page `index` for `measure_images`, one point to a pixel.
 priv fn measure_page(mut d: Document, data: [u8], index: u64, mut nothing: svg.Canvas) {
     if (try d.load(data, index)).is_err() { return }
-    d.r.collect = true
+    d.r[0].collect = true
     d.run_loaded(data, svg.tf_identity(), 1.0, mut nothing.pixels, nothing.width)
-    d.r.collect = false
+    d.r[0].collect = false
 }
 
 /// Objects and fonts are kept once read, so going through a long document would end up with all of it in memory. This starts over
 /// when there is much of it; the host is asked for its fonts again.
 priv fn Document.slim(mut d: Document, data: [u8]) {
     // What the reader has filled in or drawn is tied to objects held here.
-    if d.doc.bytes_held() < MAX_HELD || d.r.measuring || !d.form.answers.is_empty() || !d.marks.pages.is_empty() { return }
+    if d.doc.bytes_held() < MAX_HELD || (!d.r.is_empty() && d.r[0].measuring) || !d.form.answers.is_empty() || !d.marks.pages.is_empty() { return }
     let known: Option<Lock> = if d.lock is .Some(l) { .Some(same_lock(l, l.dict)) } else { .None }
     let new = if d.fixed.is_none() && known.is_some() { (try open_locked(data, [], known)).ok() } else {
         let fixed = std.mem.take(mut d.fixed)
@@ -237,7 +251,7 @@ priv fn Document.slim(mut d: Document, data: [u8]) {
     std.mem.swap(mut d.pages, mut new.pages)
     d.pages.turned = d.turned
     std.mem.swap(mut d.r, mut new.r)
-    for i in 0..std.num.min<u64>(d.r.layers.all.len(), new.r.layers.all.len()) { d.r.layers.all[i].shown = new.r.layers.all[i].shown }
+    keep_shown(new.r, mut d.r)
     d.places = .None
     d.tags = .None
     d.form = form_blank()
@@ -292,7 +306,7 @@ pub fn Document.page_count(d: Document) -> u64 { d.pages.len() }
 /// Whether `data` can be the file this document was opened from.
 pub fn Document.matches(d: Document, data: [u8]) -> bool { d.length == data.len() }
 
-pub fn Document.stats(d: Document) -> RenderStats { d.r.stats }
+pub fn Document.stats(d: Document) -> RenderStats { if d.r.is_empty() { NO_STATS } else { d.r[0].stats } }
 
 /// Page width and height in points, after rotation. `index` must be below `page_count`.
 pub fn Document.page_size(mut d: Document, data: [u8], index: u64) -> (f64, f64) fails { pdf.Error } {
@@ -391,14 +405,15 @@ priv fn Document.load(mut d: Document, data: [u8], index: u64) fails { pdf.Error
         page_contents(bytes, mut d.doc, info, mut content)?
         let alone = (try blends_alone(bytes, mut d.doc, info)).ok() ?? false
         need_form(mut d.form, bytes, mut d.doc)
-        let annots = page_appearances(bytes, mut d.doc, d.form, d.marks, info, d.r.layers)
-        d.r.shared = (try shared_resources(bytes, mut d.doc, info)).ok() ?? .None
+        need_renderer(mut d.r)
+        let annots = page_appearances(bytes, mut d.doc, d.form, d.marks, info, d.r[0].layers)
+        d.r[0].shared = (try shared_resources(bytes, mut d.doc, info)).ok() ?? .None
         d.loaded = .Some(LoadedPage { index, view, content: move content, resources: info.inh_resources, annots: move annots, alone })
-        d.r.contents.clear()
-        d.r.content_ids = Map.new()
-        d.r.paint.shadings.clear()
-        d.r.shading_ids = Map.new()
-        forget_pictures(mut d.r.pictures)
+        d.r[0].contents.clear()
+        d.r[0].content_ids = Map.new()
+        d.r[0].paint.shadings.clear()
+        d.r[0].shading_ids = Map.new()
+        forget_pictures(mut d.r[0].pictures)
     }
 }
 
@@ -406,30 +421,33 @@ priv fn Document.load(mut d: Document, data: [u8], index: u64) fails { pdf.Error
 pub fn Document.page_text(mut d: Document, data: [u8], index: u64) -> PageText fails { pdf.Error } {
     d.load(data, index)?
     let (w, h) = d.page_size(data, index)?
-    d.r.sink = page_text_new(w, h)
-    d.r.sink.reserve(d.r.room)
-    d.r.collect = true
+    d.r[0].sink = page_text_new(w, h)
+    d.r[0].sink.reserve(d.r[0].room)
+    d.r[0].collect = true
     let nothing = svg.Canvas { width: 0, height: 0, pixels: [] }
     d.run_loaded(data, svg.tf_identity(), 1.0, mut nothing.pixels, nothing.width)
-    d.r.collect = false
-    text_in_reading_order(mut d.r.sink)
-    let t = std.mem.replace(mut d.r.sink, page_text_new(w, h))
-    d.r.room = t.chars.len()
-    if d.r.fonts.wanted.is_none() { arrange_text(mut d, data, index, mut t) }
+    d.r[0].collect = false
+    text_in_reading_order(mut d.r[0].sink)
+    let t = std.mem.replace(mut d.r[0].sink, page_text_new(w, h))
+    d.r[0].room = t.chars.len()
+    if d.r[0].fonts.wanted.is_none() { arrange_text(mut d, data, index, mut t) }
     t
 }
 
 /// The font that the last `render` or `page_text` stopped for, as a slot for `standin_files`. The PDF
 /// names it without carrying it, or something like it. Pass one to `add_font` and call again.
-pub fn Document.font_wanted(d: Document) -> Option<u64> { d.r.fonts.wanted }
+pub fn Document.font_wanted(d: Document) -> Option<u64> { if d.r.is_empty() { .None } else { d.r[0].fonts.wanted } }
 
 /// Answers `font_wanted` with the bytes of a font file. Empty bytes say there is none; the text that
 /// needs it is then left out.
-pub fn Document.add_font(mut d: Document, slot: u64, bytes: [u8]) { add_standin(mut d.r.fonts, slot, bytes) }
+pub fn Document.add_font(mut d: Document, slot: u64, bytes: [u8]) {
+    need_renderer(mut d.r)
+    add_standin(mut d.r[0].fonts, slot, bytes)
+}
 
 priv fn Document.run_loaded(mut d: Document, data: [u8], shift: svg.Transform, scale: f64, mut canvas: [u8], canvas_w: u64) {
     let bytes = if d.fixed is .Some(f) { f.view_of() } else { data }
     if d.loaded is .Some(l) {
-        run_page(mut d.r, bytes, mut d.doc, l.content.view_of(), l.resources, l.annots, d.form, svg.tf_mul(shift, l.view.transform(scale)), mut canvas, canvas_w)
+        run_page(mut d.r[0], bytes, mut d.doc, l.content.view_of(), l.resources, l.annots, d.form, svg.tf_mul(shift, l.view.transform(scale)), mut canvas, canvas_w)
     }
 }

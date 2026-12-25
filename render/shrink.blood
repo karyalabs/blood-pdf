@@ -58,14 +58,17 @@ priv fn has_crypt(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> bool {
 
 /// How large each image shows on pages `picks` at most, in points.
 priv fn measure_images(mut d: Document, data: [u8], picks: [Pick]) -> Map<pdf.ObjId, (f64, f64)> {
-    d.r.measuring = true
+    need_renderer(mut d.r)
+    d.r[0].measuring = true
     let nothing = svg.Canvas { width: 0, height: 0, pixels: [] }
     for p in picks {
         measure_page(mut d, data, p.page, mut nothing)
     }
-    d.r.measuring = false
+    // A page that had the file mended may have left none.
+    need_renderer(mut d.r)
+    d.r[0].measuring = false
     d.loaded = .None
-    std.mem.replace(mut d.r.measured, Map.new())
+    std.mem.replace(mut d.r[0].measured, Map.new())
 }
 
 /// Notes the size of image `id`, drawn as the square that `m` makes of it.
