@@ -60,8 +60,12 @@ like the DLL. An app that links it needs `synchronization.lib` and `bcrypt.lib` 
 
 `rust/build.rs` builds the library for Cargo's target by itself, static everywhere but on a Windows host, where the scripts can't run and the app has to
 come with `pdfrender.dll`. With `BLOOD_PDF_LIB_DIR` set it links a ready library instead and never calls Blood: the folder holds the library, or
-one folder for each target as in `bindings/lib`. The crate ran on x86-64 and, under QEMU, ARM Linux; for Windows it was compiled but no
-Rust program was linked, for lack of Microsoft's libraries.
+one folder for each target as in `bindings/lib`. The crate's example ran on x86-64 Linux, ARM Linux under QEMU,
+macOS on both chips (Intel under Rosetta), the iOS simulator and an Android emulator. For Windows the crate was compiled but no Rust program was linked,
+for lack of Microsoft's libraries. For Android set `ANDROID_NDK_HOME`, and give Cargo the NDK's `aarch64-linux-android28-clang` as linker.
+
+Blood keeps compiled objects and knows a Clang only by the script it was given, so it can reuse objects that another Clang made. Before a release,
+start with an empty `.blood` folder and point `BLOOD_OBJ_CACHE` at a new one.
 
 ## Testing a target
 
