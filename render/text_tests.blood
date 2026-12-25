@@ -243,9 +243,10 @@ test "a missing font is asked for before anything is drawn, and only if shown te
     d.add_font(7, [])
     d.render_into(file.view_of(), 0, 1.0, whole, mut out)?
     // The page never names the other font.
-    assert d.font_wanted().is_none() && out[0] == 255 && out[39_996] == 0
+    assert d.font_wanted().is_none() && out[0] == 255 && out[39_600] == 0
     let hidden = text_page(fonts, "BT 3 Tr /F 10 Tf 10 10 Td (Hi) Tj ET", "", [])
     let h = Document.open(hidden.view_of())?
+    out[0] = 7
     h.render_into(hidden.view_of(), 0, 1.0, whole, mut out)?
-    assert !(out[0] == 0)
+    assert out[0] == 255
 }
