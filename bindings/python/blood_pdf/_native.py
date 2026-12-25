@@ -12,6 +12,7 @@ SIGNATURES = {
     "close": [c_uint64],
     "copy": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t],
     "delete_annotation": [c_uint64, c_void_p, c_size_t, c_uint64],
+    "export": [c_uint64, c_void_p, c_size_t, c_uint64, c_uint64, c_uint32],
     "fields": [c_uint64, c_void_p, c_size_t, c_uint64],
     "font_files": [c_uint64, c_void_p, c_size_t],
     "font_wanted": [c_uint64, c_void_p, c_size_t],
@@ -23,6 +24,8 @@ SIGNATURES = {
     "outline": [c_uint64, c_void_p, c_size_t],
     "page_labels": [c_uint64, c_void_p, c_size_t],
     "page_size": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
+    "permissions": [c_uint64, c_void_p, c_size_t],
+    "print_copy": [c_uint64, c_void_p, c_size_t],
     "recolor": [c_void_p, c_size_t, c_uint32, c_uint32],
     "render": [c_uint64, c_void_p, c_size_t, c_uint64, c_double, c_uint32, c_uint32, c_uint32, c_uint32, c_void_p, c_size_t],
     "save": [c_uint64, c_void_p, c_size_t],
@@ -30,6 +33,7 @@ SIGNATURES = {
     "set_picked": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
     "set_text": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
     "show_layer": [c_uint64, c_void_p, c_size_t, c_uint64, c_uint32],
+    "structure": [c_uint64, c_void_p, c_size_t, c_uint64],
     "text": [c_uint64, c_void_p, c_size_t, c_uint64, c_void_p, c_size_t],
     "text_copy": [c_uint64, c_void_p, c_size_t, c_void_p, c_size_t, c_void_p, c_size_t, c_void_p, c_size_t],
     "turn_view": [c_uint64, c_void_p, c_size_t, c_int32],
@@ -73,6 +77,9 @@ class Native:
     def delete_annotation(self, handle, data, id):
         return self.checked(self.lib.pdfr_delete_annotation(handle, data, len(data), id))
 
+    def export(self, handle, data, from_, to, format):
+        return self.checked(self.lib.pdfr_export(handle, data, len(data), from_, to, format))
+
     def fields(self, handle, data, index):
         return self.checked(self.lib.pdfr_fields(handle, data, len(data), index))
 
@@ -106,6 +113,12 @@ class Native:
     def page_size(self, handle, data, index, size):
         return self.checked(self.lib.pdfr_page_size(handle, data, len(data), index, size, len(size)))
 
+    def permissions(self, handle, data):
+        return self.checked(self.lib.pdfr_permissions(handle, data, len(data)))
+
+    def print_copy(self, handle, data):
+        return self.checked(self.lib.pdfr_print_copy(handle, data, len(data)))
+
     def recolor(self, pixels, paper, ink):
         return self.checked(self.lib.pdfr_recolor(pixels, len(pixels), paper, ink))
 
@@ -126,6 +139,9 @@ class Native:
 
     def show_layer(self, handle, data, i, shown):
         return self.checked(self.lib.pdfr_show_layer(handle, data, len(data), i, shown))
+
+    def structure(self, handle, data, index):
+        return self.checked(self.lib.pdfr_structure(handle, data, len(data), index))
 
     def text(self, handle, data, index, size):
         return self.checked(self.lib.pdfr_text(handle, data, len(data), index, size, len(size)))
