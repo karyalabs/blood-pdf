@@ -15,7 +15,7 @@ pages, reads their text, fills in forms, and runs on desktops, phones and the we
   shadings, patterns, layers, and print colors. A page can be drawn whole, in tiles, or on several threads.
 - **Reads them:** text with a box for every character, tagged structure, links, outline, page labels, and export as text.
 - **Works with forms:** shows fields, fills them in, and saves a copy without touching the original's bytes.
-- **Marks them up:** adds, changes and undoes highlights, notes, ink and shapes (in the engine and the Blood viewer; not in the GPUI view yet).
+- **Marks them up:** adds, changes and undoes highlights, notes, ink, shapes and stamps, with a list of comments and answers.
 - **Edits files** from the command line: reorders, turns, merges and takes out pages.
 - **Copes with bad files:** encrypted files open with their password, and damaged ones are mended where that is possible.
 - **Checks and adds signatures** from Rust and the command line.
@@ -75,7 +75,7 @@ blood_pdf_gpui::init(cx);
 let view = cx.new(|cx| blood_pdf_gpui::PdfView::new(bytes, window, cx));
 ```
 
-That is a complete viewer: scrolling, zoom, selection, search, links, passwords, forms and printing. The host adds a toolbar if it wants
+That is a complete viewer: scrolling, zoom, selection, search, links, passwords, forms, annotating and printing. The host adds a toolbar if it wants
 one, and can replace the colors and every text. [`rust/gpui/examples/viewer.rs`](rust/gpui/examples/viewer.rs) is the window in the picture.
 The example compiles GPUI's shaders when it starts (`runtime_shaders`), so on a Mac it builds without Xcode's Metal toolchain; your own
 app needs that feature of `gpui_platform` or the toolchain.
