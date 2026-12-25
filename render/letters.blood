@@ -11,7 +11,7 @@ priv const LARGE_LETTER: f64 = 39.0
 priv const MAX_LETTER: u64 = 16384
 /// Bytes of coverage, sizes of text, and places in `LetterSize.ids` over all sizes to keep. A map or a plan can have
 /// thousands of sizes with a word in each.
-priv const MAX_LETTERS: u64 = 4 * 1024 * 1024
+priv const MAX_LETTERS: u64 = 8 * 1024 * 1024
 priv const MAX_SIZES: u64 = 4096
 priv const MAX_IDS: u64 = 1 << 20
 
@@ -149,9 +149,12 @@ priv fn draw_letter(mut p: Painter, path: svg.PathBuf, tf: svg.Transform) -> u32
     if !(across * down <= most && across <= most && down <= most) { return NO_LETTER }
     let w = (across.to_u64() + 7) / 8 * 8
     let h = down.to_u64()
-    let cov = shape_of(mut p, path, svg.Transform { a: tf.a, b: tf.b, c: tf.c, d: tf.d, e: tf.e - x, f: tf.f - y }, .NonZero, Px { x0: 0, y0: 0, x1: w, y1: h })
-    p.letters.all.push(Letter { x: x.to_i64(), y: y.to_i64(), w, h, start: p.letters.cov.len() })
-    p.letters.cov.push_bytes(cov.view_of())
+    let start = p.letters.cov.len()
+    p.letters.cov.resize_u8(start + w * h, 0)
+    if trace(mut p, path, svg.Transform { a: tf.a, b: tf.b, c: tf.c, d: tf.d, e: tf.e - x, f: tf.f - y }, Px { x0: 0, y0: 0, x1: w, y1: h }) {
+        for row in p.ras.min_y..p.ras.max_y { let _ = p.ras.cover(row, false, mut p.letters.cov.slice_mut(start + row * w, start + (row + 1) * w)) }
+    }
+    p.letters.all.push(Letter { x: x.to_i64(), y: y.to_i64(), w, h, start })
     p.letters.all.len().to_u32()
 }
 

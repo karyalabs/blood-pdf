@@ -137,8 +137,8 @@ test "runs of blank and of full bits scale like bits looked at one by one" {
             for k in 0..8u64 { if i * 8 + k < w { bytes.push(if (v >> (7 - k)) & 1 == 1 { 255 } else { 0 }) } }
         }
     }
-    for wide in [77.0f64, 240.0, 600.0, 1003.0, 1900.0] {
-        let u = Upright { x0: 0.0, x1: wide, y0: 40.0, y1: 0.0, turned: false }
+    for wide in [77.0f64, 240.0, 380.5, 480.0, 600.0, 1003.0, 1900.0] { for flipped in [false, true] {
+        let u = Upright { x0: if flipped { wide } else { 0.0 }, x1: if flipped { 0.0 } else { wide }, y0: 40.0, y1: 0.0, turned: false }
         let at = Px { x0: 0, y0: 0, x1: wide.to_u64(), y1: 40 }
         let t = scaler_new()
         let a: Vec<u8> = []
@@ -148,7 +148,7 @@ test "runs of blank and of full bits scale like bits looked at one by one" {
         place_upright(mut scaler_new(), bytes.view_of(), w, h, 1, u, at, false, mut b, mut spare)
         assert a.len() == b.len() && a.len() > 0
         for i in 0..a.len() { assert std.num.max<u8>(a[i], b[i]) - std.num.min<u8>(a[i], b[i]) <= 1 }
-    }
+    } }
 }
 
 test "a program gives 64 points at once what it gives each" {

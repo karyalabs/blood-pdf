@@ -307,6 +307,8 @@ priv fn run_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resourc
     draw_page(mut r, data, mut doc, s, resources, annots, form, base, mut canvas, canvas_w)
     r.paint.settle(mut canvas, canvas_w)
     r.paint.waiting.open = false
+    r.paint.clips.clear()
+    r.paint.spare_clips.clear()
 }
 
 /// `run_page`, save for the shapes that still wait at the end.
@@ -314,6 +316,7 @@ priv fn draw_page(mut r: Renderer, data: [u8], mut doc: pdf.Doc, s: [u8], resour
     let gs = gs_new(base)
     r.stack.clear()
     r.paint.clips.clear()
+    r.paint.spare_clips.clear()
     r.dashes.clear()
     r.text_clip.clear()
     r.nested = 0
@@ -441,7 +444,7 @@ priv fn run(mut r: Renderer, data: [u8], mut doc: pdf.Doc, mut canvas: [u8], can
             else if o0 == 'b' { r.path.close(); fill_path(mut r, data, mut doc, mut canvas, canvas_w, gs, .NonZero, f); stroke_path(mut r, data, mut doc, mut canvas, canvas_w, gs, f); end_path(mut r, mut gs) }
             else if o0 == 'n' { end_path(mut r, mut gs) }
             else if o0 == 'q' { r.stack.push(gs) }
-            else if o0 == 'Q' { if r.stack.len() > f.floor { gs = r.stack.pop() ?? gs; r.paint.clips.truncate(gs.clip) } }
+            else if o0 == 'Q' { if r.stack.len() > f.floor { gs = r.stack.pop() ?? gs; r.paint.drop_clips(gs.clip) } }
             else if o0 == 'W' { r.pending_clip = .Some(.NonZero) }
             else if o0 == 'w' && k >= 1 { gs.lw = r.nums[k - 1] }
             else if o0 == 'J' && k >= 1 { gs.cap = cap_of(r.nums[k - 1]) }

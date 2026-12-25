@@ -650,17 +650,17 @@ priv fn coverage(acc: i32, even_odd: bool) -> u32 {
     if v >= FP_ONE.to_u32() { 255 } else { (v * 255 + 32768) >> FP_SHIFT }
 }
 
-/// Takes the 8 changes at `at` out of `delta`, and puts the running totals in `o`.
+/// Takes the 8 changes at `at` out of `delta`, and answers the running totals.
 @inline(always)
 @overflow(wrap)
-priv fn take_totals(mut delta: [i32], at: u64, mut acc: i32, mut o: [i32]) {
+priv fn take_totals(mut delta: [i32], at: u64, mut acc: i32) -> simd<i32, 8> {
     let d = delta[at..(at + 8)]
-    if o.len < 8 { return }
     let a0 = acc + d[0]; let a1 = a0 + d[1]; let a2 = a1 + d[2]; let a3 = a2 + d[3]
     let a4 = a3 + d[4]; let a5 = a4 + d[5]; let a6 = a5 + d[6]; let a7 = a6 + d[7]
-    o[0] = a0; o[1] = a1; o[2] = a2; o[3] = a3; o[4] = a4; o[5] = a5; o[6] = a6; o[7] = a7
     acc = a7
     std.simd.i32x8.store_slice(std.simd.i32x8.splat(0), mut delta, at)
+    // Not by way of memory: reading 8 numbers at once that were just written one by one stalls the processor.
+    std.simd.i32x8.from_array([a0, a1, a2, a3, a4, a5, a6, a7])
 }
 
 @inline(always)
@@ -713,7 +713,7 @@ pub fn Raster.paint(mut sc: Raster, mut pixels: [u8], origin: u64, stride: u64, 
                 if x <= w {
                     if count == WAITING { lay_blocks(mut pixels, places, totals, even_odd, color); count = 0 }
                     places[count] = row + at * 4
-                    take_totals(mut delta, at, mut acc, mut totals[(count * 8)..(count * 8 + 8)])
+                    std.simd.i32x8.store_slice(take_totals(mut delta, at, mut acc), mut totals, count * 8)
                     count += 1
                     continue
                 }
@@ -770,9 +770,9 @@ priv fn lay_span(mut row: [u8], x0: u64, x1: u64, src: u32) {
 
 @inline(always)
 @overflow(wrap)
-priv fn put_8(mut to: [u8], totals: [i32], even_odd: bool) {
-    if to.len < 8 || totals.len < 8 { return }
-    let v = coverage_8(std.simd.i32x8.load_slice(totals, 0), even_odd).to_array()
+priv fn put_8(mut to: [u8], totals: simd<i32, 8>, even_odd: bool) {
+    if to.len < 8 { return }
+    let v = coverage_8(totals, even_odd).to_array()
     for i in 0..8u64 { to[i] = v[i].to_u8() }
 }
 
@@ -787,7 +787,6 @@ pub fn Raster.cover(mut sc: Raster, y: u64, even_odd: bool, mut out: [u8]) -> (u
     let acc = sc.lefts[r]
     let delta = sc.delta.slice_mut(r * delta_row(w), (r + 1) * delta_row(w))
     let marks = sc.marks.slice_mut(r * marks_row(w), (r + 1) * marks_row(w))
-    let totals = sc.totals.slice_mut(0, 8)
     let first = if acc != 0 { 0 } else { w }
     let x: u64 = 0
     for k in 0..marks.len {
@@ -801,8 +800,7 @@ pub fn Raster.cover(mut sc: Raster, y: u64, even_odd: bool, mut out: [u8]) -> (u
             if at > x { std.slice.fill<u8>(mut out[x..std.num.min<u64>(at, w)], coverage(acc, even_odd).to_u8()) }
             x = at + 8
             if x <= w {
-                take_totals(mut delta, at, mut acc, mut totals[0..8])
-                put_8(mut out[at..x], totals, even_odd)
+                put_8(mut out[at..x], take_totals(mut delta, at, mut acc), even_odd)
                 continue
             }
             for i in at..x {
