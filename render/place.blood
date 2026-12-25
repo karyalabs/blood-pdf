@@ -101,6 +101,8 @@ priv struct Scaler {
     priv held: [u64; 2],
     priv sums: Vec<u32>,
     priv spans: Vec<BitSpan>,
+    /// What `bit_sets` made of them.
+    priv sets: Vec<u32>,
     priv quads: Vec<u8>,
     /// The picture's line that its data starts with.
     priv top: u64,
@@ -110,7 +112,7 @@ priv struct Scaler {
     priv odd: Vec<u32>,
 }
 
-priv fn scaler_new() -> Scaler { Scaler { lines: [[], []], held: [0, 0], sums: [], spans: [], quads: [], top: 0, even: [], odd: [] } }
+priv fn scaler_new() -> Scaler { Scaler { lines: [[], []], held: [0, 0], sums: [], spans: [], sets: [], quads: [], top: 0, even: [], odd: [] } }
 
 /// In place of a number of bytes for each pixel: pixels are single bits, and come out as a byte each.
 priv const PACKED: u64 = 0
@@ -155,9 +157,39 @@ priv fn bit_spans(x: Axis, mut out: Vec<BitSpan>) {
     }
 }
 
-/// `scale_line` for single bits: the line that starts at byte `row` of `src`.
+/// Numbers in `Scaler.sets` for 8 spans: for each its bits in the 32 from the start of the leftmost span on, the first one, those
+/// between and the last one; the weights of the first, of either between, of both beyond that, and of the last; and that start.
+priv const BIT_SET: u64 = 57
+
+/// Fills `sets` for every 8 of `spans`. Those that reach further than 32 bits, or have more than two bits between, get no first bit.
+priv fn bit_sets(spans: [BitSpan], mut sets: Vec<u32>) {
+    sets.clear()
+    for g in 0..(spans.len / 8) {
+        let start = std.num.min<u64>(spans[g * 8].at, spans[g * 8 + 7].at)
+        let q: [u32; 57] = [0; 57]
+        q[56] = start.to_u32()
+        let fits = true
+        for j in 0..8u64 {
+            let s = spans[g * 8 + j]
+            if s.at < start || s.inner > 2 || s.at + s.inner + 2 > start + 32 { fits = false; break }
+            let bit = 0x8000_0000u32 >> (s.at - start).to_u32()
+            q[j] = bit
+            q[8 + j] = if s.inner == 0 { 0 } else if s.inner == 1 { bit >> 1 } else { (bit >> 1) | (bit >> 2) }
+            q[16 + j] = bit >> (s.inner + 1).to_u32()
+            let one = (s.each + 8192) >> 14
+            q[24 + j] = s.first
+            q[32 + j] = one
+            q[40 + j] = if s.inner == 2 { ((s.each * 2 + 8192) >> 14) - one } else { 0 }
+            q[48 + j] = s.last
+        }
+        if !fits { q[0] = 0 }
+        for v in q { sets.push(v) }
+    }
+}
+
+/// `scale_line` for single bits: the line that starts at byte `row` of `src`. `sets` is what `bit_sets` made of `spans`.
 @overflow(wrap)
-priv fn scale_bits(src: [u8], row: u64, spans: [BitSpan], mut out: Vec<u32>) {
+priv fn scale_bits(src: [u8], row: u64, spans: [BitSpan], sets: [u32], mut out: Vec<u32>) {
     if out.len() != spans.len() { out.clear(); for _ in 0..spans.len() { out.push(0) } }
     let line = out.slice_mut(0, spans.len())
     let i: u64 = 0
@@ -170,8 +202,24 @@ priv fn scale_bits(src: [u8], row: u64, spans: [BitSpan], mut out: Vec<u32>) {
         let near = s.near.to_u64()
         let sure = w >> (64 - SURE_BITS)
         if near > 1 && (sure == 0 || sure == (1u64 << SURE_BITS) - 1) {
+            // Goes on where 8 at a time can be done.
+            if near >= 8 { near -= (i + near) % 8 }
             if sure == 0 { std.slice.fill<u32>(mut line[i..(i + near)], 0) } else { for k in i..(i + near) { line[k] = spans[k].full } }
             i += near
+            continue
+        }
+        if i % 8 == 0 && (i / 8 + 1) * BIT_SET <= sets.len && sets[i / 8 * BIT_SET] != 0 {
+            let q = sets[(i / 8 * BIT_SET)..((i / 8 + 1) * BIT_SET)]
+            let bits = std.simd.u32x8.splat((bits_ahead(src, row * 8 + q[56].to_u64()) >> 32).to_u32())
+            let none = std.simd.u32x8.splat(0)
+            let inner = std.simd.u32x8.load_slice(q, 8)
+            let within = bits & inner
+            let sums = std.simd.u32x8.select((bits & std.simd.u32x8.load_slice(q, 0)) != none, std.simd.u32x8.load_slice(q, 24), none)
+                + std.simd.u32x8.select(within != none, std.simd.u32x8.load_slice(q, 32), none)
+                + std.simd.u32x8.select(within == inner, std.simd.u32x8.load_slice(q, 40), none)
+                + std.simd.u32x8.select((bits & std.simd.u32x8.load_slice(q, 16)) != none, std.simd.u32x8.load_slice(q, 48), none)
+            std.simd.u32x8.store_slice((sums * std.simd.u32x8.splat(255) + std.simd.u32x8.splat(32)) >> 6u32, mut line, i)
+            i += 8
             continue
         }
         let sum = (0 - (w >> 63).to_u32()) & s.first
@@ -537,7 +585,7 @@ priv fn scale_to(mut t: Scaler, src: [u8], w: u64, ch: u64, x: Axis, y: Axis, mu
     out.resize_u8(n * y.shares.len(), 0)
     let done: u64 = 0
     let rows = if ch == PACKED || w == 0 { 1 } else { std.num.max<u64>(src.len() / (w * ch), 1) }
-    if ch == PACKED { bit_spans(x, mut t.spans) }
+    if ch == PACKED { bit_spans(x, mut t.spans); bit_sets(t.spans.view_of(), mut t.sets) }
     let ready = if ch == 4 { quads_of(x, w, mut t.quads) * QUAD } else if ch == 1 { fours_of(x, w, mut t.quads) * FOUR } else { 0 }
     t.held = [std.u64.MAX, std.u64.MAX]
     let last = Share { first: 0, count: 0, at: 0, inner: 0.0 }
@@ -567,7 +615,7 @@ priv fn scale_to(mut t: Scaler, src: [u8], w: u64, ch: u64, x: Axis, y: Axis, mu
             // Neighboring page lines share a picture line at most at their edge, so two are enough to hold.
             let slot = row & 1
             if t.held[slot] != row {
-                if ch == PACKED { scale_bits(src, row * ((w + 7) / 8), t.spans.view_of(), mut t.lines[slot]) }
+                if ch == PACKED { scale_bits(src, row * ((w + 7) / 8), t.spans.view_of(), t.sets.view_of(), mut t.lines[slot]) }
                 else {
                     let at = std.num.min<u64>(std.num.max<u64>(row, t.top) - t.top, rows - 1)
                     scale_line(src[(at * w * ch)..((at + 1) * w * ch)], ch, x, t.quads.view_of()[0..ready], mut t.lines[slot])

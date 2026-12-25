@@ -1,0 +1,67 @@
+/// Clips of any shape kept for when they come back. Word processors set the clip of a page, with its holes, anew for every
+/// paragraph, and working out its coverage takes longer than drawing the paragraph.
+namespace pdfrender
+
+/// Clips that are no longer in force to keep, and the longest path one may come from.
+priv const MAX_KEPT_CLIPS: u64 = 4
+priv const MAX_CLIP_PATH: u64 = 4096
+/// Pixels along the sides of the blocks a clip's coverage is looked at in.
+priv const CLIP_BLOCK: u64 = 32
+
+/// What the coverage of a clip follows from.
+priv struct ClipSource {
+    priv path: Vec<svg.PathCmd>,
+    priv tf: svg.Transform,
+    priv rule: svg.FillRule,
+    /// The part of the page it was made for, and the clip it narrowed: its rectangle, and its `Clip.serial`.
+    priv bounds: Px,
+    priv outer: PageBox,
+    priv outer_serial: u64,
+}
+
+priv fn same_px(a: Px, b: Px) -> bool { a.x0 == b.x0 && a.y0 == b.y0 && a.x1 == b.x1 && a.y1 == b.y1 }
+priv fn same_box(a: PageBox, b: PageBox) -> bool { a.x0 == b.x0 && a.y0 == b.y0 && a.x1 == b.x1 && a.y1 == b.y1 }
+
+priv fn comes_from(s: ClipSource, path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule, bounds: Px, outer: PageBox, outer_serial: u64) -> bool {
+    if s.path.len() != path.cmds.len() || s.outer_serial != outer_serial || s.rule != rule { return false }
+    if !same_tf(s.tf, tf) || !same_px(s.bounds, bounds) || !same_box(s.outer, outer) { return false }
+    for i in 0..path.cmds.len() { if s.path[i] != path.cmds[i] { return false } }
+    true
+}
+
+/// Leaves only the first `n` clips. Those with a coverage of their own are kept aside.
+pub fn Painter.drop_clips(mut p: Painter, n: u64) {
+    while p.clips.len() > n {
+        let .Some(c) = (try p.clips.pop()).ok() else { return }
+        if c.source is .None { continue }
+        if p.spare_clips.len() >= MAX_KEPT_CLIPS { let _ = try p.spare_clips.remove(0) }
+        p.spare_clips.push(move c)
+    }
+}
+
+/// For each block of the coverage `mask`, `w` pixels across, whether it hides nothing.
+priv fn clear_blocks(mask: [u8], w: u64) -> Vec<bool> {
+    let across = (w + CLIP_BLOCK - 1) / CLIP_BLOCK
+    let h = if w == 0 { 0 } else { mask.len / w }
+    let out = Vec.filled<bool>(across * ((h + CLIP_BLOCK - 1) / CLIP_BLOCK), true)
+    let full = std.simd.u8x32.splat(255)
+    for y in 0..h {
+        let row = mask[(y * w)..((y + 1) * w)]
+        let line = out.slice_mut(y / CLIP_BLOCK * across, (y / CLIP_BLOCK + 1) * across)
+        for i in 0..(w / CLIP_BLOCK) {
+            if line[i] && std.simd.boolx32.bitmask(std.simd.u8x32.load(row, i * CLIP_BLOCK) == full) != 0xffff_ffff { line[i] = false }
+        }
+        for x in (w / CLIP_BLOCK * CLIP_BLOCK)..w { if row[x] != 255 { line[across - 1] = false } }
+    }
+    out
+}
+
+/// Whether the coverage of `c` hides nothing of the pixels `at`, going by its blocks. False when those are not known.
+priv fn all_clear(c: Clip, at: Px) -> bool {
+    if c.clear.is_empty() || at.is_empty() || !at.within(c.px) { return false }
+    let across = (c.px.x1 - c.px.x0 + CLIP_BLOCK - 1) / CLIP_BLOCK
+    for y in ((at.y0 - c.px.y0) / CLIP_BLOCK)..((at.y1 - 1 - c.px.y0) / CLIP_BLOCK + 1) {
+        for x in ((at.x0 - c.px.x0) / CLIP_BLOCK)..((at.x1 - 1 - c.px.x0) / CLIP_BLOCK + 1) { if !c.clear[y * across + x] { return false } }
+    }
+    true
+}
