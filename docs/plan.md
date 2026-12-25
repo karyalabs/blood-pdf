@@ -194,8 +194,8 @@ Left out for now: push buttons, signing, sums and formats that a file's scripts 
 ## GPUI view
 
 `rust/gpui` is a crate of its own, `blood-pdf-gpui`, so that `blood-pdf` stays free of GPUI. `PdfView` is a GPUI view that fills the
-element it is put in: scrolling, zoom, selection and copy, search, links, Back, the password box, and filling in forms. The toolbar and the outline are up to
-the host; `examples/viewer.rs` has both. It uses GPUI 0.3 from crates.io and needs Rust 1.100.
+element it is put in: scrolling, zoom, selection and copy, search, links, Back, the password box, and filling in forms. `PdfSidebar` is a second view,
+for beside it: small pictures of the pages, the outline, the layers, and what a search found (`sidebar.rs`). The toolbar is up to the host; `examples/viewer.rs` has both. It uses GPUI 0.3 from crates.io and needs Rust 1.100.
 
 The design follows the Blood viewer: `layout.rs`, `finder.rs` and `words.rs` need no window and have their tests, `view.rs` holds the state,
 `paint.rs` paints and listens to the pointer. Pages are drawn and read on up to three threads of the view's own, with 8 MB of stack, since macOS

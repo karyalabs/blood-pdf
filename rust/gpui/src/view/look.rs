@@ -22,7 +22,7 @@ impl Paper {
     pub(crate) fn colors(self) -> Option<(u32, u32)> {
         match self {
             Paper::White => None,
-            Paper::Night => Some((0x1b1c1f, 0xe3e4e8)),
+            Paper::Night => Some((0x2b2d31, 0xe3e4e8)),
             Paper::Sepia => Some((0xf6eedb, 0x4a3b2c)),
             Paper::Own { paper, ink } => Some((paper, ink)),
         }
