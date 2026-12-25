@@ -19,7 +19,7 @@ within 1%.
 ## Files from elsewhere
 
 To see how it does on files nobody tuned it for, we took every PDF that comes with the source packages of 23 other projects
-(matplotlib, rst2pdf, pyHanko, PyMuPDF, pypdf, pikepdf, oxidize-pdf and more) and is not in the set above: 1,966 files. They found six more
+(matplotlib, rst2pdf, pyHanko, PyMuPDF, pypdf, pikepdf, oxidize-pdf and more) and is not in the set above: 1,966 files. They found five more
 causes, among them scans whose lines start with a line end, blend modes on pages with shared resources, and masks inside
 hidden layers. Page 1 at 1x, against all four:
 
@@ -34,7 +34,7 @@ page of 8,400 by 8,400 points, too large to draw in one piece.
 ## Damaged files
 
 We changed numbers, names, references and bytes in 1,134 of the corpus files, with their streams unpacked so that the damage gets past the
-filters, and drew 81,452 copies with 8 seconds and 3 GB each. We also read text, fields, outlines and links from 27,621.
+filters, and drew 127,505 copies with 8 seconds and 3 GB each. We also read text, fields, outlines and links from 27,621.
 None crashed or ran out of time. The slowest took 4 seconds, on a JBIG2 image.
 
 ## Where the engines disagree
