@@ -1,7 +1,7 @@
 //! What scripts find around them in a PDF program: the document, its fields, `app`, `util`, `event` and `console`. All of it is about the
 //! copy in [`World`]; what would reach further is only asked for, or does nothing.
 use super::date::{date_in, date_text};
-use super::helpers::{Arg, call, mask_takes};
+use super::helpers::{Arg, call, mask_takes, summed_names};
 use super::library::arg;
 use super::number::grouped_text;
 use super::value::*;
@@ -65,8 +65,9 @@ impl Vm {
 
     /// The fields called `name`, or below it.
     fn under(&mut self, name: &str) -> Run<Vec<usize>> {
+        self.tick(name.len() / 32)?;
         if self.w.find(name).is_none() {
-            self.tick(self.w.items.len() / 8)?;
+            self.tick(self.w.items.len() * (1 + name.len() / 64) / 8)?;
         }
         Ok(self.w.under(name))
     }
@@ -388,7 +389,8 @@ impl Vm {
             }
             "resetForm" => {
                 let names = self.name_list(self.named_arg(args, 0, "aFields"))?;
-                self.tick(self.w.items.len() * (names.len() + 1) / 8)?;
+                let each: usize = names.iter().map(|n| 1 + n.len() / 32).sum();
+                self.tick(self.w.items.len() * (each + 1) / 8)?;
                 let below = |name: &str| names.iter().any(|n| name.strip_prefix(&n[..]).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')));
                 // What follows in the script sees the fields as they are then.
                 for i in 0..self.w.items.len() {
@@ -396,6 +398,7 @@ impl Vm {
                     if it.holds() && (names.is_empty() || below(&it.name)) {
                         let off = it.initial.is_empty() && matches!(it.kind, FieldKind::Check | FieldKind::Radio);
                         let t = if off { "Off".to_owned() } else { it.initial.clone() };
+                        self.tick(1 + t.len() / 32)?;
                         self.w.put(i, &t);
                     }
                 }
@@ -405,6 +408,7 @@ impl Vm {
                 let url = if mail { "mailto:".to_owned() } else { self.text_of(self.named_arg(args, 0, "cURL"))?.to_string() };
                 let mut fields = if mail { vec![] } else { self.name_list(self.named_arg(args, 3, "aFields"))? };
                 if fields.is_empty() {
+                    self.charge(self.w.items.iter().map(|it| it.name.len()).sum())?;
                     fields = self.w.items.iter().filter(|it| it.holds()).map(|it| it.name.clone()).collect();
                 }
                 let format = match &self.to_text(self.named_arg(args, 99, "cSubmitAs"))[..] {
@@ -497,6 +501,20 @@ impl Vm {
         }
         let size: usize = given.iter().map(|a| if let Arg::List(l) = a { l.len() } else { 1 }).sum();
         self.tick(self.w.items.len() * size.max(1) / 8 + 1)?;
+        // What it has to read: its arguments, the event's value, and for a sum each field it adds.
+        let read = |a: &Arg| match a {
+            Arg::Text(s) => s.len(),
+            Arg::List(l) => l.iter().map(String::len).sum(),
+            _ => 0,
+        };
+        self.tick((self.w.event.value.len() + given.iter().map(read).sum::<usize>()) / 4)?;
+        if name == "AFSimple_Calculate" {
+            for name in summed_names(&given) {
+                for i in self.under(&name)? {
+                    self.tick(1 + self.w.items[i].value.len() / 16)?;
+                }
+            }
+        }
         let Some(out) = call(&mut self.w, name, &given) else {
             return self.raise("ReferenceError", &format!("{name} is not defined"));
         };
@@ -532,6 +550,7 @@ impl Vm {
             }
             "scand" => {
                 let (pattern, text) = (self.str_arg(args, 0)?, self.str_arg(args, 1)?);
+                self.tick((pattern.len() + text.len()) / 4)?;
                 date_in(&pattern, &text, self.w.now).map_or(Ok(Val::Null), |t| self.new_date(t))
             }
             "printx" => {

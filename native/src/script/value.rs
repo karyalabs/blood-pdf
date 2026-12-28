@@ -344,10 +344,13 @@ impl Vm {
     }
 
     pub fn text_of(&mut self, v: Val) -> Run<Arc<str>> {
-        match self.primitive(v)? {
-            Val::Str(s) => Ok(self.strs[s as usize].clone()),
-            p => Ok(self.to_text(p).into()),
-        }
+        let s: Arc<str> = match self.primitive(v)? {
+            Val::Str(s) => self.strs[s as usize].clone(),
+            p => self.to_text(p).into(),
+        };
+        // Nearly every caller reads or copies it.
+        self.tick(s.len() / 32)?;
+        Ok(s)
     }
 
     /// `v` as text, without running anything.

@@ -192,6 +192,10 @@ fn find(s: &[char], what: &[char], from: usize) -> Option<usize> {
 fn put_replacement(out: &mut String, with: &str, s: &[char], m: &Groups) {
     let mut rest = with;
     while let Some(i) = rest.find('$') {
+        // The caller stops the script for it.
+        if out.len() > MAX_TEXT {
+            return;
+        }
         out.push_str(&rest[..i]);
         rest = &rest[i + 1..];
         let digits = |n: usize| rest.get(..n).filter(|d| d.bytes().all(|c| c.is_ascii_digit())).and_then(|d| d.parse::<usize>().ok());
@@ -307,6 +311,7 @@ impl Vm {
                 "toString" => self.new_str("function () {}"),
                 "bind" => Ok(this),
                 "apply" => {
+                    self.tick(self.list(arg(args, 1)).map_or(0, |l| l.len() / 8))?;
                     let rest = self.list(arg(args, 1)).cloned().unwrap_or_default();
                     self.call_value(this, arg(args, 0), &rest)
                 }
@@ -585,6 +590,7 @@ impl Vm {
                 let v = self.call_value(by, Val::Undef, &given)?;
                 out += &*self.text_of(v)?;
             } else {
+                self.tick(1 + with.len() / 8)?;
                 put_replacement(&mut out, &with, &s, &m);
             }
             if out.len() > MAX_TEXT {
@@ -901,7 +907,10 @@ impl Vm {
             "Date" => {
                 let t = match args {
                     [] => self.w.now,
-                    &[Val::Str(s)] => read_date(&self.strs[s as usize], self.w.now),
+                    &[Val::Str(s)] => {
+                        self.tick(self.strs[s as usize].len())?;
+                        read_date(&self.strs[s as usize], self.w.now)
+                    }
                     &[one] => self.number_of(one)?,
                     _ => self.date_parts(args)?,
                 };
@@ -987,7 +996,11 @@ impl Vm {
             "Date" => return self.new_str(date_text("ddd mmm dd yyyy HH:MM:ss", self.w.now)),
             "Date.now" => Val::Num(self.w.now),
             "Date.UTC" => Val::Num(self.date_parts(args)?),
-            "Date.parse" => Val::Num(read_date(&self.text_of(first)?, self.w.now)),
+            "Date.parse" => {
+                let s = self.text_of(first)?;
+                self.tick(s.len())?;
+                Val::Num(read_date(&s, self.w.now))
+            }
             "eval" => {
                 let Val::Str(s) = first else { return Ok(first) };
                 let source = self.strs[s as usize].clone();
@@ -1004,6 +1017,7 @@ impl Vm {
             }
             "escape" | "encodeURIComponent" | "encodeURI" => {
                 let s = self.text_of(first)?;
+                self.tick(s.len() / 2)?;
                 let mut out = String::new();
                 for b in s.bytes() {
                     if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) || (name == "encodeURI" && b";/?:@&=+$,#".contains(&b)) {

@@ -59,7 +59,7 @@ impl Vm {
 
     /// Runs code whose variables are the global ones, and answers its last expression, as `eval` does.
     pub fn run_global(&mut self, code: u32, this: Val) -> Run<Val> {
-        self.declare_vars(code, 0);
+        self.declare_vars(code, 0)?;
         self.declare_inner(code, 0, this)?;
         let mut last = Val::Undef;
         for i in 0..self.codes[code as usize].body.len {
@@ -78,13 +78,16 @@ impl Vm {
         Ok(last)
     }
 
-    fn declare_vars(&mut self, code: u32, scope: u32) {
+    fn declare_vars(&mut self, code: u32, scope: u32) -> Run<()> {
+        let (had, more) = (self.scopes[scope as usize].vars.len(), self.codes[code as usize].vars.len());
+        self.tick((had + more) * more / 64)?;
         let vars = &mut self.scopes[scope as usize].vars;
         for &n in &self.codes[code as usize].vars {
             if !vars.iter().any(|v| v.0 == n) {
                 vars.push((n, Val::Undef));
             }
         }
+        Ok(())
     }
 
     /// Makes the functions that `code` declares.
@@ -93,6 +96,7 @@ impl Vm {
             let (name, inner) = self.codes[code as usize].inner[i];
             let f = self.closure(inner, scope, this)?;
             self.set_own(scope, name, f);
+            self.tick(0)?;
         }
         Ok(())
     }
@@ -104,6 +108,7 @@ impl Vm {
     /// Gives a variable of `scope` itself a value.
     fn set_own(&mut self, scope: u32, name: u32, v: Val) {
         let vars = &mut self.scopes[scope as usize].vars;
+        self.steps += vars.len() as u64 / 64;
         match vars.iter_mut().find(|var| var.0 == name) {
             Some(var) => var.1 = v,
             None => vars.push((name, v)),
@@ -618,7 +623,7 @@ impl Vm {
             let name = self.atom("arguments");
             self.set_own(scope, name, all);
         }
-        self.declare_vars(code, scope);
+        self.declare_vars(code, scope)?;
         self.declare_inner(code, scope, this)?;
         let out = match self.exec_all(self.codes[c].body, scope, this)? {
             Flow::Return(v) => v,

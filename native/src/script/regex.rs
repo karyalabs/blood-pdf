@@ -343,6 +343,7 @@ impl Pattern {
     pub fn find(&self, s: &[char], start: usize, steps: &mut u64) -> Option<Groups> {
         for at in start..=s.len() {
             let mut regs = vec![None; self.groups * 2 + self.marks];
+            *steps = steps.saturating_sub(regs.len() as u64 / 16);
             if self.matches(s, 0, at, &mut regs, steps, 0) {
                 // A group in a later round can have started and not ended.
                 return Some((0..self.groups).map(|g| regs[g * 2].zip(regs[g * 2 + 1]).filter(|(a, b)| a <= b)).collect());
@@ -371,7 +372,10 @@ impl Pattern {
             let to = match self.code[pc] {
                 Inst::Char(c) => one(here.is_some_and(|h| u32::from(h) == c || (self.fold && low(h.into()) == c))),
                 Inst::Any => one(here.is_some_and(|h| !is_line_end(h))),
-                Inst::Set(n) => one(here.is_some_and(|h| self.sets[n].has(h.into(), self.fold))),
+                Inst::Set(n) => {
+                    *steps = steps.saturating_sub(self.sets[n].ranges.len() as u64 / 16);
+                    one(here.is_some_and(|h| self.sets[n].has(h.into(), self.fold)))
+                }
                 Inst::Split(a, b) => {
                     if ways.len() > 1_000_000 {
                         *steps = 0;
@@ -412,6 +416,7 @@ impl Pattern {
                     if depth > 20 {
                         return false;
                     }
+                    *steps = steps.saturating_sub(regs.len() as u64 / 8);
                     let mut inner = regs.clone();
                     let found = self.matches(s, pc + 1, at, &mut inner, steps, depth + 1);
                     if found && !except {

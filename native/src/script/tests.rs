@@ -192,6 +192,11 @@ fn scripts_end_whatever_they_try() {
         "var s=Array(1e6).join('aaaa');while(1)s.length", "var s=Array(1e6).join('1111');while(1)+s", "var s=Array(1e6).join('aa'),t=s+'b',u=s+'b';while(1)t==u",
         "var a=Array(1e6);while(1)a+''==1", "var o={};for(var i=0;i<1e5;i++)o['k'+i]=1;while(1)for(var k in o);", "var s=Array(1e6).join('ab');while(1)s.indexOf(s+'c')",
         "var a=[];for(var i=0;i<1e4;i++)a.push(Array(1e3).join('x')+i);while(1)a.sort()", "var s=Array(1e6).join('a');while(1)s.lastIndexOf('b')",
+        "var s=Array(1e5).join('a'),t=Array(1e5).join('$&');while(1)s.replace(/x*/g,t)", "var s=Array(1e6).join('a');while(1)s.replace(/a+/,Array(1e5).join('$&'))",
+        "var r=new RegExp('['+Array(1e5).join('b')+']*c');while(1){r.test(Array(1e4).join('x'))}", "var n=Array(5e4).join('n');while(1)AFSimple_Calculate('SUM',[n,n,n])",
+        "var f=new Function('var '+Array(9999).join('x').split('').map(function(x,i){return x+i}).join());while(1)f()",
+        "var a=Array(1e6);while(1)(function(){}).apply(null,a)",
+        "var f=new Function(Array(9999).join('x').split('').map(function(x,i){return x+i}).join(),'');while(1)f()",
     ];
     // A list in itself is no endless text.
     assert!(told("var a=[1];a[1]=a;console.println(a.join()+String(a).length)").len() < 200);

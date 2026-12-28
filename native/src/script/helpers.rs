@@ -94,12 +94,7 @@ pub fn call(w: &mut World, name: &str, args: &[Arg]) -> Option<Arg> {
         "Special_KeystrokeEx" => mask_typed(w, &a.text(0)),
         "Range_Validate" => range(w, &a),
         "Simple_Calculate" => {
-            let names = match args.get(1) {
-                Some(Arg::List(l)) => l.clone(),
-                Some(other) => other.text().split(',').map(|s| s.trim().to_owned()).collect(),
-                None => vec![],
-            };
-            w.event.value = number_text(calculate(w, &a.text(0), &names));
+            w.event.value = number_text(calculate(w, &a.text(0), &summed_names(args)));
         }
         "Simple" => return Some(Arg::Num(combine(&a.text(0), a.number(1), a.number(2)))),
         "MakeNumber" => {
@@ -277,6 +272,15 @@ fn combine(how: &str, a: f64, b: f64) -> f64 {
         "MIN" => a.min(b),
         "MAX" => a.max(b),
         _ => 0.0,
+    }
+}
+
+/// The fields that `AFSimple_Calculate` is given, as a list or as text with commas.
+pub fn summed_names(args: &[Arg]) -> Vec<String> {
+    match args.get(1) {
+        Some(Arg::List(l)) => l.clone(),
+        Some(other) => other.text().split(',').map(|s| s.trim().to_owned()).collect(),
+        None => vec![],
     }
 }
 
