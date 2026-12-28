@@ -15,8 +15,11 @@ fn main() {
             FieldKind::Check | FieldKind::Radio => FieldValue::On(value == "on"),
             _ => FieldValue::Text(value.clone()),
         };
-        let mut edits = Edits::new(&pdf, &InterpreterSettings::default()).expect("a file that can be added to");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+        let mut edits = Edits::with_scripts(&pdf, &InterpreterSettings::default(), now).expect("a file that can be added to");
         edits.set_field(found.id.expect("a field that can change"), &value).expect("a value the field takes");
+        edits.take_requests().iter().for_each(|r| println!("The form asks: {r:?}"));
+        edits.take_messages().iter().for_each(|m| println!("A script says: {m}"));
         std::fs::write(copy, edits.save().expect("a copy")).expect("room for the copy");
         return;
     }

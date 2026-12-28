@@ -13,9 +13,11 @@ hayro-font = { version = "=0.6.0", default-features = false }
 rustc-hash = "2"
 
 [features]
-default = ["data"]
+default = ["data", "scripts"]
 # The fonts and character maps that hayro carries.
 data = ["hayro-interpret/embed-fonts", "hayro-interpret/embed-cmaps"]
+# The interpreter for form scripts that do more than call the standard functions.
+scripts = []
 
 [workspace]
 

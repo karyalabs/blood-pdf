@@ -213,6 +213,9 @@ impl<'a> Update<'a> {
 
     pub fn is_empty(&self) -> bool { self.objects.is_empty() }
 
+    /// The document's title, as its properties have it.
+    pub fn title(&self) -> String { self.trailer.get::<Dict<'_>>("Info").and_then(|d| text(&d, "Title")).unwrap_or_default() }
+
     /// The number for a new object: one that nothing has, whatever the file says its size is.
     pub fn new_number(&mut self) -> u32 {
         while self.pdf.xref().get::<Object<'_>>(ObjectIdentifier::new(self.next, 0)).is_some() {

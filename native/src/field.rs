@@ -76,7 +76,12 @@ pub fn look<'a>(a: &Dict<'a>, form: &Form<'a>) -> Option<Look<'a>> {
     }
     let mut value = if kind == b"Ch" { chosen_text(a) } else { value_text(a) };
     let many = kind == b"Tx" && flags & MULTILINE != 0;
-    if flags & PASSWORD != 0 && kind == b"Tx" {
+    let mut red = false;
+    if flags & PASSWORD == 0 {
+        if let Some(shown) = form.formatted(a, &value) {
+            (value, red) = shown;
+        }
+    } else if kind == b"Tx" {
         value = "*".repeat(value.chars().count());
     }
     if !many {
@@ -92,6 +97,9 @@ pub fn look<'a>(a: &Dict<'a>, form: &Form<'a>) -> Option<Look<'a>> {
         return done(o, None);
     }
     let mut face = face()?;
+    if red {
+        face.color = "1 0 0 rg\n".to_owned();
+    }
     let set = form.fonts.letters(&mut face, &value);
     if many {
         block(&mut o, &mut face, &set, quad, left, w - left, h - edge - BLOCK_MARGIN);

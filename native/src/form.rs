@@ -1,6 +1,7 @@
-//! The fields of a form: finding them, and what they hold. This is `render/fields.blood` in Rust, without the form's scripts.
-use crate::file::{Entries, EditError, Update, even_lines, follow, name, number, plain, put_name, put_text, text, words};
+//! The fields of a form: finding them, and what they hold. This is `render/fields.blood` in Rust; `work.rs` has what the form does by
+//! itself.
 use crate::fields::{Field, FieldId, FieldKind, FieldValue};
+use crate::file::{Entries, Update, even_lines, follow, name, number, plain, put_name, put_text, text, words};
 use crate::look::{HIDDEN, NO_VIEW, annotations, flags, state};
 use crate::typeset::{Fonts, FormFonts};
 use hayro_interpret::hayro_syntax::Pdf;
@@ -8,9 +9,10 @@ use hayro_interpret::hayro_syntax::object::{Dict, Name, Object, Stream, String a
 use hayro_interpret::hayro_syntax::page::Page;
 use hayro_interpret::kurbo::Rect;
 use hayro_interpret::{InterpreterSettings, TransformExt};
+use std::collections::HashMap;
 
-const READ_ONLY: i64 = 1;
-const REQUIRED: i64 = 1 << 1;
+pub const READ_ONLY: i64 = 1;
+pub const REQUIRED: i64 = 1 << 1;
 pub const MULTILINE: i64 = 1 << 12;
 pub const PASSWORD: i64 = 1 << 13;
 pub const RADIO: i64 = 1 << 15;
@@ -30,6 +32,8 @@ pub struct Form<'a> {
     quad: f64,
     /// The file asks for fields to be drawn from their values, whatever streams they bring.
     pub rewrite: bool,
+    /// What fields show in place of their value, by object number, and whether in red. Others go by their own format.
+    pub formats: HashMap<u32, (String, bool)>,
 }
 
 impl<'a> Form<'a> {
@@ -40,6 +44,7 @@ impl<'a> Form<'a> {
             da: text(&all, "DA").unwrap_or_default(),
             quad: number(&all, "Q").unwrap_or(0.0),
             rewrite: all.get::<bool>("NeedAppearances").unwrap_or(false),
+            formats: HashMap::new(),
         }
     }
 
@@ -51,10 +56,18 @@ impl<'a> Form<'a> {
         let q = inherited_number(a, "Q").unwrap_or(self.quad);
         if q == 1.0 || q == 2.0 { q as u8 } else { 0 }
     }
+
+    /// What `a` shows for `value` by its format, and whether in red.
+    pub fn formatted(&self, a: &Dict<'a>, value: &str) -> Option<(String, bool)> {
+        if let Some(had) = a.obj_id().and_then(|id| self.formats.get(&id.obj_number)) {
+            return Some(had.clone());
+        }
+        crate::script::formatted(&field_script(a, "F")?, value)
+    }
 }
 
 /// Entry `key` of field `a`, or of the closest field above it that has one.
-fn inherited<'a>(a: &Dict<'a>, key: &str) -> Option<Object<'a>> {
+pub fn inherited<'a>(a: &Dict<'a>, key: &str) -> Option<Object<'a>> {
     std::iter::successors(Some(a.clone()), |d| d.get::<Dict<'a>>("Parent")).take(ABOVE).find_map(|d| d.get::<Object<'a>>(key))
 }
 
@@ -67,7 +80,7 @@ pub fn field_flags(a: &Dict<'_>) -> i64 { inherited_number(a, "Ff").unwrap_or(0.
 /// The most characters a text field takes, or 0.
 pub fn limit(a: &Dict<'_>) -> usize { inherited_number(a, "MaxLen").unwrap_or(0.0).max(0.0) as usize }
 
-fn kind_of(a: &Dict<'_>) -> Option<FieldKind> {
+pub fn kind_of(a: &Dict<'_>) -> Option<FieldKind> {
     let flags = field_flags(a);
     Some(match &field_type(a)[..] {
         b"Tx" => FieldKind::Text,
@@ -81,6 +94,20 @@ fn kind_of(a: &Dict<'_>) -> Option<FieldKind> {
     })
 }
 
+/// The action that field `a`, or one above it, has for `trigger`.
+pub fn trigger_action<'a>(a: &Dict<'a>, trigger: &str) -> Option<Dict<'a>> {
+    let own = |d: Dict<'a>| d.get::<Dict<'a>>("AA")?.get::<Dict<'a>>(trigger);
+    std::iter::successors(Some(a.clone()), |d| d.get::<Dict<'a>>("Parent")).take(ABOVE).find_map(own)
+}
+
+/// The text of an action, when it is a script with one.
+pub fn action_script(action: &Dict<'_>) -> Option<String> {
+    let js = action.get::<Object<'_>>("JS").filter(|_| name(action, "S") == b"JavaScript")?;
+    Some(said(js)).filter(|s| !s.is_empty())
+}
+
+pub fn field_script(a: &Dict<'_>, trigger: &str) -> Option<String> { action_script(&trigger_action(a, trigger)?) }
+
 fn is_off(state: &[u8]) -> bool { state.is_empty() || state == b"Off" }
 
 /// Whether a check box or radio button shows its mark. A check box without a state goes by its value.
@@ -93,7 +120,7 @@ pub fn is_on(a: &Dict<'_>) -> bool {
 }
 
 /// What button `a` calls being on.
-fn on_name(a: &Dict<'_>) -> Vec<u8> {
+pub fn on_name(a: &Dict<'_>) -> Vec<u8> {
     let states = a.get::<Dict<'_>>("AP");
     let named = ["N", "D"].iter().find_map(|key| {
         // A stream has entries too, but they are no states.
@@ -104,7 +131,7 @@ fn on_name(a: &Dict<'_>) -> Vec<u8> {
     named.unwrap_or(if is_off(&now) { b"Yes".to_vec() } else { now })
 }
 
-fn said(o: Object<'_>) -> String {
+pub fn said(o: Object<'_>) -> String {
     match o {
         Object::String(s) => words(s.as_bytes()),
         Object::Name(n) => words(&n),
@@ -134,7 +161,7 @@ pub fn options(a: &Dict<'_>) -> Vec<(String, String)> {
 }
 
 /// The values a choice field holds.
-fn chosen(a: &Dict<'_>) -> Vec<String> {
+pub fn chosen(a: &Dict<'_>) -> Vec<String> {
     match inherited(a, "V") {
         Some(Object::Array(list)) => list.iter::<Object<'_>>().take(100_000).map(said).collect(),
         Some(Object::Null(_)) | None => vec![],
@@ -171,9 +198,9 @@ pub struct Widget<'a> {
     pub num: u32,
     pub generation: i32,
     /// The object that holds the value: the widget, or the field above it. 0 when that is no object of its own.
-    owner: u32,
+    pub owner: u32,
     owner_generation: i32,
-    name: String,
+    pub name: String,
 }
 
 pub fn widgets<'a>(pdf: &'a Pdf, page: &Page<'a>) -> Vec<Widget<'a>> {
@@ -251,25 +278,30 @@ pub fn fields(pdf: &Pdf, page: usize) -> Option<Vec<Field>> {
     Some(widgets(pdf, page).iter().filter_map(|w| field(w, page)).collect())
 }
 
-enum Holding {
+pub enum Holding {
     Text(String),
     Rows(Vec<usize>),
     /// The state's name, and the widgets that are in it.
     State(Vec<u8>, Vec<u32>),
 }
 
-/// Puts `value` in field `id`, everywhere it shows. Answers the widgets that need a new drawing, and whether other programs have to draw
-/// some button themselves.
-pub fn fill<'a>(update: &mut Update<'a>, pdf: &'a Pdf, all: &[Widget<'a>], id: FieldId, value: &FieldValue) -> Result<(Vec<u32>, bool), EditError> {
-    let w = all.iter().find(|w| id.0 != 0 && w.num == id.0).ok_or(EditError::Refused)?;
-    let kind = kind_of(&w.dict).ok_or(EditError::Refused)?;
-    if field_flags(&w.dict) & READ_ONLY != 0 || w.owner == 0 {
-        return Err(EditError::Refused);
-    }
+/// The places that show field `w`.
+fn places<'b, 'a>(all: &'b [Widget<'a>], w: &Widget<'a>) -> Vec<&'b Widget<'a>> {
     // Fields of one name are one field, even where the file has them apart.
     let same = |o: &&Widget<'a>| o.num != 0 && o.owner != 0 && (o.owner == w.owner || (!w.name.is_empty() && o.name == w.name));
-    let places: Vec<&Widget<'a>> = all.iter().filter(same).collect();
-    let holds = holding(w, kind, value, &places)?;
+    all.iter().filter(same).collect()
+}
+
+/// What field `w` comes to hold with `value`; `None` when it does not take that.
+pub fn answer(all: &[Widget<'_>], w: &Widget<'_>, value: &FieldValue) -> Option<Holding> {
+    let kind = kind_of(&w.dict).filter(|_| w.num != 0 && w.owner != 0)?;
+    holding(w, kind, value, &places(all, w))
+}
+
+/// Puts what [`answer`] gave in field `w`, everywhere it shows. Answers the widgets that need a new drawing, and whether other programs
+/// have to draw some button themselves.
+pub fn place<'a>(update: &mut Update<'a>, pdf: &'a Pdf, all: &[Widget<'a>], w: &Widget<'a>, holds: &Holding) -> (Vec<u32>, bool) {
+    let places = places(all, w);
     let (mut redraw, mut undrawn) = (vec![], false);
     for p in &places {
         let entries = update.entries(p.num, p.generation, Some(p.dict.clone()));
@@ -277,7 +309,7 @@ pub fn fill<'a>(update: &mut Update<'a>, pdf: &'a Pdf, all: &[Widget<'a>], id: F
         for key in ["V", "I", "RV"] {
             crate::file::set(entries, key, None);
         }
-        if let Holding::State(name, on) = &holds {
+        if let Holding::State(name, on) = holds {
             let mut now = vec![];
             put_name(&mut now, if on.contains(&p.num) { name } else { b"Off" });
             crate::file::set(entries, "AS", Some(now));
@@ -293,20 +325,20 @@ pub fn fill<'a>(update: &mut Update<'a>, pdf: &'a Pdf, all: &[Widget<'a>], id: F
         }
         done.push(p.owner);
         let base = follow(pdf, hayro_interpret::hayro_syntax::object::ObjRef::new(p.owner, p.owner_generation));
-        put_value(update.entries(p.owner, p.owner_generation, base), &p.dict, &holds);
+        put_value(update.entries(p.owner, p.owner_generation, base), &p.dict, holds);
     }
-    Ok((redraw, undrawn))
+    (redraw, undrawn)
 }
 
-fn holding(w: &Widget<'_>, kind: FieldKind, value: &FieldValue, places: &[&Widget<'_>]) -> Result<Holding, EditError> {
+fn holding(w: &Widget<'_>, kind: FieldKind, value: &FieldValue, places: &[&Widget<'_>]) -> Option<Holding> {
     let (a, has) = (&w.dict, field_flags(&w.dict));
     match (value, kind) {
         (FieldValue::Text(s), FieldKind::Combo) => {
             let s = even_lines(s);
             match options(a).iter().position(|o| o.1 == s) {
-                Some(row) => Ok(Holding::Rows(vec![row])),
-                None if has & EDITABLE != 0 || s.is_empty() => Ok(Holding::Text(s)),
-                None => Err(EditError::Refused),
+                Some(row) => Some(Holding::Rows(vec![row])),
+                None if has & EDITABLE != 0 || s.is_empty() => Some(Holding::Text(s)),
+                None => None,
             }
         }
         (FieldValue::Text(s), FieldKind::Text) => {
@@ -315,7 +347,7 @@ fn holding(w: &Widget<'_>, kind: FieldKind, value: &FieldValue, places: &[&Widge
                 s = s.replace('\n', " ");
             }
             let most = limit(a);
-            Ok(Holding::Text(if most > 0 { s.chars().take(most).collect() } else { s }))
+            Some(Holding::Text(if most > 0 { s.chars().take(most).collect() } else { s }))
         }
         (FieldValue::Picked(rows), FieldKind::List | FieldKind::Combo) => {
             let mut sorted = rows.clone();
@@ -324,19 +356,19 @@ fn holding(w: &Widget<'_>, kind: FieldKind, value: &FieldValue, places: &[&Widge
             let count = options(a).len();
             let too_many = rows.len() > 1 && (has & SEVERAL == 0 || kind == FieldKind::Combo);
             if too_many || sorted.len() < rows.len() || sorted.iter().any(|&r| r >= count) {
-                return Err(EditError::Refused);
+                return None;
             }
-            Ok(Holding::Rows(sorted))
+            Some(Holding::Rows(sorted))
         }
         (FieldValue::On(true), FieldKind::Check | FieldKind::Radio) => {
             let name = on_name(a);
             // Radio buttons that share a state go on one at a time, unless the field says otherwise.
             let together = kind == FieldKind::Check || has & UNISON != 0;
             let lit = places.iter().filter(|p| p.num == w.num || (together && on_name(&p.dict) == name)).map(|p| p.num).collect();
-            Ok(Holding::State(name, lit))
+            Some(Holding::State(name, lit))
         }
-        (FieldValue::On(false), FieldKind::Check | FieldKind::Radio) => Ok(Holding::State(b"Off".to_vec(), vec![])),
-        _ => Err(EditError::Refused),
+        (FieldValue::On(false), FieldKind::Check | FieldKind::Radio) => Some(Holding::State(b"Off".to_vec(), vec![])),
+        _ => None,
     }
 }
 

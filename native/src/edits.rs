@@ -1,13 +1,14 @@
 //! Filling in a form and commenting on a file. Changes are kept apart from the file until [`Edits::save`] writes a copy with them at its
 //! end; open that to see them drawn.
 use crate::annotate::{Annotation, AnnotationId};
-use crate::fields::{FieldId, FieldValue};
+use crate::fields::{FieldId, FieldValue, Request, Submit};
 use crate::file::{EditError, Update, follow, put_dict, put_name, put_value, set};
-use crate::form::{Form, Widget, fill, note_changes, widgets};
+use crate::form::{Form, note_changes};
 use crate::look::{Look, written};
 use crate::marks::{Entry, annotation, change_mark, list, new_mark};
 use crate::ops::Ops;
 use crate::typeset::FormFonts;
+use crate::work::Work;
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::hayro_syntax::object::{Dict, ObjRef};
@@ -17,40 +18,66 @@ pub struct Edits<'a> {
     pdf: &'a Pdf,
     settings: InterpreterSettings,
     update: Update<'a>,
-    /// Every field on a page, once one is filled in.
-    widgets: Option<Vec<Widget<'a>>>,
-    /// Fields and annotations that may need a new drawing.
-    fields: BTreeSet<u32>,
+    /// The form at work, once something asks for it.
+    work: Option<Work<'a>>,
+    /// Annotations that may need a new drawing.
     marks: BTreeSet<u32>,
-    /// Whether other programs have to draw some field themselves.
-    undrawn: bool,
     /// The lists of the pages where one was added or deleted, or moved out of its page's object.
     pages: BTreeMap<usize, Vec<Entry<'a>>>,
 }
 
 impl<'a> Edits<'a> {
     pub fn new(pdf: &'a Pdf, settings: &InterpreterSettings) -> Result<Self, EditError> {
-        Ok(Self {
-            pdf,
-            settings: settings.clone(),
-            update: Update::new(pdf)?,
-            widgets: None,
-            fields: BTreeSet::new(),
-            marks: BTreeSet::new(),
-            undrawn: false,
-            pages: BTreeMap::new(),
-        })
+        Ok(Self { pdf, settings: settings.clone(), update: Update::new(pdf)?, work: None, marks: BTreeSet::new(), pages: BTreeMap::new() })
     }
 
-    /// Fills in a field that [`crate::fields`] listed, everywhere it shows. Text is cut to the field's limit. The form's scripts do not run.
-    pub fn set_field(&mut self, id: FieldId, value: &FieldValue) -> Result<(), EditError> {
-        let pdf = self.pdf;
-        let all = self.widgets.get_or_insert_with(|| pdf.pages().iter().flat_map(|p| widgets(pdf, p)).collect());
-        let (redraw, undrawn) = fill(&mut self.update, pdf, all, id, value)?;
-        self.fields.extend(redraw);
-        self.undrawn |= undrawn;
-        Ok(())
+    /// Like [`Edits::new`], with the form's scripts at work: those for the moment a document is opened run here, and then those that go
+    /// with each change. `now` is in milliseconds since 1970 on the reader's clock and in their time zone. Scripts see the form's fields
+    /// and nothing else, and are stopped when they take too long.
+    pub fn with_scripts(pdf: &'a Pdf, settings: &InterpreterSettings, now: f64) -> Result<Self, EditError> {
+        let mut e = Self::new(pdf, settings)?;
+        let mut work = Work::new(pdf, Some(now), e.update.title());
+        work.open(&mut e.update);
+        e.work = Some(work);
+        Ok(e)
     }
+
+    fn work(&mut self) -> (&mut Work<'a>, &mut Update<'a>) {
+        let pdf = self.pdf;
+        (self.work.get_or_insert_with(|| Work::new(pdf, None, String::new())), &mut self.update)
+    }
+
+    /// Fills in a field that [`crate::fields`] listed, everywhere it shows. Text is cut to the field's limit. A box also does what a click on it asks
+    /// for. With scripts, the form's
+    /// checks run first, and the fields that depend on this one follow. When the form refuses the value, its reason is a message in
+    /// [`Edits::take_requests`].
+    pub fn set_field(&mut self, id: FieldId, value: &FieldValue) -> Result<(), EditError> {
+        let (work, update) = self.work();
+        work.fill(update, id, value).ok_or(EditError::Refused)
+    }
+
+    /// Does what a click on a push button asks for, such as clearing the form. What it cannot do by itself waits in
+    /// [`Edits::take_requests`].
+    pub fn press(&mut self, id: FieldId) -> Result<(), EditError> {
+        let (work, update) = self.work();
+        work.press(update, id).ok_or(EditError::Refused)
+    }
+
+    /// Puts every field back to what the form started with.
+    pub fn reset(&mut self) {
+        let (work, update) = self.work();
+        work.reset(update);
+    }
+
+    /// What the form asked for since the last call. Nothing here does any of it; ask the reader before opening or sending anything, since
+    /// the file decides what is asked.
+    pub fn take_requests(&mut self) -> Vec<Request> { self.work.as_mut().map_or(vec![], Work::take_requests) }
+
+    /// What the form's scripts printed, and what went wrong in them, since the last call. For whoever writes the form.
+    pub fn take_messages(&mut self) -> Vec<String> { self.work.as_mut().map_or(vec![], Work::take_messages) }
+
+    /// The data that `submit` asks to send. Nothing is sent from here. `None` for the whole file, which [`Edits::save`] gives.
+    pub fn submission(&mut self, submit: &Submit) -> Option<Vec<u8>> { self.work().0.submission(submit) }
 
     fn list(&self, page: usize) -> Option<Vec<Entry<'a>>> {
         let on = self.pdf.pages().get(page)?;
@@ -178,8 +205,12 @@ impl<'a> Edits<'a> {
         if pdf.pages().len() != self.pdf.pages().len() {
             return Err(EditError::Damaged);
         }
-        let form = Form::new(&pdf, FormFonts::default(), self.settings.clone());
-        for (num, field) in self.fields.iter().map(|n| (*n, true)).chain(self.marks.iter().map(|n| (*n, false))) {
+        let mut form = Form::new(&pdf, FormFonts::default(), self.settings.clone());
+        let (mut fields, mut undrawn) = (BTreeSet::new(), false);
+        if let Some(work) = self.work {
+            (fields, undrawn, form.formats) = (work.redraw, work.undrawn, work.formats);
+        }
+        for (num, field) in fields.iter().map(|n| (*n, true)).chain(self.marks.iter().map(|n| (*n, false))) {
             let generation = self.update.generation(num);
             let a = follow(&pdf, ObjRef::new(num, generation)).ok_or(EditError::Damaged)?;
             if !field && a.contains_key("AP") {
@@ -191,7 +222,7 @@ impl<'a> Edits<'a> {
                 if !field {
                     continue;
                 }
-                self.undrawn = true;
+                undrawn = true;
             }
             let (head, data) = drawing(&a, look, field);
             let n = self.update.add_stream(head, data);
@@ -199,7 +230,7 @@ impl<'a> Edits<'a> {
             set(entries, "AP", Some(format!("<</N {n} 0 R>>").into_bytes()));
             set(entries, "AS", None);
         }
-        note_changes(&mut self.update, self.pdf, self.undrawn);
+        note_changes(&mut self.update, self.pdf, undrawn);
         Ok(self.update.file())
     }
 }
