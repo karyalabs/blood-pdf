@@ -28,8 +28,8 @@ with a 95% interval; below 1 is faster:
   others agree) this gets 183, the Blood engine 184, hayro 179 and PDFium 192, with only these engines to compare.
 - **Text** of 169 first pages that have any: 94.6% of the words are those of Poppler's `pdftotext -raw` in the mean file, against 93.4% with the Blood
   engine. Reading it takes the same time in both.
-- **Forms and comments**: on the first five pages of 1,484 files, `fields` and `annotations` give what the Blood engine gives, but for one file with a
-  field that is its own parent and 9 files that only one of the two opens. We filled in every field of 137 forms and changed the comments of 1,401 files
+- **Forms and comments**: on the first five pages of 1,484 files, `fields` and `annotations` give what the Blood engine gives, but for a file with a
+  field that is its own parent, a damaged one where this finds a stamp more, and 9 files that only one of the two opens. We filled in every field of 137 forms and changed the comments of 1,401 files
   with both engines. Read back by the Blood engine, the copies differ in 31 forms, 30 of them with scripts, and in 3 files whose page box hayro reads
   differently. PDFium draws 466 of 467 commented copies the same.
 
