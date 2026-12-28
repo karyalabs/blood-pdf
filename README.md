@@ -162,11 +162,21 @@ that are still wrong.
 
 **Damaged files.** 127,505 damaged copies of the test files were drawn without a crash or a hang, with limits of 8 seconds and 3 GB each.
 
-**Size.** The renderer adds about 3 MB to a program. It carries no fonts and takes them from the system.
+**Size.** A program that opens and draws PDFs grows by 2.3 MB on a Mac with Apple silicon. That is less than with the other engines we measured
+as they ship: hayro adds 5.1 MB and PDFium 6.2 MB. Ours carries no fonts and takes them from the system. Without the fonts it carries, pdfboss is
+smaller, at 2.0 MB.
 
-**Speed.** `python3 bench/run.py` compares it with PDFium, MuPDF, Poppler, hayro, pdfboss and pdf.js, on public files chosen by a fixed rule and
-not by hand. The [first results](bench/RESULTS.md) are preliminary, from a virtual machine, so we don't quote speeds here yet. They also list
-where it loses: most of the others open a file faster, and some pages with pictures or damaged fonts take it up to three times as long as the best.
+**Speed.** `python3 bench/run.py` compares it with other engines on public files chosen by a fixed rule and not by hand. On an M4 Max, over the
+250 files it was never tuned on, the others take this many times as long as ours, on average, to open a file and draw its first page in a new
+process:
+
+| hayro | pdfboss | MuPDF | Apple CoreGraphics | PDFium | Poppler (Cairo) | Poppler (Splash) | pdf.js |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1.5× | 2.2× | 4.0× | 4.4× | 4.8× | 4.8× | 7.2× | 12.6× |
+
+The Mac was in ordinary use and not idle; a second run came within 3%. Opening alone is a tie with hayro. In 65 of 367 files another engine is
+faster, and a few pages take ours up to three times as long as the best. The [results](bench/RESULTS.md) list every file, and
+[`bench/README.md`](bench/README.md) says how it is measured and what is wrong with it.
 
 ## Limits to know about
 
