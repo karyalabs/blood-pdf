@@ -2,7 +2,8 @@
 /// ES5 but getters and `with`, and `let`, `const`, arrows, templates and `for of` from later. Nothing refers to it but `run_all`, so
 /// a program that never names `run_all` does not carry it.
 ///
-/// Every step and every piece of memory counts against a limit, and a script that passes it stops.
+/// Every step and every piece of memory counts against a limit, and a script that passes it stops. Work that grows with a text, a list or the
+/// number of fields has to count too, since one step of a script can ask for millions of characters: see `tick`.
 namespace script
 
 /// Steps one event may take, bytes it may use, and how deep calls and expressions may nest.
@@ -159,11 +160,14 @@ priv fn charge(mut vm: Vm, bytes: u64) fails { Stop } {
     if vm.bytes > MAX_BYTES { fail Stop.Limit }
 }
 
-/// Counts `n` steps.
+/// Counts `n` steps. A step stands for about as much work as copying 32 bytes, looking at 8 characters or comparing 32 names.
 priv fn tick(mut vm: Vm, n: u64) fails { Stop } {
     vm.steps += n
     if vm.steps > MAX_STEPS { fail Stop.Limit }
 }
+
+/// Stops a script that is about to use `bytes` more than it may, before it does.
+priv fn room(vm: Vm, bytes: u64) fails { Stop } { if vm.bytes + bytes > MAX_BYTES { fail Stop.Limit } }
 
 priv fn new_str(mut vm: Vm, move s: str) -> Val fails { Stop } {
     charge(mut vm, s.len() + 24)?
@@ -270,7 +274,7 @@ priv fn run_source(mut vm: Vm, mut w: World, source: str) -> bool {
 /// Runs code whose variables are the global ones.
 priv fn run_global(mut vm: Vm, mut w: World, code: u32, this: Val) -> Val fails { Stop } {
     let c = code.to_u64()
-    for i in 0..vm.codes[c].vars.len() { let n = vm.codes[c].vars[i]; if !has_var(vm, 0, n) { vm.scopes[0].vars.push((n, .Undef)) } }
+    for i in 0..vm.codes[c].vars.len() { let n = vm.codes[c].vars[i]; if !has_var(mut vm, 0, n)? { vm.scopes[0].vars.push((n, .Undef)) } }
     declare_inner(mut vm, code, 0, this)?
     let last: Val = .Undef
     let body = vm.codes[c].body
@@ -284,14 +288,18 @@ priv fn run_global(mut vm: Vm, mut w: World, code: u32, this: Val) -> Val fails 
     last
 }
 
-priv fn has_var(vm: Vm, scope: u32, name: u32) -> bool { for v in vm.scopes[scope.to_u64()].vars { if v.0 == name { return true } }; false }
+priv fn has_var(mut vm: Vm, scope: u32, name: u32) -> bool fails { Stop } {
+    tick(mut vm, vm.scopes[scope.to_u64()].vars.len() / 64)?
+    for v in vm.scopes[scope.to_u64()].vars { if v.0 == name { return true } }
+    false
+}
 
 /// Makes the functions that `code` declares.
 priv fn declare_inner(mut vm: Vm, code: u32, scope: u32, this: Val) fails { Stop } {
     for i in 0..vm.codes[code.to_u64()].inner.len() {
         let (name, inner) = vm.codes[code.to_u64()].inner[i]
         let f = closure(mut vm, inner, scope, this)?
-        set_own(mut vm, scope, name, f)
+        set_own(mut vm, scope, name, f)?
     }
 }
 
@@ -304,8 +312,9 @@ priv fn closure(mut vm: Vm, code: u32, scope: u32, this: Val) -> Val fails { Sto
 }
 
 /// Gives a variable of `scope` itself a value.
-priv fn set_own(mut vm: Vm, scope: u32, name: u32, v: Val) {
+priv fn set_own(mut vm: Vm, scope: u32, name: u32, v: Val) fails { Stop } {
     let s = scope.to_u64()
+    tick(mut vm, vm.scopes[s].vars.len() / 64)?
     for i in 0..vm.scopes[s].vars.len() { if vm.scopes[s].vars[i].0 == name { vm.scopes[s].vars[i].1 = v; return } }
     vm.scopes[s].vars.push((name, v))
 }

@@ -78,7 +78,15 @@ priv fn is_reserved(s: str) -> bool {
 
 priv fn deeper(mut p: Parser) fails { BadScript } { p.depth += 1; if p.depth > MAX_NESTED { bad<()>(p, "nested too deep")? } }
 
-priv fn add_var(mut p: Parser, name: u32) { let n = p.open.len() - 1; if !p.open[n].vars.contains(name) { p.open[n].vars.push(name) } }
+/// How many variables one function may have.
+priv const MAX_VARS: u64 = 20_000
+
+priv fn add_var(mut p: Parser, name: u32) fails { BadScript } {
+    let n = p.open.len() - 1
+    if p.open[n].vars.contains(name) { return }
+    if p.open[n].vars.len() >= MAX_VARS { bad<()>(p, "too many variables")? }
+    p.open[n].vars.push(name)
+}
 
 priv fn statement(mut vm: Vm, mut p: Parser) -> u32 fails { BadScript } {
     deeper(mut p)?
@@ -193,7 +201,7 @@ priv fn declarations(mut vm: Vm, mut p: Parser, own: bool) -> u32 fails { BadScr
     let all: Vec<u32> = []
     loop {
         let name = a_name(vm, mut p)?
-        if !own { add_var(mut p, name) }
+        if !own { add_var(mut p, name)? }
         let v = if take_sign(vm, mut p, "=") { assignment(mut vm, mut p)? } else { 0 }
         all.push(put_node(mut vm, .Declare(own, name, v)))
         if !take_sign(vm, mut p, ",") { break }

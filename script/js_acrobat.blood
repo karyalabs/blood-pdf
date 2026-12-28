@@ -21,9 +21,12 @@ priv fn typed_value(mut vm: Vm, s: str) -> Val fails { Stop } {
     if end > 0 && end == s.len() && s.len() < 16 && !led && !s.starts_with("+") && !s.contains("e") && !s.contains("E") { .Num(digits_number(s)) } else { text_val(mut vm, s)? }
 }
 
+/// Counts the way through all fields for one called `name`.
+priv fn tick_fields(mut vm: Vm, w: World, name: str) fails { Stop } { tick(mut vm, w.items.len() * (1 + name.len() / 64) / 32)? }
+
 /// The object for the fields called `name`; null when there are none.
 priv fn field_object(mut vm: Vm, w: World, name: str) -> Val fails { Stop } {
-    tick(mut vm, w.items.len() / 8)?
+    tick(mut vm, w.items.len() * (1 + name.len() / 64) / 8)?
     let real = name.clone()
     if w.under(name).is_empty() {
         // `name.0` is one place of a field with several.
@@ -115,6 +118,7 @@ priv fn host_value(mut vm: Vm, mut w: World, o: u32, s: str) -> Option<Val> fail
         })
     }
     let name = vm.names[vm.objs[o.to_u64()].code.to_u64()].clone()
+    tick_fields(mut vm, w, name)?
     let .Some(i) = w.under(name).get_cloned(0) else { return .None }
     let whole = w.items[i].name == name
     let it = w.items[i]
@@ -137,6 +141,7 @@ priv fn host_value(mut vm: Vm, mut w: World, o: u32, s: str) -> Option<Val> fail
         "exportValues" => { let out: Vec<Val> = []; for v in it.states.clone() { out.push(new_str(mut vm, v.clone())?) }; new_array(mut vm, move out)? },
         "currentValueIndices" => {
             let at: f64 = -1.0
+            tick(mut vm, it.options.len() / 8)?
             for r in 0..it.options.len() { if it.options[r].0 == it.value { at = r.to_f64(); break } }
             .Num(at)
         },
@@ -151,7 +156,9 @@ priv fn host_value(mut vm: Vm, mut w: World, o: u32, s: str) -> Option<Val> fail
 /// A color as scripts write it, such as `["RGB", 1, 0, 0]`, as its components; none for a transparent one.
 priv fn color_parts(mut vm: Vm, mut w: World, v: Val) -> Option<Vec<f64>> fails { Stop } {
     let .Obj(o) = v else { return .None }
-    let items = vm.objs[o.to_u64()].items.clone()
+    let items: Vec<Val> = []
+    // More than the name of a color and four numbers say nothing.
+    for i in 0..std.num.min<u64>(vm.objs[o.to_u64()].items.len(), 5) { items.push(vm.objs[o.to_u64()].items[i]) }
     if items.is_empty() { return .None }
     let space = text_of(mut vm, mut w, items[0])?
     let n: u64 = match space { "T" => 0, "G" => 1, "RGB" => 3, "CMYK" => 4, _ => return .None }
@@ -170,15 +177,18 @@ priv fn color_list(mut vm: Vm, c: Vec<f64>) -> Val fails { Stop } {
 /// Sets `s` of a field, or of all fields below its name. False when scripts only keep a note there.
 priv fn set_field_value(mut vm: Vm, mut w: World, o: u32, s: str, v: Val) -> bool fails { Stop } {
     let name = vm.names[vm.objs[o.to_u64()].code.to_u64()].clone()
+    tick_fields(mut vm, w, name)?
     let all = w.under(name)
     tick(mut vm, 4 + all.len())?
     match s {
         "value" => {
-            let many: Vec<Val> = if v is .Obj(l) && vm.objs[l.to_u64()].class is .Array { vm.objs[l.to_u64()].items.clone() } else { [v] }
-            let t = if many.is_empty() || many[0] is .Undef | .Null { "" } else { text_of(mut vm, mut w, many[0])? }
+            // Of a list, the first counts.
+            let one = if v is .Obj(l) && vm.objs[l.to_u64()].class is .Array { arg(vm.objs[l.to_u64()].items, 0) } else { v }
+            let t = if one is .Undef | .Null { "" } else { text_of(mut vm, mut w, one)? }
+            charge(mut vm, all.len() * t.len())?
             for i in all { if !(w.items[i].kind is .Button | .Signature) { w.put(i, t) } }
         },
-        "defaultValue" => { let t = text_of(mut vm, mut w, v)?; for i in all { w.items[i].initial = t.clone() } },
+        "defaultValue" => { let t = text_of(mut vm, mut w, v)?; charge(mut vm, all.len() * t.len())?; for i in all { w.items[i].initial = t.clone() } },
         "hidden" | "display" => {
             let d: u64 = if s == "hidden" { if truthy(vm, v) { 1 } else { 0 } } else { std.num.clamp<f64>(number_of(mut vm, mut w, v)?, 0.0, 3.0).to_u64() }
             for i in all { if w.items[i].display != d { w.items[i].display = d; w.items[i].redrawn = true } }
@@ -187,7 +197,7 @@ priv fn set_field_value(mut vm: Vm, mut w: World, o: u32, s: str, v: Val) -> boo
         "required" => { let b = truthy(vm, v); for i in all { w.items[i].required = b } },
         "currentValueIndices" => {
             let n = number_of(mut vm, mut w, v)?
-            for i in all { if n >= 0.0 && n < w.items[i].options.len().to_f64() { let t = w.items[i].options[n.to_u64()].0.clone(); w.put(i, t) } }
+            for i in all { if n >= 0.0 && n < w.items[i].options.len().to_f64() { let t = w.items[i].options[n.to_u64()].0.clone(); tick(mut vm, t.len() / 32)?; w.put(i, t) } }
         },
         "fillColor" | "bgColor" | "textColor" | "fgColor" | "strokeColor" | "borderColor" => {
             let c = color_parts(mut vm, mut w, v)?
@@ -205,14 +215,14 @@ priv fn set_field_value(mut vm: Vm, mut w: World, o: u32, s: str, v: Val) -> boo
 
 /// The arguments of a function that takes either a list or one object with names.
 priv fn named_arg(mut vm: Vm, args: Vec<Val>, i: u64, name: str) -> Val {
-    if args.len() == 1 && args[0] is .Obj(o) && vm.objs[o.to_u64()].class is .Plain { return prop(vm, vm.objs[o.to_u64()], name) }
+    if args.len() == 1 && args[0] is .Obj(o) && vm.objs[o.to_u64()].class is .Plain { vm.steps += vm.objs[o.to_u64()].props.len() / 8; return prop(vm, vm.objs[o.to_u64()], name) }
     arg(args, i)
 }
 
 priv fn name_list(mut vm: Vm, mut w: World, v: Val) -> Vec<str> fails { Stop } {
     let out: Vec<str> = []
     if v is .Undef | .Null { return out }
-    if v is .Obj(o) && vm.objs[o.to_u64()].class is .Array { for x in vm.objs[o.to_u64()].items.clone() { out.push(text_of(mut vm, mut w, x)?) } } else { out.push(text_of(mut vm, mut w, v)?) }
+    if v is .Obj(o) && vm.objs[o.to_u64()].class is .Array { tick(mut vm, vm.objs[o.to_u64()].items.len())?; for x in vm.objs[o.to_u64()].items.clone() { out.push(text_of(mut vm, mut w, x)?) } } else { out.push(text_of(mut vm, mut w, v)?) }
     out
 }
 
@@ -226,11 +236,14 @@ priv fn host_method(mut vm: Vm, mut w: World, k: u8, s: str, this: Val, args: Ve
         "resetForm" => {
             let v = named_arg(mut vm, args, 0, "aFields")
             let names = name_list(mut vm, mut w, v)?
+            let each: u64 = 1
+            for n in names { each += 1 + n.len() / 32 }
+            tick(mut vm, w.items.len() * each / 8)?
             // What follows in the script sees the fields as they are then.
             for i in 0..w.items.len() {
                 let hit = names.is_empty()
                 for n in names { if w.items[i].name == n || w.items[i].name.starts_with("$n.") { hit = true } }
-                if hit && !(w.items[i].kind is .Button | .Signature) { let t = w.items[i].initial.clone(); w.put(i, if t.is_empty() && w.items[i].kind is .Check | .Radio { "Off" } else { t }) }
+                if hit && !(w.items[i].kind is .Button | .Signature) { let t = w.items[i].initial.clone(); tick(mut vm, t.len() / 32)?; w.put(i, if t.is_empty() && w.items[i].kind is .Check | .Radio { "Off" } else { t }) }
             }
         },
         "submitForm" | "mailForm" => {
@@ -238,9 +251,9 @@ priv fn host_method(mut vm: Vm, mut w: World, k: u8, s: str, this: Val, args: Ve
             let url = if s == "mailForm" { "mailto:" } else { text_of(mut vm, mut w, v)? }
             let list = named_arg(mut vm, args, 3, "aFields")
             let names = if s == "mailForm" { [] } else { name_list(mut vm, mut w, list)? }
-            if names.is_empty() { for it in w.items { if !(it.kind is .Button | .Signature) { names.push(it.name.clone()) } } }
+            if names.is_empty() { tick(mut vm, w.items.len() / 8)?; for it in w.items { if !(it.kind is .Button | .Signature) { charge(mut vm, it.name.len())?; names.push(it.name.clone()) } } }
             let how = named_arg(mut vm, args, 99, "cSubmitAs")
-            let format = if how is .Str(_) { to_text(vm, how) } else if arg(args, 1) is .Bool(false) { "HTML" } else { "FDF" }
+            let format = if how is .Str(_) { told_text(mut vm, how)? } else if arg(args, 1) is .Bool(false) { "HTML" } else { "FDF" }
             if format != "HTML" && format != "XFDF" && format != "PDF" { format = "FDF" }
             w.ask(.Submit { url, format, names: move names, empty: false })
         },
@@ -261,6 +274,7 @@ priv fn host_method(mut vm: Vm, mut w: World, k: u8, s: str, this: Val, args: Ve
 priv fn field_method(mut vm: Vm, mut w: World, s: str, this: Val, args: Vec<Val>) -> Val fails { Stop } {
     let .Obj(o) = this else { return .Undef }
     let name = vm.names[vm.objs[o.to_u64()].code.to_u64()].clone()
+    tick_fields(mut vm, w, name)?
     let all = w.under(name)
     if s == "getArray" { let out: Vec<Val> = []; for i in all { let n = w.items[i].name.clone(); out.push(field_object(mut vm, w, n)?) }; return new_array(mut vm, move out)? }
     let .Some(i) = all.get_cloned(0) else { return .Undef }
@@ -282,7 +296,7 @@ priv fn field_method(mut vm: Vm, mut w: World, s: str, this: Val, args: Vec<Val>
         },
         "checkThisBox" => {
             let n = num_arg(mut vm, mut w, args, 0, 0.0)?.to_u64()
-            if n < w.items[i].states.len() { let t = if arg(args, 1) is .Bool(false) { "Off" } else { w.items[i].states[n].clone() }; w.put(i, t) }
+            if n < w.items[i].states.len() { let t = if arg(args, 1) is .Bool(false) { "Off" } else { w.items[i].states[n].clone() }; tick(mut vm, t.len() / 32)?; w.put(i, t) }
         },
         "buttonGetCaption" => return new_str(mut vm, "")?,
         _ => {},
@@ -299,6 +313,7 @@ priv fn call_helper(mut vm: Vm, mut w: World, name: str, args: Vec<Val>) -> Val 
         })
     }
     tick(mut vm, w.items.len() * std.num.max<u64>(given.len(), 1) / 8 + 1)?
+    tick_helper(mut vm, w, name, given)?
     let .Some(out) = helper(mut w, name, given.view_of()) else { return raise<Val>(mut vm, "ReferenceError", "$name is not defined")? }
     match out {
         .Nothing => if name == "AFMakeNumber" || name == "AFExtractNums" || name == "AFParseDateEx" { .Null } else { .Undef },
@@ -306,6 +321,20 @@ priv fn call_helper(mut vm: Vm, mut w: World, name: str, args: Vec<Val>) -> Val 
         .Num(n) => if name == "AFParseDateEx" { construct_native(mut vm, mut w, "Date", [.Num(n)])? } else { .Num(n) },
         .Text(s) => new_str(mut vm, s)?,
         .List(l) => { let all: Vec<Val> = []; for s in l { all.push(text_val(mut vm, s)?) }; new_array(mut vm, move all)? },
+    }
+}
+
+/// Counts what a standard function has to read: its arguments, the event's value, and for a sum each field it adds.
+priv fn tick_helper(mut vm: Vm, w: World, name: str, given: Vec<Arg>) fails { Stop } {
+    let size = w.event.value.len()
+    for a in given {
+        match a { .Text(s) => size += s.len(), .List(l) => for s in l { size += s.len() }, _ => {} }
+    }
+    tick(mut vm, size / 4)?
+    if name != "AFSimple_Calculate" { return }
+    for n in summed_names(given.view_of()) {
+        tick_fields(mut vm, w, n)?
+        for i in w.under(n) { tick(mut vm, 1 + w.items[i].value.len() / 16)? }
     }
 }
 
@@ -317,16 +346,19 @@ priv fn util(mut vm: Vm, mut w: World, s: str, args: Vec<Val>) -> Val fails { St
             if !(v is .Obj(_)) || std.f64.is_nan(t) { return raise<Val>(mut vm, "TypeError", "printd needs a date")? }
             let pattern = if arg(args, 0) is .Num(n) { if n == 0.0 { "D:yyyymmddHHMMss" } else if n == 1.0 { "yyyy.mm.dd HH:MM:ss" } else { "m/d/yy h:MM:ss tt" } } else { str_arg(mut vm, mut w, args, 0)? }
             if pattern.starts_with("D:") { pattern = "\\$pattern" }
+            tick(mut vm, pattern.len() / 2)?
             new_str(mut vm, date_text(pattern, t))?
         },
         "scand" => {
             let pattern = str_arg(mut vm, mut w, args, 0)?
             let text = str_arg(mut vm, mut w, args, 1)?
+            tick(mut vm, (pattern.len() + text.len()) / 4)?
             if date_in(pattern, text, w.now) is .Some(t) { construct_native(mut vm, mut w, "Date", [.Num(t)])? } else { .Null }
         },
         "printx" => {
             let pattern = scalars_of(str_arg(mut vm, mut w, args, 0)?)
             let text = scalars_of(str_arg(mut vm, mut w, args, 1)?)
+            tick(mut vm, (pattern.len() + text.len()) / 8)?
             new_str(mut vm, print_mask(pattern.view_of(), text.view_of()))?
         },
         _ => print_format(mut vm, mut w, args)?,

@@ -43,6 +43,8 @@ priv struct Reader {
     priv s: Vec<u32>,
     priv at: u64,
     priv depth: u64,
+    /// How many instructions were moved about.
+    priv work: u64,
     priv out: Pattern,
 }
 
@@ -74,10 +76,12 @@ priv fn high(c: u32) -> u32 {
     if c == 0xff { 0x178 } else { c }
 }
 
-/// Reads `source` with `flags`; `None` when it is not a pattern this knows.
-priv fn compile_pattern(source: str, flags: str) -> Option<Pattern> {
-    let r = Reader { s: scalars_of(source), at: 0, depth: 0, out: Pattern { code: [], sets: [], groups: 1, marks: 0, fold: flags.contains("i"), many: flags.contains("m"), global: flags.contains("g") } }
-    let body = choices(mut r)?
+/// Reads `source` with `flags`; `None` when it is not a pattern this knows. Adds to `work` what it took.
+priv fn compile_pattern(source: str, flags: str, mut work: u64) -> Option<Pattern> {
+    let r = Reader { s: scalars_of(source), at: 0, depth: 0, work: 0, out: Pattern { code: [], sets: [], groups: 1, marks: 0, fold: flags.contains("i"), many: flags.contains("m"), global: flags.contains("g") } }
+    let read = choices(mut r)
+    work += r.work
+    let body = read?
     if r.at < r.s.len() { return .None }
     let all: Vec<Inst> = [.Save(0)]
     for i in body { all.push(i) }
@@ -100,6 +104,7 @@ priv fn choices(mut r: Reader) -> Option<Vec<Inst>> {
         for i in left { all.push(i) }
         all.push(.Jump(right.len().to_i64() + 1))
         for i in right { all.push(i) }
+        r.work += all.len()
         if all.len() > MAX_CODE { return .None }
         left = move all
     }
@@ -114,6 +119,7 @@ priv fn sequence(mut r: Reader) -> Option<Vec<Inst>> {
         for i in repeated(mut r, move one)? { out.push(i) }
         if out.len() > MAX_CODE { return .None }
     }
+    r.work += out.len()
     .Some(move out)
 }
 
@@ -289,6 +295,7 @@ priv fn is_line_end(c: u32) -> bool { c == 10 || c == 13 || c == 0x2028 || c == 
 priv fn find_match(p: Pattern, s: [u32], start: u64, mut steps: u64) -> Option<Vec<i64>> {
     let at = start
     while at <= s.len() {
+        steps = steps.saturating_sub((p.groups * 2 + p.marks) / 16)
         let regs: Vec<i64> = Vec.filled(p.groups * 2 + p.marks, -1)
         if match_from(p, s, 0, at, mut regs, mut steps, 0) { regs.truncate(p.groups * 2); return .Some(move regs) }
         if steps == 0 { return .None }
@@ -310,7 +317,7 @@ priv fn match_from(p: Pattern, s: [u32], from: u64, start: u64, mut regs: Vec<i6
         match p.code[pc] {
             .Char(c) => { good = at < s.len() && (s[at] == c || (p.fold && low(s[at]) == c)); at += 1 },
             .Any(all) => { good = at < s.len() && (all || !is_line_end(s[at])); at += 1 },
-            .Set(n) => { good = at < s.len() && set_has(p, n, s[at]); at += 1 },
+            .Set(n) => { steps = steps.saturating_sub(p.sets[n.to_u64()].ranges.len() / 16); good = at < s.len() && set_has(p, n, s[at]); at += 1 },
             .Split(a, b) => {
                 if ways.len() > 1_000_000 { steps = 0; return false }
                 ways.push(((pc.to_i64() + b).to_u64(), at, old.len()))
@@ -329,11 +336,13 @@ priv fn match_from(p: Pattern, s: [u32], from: u64, start: u64, mut regs: Vec<i6
             .Back(n) => if n < p.groups && regs[n * 2] >= 0 && regs[n * 2 + 1] >= regs[n * 2] {
                 let (a, b) = (regs[n * 2].to_u64(), regs[n * 2 + 1].to_u64())
                 good = at + (b - a) <= s.len()
-                if good { for k in 0..(b - a) { if s[a + k] != s[at + k] && !(p.fold && low(s[a + k]) == low(s[at + k])) { good = false } } }
+                steps = steps.saturating_sub((b - a) / 8)
+                if good { for k in 0..(b - a) { if s[a + k] != s[at + k] && !(p.fold && low(s[a + k]) == low(s[at + k])) { good = false; break } } }
                 at += b - a
             },
             .Look(except, n) => {
                 if depth > 20 { return false }
+                steps = steps.saturating_sub(regs.len() / 8)
                 let inner = regs.clone()
                 let found = match_from(p, s, pc + 1, at, mut inner, mut steps, depth + 1)
                 if found && !except { for k in 0..regs.len() { if regs[k] != inner[k] { old.push((k, regs[k])); regs[k] = inner[k] } } }
