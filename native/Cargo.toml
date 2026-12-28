@@ -1,0 +1,21 @@
+[package]
+name = "blood-pdf-native"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "An experiment: this project's way of drawing pages, in Rust, behind hayro's PDF reader"
+
+[dependencies]
+hayro-interpret = { version = "=0.10.0", default-features = false }
+rustc-hash = "2"
+
+[features]
+default = ["data"]
+# The fonts and character maps that hayro carries.
+data = ["hayro-interpret/embed-fonts", "hayro-interpret/embed-cmaps"]
+
+[workspace]
+
+[patch.crates-io]
+hayro-interpret = { path = "vendor/hayro-interpret" }
