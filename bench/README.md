@@ -95,7 +95,8 @@ by a program to test one rule, and hayro's own suite.
 - Memory counts the pages of shared libraries that were touched. Don't compare it between machines. On Linux it is the peak resident size, on a Mac the peak footprint. pdf.js is not measured.
 - "Open and first draw together" charges an engine for loading itself: shared libraries, the system's font service, frameworks. That matters to a tool that starts for each file and
   hardly to a viewer. Quote it with the running program's number beside it. pdf.js is warm in both, since a cold browser would say nothing about it.
-- A virtual machine is a poor clock. Published numbers should come from a real one with nothing else running; the report prints the machine's load.
+- A virtual machine is a poor clock. Published numbers should come from a real one with nothing else running. The timing waits up to half an hour for a quiet
+  machine. The report prints the load just before and while it ran, and says so when something else was busy.
 
 ## Sizes
 
