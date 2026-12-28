@@ -2,7 +2,7 @@
 use crate::blend::lay_row;
 use crate::px::{between, lay_cov, premultiply, scale as scale_px};
 use crate::raster::Raster;
-use crate::scale::{Span, scale};
+use crate::scale::{Span, grow, scale};
 use crate::stroke::{Pen, Style, control, dashed, stroke};
 use hayro_interpret::color::AlphaColor;
 use hayro_interpret::font::{Glyph, GlyphRun, Type3Glyph};
@@ -87,7 +87,7 @@ enum Src {
     /// Pixels of their own, found from those of the page by `inv`.
     Tile { px: Vec<u32>, w: usize, h: usize, inv: Affine, repeat: bool, smooth: bool },
     /// Pixels that lie on those of the page.
-    Flat(Canvas),
+    Flat(Rc<Canvas>),
 }
 
 impl Src {
@@ -111,6 +111,20 @@ impl Src {
                 let (dx, dy) = (fixed(a), fixed(b));
                 let half = if *smooth { 0.5 } else { 0.0 };
                 let (mut x, mut y) = (fixed(p.x - half), fixed(p.y - half));
+                let end = (x + dx * (out.len() as i64 - 1), y + dy * (out.len() as i64 - 1));
+                let within = |(x, y): (i64, i64)| x >= 0 && y >= 0 && (x >> 16) + 1 < wf && (y >> 16) + 1 < hf;
+                if *smooth && within((x, y)) && within(end) {
+                    // A straight line between two places inside stays inside.
+                    for o in out {
+                        let at = (y >> 16) as usize * w + (x >> 16) as usize;
+                        let (fx, fy) = ((x >> 8 & 255) as u32, (y >> 8 & 255) as u32);
+                        let (above, below) = (&px[at..at + 2], &px[at + w..at + w + 2]);
+                        *o = between(between(above[0], above[1], fx), between(below[0], below[1], fx), fy);
+                        x += dx;
+                        y += dy;
+                    }
+                    return;
+                }
                 for o in out {
                     let (xi, yi) = (x >> 16, y >> 16);
                     if *smooth {
@@ -173,6 +187,18 @@ pub struct Shared {
     outlines: FxHashMap<u128, Rc<BezPath>>,
     pictures: FxHashMap<(u128, [u64; 6]), Rc<Canvas>>,
     picture_bytes: usize,
+}
+
+impl Shared {
+    fn keep(&mut self, key: (u128, [u64; 6]), made: Rc<Canvas>) {
+        let bytes = made.px.len() * 4;
+        if self.picture_bytes + bytes > MAX_PICTURES {
+            self.pictures.clear();
+            self.picture_bytes = 0;
+        }
+        self.picture_bytes += bytes;
+        self.pictures.insert(key, made);
+    }
 }
 
 pub struct Draw<'s, 'a> {
@@ -362,14 +388,24 @@ impl<'s, 'a> Draw<'s, 'a> {
             }
             Paint::Pattern(p) => match &**p {
                 Pattern::Shading(s) => {
-                    let area = kurbo::Rect::new(at.x0.into(), at.y0.into(), at.x1.into(), at.y1.into());
-                    let mut px = Vec::with_capacity(at.w() * at.h());
-                    s.encode().sample_texture(area, 1.0, |c| px.push(premultiply(c.map(|v| (v * 255.0 + 0.5) as u8))));
+                    // The clip decides where it shows, so the same gradient comes back with the same place.
+                    let key = (s.cache_key(), [at.x0, at.y0, at.x1, at.y1, 0, 0].map(|v| v as u64));
+                    let found = if s.transfer_function.is_none() { self.s.pictures.get(&key).cloned() } else { None };
+                    let made = found.unwrap_or_else(|| {
+                        let area = kurbo::Rect::new(at.x0.into(), at.y0.into(), at.x1.into(), at.y1.into());
+                        let mut px = Vec::with_capacity(at.w() * at.h());
+                        s.encode().sample_texture(area, 1.0, |c| px.push(premultiply(c.map(|v| (v * 255.0 + 0.5) as u8))));
+                        let made = Rc::new(Canvas { at, px });
+                        if s.transfer_function.is_none() {
+                            self.s.keep(key, made.clone());
+                        }
+                        made
+                    });
                     if let Some(path) = &s.shading.clip_path {
                         self.push_clip(path, FillRule::NonZero);
                         inner = true;
                     }
-                    Src::Flat(Canvas { at, px })
+                    Src::Flat(made)
                 }
                 Pattern::Tiling(t) => self.tiling(t, at)?,
             },
@@ -408,7 +444,7 @@ impl<'s, 'a> Draw<'s, 'a> {
             }
             let mut px = sub.finish();
             fade(&mut px);
-            return Some(Src::Flat(Canvas { at, px }));
+            return Some(Src::Flat(Rc::new(Canvas { at, px })));
         }
         // One period, stretched to whole pixels, and repeated.
         let side = |step: f64, s: f64| (step * s).round().clamp(1.0, 4096.0);
@@ -671,9 +707,11 @@ impl<'s, 'a> Draw<'s, 'a> {
                         let (x, y) = spans(at, place, a < 0.0, d < 0.0);
                         Cover { at, cov: scale::<1>(&cov.data, cov.width as usize, cov.height as usize, &x, &y, false) }
                     } else {
-                        let px = cov.data.iter().map(|v| scale_px(u32::MAX, u32::from(*v))).collect();
+                        let (w, h) = (cov.width as usize, cov.height as usize);
                         let tf = props.transform * Affine::scale_non_uniform(sf.0.into(), sf.1.into());
-                        let canvas = self.turned(px, cov.width as usize, cov.height as usize, tf, at);
+                        let (nw, nh) = shrunk(w, h, tf);
+                        let px = scale::<1>(&cov.data, w, h, &Span::all(nw), &Span::all(nh), true).iter().map(|v| u32::from(*v) * 0x0101_0101).collect();
+                        let canvas = self.turned(px, nw, nh, tf * Affine::scale_non_uniform(w as f64 / nw as f64, h as f64 / nh as f64), at);
                         Cover { at, cov: canvas.px.iter().map(|p| (p >> 24) as u8).collect() }
                     };
                     let mask = look.mask.map(|m| self.soft_mask(m));
@@ -699,17 +737,12 @@ impl<'s, 'a> Draw<'s, 'a> {
                             } else {
                                 let sf = image.scale_factors();
                                 let (w, h) = (image.width() as usize, image.height() as usize);
-                                let cut = |n: usize| Span { long: n as f64, shift: 0.0, cut: 0..n, flip: false };
-                                let px = sized(image, alpha, &cut(w), &cut(h));
-                                self.turned(px, w, h, props.transform * Affine::scale_non_uniform(sf.0.into(), sf.1.into()), at)
+                                let tf = props.transform * Affine::scale_non_uniform(sf.0.into(), sf.1.into());
+                                let (nw, nh) = shrunk(w, h, tf);
+                                let px = sized(image, alpha, &Span::all(nw), &Span::all(nh));
+                                self.turned(px, nw, nh, tf * Affine::scale_non_uniform(w as f64 / nw as f64, h as f64 / nh as f64), at)
                             });
-                            let bytes = made.px.len() * 4;
-                            if self.s.picture_bytes + bytes > MAX_PICTURES {
-                                self.s.pictures.clear();
-                                self.s.picture_bytes = 0;
-                            }
-                            self.s.picture_bytes += bytes;
-                            self.s.pictures.insert(key, made.clone());
+                            self.s.keep(key, made.clone());
                             found = Some(made);
                         },
                         target,
@@ -737,18 +770,9 @@ impl<'s, 'a> Draw<'s, 'a> {
         }
     }
 
-    /// A picture that is not upright: made smaller first if it shrinks, and then looked up pixel by pixel.
-    fn turned(&mut self, mut px: Vec<u32>, mut w: usize, mut h: usize, mut tf: Affine, at: Rect) -> Canvas {
+    /// A picture that is not upright, looked up pixel by pixel. `shrunk` says what size it should have by then.
+    fn turned(&mut self, px: Vec<u32>, w: usize, h: usize, tf: Affine, at: Rect) -> Canvas {
         let [a, b, c, d, ..] = tf.as_coeffs();
-        let small = |n: usize, s: f64| if s < 0.75 { ((n as f64 * s).ceil() as usize).max(1) } else { n };
-        let (nw, nh) = (small(w, a.hypot(b)), small(h, c.hypot(d)));
-        if (nw, nh) != (w, h) {
-            let span = |n: usize| Span { long: n as f64, shift: 0.0, cut: 0..n, flip: false };
-            let bytes: Vec<u8> = px.iter().map(|p| p.to_le_bytes()).collect::<Vec<_>>().into_flattened();
-            px = pixels(&scale::<4>(&bytes, w, h, &span(nw), &span(nh), true));
-            tf *= Affine::scale_non_uniform(w as f64 / nw as f64, h as f64 / nh as f64);
-            (w, h) = (nw, nh);
-        }
         let smooth = a.hypot(b).max(c.hypot(d)) < 4.0;
         let src = Src::Tile { px, w, h, inv: tf.inverse(), repeat: false, smooth };
         let shape = kurbo::Rect::new(0.0, 0.0, w as f64, h as f64).to_path(0.1);
@@ -766,6 +790,13 @@ impl<'s, 'a> Draw<'s, 'a> {
         }
         out
     }
+}
+
+/// The size to bring a picture to before it is turned, so that none of its pixels are passed over.
+fn shrunk(w: usize, h: usize, tf: Affine) -> (usize, usize) {
+    let [a, b, c, d, ..] = tf.as_coeffs();
+    let small = |n: usize, s: f64| if s < 0.75 { ((n as f64 * s).ceil() as usize).max(1) } else { n };
+    (small(w, a.hypot(b)), small(h, c.hypot(d)))
 }
 
 /// Where a picture that covers `place` lies on the pixels `at`.
@@ -793,7 +824,15 @@ fn sized(image: ImageData, alpha: Option<LumaData>, x: &Span, y: &Span) -> Vec<u
         };
         return pixels(&scale::<4>(&px, w, h, x, y, smooth));
     }
+    let grown = y.long >= h as f64;
     let mut px: Vec<u32> = match &image {
+        ImageData::Rgb(d) if grown => {
+            let rows = d.data.as_chunks::<3>().0;
+            grow(w, h, x, y, smooth, |k, from, to| to.iter_mut().zip(&rows[k * w + from..]).for_each(|(p, c)| *p = u32::from_le_bytes([c[0], c[1], c[2], 255])))
+        }
+        ImageData::Luma(d) if grown => {
+            grow(w, h, x, y, smooth, |k, from, to| to.iter_mut().zip(&d.data[k * w + from..]).for_each(|(p, c)| *p = u32::from(*c) * 0x01_0101 | 0xff00_0000))
+        }
         ImageData::Rgb(d) => scale::<3>(&d.data, w, h, x, y, smooth).as_chunks::<3>().0.iter().map(|c| u32::from_le_bytes([c[0], c[1], c[2], 255])).collect(),
         ImageData::Luma(d) => scale::<1>(&d.data, w, h, x, y, smooth).iter().map(|c| u32::from(*c) * 0x01_0101 | 0xff00_0000).collect(),
     };

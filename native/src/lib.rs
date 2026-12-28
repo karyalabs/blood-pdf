@@ -1,16 +1,21 @@
 //! An experiment: this project's way of drawing pages (`render/`), in Rust, behind hayro's PDF reader. hayro reads the file, its
-//! fonts and its images and says what to draw; everything from there to the pixels is here. See README.md for what it showed.
+//! fonts and its images and says what to draw; everything from there to the pixels, or to the page's text, is here. See README.md for what it showed.
 mod blend;
 mod draw;
 mod px;
 mod raster;
+mod said;
 mod scale;
 mod stroke;
+/// Search, highlights and finding letters by their place are those of the Rust crate.
+#[path = "../../rust/src/text.rs"]
+mod text;
 
 use draw::{Canvas, Draw, Rect, Shared};
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::kurbo::{self, Affine};
 use hayro_interpret::{Context, InterpreterCache, InterpreterSettings, TransformExt, interpret_page};
+pub use text::{FindOptions, PageText, Rect as TextRect, find, find_with};
 
 /// What is kept from page to page of a document: fonts, letters, scaled pictures.
 #[derive(Default)]
@@ -39,4 +44,15 @@ pub fn render<'a>(pdf: &'a Pdf, page: usize, scale: f64, cache: &mut Cache<'a>, 
     let mut draw = Draw::new(&mut cache.shared, Canvas::new(area, u32::MAX), area);
     interpret_page(page, &mut context, &mut draw);
     Some(Bitmap { pixels: draw.finish(), width: w as u32, height: h as u32 })
+}
+
+/// What page `page`, counted from 0, says, for selecting, copying and searching.
+pub fn page_text<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<PageText> {
+    let page = pdf.pages().get(page)?;
+    let (w, h) = page.render_dimensions();
+    let whole = kurbo::Rect::new(0.0, 0.0, w.into(), h.into());
+    let mut context = Context::new(page.initial_transform(true).to_kurbo(), whole, &cache.read, page.xref(), settings.clone());
+    let mut said = said::Said::new(whole);
+    interpret_page(page, &mut context, &mut said);
+    Some(said.finish())
 }
