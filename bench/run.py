@@ -39,13 +39,16 @@ MAMBA = {
 # Engines of one family share code, so they can't vouch for each other's pictures.
 FAMILY = {
     "blood": "blood", "pdfium": "pdfium", "mupdf": "mupdf", "poppler": "poppler", "poppler-cairo": "poppler",
-    "hayro": "hayro", "pdfboss": "pdfboss", "pdfjs": "pdfjs", "apple-pdfkit": "apple", "apple-cg": "apple",
+    "hayro": "hayro", "pdfboss": "pdfboss", "pdfjs": "pdfjs", "apple-pdfkit": "apple", "apple-cg": "apple", "native": "hayro",
 }
 NAMES = {
     "blood": "**blood-pdf**", "pdfium": "PDFium", "mupdf": "MuPDF", "poppler": "Poppler (Splash)", "poppler-cairo": "Poppler (Cairo)",
     "hayro": "hayro", "pdfboss": "pdfboss", "pdfjs": "pdf.js", "apple-pdfkit": "Apple PDFKit", "apple-cg": "Apple CoreGraphics",
+    "native": "`native/` (Rust)",
 }
-ENGINES = [e for e in FAMILY if MAC or not e.startswith("apple")]
+ENGINES = [e for e in FAMILY if e != "native" and (MAC or not e.startswith("apple"))]
+# Our experiment in Rust, measured only when `--engines` names it.
+EXTRA = ["native"]
 
 # Test suites of projects that read PDFs, at fixed commits. We never tuned on "new" ones. We did tune on "seen" ones, so
 # they are reported apart. Files that are in both count as seen, and so does every file in looked-at.txt.
@@ -136,12 +139,14 @@ def build(args):
     out.mkdir(exist_ok=True)
     env, inc = work / "env", work / "env/include"
     commit = output(["git", "-C", REPO, "rev-parse", "--short=10", "HEAD"]).strip()
-    if output(["git", "-C", REPO, "status", "--porcelain", "--", "render", "font", "rust"]).strip():
+    if output(["git", "-C", REPO, "status", "--porcelain", "--", "render", "font", "rust", "native"]).strip():
         commit += "-changed"
     # Blood builds for x86-64-v3, so the Rust engines get the same.
     flags = "-C target-cpu=x86-64-v3" if SYSTEM == "linux-x64" else ""
     rust_env = {**os.environ, "BENCH_COMMIT": commit, "RUSTFLAGS": flags, "MACOSX_DEPLOYMENT_TARGET": "15.0"}
-    rust = [e for e in ("blood", "hayro", "pdfboss") if e in args.engines]
+    rust = [e for e in ("blood", "hayro", "pdfboss", "native") if e in args.engines]
+    if "native" in rust and not (REPO / "native/vendor/hayro-interpret").exists():
+        sh([sys.executable, REPO / "native/prepare.py"])
     if "blood" in rust:
         sh(["blood", "pkg", "fetch"], cwd=REPO, stdout=subprocess.DEVNULL)
     print("building", ", ".join(rust))
@@ -834,8 +839,8 @@ def main():
     args.work = args.work.resolve()
     args.out = args.out or args.work / "results.json"
     args.engines = args.engines.split(",")
-    if "blood" not in args.engines or set(args.engines) - set(ENGINES):
-        p.error("--engines takes blood and any of " + ", ".join(ENGINES))
+    if "blood" not in args.engines or set(args.engines) - {*ENGINES, *EXTRA}:
+        p.error("--engines takes blood and any of " + ", ".join(ENGINES + EXTRA))
     if args.step in ("all", "setup"):
         setup(args)
     if args.step == "setup":

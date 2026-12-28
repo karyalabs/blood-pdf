@@ -12,3 +12,4 @@ node_modules/
 /bindings/swift/.build/
 sign/wycheproof_generated_tests.blood
 /lib/
+/native/vendor/
