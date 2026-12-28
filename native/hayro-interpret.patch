@@ -270,6 +270,27 @@ index cebadd2..f327806 100644
      pub(crate) fn is_device_gray_or_rgb(&self) -> bool {
          matches!(
              self.0.as_ref(),
+diff --git a/src/context.rs b/src/context.rs
+index 401b017..b97c773 100644
+--- a/src/context.rs
++++ b/src/context.rs
+@@ -357,6 +357,16 @@ impl<'a> Context<'a> {
+             })
+     }
+ 
++    /// Whether the layer that `holder` belongs to shows, if it belongs to one.
++    pub fn shows(&mut self, holder: &Dict<'a>) -> bool {
++        let layered = crate::x_object::xobject_oc(holder, self);
++        let visible = self.ocg_state.is_visible();
++        if layered {
++            self.ocg_state.end_marked_content();
++        }
++        visible
++    }
++
+     pub(crate) fn num_states(&self) -> usize {
+         self.stack.len()
+     }
 diff --git a/src/font/mod.rs b/src/font/mod.rs
 index 52a8468..e584d9c 100644
 --- a/src/font/mod.rs
@@ -309,6 +330,52 @@ index 52a8468..e584d9c 100644
  }
  
  impl<'a> Deref for PositionedGlyph<'a> {
+diff --git a/src/interpret/mod.rs b/src/interpret/mod.rs
+index 6fa25cd..3f08597 100644
+--- a/src/interpret/mod.rs
++++ b/src/interpret/mod.rs
+@@ -166,6 +166,41 @@ fn interpret_annotation<'a>(
+     }
+ }
+ 
++/// Draw a form such as the appearance of an annotation, with `place` taking its space to the page's.
++pub fn draw_appearance<'a>(
++    stream: &Stream<'a>,
++    place: Affine,
++    resources: &Resources<'a>,
++    context: &mut Context<'a>,
++    device: &mut impl Device<'a>,
++) {
++    if let Some(form) = FormXObject::new(stream) {
++        context.save_state();
++        context.pre_concat_affine(place);
++        context.push_root_transform();
++        form.draw(resources, context, device);
++        context.pop_root_transform();
++        context.restore_state(device);
++    }
++}
++
++/// Draw content that is not part of the file, with `place` taking its space to the page's.
++pub fn draw_content<'a>(
++    content: &[u8],
++    place: Affine,
++    resources: &Resources<'a>,
++    context: &mut Context<'a>,
++    device: &mut impl Device<'a>,
++) {
++    context.path_mut().truncate(0);
++    context.save_state();
++    context.pre_concat_affine(place);
++    context.push_root_transform();
++    interpret(TypedIter::new(content), resources, context, device);
++    context.pop_root_transform();
++    context.restore_state(device);
++}
++
+ fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
+     match annot.get::<Dict<'_>>(AP)?.get::<Object<'_>>(N)? {
+         Object::Stream(stream) => Some(stream),
 diff --git a/src/interpret/text.rs b/src/interpret/text.rs
 index 893118f..f1713eb 100644
 --- a/src/interpret/text.rs
@@ -532,3 +599,16 @@ index e7614da..7c98a33 100644
 +        }
 +    }
 +}
+diff --git a/src/x_object/mod.rs b/src/x_object/mod.rs
+index 8fcc59b..10fec97 100644
+--- a/src/x_object/mod.rs
++++ b/src/x_object/mod.rs
+@@ -59,7 +59,7 @@ impl<'a> XObject<'a> {
+     }
+ }
+ 
+-fn xobject_oc(dict: &Dict<'_>, context: &mut Context<'_>) -> bool {
++pub(crate) fn xobject_oc(dict: &Dict<'_>, context: &mut Context<'_>) -> bool {
+     let Some(oc_dict) = dict.get::<Dict<'_>>(OC) else {
+         return false;
+     };

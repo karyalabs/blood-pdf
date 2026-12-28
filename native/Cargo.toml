@@ -8,6 +8,8 @@ description = "An experiment: this project's way of drawing pages, in Rust, behi
 
 [dependencies]
 hayro-interpret = { version = "=0.10.0", default-features = false }
+# What text in fields and comments is set with: the codes and widths of their fonts.
+hayro-font = { version = "=0.6.0", default-features = false }
 rustc-hash = "2"
 
 [features]
