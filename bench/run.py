@@ -381,7 +381,7 @@ class Journal:
         plan = {k: results[k] for k in ("machine", "engines", "settings", "versions")} | {"files": [f["blob"] if "blob" in f else f["name"] for f in results["files"]]}
         plan["programs"] = {e: hashlib.sha256((args.work / "bin" / e).read_bytes()).hexdigest() for e in args.engines if e != "pdfjs"}
         plan = json.loads(json.dumps(plan))
-        self.checks, self.timed, self.loads, self.spent = None, {}, [], 0
+        self.checks, self.timed, self.loads, self.during, self.spent = None, {}, [], [], 0
         lines = self.path.read_text().splitlines(keepends=True) if self.path.exists() else []
         if lines and lines[-1][-1] != "\n":  # stopped while it was writing
             lines.pop()
@@ -399,6 +399,7 @@ class Journal:
                 else:
                     self.timed[line["round"], line["file"]] = line["samples"]
                     self.spent += line["seconds"]
+                    self.during.append(line["during"])
             print(f"going on with {self.path}: {len(self.timed)} of {args.rounds * len(results['files'])} timed")
         else:
             self.write(date=results["date"], plan=plan)
@@ -416,6 +417,7 @@ def time_all(args, files, results, journal):
     load = os.getloadavg()[0]
     journal.write(load=load)
     results["loads"] = [*journal.loads, load]
+    results["during"] = journal.during
     dead = set()
     begin, done, rounds = time.time(), 0, 0
     # Rounds go over all the files, so a slow spell of the machine falls on everyone and shows in the spread.
@@ -429,7 +431,9 @@ def time_all(args, files, results, journal):
             if samples is None:
                 start = time.time()
                 samples = time_file(args, js, other, f, r, {e for e in args.engines if (f["name"], e) in dead})
-                journal.write(round=r, file=f["name"], seconds=time.time() - start, samples=samples)
+                during = os.getloadavg()[0]
+                results["during"].append(during)
+                journal.write(round=r, file=f["name"], seconds=time.time() - start, during=during, samples=samples)
                 done += 1
                 left = (time.time() - begin) / done * (total - (r * len(files) + i + 1))
                 print(f"\rtimed {r * len(files) + i + 1} of {total}, {left / 60:.0f} minutes left ", end="", flush=True)
@@ -553,6 +557,11 @@ def machine():
     return info
 
 
+def quiet(cores):
+    """The load up to which a machine counts as doing nothing else."""
+    return cores / 16 + 0.5
+
+
 def mid(values):
     return statistics.median(values)
 
@@ -643,7 +652,11 @@ def report(args, results):
         say(f"{results['planned_rounds']} rounds were planned. The time limit set before the start, {s['minutes']:g} minutes, left room for {s['rounds']}.\n")
     if len(loads) > 1:
         say(f"The timing was stopped and went on later, with a load of " + ", ".join(f"{v:.1f}" for v in loads[1:]) + " just before.\n")
-    if max(loads) > m["cores"] / 16 + 0.5:
+    during = results.get("during")
+    if during:
+        say(f"While it ran, its own work included, the load was {mid(during):.1f} in the middle and {max(during):.1f} at most.\n")
+    # The benchmark itself never keeps more than its workers busy, so a higher load is somebody else's.
+    if max(loads) > quiet(m["cores"]) or during and max(during) > s["workers"] + quiet(m["cores"]):
         say("**The machine was busy with something else, so these numbers are not for quoting.**\n")
     say("How it is measured, and what is wrong with it, is in [README.md](README.md). Every ratio below is the other engine's time divided by ours: "
         "above 1 we are faster, below 1 we are slower.\n")
@@ -855,8 +868,11 @@ def main():
         return
     if not journal.checks:
         journal.write(checks=results["checks"])
-        # Let the machine calm down after the check, which uses every core.
+        # Let the machine calm down after the check, which uses every core. If something else keeps it busy, the report says so.
         time.sleep(90)
+        until = time.time() + 30 * 60
+        while os.getloadavg()[0] > quiet(os.cpu_count()) and time.time() < until:
+            time.sleep(10)
     results["timed"] = time_all(args, files, results, journal)
     if "pdfjs" in args.engines:
         results["versions"]["pdfjs"] = "pdf.js " + json.loads((HERE / "pdfjs/node_modules/pdfjs-dist/package.json").read_text())["version"] + f" in Chromium {results['browser']}"
