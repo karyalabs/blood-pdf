@@ -3,6 +3,7 @@
 //! and so are the fields of forms and the comments, also changing them, what a form does by itself, and links and the
 //! outline. See README.md for what it showed.
 mod about;
+mod bidi;
 mod blend;
 mod draw;
 mod edits;
@@ -22,6 +23,7 @@ mod said;
 mod scale;
 mod script;
 mod seal;
+mod shapes;
 mod stroke;
 mod typeset;
 mod work;
@@ -122,9 +124,16 @@ pub fn page_text<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings:
     let page = pdf.pages().get(page)?;
     let (w, h) = page.render_dimensions();
     let whole = kurbo::Rect::new(0.0, 0.0, w.into(), h.into());
-    let mut context = Context::new(page.initial_transform(true).to_kurbo(), whole, &cache.read, page.xref(), settings.clone());
+    // The drawings of annotations come after, as in `render`.
+    let mut content = settings.clone();
+    content.render_content.remove(RenderContent::ANNOTATIONS);
+    let mut context = Context::new(page.initial_transform(true).to_kurbo(), whole, &cache.read, page.xref(), content);
     let mut said = said::Said::new(whole);
     interpret_page(page, &mut context, &mut said);
+    if settings.render_content.contains(RenderContent::ANNOTATIONS) && page.raw().contains_key("Annots") {
+        let form = form::Form::new(pdf, cache.fonts.clone(), settings.clone());
+        look::draw(pdf, page, &form, &mut context, &mut said);
+    }
     Some(said.finish())
 }
 

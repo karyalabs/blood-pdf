@@ -37,8 +37,10 @@ with a 95% interval; below 1 is faster:
   expressions with the answers of Node 22 among them. It adds 0.28 MB to a program that fills in forms (feature `scripts`, on by default).
   Drawing takes the same time as without it (first draw 1.00, in a pass of its own); opening takes 6% longer, a few microseconds in most files.
 
-- **Links and the outline** of 1,240 files, on the first 20 pages of each, are those of the Blood engine to a hundredth of a point, and so are the
-  page labels. Titles, authors and dates differ in 4 files with a damaged end or header, where hayro reads only whole dates or finds one entry more.
+- **Links, the outline, page labels and the document's details** of 1,247 files, links on the first 20 pages of each, are those of the Blood
+  engine to a hundredth of a point, but for one file where this finds the name of the producer.
+- **Words**: the first five pages of 1,274 files have 171,334 words with the Blood engine, and 167,128 of them are here. Of the rest, 2,892 are in
+  one file packed with Brotli, which hayro does not read. The others are mostly codes that neither can name, and Chinese under an old encoding.
 
 These are numbers from a virtual machine, for a decision and not for quoting.
 
@@ -47,13 +49,13 @@ These are numbers from a virtual machine, for a decision and not for quoting.
 Pictures as stamps; undo; saving changes to files that are encrypted or whose end is damaged;
 editing pages, signatures, redaction and the rest of what `render/` does; letters of fields and comments that neither their font nor Helvetica has,
 which stay blank; drawing on
-several threads; system fonts for text without one (hayro brings its own); overprint; knockout groups. In the text, right-to-left lines stay in the
-order they are drawn in, accents drawn apart from their letter stay apart, and boxes have the same height in every font.
+several threads; system fonts for text without one (hayro brings its own); overprint; knockout groups. In the text, boxes have the
+same height in every font.
 
 ## Try it
 
 ```sh
-python3 native/prepare.py            # fetches hayro-interpret and applies hayro-interpret.patch
+python3 native/prepare.py            # fetches hayro's crates and applies the patches here
 cargo test --manifest-path native/Cargo.toml
 python3 bench/run.py --engines blood,hayro,pdfium,native --per-source 5 --rounds 3
 ```
@@ -61,6 +63,10 @@ python3 bench/run.py --engines blood,hayro,pdfium,native --per-source 5 --rounds
 In `native/`, `cargo run --release --example said -- 1 FILE` prints the text of a page, and `--example form -- FILE` lists fields and comments,
 and fills in a field, with the form's scripts, when a name, a value and a file for the copy follow.
 
-The patch blends CMYK from the 16 full mixes of ink, as `render/color.blood` does, works out a few colors of a CMYK profile without preparing a table for all,
+The patch of hayro-interpret blends CMYK from the 16 full mixes of ink, as `render/color.blood` does, works out a few colors of a CMYK profile without preparing a table for all,
 leaves sRGB pictures as they are, makes very large scans smaller while they are still single bits, passes on how far each letter
 moves the pen, and draws content that is not in the file, for fields and comments that bring no drawing.
+
+That of hayro-font tells what a letter is when the PDF does not: from the font's own table, from the usual character of the code, or, for glyph
+numbers of a Windows font that the file does not carry, from what is known of that font, which also draws the right letters. That of
+hayro-syntax keeps a page with many broken pictures in its text from taking forever, and opens up what saving encrypted files needs.

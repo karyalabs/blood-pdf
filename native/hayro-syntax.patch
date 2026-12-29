@@ -1,3 +1,84 @@
+diff --git a/src/content/mod.rs b/src/content/mod.rs
+--- a/src/content/mod.rs
++++ b/src/content/mod.rs
+@@ -82,6 +82,7 @@
+     reader: Reader<'a>,
+     stack: Stack<'a>,
+     operator: Option<Operator<'a>>,
++    ahead: bool,
+ }
+ 
+ impl<'a> UntypedIter<'a> {
+@@ -91,6 +92,7 @@
+             reader: Reader::new(data),
+             stack: Stack::new(),
+             operator: None,
++            ahead: false,
+         }
+     }
+ 
+@@ -100,6 +102,7 @@
+             reader: Reader::new(&[]),
+             stack: Stack::new(),
+             operator: None,
++            ahead: false,
+         }
+     }
+ 
+@@ -108,7 +111,7 @@
+     pub fn next(&mut self) -> Option<Instruction<'_, 'a>> {
+         self.stack.clear();
+ 
+-        let operator = read_instruction(&mut self.reader, &mut self.stack)?;
++        let operator = read_instruction(&mut self.reader, &mut self.stack, self.ahead)?;
+         self.operator = Some(operator);
+         Some(Instruction {
+             operands: &self.stack,
+@@ -117,7 +120,7 @@
+     }
+ }
+ 
+-fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Operator<'a>> {
++fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>, ahead: bool) -> Option<Operator<'a>> {
+     // Keeps the read position in a register; must be written back before calling out.
+     let mut cur = r.clone();
+ 
+@@ -162,7 +165,7 @@
+                 };
+ 
+                 if operator.as_ref() == b"BI" {
+-                    read_inline_image(r, stack)?;
++                    read_inline_image(r, stack, ahead)?;
+                 }
+ 
+                 return Some(operator);
+@@ -183,7 +186,7 @@
+     }
+ }
+ 
+-fn read_inline_image<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()> {
++fn read_inline_image<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>, ahead: bool) -> Option<()> {
+     let inline_dict = r.read_without_context::<InlineImageDict<'_>>()?;
+     let dict = inline_dict.get_dict().clone();
+ 
+@@ -216,7 +219,8 @@
+             let mut is_content = None;
+             let mut next_bi = find_needle(tail, b"BI");
+ 
+-            while !find_reader.at_end() {
++            // Looking ahead from within a look ahead would double the work with each image.
++            while !ahead && !find_reader.at_end() {
+                 let offset = find_reader.offset();
+ 
+                 if next_bi.is_some_and(|bi| bi < offset) {
+@@ -274,6 +278,7 @@
+ 
+ fn starts_with_content(data: &[u8]) -> bool {
+     let mut iter = TypedIter::new(data);
++    iter.untyped.ahead = true;
+     let mut counter = 0;
+ 
+     while let Some(op) = iter.next() {
 diff --git a/src/crypto/aes.rs b/src/crypto/aes.rs
 index 17555f4..86228b5 100644
 --- a/src/crypto/aes.rs
