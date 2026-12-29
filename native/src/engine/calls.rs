@@ -448,8 +448,9 @@ pub unsafe extern "C" fn pdfr_edit_lock(
     }
 }
 
-/// Pictures keep their size for now.
-pub unsafe extern "C" fn pdfr_edit_smaller(handle: u64, _: f64, _: u32) -> i64 { unsafe { making(handle, |m| m.set(|new| new.smaller())) } }
+pub unsafe extern "C" fn pdfr_edit_smaller(handle: u64, dots: f64, quality: u32) -> i64 {
+    unsafe { making(handle, |m| m.set(|new| new.smaller_pictures(dots, quality))) }
+}
 
 pub unsafe extern "C" fn pdfr_edit_detail(handle: u64, which: u32, text: *const u8, len: usize) -> i64 {
     use Detail::*;
@@ -483,9 +484,13 @@ pub unsafe extern "C" fn pdfr_edit_take(handle: u64, doc: u64, _: *const u8, _: 
     }
 }
 
-/// A font comes in whole for now, whatever `keep` says.
-pub unsafe extern "C" fn pdfr_edit_object(handle: u64, text: *const u8, len: usize, body: *const u8, body_len: usize, _: *const u32, _: usize) -> i64 {
-    unsafe { making(handle, |m| Ok(m.new.object(words(text, len)?, slice(body, body_len)).into())) }
+pub unsafe extern "C" fn pdfr_edit_object(handle: u64, text: *const u8, len: usize, body: *const u8, body_len: usize, keep: *const u32, keep_len: usize) -> i64 {
+    unsafe {
+        making(handle, |m| {
+            let (text, body, keep) = (words(text, len)?, slice(body, body_len), slice(keep, keep_len));
+            Ok(if keep.is_empty() { m.new.object(text, body) } else { m.new.font(text, body, keep) }.into())
+        })
+    }
 }
 
 pub unsafe extern "C" fn pdfr_edit_put_on(

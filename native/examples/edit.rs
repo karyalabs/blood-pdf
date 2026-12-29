@@ -1,6 +1,6 @@
 //! Writes a new PDF from pages of others: `edit OUT [OPTION ...] FILE [PAGES] [FILE [PAGES] ...]`, with the words of `blood-pdf edit`. PAGES is like
 //! `1-3,7,9-`, `z-1` to go backwards, `2+90` to turn one, and `!4-6` for all but those. Options: `blank=WxH`, `user=`, `owner=`, `unlock`,
-//! `password=` for the files after it, `smaller`, `title=`, `attach=FILE`, and `detach=N` for the next file.
+//! `password=` for the files after it, `smaller` or `smaller=DPI`, `title=`, `attach=FILE`, and `detach=N` for the next file.
 //! `tools/check_edits.py --binary` checks the new files with this.
 use blood_pdf_native::{Detail, NewFile, Pick, attachments, permissions};
 use hayro_interpret::hayro_syntax::Pdf;
@@ -48,7 +48,7 @@ fn main() {
         new = match key {
             "user" | "owner" | "password" => new,
             "unlock" => new.unlock(),
-            "smaller" => new.smaller(),
+            "smaller" => new.smaller_pictures(value.parse().unwrap_or(0.0), 75),
             "title" => new.detail(Detail::Title, value),
             "attach" => new.attach(value.rsplit('/').next().unwrap_or(value), "", "", std::fs::read(value).expect("a file to attach")),
             "detach" => {

@@ -22,12 +22,12 @@ type Id = *const u8;
 
 pub fn id(d: &Dict<'_>) -> Id { d.data().as_ptr() }
 
-/// Fonts cut down to the letters used.
+/// Streams that were made smaller for the new file.
 #[derive(Default)]
 pub struct Fewer {
-    /// The new font programs, by the old ones' numbers.
-    pub programs: HashMap<ObjectIdentifier, Repacked>,
-    /// Dictionaries that say something of these fonts, and the six letters that go before their names.
+    /// Font programs cut down to the letters used and pictures with fewer pixels, by the old ones' numbers.
+    pub streams: HashMap<ObjectIdentifier, Repacked>,
+    /// Dictionaries that say something of the fonts that were cut, and the six letters that go before their names.
     pub tags: HashMap<Id, String>,
 }
 
@@ -279,7 +279,7 @@ impl<'a> Reader<'a> {
             // Without a table that tells the text, the program's own does.
             let mapped = all.iter().any(|f| !f.dict.contains_key("DescendantFonts") || f.dict.get::<Stream<'a>>("ToUnicode").is_none());
             let Some(made) = smaller_program(&all[0].program, &keep, mapped, level) else { continue };
-            out.programs.insert(num, made);
+            out.streams.insert(num, made);
             let sum = md5::calculate(&keep.iter().flat_map(|g| g.to_be_bytes()).collect::<Vec<_>>());
             let tag: String = sum[..6].iter().map(|b| char::from(b'A' + b % 26)).collect();
             for f in &all {

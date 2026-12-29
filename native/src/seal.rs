@@ -73,16 +73,21 @@ impl Seal {
         out.extend(&text[from..]);
     }
 
+    /// Whether a stream with these entries is the document's metadata, and stays in the clear.
+    pub fn leaves(&self, entries: &[u8]) -> bool {
+        self.with.plain_metadata() && (has(entries, b"/Type/Metadata") || has(entries, b"/Type /Metadata"))
+    }
+
     /// The bytes of a stream with these entries.
     pub fn stream(&mut self, id: ObjectIdentifier, entries: &[u8], data: Vec<u8>) -> Vec<u8> {
-        if entries.starts_with(b"/Type/XRef") || (self.with.plain_metadata() && (has(entries, b"/Type/Metadata") || has(entries, b"/Type /Metadata"))) {
+        if entries.starts_with(b"/Type/XRef") || self.leaves(entries) {
             return data;
         }
         self.encrypt(id, &data, false)
     }
 }
 
-fn has(text: &[u8], what: &[u8]) -> bool { text.windows(what.len()).any(|w| w == what) }
+pub fn has(text: &[u8], what: &[u8]) -> bool { text.windows(what.len()).any(|w| w == what) }
 
 fn is_regular(c: u8) -> bool { !c.is_ascii_whitespace() && c != 0 && !b"()<>[]{}/%".contains(&c) }
 

@@ -294,6 +294,8 @@ line as `edit`. The random bytes a password needs come from the caller, since `r
 A signature can't hold in a file that is written anew, so its value is left out and the field stays. So is the XML copy of a form.
 What was filled in or annotated has to be saved first; `NewFile` in Rust does that by itself.
 
+`native/src/newfile.rs` is the same in Rust, with `cut.rs` and `letters.rs` for fonts and `pictures.rs` for images. It passes the same check.
+
 `tools/check_edits.py` puts files through eight edits, compares pages with the original as PDFium and MuPDF draw them, and has Poppler read the result.
 
 The Blood viewer changes pages from its list of them (`viewer/pages.blood`): the new file takes the place of the one shown, and "Save" writes it next

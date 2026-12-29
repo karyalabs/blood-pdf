@@ -4,7 +4,7 @@ use crate::file::{EditError, Table, deflated, follow, name, put_ids, put_literal
 use crate::letters::{Fewer, id, tagged};
 use crate::seal::Seal;
 use crate::shrink::repacked;
-use hayro_interpret::hayro_syntax::{Filter, Pdf};
+use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::hayro_syntax::crypto::{md5, sha256};
 use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, ObjRef, Object, ObjectIdentifier, Stream, String as PdfString};
 use std::cell::OnceCell;
@@ -143,7 +143,7 @@ pub struct Copier<'a> {
     pub clean: Option<Rc<dyn Clean<'a> + 'a>>,
     /// Compress streams again that are compressed already.
     pub smaller: bool,
-    /// Fonts cut down to the letters that show.
+    /// Fonts and pictures that get smaller.
     pub fewer: Fewer,
     /// The new number of each object, and 0 for those that are left out.
     map: HashMap<ObjectIdentifier, u32>,
@@ -309,11 +309,11 @@ impl<'a> Copier<'a> {
     /// Copies a stream as object `num`. Returns the number of one just like it when there is one already.
     fn stream(&mut self, w: &mut Writer, s: &Stream<'a>, num: u32) -> u32 {
         let mut out = vec![];
-        if is_locked(self.pdf) && s.filters().first() == Some(&Filter::Crypt) {
+        if s.is_locked() {
             self.entries_at(w, &mut out, s.dict(), Some(s), &[b"Length"], 0);
             return w.put_stream(num, &out, s.sealed_data().to_vec());
         }
-        if let Some(made) = self.fewer.programs.remove(&s.obj_id()).or_else(|| repacked(s, self.smaller, w.level)) {
+        if let Some(made) = self.fewer.streams.remove(&s.obj_id()).or_else(|| repacked(s, self.smaller, w.level)) {
             self.entries_at(w, &mut out, s.dict(), Some(s), made.drop, 0);
             out.extend(made.entries);
             return w.put_stream(num, &out, made.data);
@@ -462,6 +462,10 @@ pub fn lock_text(pdf: &Pdf, lock: &Dict<'_>) -> Vec<u8> {
     fn put<'a>(pdf: &'a Pdf, out: &mut Vec<u8>, d: &Dict<'a>, depth: usize) {
         out.extend(b"<<");
         for (key, v) in d.entries().filter(|_| depth < 8) {
+            // Attachments are written like all else, unless they are copied as they are.
+            if depth == 0 && &*key == b"EFF" && !is_locked(pdf) {
+                continue;
+            }
             put_name(out, &key);
             out.push(b' ');
             match Copier::follow(pdf, &v) {

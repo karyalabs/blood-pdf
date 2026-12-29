@@ -743,6 +743,22 @@ index 9441513..1eebc34 100644
              return None;
          }
  
+diff --git a/src/types.rs b/src/types.rs
+index 5e68758..9cb7b65 100644
+--- a/src/types.rs
++++ b/src/types.rs
+@@ -84,6 +84,11 @@ impl RasterImage<'_> {
+         self.0.stream()
+     }
+ 
++    /// Whether the graphics state changes the colors, besides what the image itself says.
++    pub fn is_adjusted(&self) -> bool {
++        self.0.transfer_function.is_some()
++    }
++
+     // Hidden: clients should use the dimensions of the decoded data.
+     #[doc(hidden)]
+     pub fn width(&self) -> u32 {
 diff --git a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
 index 8ecb38a..133d468 100644
 --- a/src/x_object/decode/image.rs

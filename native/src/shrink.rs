@@ -48,6 +48,9 @@ pub fn repacked(s: &Stream<'_>, smaller: bool, level: u8) -> Option<Repacked> {
         return (data.len() < raw.len()).then_some(Repacked { drop: &[b"Length"], entries: vec![], data });
     }
     use Filter::*;
+    if filters[..] == [Crypt] && name(d, "Type") == b"Metadata" {
+        return Some(Repacked { drop: PACKING, entries: vec![], data: raw.into_owned() });
+    }
     if filters.iter().all(|f| matches!(f, Crypt | FlateDecode | LzwDecode | Ascii85Decode | AsciiHexDecode | RunLengthDecode)) {
         if raw.len() < MIN_PACKED && !sealed {
             return None;

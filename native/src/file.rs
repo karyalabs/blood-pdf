@@ -356,6 +356,10 @@ pub fn put_stream(out: &mut Vec<u8>, seal: Option<&mut Seal>, id: ObjectIdentifi
         }
         Some(seal) => {
             seal.text(out, id, head);
+            if seal.leaves(head) && !crate::seal::has(head, b"/Filter") {
+                // Not every program knows by itself that this one is in the clear.
+                out.extend(b"/Filter/Crypt");
+            }
             seal.stream(id, head, data)
         }
     };

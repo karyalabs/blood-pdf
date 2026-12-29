@@ -471,3 +471,49 @@ fn subset_type1(raw: &[u8], used: &Used, before: &Program) -> Option<Subset> {
     let same = |&g: &u32| before.name(g).is_none_or(|n| after.named(&n).is_some_and(|k| before.outline(g) == after.outline(k)));
     used.iter().all(same).then(|| Subset { parts: Some((head, bytes.len() - head)), bytes })
 }
+
+#[cfg(all(test, feature = "data"))]
+mod tests {
+    use super::*;
+    use hayro_interpret::font::StandardFont;
+
+    #[test]
+    fn letters_that_are_used_stay_as_they_are() {
+        for font in [StandardFont::Helvetica, StandardFont::ZapfDingBats, StandardFont::TimesItalic] {
+            let raw = font.get_font_data().0;
+            let raw = (*raw).as_ref();
+            let whole = Program::new(Arc::new(raw.to_vec())).unwrap();
+            let cut = subset(raw, &[5, 9], true).unwrap();
+            let less = Program::new(Arc::new(cut.bytes.clone())).unwrap();
+            assert_eq!(less.outline(5), whole.outline(5));
+            assert!(!whole.outline(20).elements().is_empty() && less.outline(20).elements().is_empty());
+            assert!(deflated(&cut.bytes) * 2 < deflated(raw));
+        }
+        assert!(subset(b"no font at all", &[1], true).is_none());
+    }
+
+    fn deflated(d: &[u8]) -> usize { crate::file::deflated(d, 6).len() }
+
+    #[test]
+    fn a_type1_font_keeps_the_letters_named() {
+        // `.notdef`, `a` and `b`, which draw a line up, across and both ways.
+        let glyph = |body: &[u8]| cipher(&[&[0; 4], &[139, 239, 13][..], body, &[9, 14]].concat(), CHARSTRING_KEY, true);
+        let mut private = b"\0\0\0\0dup /Private 8 dict dup begin /RD {string currentfile exch readstring pop} def /ND {def} def /lenIV 4 def /Subrs 0 array ND 2 index /CharStrings 3 dict dup begin\n".to_vec();
+        for (name, body) in [(".notdef", &[][..]), ("a", &[139, 139, 21, 239, 7, 239, 6]), ("b", &[139, 139, 21, 239, 6, 239, 7])] {
+            let code = glyph(body);
+            private.extend(format!("/{name} {} RD ", code.len()).as_bytes());
+            private.extend(code);
+            private.extend(b" ND\n");
+        }
+        private.extend(b"end end readonly put noaccess put dup /FontName get exch definefont pop mark currentfile closefile\n");
+        let mut font = b"%!PS-AdobeFont-1.0: T\n11 dict begin /FontName /T def /FontType 1 def /PaintType 0 def /FontMatrix [0.001 0 0 0.001 0 0] readonly def /Encoding StandardEncoding def /FontBBox {0 0 100 100} readonly def currentdict end\ncurrentfile eexec\n".to_vec();
+        font.extend(cipher(&private, EEXEC_KEY, true));
+        let whole = Program::new(Arc::new(font.clone())).unwrap();
+        let a = whole.named("a").unwrap();
+        let cut = subset(&font, &[a], true).unwrap();
+        let less = Program::new(Arc::new(cut.bytes)).unwrap();
+        assert!(less.named("b").is_none());
+        assert_eq!(less.outline(less.named("a").unwrap()), whole.outline(a));
+        assert!(!whole.outline(a).elements().is_empty());
+    }
+}

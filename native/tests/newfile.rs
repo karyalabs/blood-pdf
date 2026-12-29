@@ -120,3 +120,57 @@ fn content_goes_on_pages() {
     let dark = |x: u32, y: u32| b.pixels[(y * b.width + x) as usize] == 0xff00_0000;
     assert!(dark(25, 35) && !dark(25, 45) && !dark(15, 35));
 }
+
+fn hex_stream(entries: &str, data: &[u8]) -> String {
+    let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
+    format!("<<{entries}/Filter/ASCIIHexDecode/Length {}>>stream\n{hex}>\nendstream", hex.len() + 1)
+}
+
+#[test]
+fn pictures_get_as_fine_as_asked() {
+    let pixels: Vec<u8> = (0..200 * 200).flat_map(|i| if i % 200 < 100 { [200, 0, 0] } else { [0, 0, 200] }).collect();
+    let image = hex_stream("/Type/XObject/Subtype/Image/Width 200/Height 200/ColorSpace/DeviceRGB/BitsPerComponent 8", &pixels);
+    let page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]/Resources<</XObject<</I 4 0 R>>>>/Contents 5 0 R>>";
+    let content = "<</Length 22>>stream\n72 0 0 72 0 0 cm /I Do\nendstream";
+    let doc = file_of(&["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>", page, &image, content].map(str::to_owned));
+    let widths = |dots: f64| -> Vec<i64> {
+        let out = open(NewFile::new().all(&doc).smaller_pictures(dots, 80).save().unwrap());
+        let b = render(&out, 0, 1.0, &mut Cache::default(), &InterpreterSettings::default()).unwrap();
+        let near = |x: u32, want: [i32; 3]| b.pixels[(36 * 72 + x) as usize].to_le_bytes().iter().zip(want).all(|(v, w)| (i32::from(*v) - w).abs() < 12);
+        assert!(near(10, [200, 0, 0]) && near(60, [0, 0, 200]));
+        out.objects().into_iter().filter_map(|o| o.into_stream()).filter_map(|s| s.dict().get::<i32>("Width")).map(i64::from).collect()
+    };
+    assert_eq!((widths(50.0), widths(180.0), widths(0.0)), (vec![50], vec![200], vec![200]));
+}
+
+#[test]
+fn fonts_keep_the_letters_that_show() {
+    let program = hayro_interpret::font::StandardFont::TimesItalic.get_font_data().0;
+    let program = (*program).as_ref();
+    let font = "<</Type/Font/Subtype/Type1/BaseFont/Mine/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 67/Widths[600 600 600]/FontDescriptor 6 0 R>>";
+    let page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]/Resources<</Font<</F 4 0 R>>>>/Contents 5 0 R>>";
+    let content = "<</Length 32>>stream\nBT /F 30 Tf 10 20 Td (AB) Tj ET  \nendstream";
+    let about = "<</Type/FontDescriptor/FontName/Mine/Flags 32/CharSet(/A/B/C)/FontFile3 7 0 R>>";
+    let file = hex_stream("/Subtype/Type1C", program);
+    let doc = file_of(&["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>", page, font, content, about, &file].map(str::to_owned));
+    let draw = |doc: &Pdf| render(doc, 0, 2.0, &mut Cache::default(), &InterpreterSettings::default()).unwrap().pixels;
+    let (all, less) = (NewFile::new().all(&doc).save().unwrap(), NewFile::new().all(&doc).smaller().save().unwrap());
+    assert!(less.len() * 2 < all.len(), "{} of {}", less.len(), all.len());
+    let less = open(less);
+    assert!(draw(&doc) == draw(&less) && draw(&doc).iter().any(|p| *p == 0xff00_0000));
+    let text: String = less.objects().into_iter().map(|o| format!("{o}\n")).collect();
+    assert!(text.contains("+Mine") && !text.contains("CharSet"), "{text}");
+}
+
+#[test]
+fn an_outline_can_be_replaced() {
+    let place = |page| Target::Page(Destination { page, fit: Fit::Page, x: None, y: None });
+    let item = |title: &str, depth, page| OutlineItem { title: title.into(), depth, open: page == 0, bold: depth == 0, italic: false, color: 0x00ff_0000, target: place(page) };
+    let items = vec![item("Żółw", 0, 0), item("b", 1, 2), item("c", 0, 1)];
+    let out = open(NewFile::new().all(&steps(3)).outline(items.clone()).save().unwrap());
+    assert_eq!(Places::new(&out).outline(), items);
+    // Taken over, with an entry gone that leads to a page left out.
+    let out = open(NewFile::new().pages(&out, [2, 0]).save().unwrap());
+    let kept: Vec<_> = Places::new(&out).outline().into_iter().map(|i| (i.title, i.depth, i.target)).collect();
+    assert_eq!(kept, [("Żółw".to_owned(), 0, place(1)), ("b".to_owned(), 1, place(0))]);
+}
