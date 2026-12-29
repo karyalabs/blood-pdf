@@ -26,6 +26,8 @@ mod said;
 mod rights;
 mod scale;
 mod script;
+#[cfg(feature = "signatures")]
+pub mod sign;
 mod seal;
 mod shrink;
 mod stroke;
