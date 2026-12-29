@@ -47,12 +47,18 @@ with a 95% interval; below 1 is faster:
 - **Links and the outline** of 1,240 files, on the first 20 pages of each, are those of the Blood engine to a hundredth of a point, and so are the
   page labels. Titles, authors and dates differ in 4 files with a damaged end or header, where hayro reads only whole dates or finds one entry more.
 
+- **Taking content out for good** (`redact`, or `NewFile::redact` for several areas) works as `docs/plan.md` describes, and passes the tests of
+  `render/redact_tests.blood`. `tools/check_redaction.py` got nothing back from the 1,133 pdf.js files with MuPDF and PDFium: we looked at each of the 63 lines it
+  reports, and they are names of fonts, words of the file format, comments outside the area with the same word, and small changes around it. It took 0.64 s for the slowest of 1,246 files. Pictures that
+  hayro reads wrongly are saved the way it read them when an area touches them. It adds 0.33 MB to a program that uses it. About 60,000 files damaged at random led
+  to one crash, in hayro's JPEG 2000 reader, which `hayro-syntax.patch` now prevents; some took up to 7 s.
+
 These are numbers from a virtual machine, for a decision and not for quoting.
 
 ## What is missing
 
 Pictures as stamps; undo; saving changes to files that are encrypted or whose end is damaged;
-editing pages, redaction and the rest of what `render/` does; letters of fields and comments that neither their font nor Helvetica has,
+the rest of what `render/` does; letters of fields and comments that neither their font nor Helvetica has,
 which stay blank; drawing on
 several threads; system fonts for text without one (hayro brings its own); overprint; knockout groups. In the text, right-to-left lines stay in the
 order they are drawn in, accents drawn apart from their letter stay apart, and boxes have the same height in every font.
@@ -68,6 +74,8 @@ python3 bench/run.py --engines blood,hayro,pdfium,native --per-source 5 --rounds
 In `native/`, `cargo run --release --example said -- 1 FILE` prints the text of a page, and `--example form -- FILE` lists fields and comments,
 and fills in a field, with the form's scripts, when a name, a value and a file for the copy follow.
 `cargo run --release --features signatures --example signatures -- FILE 0 signatures` checks signatures, and `FILE 1 sign OUT KEY` signs.
+and fills in a field, with the form's scripts, when a name, a value and a file for the copy follow. For redaction, build the example `redact` and run
+`python3 tools/check_redaction.py --binary native/target/release/examples/redact FOLDER`.
 
 The patch blends CMYK from the 16 full mixes of ink, as `render/color.blood` does, works out a few colors of a CMYK profile without preparing a table for all,
 leaves sRGB pictures as they are, makes very large scans smaller while they are still single bits, passes on how far each letter

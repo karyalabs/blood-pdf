@@ -1,13 +1,13 @@
 //! New files made of pages of others: reorder, delete, turn, insert, extract, split and merge, with attachments, details, the
 //! outline and passwords. As `render/assemble.blood` does.
 use crate::attached::{Enclosed, enclosed};
-use crate::copier::{Clean, Copier, MAX_NODES, NEW_ROOT, PAGE_TREE, Writer, number_pairs, page_id, root, stays_in_clean_page, stays_in_clean_root, string_at};
+use crate::copier::{Copier, MAX_NODES, NEW_ROOT, PAGE_TREE, Writer, number_pairs, page_id, root, stays_in_clean_page, stays_in_clean_root, string_at};
 use crate::file::{EditError, deflated, follow, name, number, put_hex, put_name, put_text, words};
 use crate::look::annotations;
 use crate::marks::pdf_date;
 use crate::navigate::{Destination, Fit, OutlineItem, Target};
 use crate::ops::Ops;
-use crate::redact_file::{Mark, Removals};
+use crate::redact_file::{Eraser, Mark, Removals};
 use crate::rights;
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::Pdf;
@@ -15,7 +15,6 @@ use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, ObjRef, Objec
 use hayro_interpret::hayro_syntax::page::Rotation;
 use hayro_interpret::kurbo::{Point, Rect};
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 /// A page to take, counted from 0, turned by `turns` more quarters clockwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,7 +119,8 @@ pub struct NewFile<'a> {
     additions: Vec<Addition>,
     /// What to take out: the place of the document in `docs`, the page, the area and its new color.
     marks: Vec<(usize, Mark)>,
-    settings: InterpreterSettings,
+    /// What takes it out. Only `redact` names it, so programs that never do go without its code.
+    eraser: Option<(Eraser<'a>, InterpreterSettings)>,
 }
 
 /// Content for a page of a document.
@@ -151,7 +151,7 @@ impl<'a> NewFile<'a> {
             objects: vec![],
             additions: vec![],
             marks: vec![],
-            settings: InterpreterSettings::default(),
+            eraser: None,
         }
     }
 
@@ -255,7 +255,7 @@ impl<'a> NewFile<'a> {
         let doc = self.doc(doc);
         let mark = |a: &crate::Rect| (doc, Mark { page, area: Rect::new(a.x0.into(), a.y0.into(), a.x1.into(), a.y1.into()), color });
         self.marks.extend(areas.iter().map(mark));
-        self.settings = settings.clone();
+        self.eraser = Some((Removals::find, settings.clone()));
         self
     }
 
@@ -355,10 +355,9 @@ impl<'a> NewFile<'a> {
             return Err(EditError::NoSuchPage);
         }
         let marks: Vec<Mark> = self.marks.iter().filter(|m| m.0 == d).map(|m| m.1).collect();
-        let clean: Option<Rc<dyn Clean<'a> + 'a>> = if marks.is_empty() {
-            None
-        } else {
-            Some(Rc::new(Removals::find(pdf, &self.settings, &marks, picks.iter().map(|p| p.1.page))?))
+        let clean = match &self.eraser {
+            Some((find, settings)) if !marks.is_empty() => Some(find(pdf, settings, &marks, picks.iter().map(|p| p.1.page).collect())?),
+            _ => None,
         };
         let mut c = Copier::new(pdf, d == 0, clean, self.smaller);
         let mut first: HashMap<usize, u32> = HashMap::new();

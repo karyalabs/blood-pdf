@@ -307,6 +307,21 @@ index 0000000..751aeda
 +        .read_to_end(&mut out);
 +    predictor::apply(out, params)
 +}
+diff --git a/src/filter/jpx.rs b/src/filter/jpx.rs
+index b274759..8200596 100644
+--- a/src/filter/jpx.rs
++++ b/src/filter/jpx.rs
+@@ -35,6 +35,10 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterRe
+ 
+     let width = image.width();
+     let height = image.height();
++    // A damaged size would ask for more memory than there is, which ends the program.
++    if u64::from(width) * u64::from(height) > 1 << 28 {
++        return None;
++    }
+     let bpc = if params.is_indexed {
+         image.original_bit_depth()
+     } else {
 diff --git a/src/filter/mod.rs b/src/filter/mod.rs
 index 3cea0ee..411e513 100644
 --- a/src/filter/mod.rs
