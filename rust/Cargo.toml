@@ -14,19 +14,22 @@ jpeg2000 = []
 jbig2 = []
 brotli = []
 east-asian = []
-scripts = []
+scripts = ["blood-pdf-native?/scripts"]
 # Checking signatures, and signing. Not there by default.
 signatures = ["dep:rustls-native-certs"]
 # Names for drawn signatures typed in scripts such as Arabic and Devanagari. Not there by default.
 shaping = ["dep:harfrust"]
 # `SystemReader`, which has the system read text in scans. Not there by default.
 scans = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-vision", "dep:windows"]
+# The engine in `native/`, which is Rust, in place of the one in Blood. `jpeg2000`, `jbig2`, `brotli` and `east-asian` then change nothing.
+rust-engine = ["dep:blood-pdf-native"]
 
 [[example]]
 name = "read_scan"
 required-features = ["scans"]
 
 [dependencies]
+blood-pdf-native = { path = "../native", optional = true, default-features = false, features = ["data"] }
 harfrust = { version = "0.12", optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
 

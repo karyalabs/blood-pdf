@@ -138,7 +138,7 @@ index b619ac2..74cc453 100644
          self.transform_u8()?.transform(input, output).ok()?;
  
          Some(())
-diff --git b/src/color/inks.rs b/src/color/inks.rs
+diff --git a/src/color/inks.rs b/src/color/inks.rs
 new file mode 100644
 index 0000000..d27672f
 --- /dev/null
@@ -271,10 +271,21 @@ index cebadd2..f327806 100644
          matches!(
              self.0.as_ref(),
 diff --git a/src/context.rs b/src/context.rs
-index 401b017..b97c773 100644
+index 401b017..e7e002a 100644
 --- a/src/context.rs
 +++ b/src/context.rs
-@@ -357,6 +357,16 @@ impl<'a> Context<'a> {
+@@ -88,7 +88,9 @@ impl<'a> Context<'a> {
+         state: State<'a>,
+         nesting_depth: u32,
+     ) -> Self {
+-        let ocg_state = {
++        let ocg_state = if let Some(hidden) = &settings.hidden_layers {
++            OcgState::with_hidden(hidden.clone())
++        } else {
+             let root_ref = xref.root_id();
+             xref.get::<Dict<'_>>(root_ref)
+                 .map(|catalog| OcgState::from_catalog(&catalog))
+@@ -357,6 +359,16 @@ impl<'a> Context<'a> {
              })
      }
  
@@ -331,10 +342,33 @@ index 52a8468..e584d9c 100644
  
  impl<'a> Deref for PositionedGlyph<'a> {
 diff --git a/src/interpret/mod.rs b/src/interpret/mod.rs
-index 6fa25cd..3f08597 100644
+index 6fa25cd..bcbac48 100644
 --- a/src/interpret/mod.rs
 +++ b/src/interpret/mod.rs
-@@ -166,6 +166,41 @@ fn interpret_annotation<'a>(
+@@ -48,8 +48,14 @@ pub struct InterpreterSettings {
+     pub warning_sink: WarningSinkFn,
+     /// Which parts of a page should be rendered.
+     pub render_content: RenderContent,
++    /// The optional content groups that are off, for a host that decides that
++    /// itself. `None` goes by the document's default configuration.
++    pub hidden_layers: Option<Arc<HiddenLayers>>,
+ }
+ 
++/// Optional content groups that are off.
++pub type HiddenLayers = std::collections::HashSet<hayro_syntax::object::ObjectIdentifier>;
++
+ impl Default for InterpreterSettings {
+     fn default() -> Self {
+         Self {
+@@ -66,6 +72,7 @@ impl Default for InterpreterSettings {
+             cmap_resolver: Arc::new(|_| None),
+             warning_sink: Arc::new(|_| {}),
+             render_content: RenderContent::all(),
++            hidden_layers: None,
+         }
+     }
+ }
+@@ -166,6 +173,41 @@ fn interpret_annotation<'a>(
      }
  }
  
@@ -376,6 +410,15 @@ index 6fa25cd..3f08597 100644
  fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
      match annot.get::<Dict<'_>>(AP)?.get::<Object<'_>>(N)? {
          Object::Stream(stream) => Some(stream),
+@@ -450,7 +492,7 @@ pub fn interpret<'a>(
+                     });
+ 
+                 if let Some((dict, oc_ref)) = oc {
+-                    context.ocg_state.begin_ocg(&dict, oc_ref.into());
++                    context.ocg_state.begin_ocg(&dict, oc_ref.into(), context.xref);
+                 } else {
+                     context.ocg_state.begin_marked_content();
+                 }
 diff --git a/src/interpret/text.rs b/src/interpret/text.rs
 index 893118f..f1713eb 100644
 --- a/src/interpret/text.rs
@@ -402,6 +445,112 @@ index 893118f..f1713eb 100644
          }
  
          ctx.text_state_mut().apply_code_advance(code);
+diff --git a/src/ocg.rs b/src/ocg.rs
+index 344c964..ca183d7 100644
+--- a/src/ocg.rs
++++ b/src/ocg.rs
+@@ -1,20 +1,57 @@
+ use hayro_syntax::object::dict::keys::{BASE_STATE, D, OCGS, OCMD, OCPROPERTIES, OFF, ON, P, TYPE};
+-use hayro_syntax::object::{Array, Dict, Name, ObjectIdentifier};
++use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier};
++use hayro_syntax::xref::XRef;
+ use std::collections::HashSet;
++use std::sync::Arc;
++
++const MAX_RULE_DEPTH: u32 = 16;
+ 
+ pub(crate) struct OcgState {
+-    inactive_ocgs: HashSet<ObjectIdentifier>,
++    inactive_ocgs: Arc<HashSet<ObjectIdentifier>>,
+     visibility_stack: Vec<bool>,
+ }
+ 
+ impl OcgState {
+     fn dummy() -> Self {
+         Self {
+-            inactive_ocgs: HashSet::default(),
++            inactive_ocgs: Arc::default(),
+             visibility_stack: vec![],
+         }
+     }
+ 
++    pub(crate) fn with_hidden(hidden: Arc<HashSet<ObjectIdentifier>>) -> Self {
++        Self {
++            inactive_ocgs: hidden,
++            visibility_stack: vec![],
++        }
++    }
++
++    /// A visibility expression: a group, or an array of `And`, `Or` or `Not` and
++    /// what it applies to.
++    fn rule_shows(&self, rule: &MaybeRef<Object<'_>>, xref: &XRef, depth: u32) -> bool {
++        let list = match rule {
++            MaybeRef::Ref(r) => match xref.get::<Array<'_>>((*r).into()) {
++                Some(list) => list,
++                None => return !self.inactive_ocgs.contains(&(*r).into()),
++            },
++            MaybeRef::NotRef(Object::Array(list)) => list.clone(),
++            _ => return true,
++        };
++        let mut parts = list.raw_iter();
++        let Some(MaybeRef::NotRef(Object::Name(op))) = parts.next() else {
++            return true;
++        };
++        if depth > MAX_RULE_DEPTH {
++            return true;
++        }
++        let mut shows = parts.map(|p| self.rule_shows(&p, xref, depth + 1));
++        match &op[..] {
++            b"Not" => !shows.next().unwrap_or(false),
++            b"Or" => shows.any(|on| on),
++            _ => shows.all(|on| on),
++        }
++    }
++
+     pub(crate) fn from_catalog(catalog: &Dict<'_>) -> Self {
+         let Some(oc_properties) = catalog.get::<Dict<'_>>(OCPROPERTIES) else {
+             return Self::dummy();
+@@ -60,7 +97,7 @@ impl OcgState {
+         read_ocg_array(OFF, false);
+ 
+         Self {
+-            inactive_ocgs: inactive,
++            inactive_ocgs: Arc::new(inactive),
+             visibility_stack: Vec::new(),
+         }
+     }
+@@ -71,7 +108,13 @@ impl OcgState {
+         self.visibility_stack.push(visible);
+     }
+ 
+-    pub(crate) fn begin_ocmd(&mut self, ocmd: &Dict<'_>) {
++    pub(crate) fn begin_ocmd(&mut self, ocmd: &Dict<'_>, xref: &XRef) {
++        if let Some(rule) = ocmd.get_raw::<Object<'_>>(b"VE") {
++            let visible = self.is_visible() && self.rule_shows(&rule, xref, 0);
++            self.visibility_stack.push(visible);
++            return;
++        }
++
+         let policy = ocmd
+             .get::<Name<'_>>(P)
+             .and_then(|n| OcmdPolicy::from_name(n.as_ref()))
+@@ -104,9 +147,14 @@ impl OcgState {
+         self.visibility_stack.push(visible);
+     }
+ 
+-    pub(crate) fn begin_ocg(&mut self, props: &Dict<'_>, ref_id: ObjectIdentifier) {
++    pub(crate) fn begin_ocg(
++        &mut self,
++        props: &Dict<'_>,
++        ref_id: ObjectIdentifier,
++        xref: &XRef,
++    ) {
+         match props.get::<Name<'_>>(TYPE).as_deref() {
+-            Some(OCMD) => self.begin_ocmd(props),
++            Some(OCMD) => self.begin_ocmd(props, xref),
+             _ => self.begin_single_oc(ref_id),
+         }
+     }
 diff --git a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
 index 8ecb38a..133d468 100644
 --- a/src/x_object/decode/image.rs
@@ -600,10 +749,10 @@ index e7614da..7c98a33 100644
 +    }
 +}
 diff --git a/src/x_object/mod.rs b/src/x_object/mod.rs
-index 8fcc59b..10fec97 100644
+index 8fcc59b..ce8eb66 100644
 --- a/src/x_object/mod.rs
 +++ b/src/x_object/mod.rs
-@@ -59,7 +59,7 @@ impl<'a> XObject<'a> {
+@@ -59,15 +59,15 @@ impl<'a> XObject<'a> {
      }
  }
  
@@ -612,3 +761,13 @@ index 8fcc59b..10fec97 100644
      let Some(oc_dict) = dict.get::<Dict<'_>>(OC) else {
          return false;
      };
+ 
+     if let Some(oc_ref) = dict.get_ref(OC) {
+-        context.ocg_state.begin_ocg(&oc_dict, oc_ref.into());
++        context.ocg_state.begin_ocg(&oc_dict, oc_ref.into(), context.xref);
+     } else {
+-        context.ocg_state.begin_ocmd(&oc_dict);
++        context.ocg_state.begin_ocmd(&oc_dict, context.xref);
+     }
+ 
+     true

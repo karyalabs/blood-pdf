@@ -1,20 +1,21 @@
 //! Reading entries of a file's objects, and writing a changed file: the original byte for byte, then the objects that changed and a table
 //! that points to them, as `render/save.blood` does. So nothing else in the file can suffer.
+use crate::seal::Seal;
 use hayro_interpret::hayro_syntax::Pdf;
-use hayro_interpret::hayro_syntax::object::{Array, Dict, FromBytes, MaybeRef, Name, Number, ObjRef, Object, ObjectIdentifier, String as PdfString};
+use hayro_interpret::hayro_syntax::crypto::md5;
+use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Number, ObjRef, Object, ObjectIdentifier, String as PdfString};
 use hayro_interpret::kurbo::Rect;
 use std::collections::BTreeMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Why a change was not made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditError {
     /// The field or annotation takes no such change, or is not there.
     Refused,
-    /// The file is encrypted, and this cannot encrypt what it adds.
-    Encrypted,
-    /// The end of the file is damaged, so there is nothing sound to add to.
+    /// The file is too damaged to change.
     Damaged,
+    /// The system gave no random numbers, which encryption needs.
+    NoRandom,
 }
 
 /// How deep values may nest.
@@ -183,32 +184,30 @@ pub fn put_dict(out: &mut Vec<u8>, base: Option<&Dict<'_>>, entries: &[(&'static
     out.extend(b">>");
 }
 
+#[derive(Clone)]
 enum Body<'a> {
     Dict { base: Option<Dict<'a>>, entries: Entries },
     /// Entries of the dictionary, and the data.
     Stream(Vec<u8>, Vec<u8>),
 }
 
-/// Objects to add to the end of a file.
+/// Objects to add to the end of a file. Everything is given in the clear, also for an encrypted file.
+#[derive(Clone)]
 pub struct Update<'a> {
     pdf: &'a Pdf,
     objects: BTreeMap<u32, (i32, Body<'a>)>,
     next: u32,
-    /// Where the original's last table is, whether it is a stream, and its trailer.
-    before: usize,
-    streams: bool,
     trailer: Dict<'a>,
 }
 
+/// The highest number an object can have.
+const LAST_NUMBER: u32 = 8_388_607;
+
 impl<'a> Update<'a> {
-    pub fn new(pdf: &'a Pdf) -> Result<Self, EditError> {
-        let data: &[u8] = pdf.data().as_ref();
-        let (before, streams, trailer) = last_table(data).ok_or(EditError::Damaged)?;
-        if trailer.contains_key("Encrypt") {
-            return Err(EditError::Encrypted);
-        }
-        let next = number(&trailer, "Size").unwrap_or(1.0).clamp(1.0, 8_388_607.0) as u32;
-        Ok(Self { pdf, objects: BTreeMap::new(), next, before, streams, trailer })
+    pub fn new(pdf: &'a Pdf) -> Self {
+        let trailer = pdf.xref().trailer().unwrap_or_default();
+        let next = number(&trailer, "Size").unwrap_or(1.0).clamp(1.0, f64::from(LAST_NUMBER)) as u32;
+        Self { pdf, objects: BTreeMap::new(), next, trailer }
     }
 
     pub fn is_empty(&self) -> bool { self.objects.is_empty() }
@@ -218,11 +217,12 @@ impl<'a> Update<'a> {
 
     /// The number for a new object: one that nothing has, whatever the file says its size is.
     pub fn new_number(&mut self) -> u32 {
-        while self.pdf.xref().get::<Object<'_>>(ObjectIdentifier::new(self.next, 0)).is_some() {
-            self.next += 1;
-        }
-        self.next += 1;
+        self.next = self.free(self.next) + 1;
         self.next - 1
+    }
+
+    fn free(&self, from: u32) -> u32 {
+        (from..).find(|&n| self.pdf.xref().get::<Object<'_>>(ObjectIdentifier::new(n, 0)).is_none()).unwrap_or(from)
     }
 
     /// The changes to object `num`, which is `base` in the file.
@@ -248,85 +248,156 @@ impl<'a> Update<'a> {
 
     pub fn forget(&mut self, num: u32) { self.objects.remove(&num); }
 
-    /// The file with everything that was added.
-    pub fn file(&self) -> Vec<u8> {
-        let mut out = self.pdf.data().as_ref().to_vec();
-        let mut table = vec![];
+    /// The file with everything that was added. When its own tables are damaged, the new one lists all of its objects.
+    pub fn file(&self) -> Result<Vec<u8>, EditError> {
+        let mut seal = self.pdf.xref().decryptor().map(|d| Seal::new(d.clone()).ok_or(EditError::NoRandom)).transpose()?;
+        let data: &[u8] = self.pdf.data().as_ref();
+        let last = last_table(data).filter(|_| !self.pdf.xref().is_repaired());
+        // Some programs count from the header when something is before it.
+        let skip = if last.is_some() { 0 } else { data.iter().take(1024).collect::<Vec<_>>().windows(5).position(|w| w == [&b'%', &b'P', &b'D', &b'F', &b'-']).unwrap_or(0) };
+        let mut out = data[skip..].to_vec();
+        let mut table = Table::new();
+        if last.is_none() {
+            // Newer objects come after older ones.
+            let mut places = self.pdf.xref().places();
+            places.sort_by_key(|p| (p.2.is_none(), p.1));
+            for (id, at, index) in places.into_iter().filter(|p| p.0.obj_number <= LAST_NUMBER) {
+                let row = match index {
+                    Some(index) => (2, at, index),
+                    None => (1, at.saturating_sub(skip), id.gen_number.clamp(0, 65535) as u32),
+                };
+                table.insert(id.obj_number, row);
+            }
+            // An object that is cut off would go on into what is added.
+            let rfind = |what: &[u8]| out.windows(what.len()).rposition(|w| w == what);
+            if rfind(b" obj") > rfind(b"endobj") {
+                out.extend(b"\nendstream\nendobj");
+            }
+        }
+        let old = out.len();
         out.push(b'\n');
         for (num, (generation, body)) in &self.objects {
-            table.push((*num, *generation, out.len()));
+            table.insert(*num, (1, out.len(), *generation as u32));
+            let id = ObjectIdentifier::new(*num, *generation);
             out.extend(format!("{num} {generation} obj\n").as_bytes());
             match body {
-                Body::Dict { base, entries } => put_dict(&mut out, base.as_ref(), entries, 0),
-                Body::Stream(head, data) => {
-                    out.extend(b"<<");
-                    out.extend(head);
-                    out.extend(format!("/Length {}>>\nstream\n", data.len()).as_bytes());
-                    out.extend(data);
-                    out.extend(b"\nendstream");
-                }
+                Body::Dict { base, entries } => match &mut seal {
+                    None => put_dict(&mut out, base.as_ref(), entries, 0),
+                    Some(seal) => {
+                        let mut clear = vec![];
+                        put_dict(&mut clear, base.as_ref(), entries, 0);
+                        seal.text(&mut out, id, &clear);
+                    }
+                },
+                Body::Stream(head, data) => put_stream(&mut out, seal.as_mut(), id, head, data.clone()),
             }
             out.extend(b"\nendobj\n");
         }
         let start = out.len();
         let root = self.pdf.xref().root_id();
-        let mut more = format!("/Root {} {} R/Prev {}", root.obj_number, root.gen_number, self.before).into_bytes();
+        let mut more = format!("/Root {} {} R", root.obj_number, root.gen_number).into_bytes();
+        if let Some((before, _)) = last {
+            more.extend(format!("/Prev {before}").as_bytes());
+        }
         if let Some(info) = self.trailer.get_ref("Info") {
             more.extend(format!("/Info {} {} R", info.obj_number, info.gen_number).as_bytes());
         }
-        if let Some(first) = self.trailer.get::<Array<'_>>("ID").and_then(|ids| ids.iter::<PdfString<'_>>().next()) {
-            more.extend(b"/ID[<");
-            put_hex(&mut more, first.as_bytes());
-            more.extend(b"><");
-            for half in 0..2u8 {
-                let mut h = DefaultHasher::new();
-                (half, &out[self.pdf.data().as_ref().len()..]).hash(&mut h);
-                put_hex(&mut more, &h.finish().to_be_bytes());
-            }
-            more.extend(b">]");
+        if let (Some(lock), true) = (self.trailer.get_raw::<Object<'_>>("Encrypt"), seal.is_some()) {
+            more.extend(b"/Encrypt ");
+            put_value(&mut more, &lock, 0);
         }
-        if self.streams {
-            let own = self.next;
-            table.push((own, 0, start));
-            table.sort_unstable();
-            out.extend(format!("{own} 0 obj\n<</Type/XRef/Size {}/W[1 4 2]/Length {}/Index[", own + 1, table.len() * 7).as_bytes());
-            table.iter().for_each(|t| out.extend(format!("{} 1 ", t.0).as_bytes()));
-            out.push(b']');
-            out.extend(more);
-            out.extend(b">>\nstream\n");
-            for (_, generation, at) in table {
-                out.push(1);
-                out.extend((at as u32).to_be_bytes());
-                out.extend((generation as u16).to_be_bytes());
-            }
-            out.extend(b"\nendstream\nendobj\n");
+        if let Some(first) = file_id(&self.trailer) {
+            put_ids(&mut more, &first, &out[old..]);
+        }
+        let last_number = table.last_key_value().map_or(0, |t| *t.0);
+        if last.is_none_or(|l| l.1) {
+            let own = self.free(self.next.max(last_number + 1));
+            table.insert(own, (1, start, 0));
+            put_table(&mut out, own, &table, &more);
         } else {
             out.extend(b"xref\n");
-            table.iter().for_each(|(num, generation, at)| out.extend(format!("{num} 1\n{at:010} {generation:05} n \n").as_bytes()));
-            out.extend(format!("trailer\n<</Size {}", self.next).as_bytes());
+            table.iter().for_each(|(num, (_, at, generation))| out.extend(format!("{num} 1\n{at:010} {generation:05} n \n").as_bytes()));
+            out.extend(format!("trailer\n<</Size {}", self.next.max(last_number + 1)).as_bytes());
             out.extend(more);
             out.extend(b">>\n");
         }
         out.extend(format!("startxref\n{start}\n%%EOF\n").as_bytes());
-        out
+        Ok(out)
     }
 }
 
-fn find(data: &[u8], what: &[u8]) -> Option<usize> { data.windows(what.len()).position(|w| w == what) }
+/// Where objects are, by their number: 1 with an offset and a generation, or 2 with an object stream and the place in there.
+pub type Table = BTreeMap<u32, (u8, usize, u32)>;
 
-/// Where the last table is, whether it is a stream, and the trailer with it.
-fn last_table(data: &[u8]) -> Option<(usize, bool, Dict<'_>)> {
-    let from = data.len().saturating_sub(4096);
-    let at = from + data[from..].windows(9).rposition(|w| w == b"startxref")? + 9;
+/// Writes a stream's dictionary and data, encrypted if there is something to do that with.
+pub fn put_stream(out: &mut Vec<u8>, seal: Option<&mut Seal>, id: ObjectIdentifier, head: &[u8], data: Vec<u8>) {
+    out.extend(b"<<");
+    let data = match seal {
+        None => {
+            out.extend(head);
+            data
+        }
+        Some(seal) => {
+            seal.text(out, id, head);
+            seal.stream(id, head, data)
+        }
+    };
+    out.extend(format!("/Length {}>>\nstream\n", data.len()).as_bytes());
+    out.extend(data);
+    out.extend(b"\nendstream");
+}
+
+/// Writes the table as stream `own`, with `more` entries in its dictionary.
+pub fn put_table(out: &mut Vec<u8>, own: u32, table: &Table, more: &[u8]) {
+    let mut rows = Vec::with_capacity(table.len() * 10);
+    let mut above = [0u8; 9];
+    // Runs of numbers that follow each other.
+    let mut index: Vec<(u32, u32)> = vec![];
+    for (&num, &(kind, at, rest)) in table {
+        match index.last_mut() {
+            Some((from, count)) if *from + *count == num => *count += 1,
+            _ => index.push((num, 1)),
+        }
+        let (a, b) = ((at as u32).to_be_bytes(), rest.to_be_bytes());
+        let row = [kind, a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]];
+        // Lines that look alike compress better as the difference from the one above.
+        rows.push(2);
+        rows.extend(row.iter().zip(above).map(|(v, a)| v.wrapping_sub(a)));
+        above = row;
+    }
+    let data = deflated(&rows, 6);
+    out.extend(format!("{own} 0 obj\n<</Type/XRef/Size {}/W[1 4 4]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 9>>/Index[", own + 1).as_bytes());
+    index.iter().for_each(|(from, count)| out.extend(format!("{from} {count} ").as_bytes()));
+    out.push(b']');
+    out.extend(more);
+    out.extend(format!("/Length {}>>\nstream\n", data.len()).as_bytes());
+    out.extend(data);
+    out.extend(b"\nendstream\nendobj\n");
+}
+
+pub fn deflated(data: &[u8], level: u8) -> Vec<u8> { miniz_oxide::deflate::compress_to_vec_zlib(data, level) }
+
+/// The part of a file's identifier that stays when it changes.
+pub fn file_id(trailer: &Dict<'_>) -> Option<Vec<u8>> {
+    trailer.get::<Array<'_>>("ID")?.iter::<PdfString<'_>>().next().map(|s| s.as_bytes().to_vec())
+}
+
+/// Writes a file's identifier: the part that stays, and one made of what is `new`.
+pub fn put_ids(out: &mut Vec<u8>, first: &[u8], new: &[u8]) {
+    out.extend(b"/ID[<");
+    put_hex(out, first);
+    out.extend(b"><");
+    put_hex(out, &md5::calculate(new));
+    out.extend(b">]");
+}
+
+/// Where the last table is, and whether it is a stream.
+fn last_table(data: &[u8]) -> Option<(usize, bool)> {
+    let at = data.windows(9).rposition(|w| w == b"startxref")? + 9;
     let digits: String = data[at..].iter().skip_while(|c| c.is_ascii_whitespace()).take_while(|c| c.is_ascii_digit()).map(|&c| char::from(c)).collect();
     let before = digits.parse::<usize>().ok()?;
     let rest = data.get(before..)?;
-    let rest = &rest[rest.iter().position(|c| !c.is_ascii_whitespace())?..];
-    let streams = !rest.starts_with(b"xref");
-    let dict_at = if streams { find(&rest[..rest.len().min(40)], b"obj")? + 3 } else { find(rest, b"trailer")? + 7 };
-    let skip = rest[dict_at..].iter().position(|c| !c.is_ascii_whitespace())?;
-    let trailer = Dict::from_bytes(&rest[dict_at + skip..])?;
-    trailer.contains_key("Root").then_some((before, streams, trailer))
+    Some((before, !rest[rest.iter().position(|c| !c.is_ascii_whitespace())?..].starts_with(b"xref")))
 }
 
 /// The document's properties, unless the end of the file is damaged.
