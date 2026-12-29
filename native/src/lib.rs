@@ -21,6 +21,7 @@ mod marks;
 mod markup;
 mod newfile;
 mod ops;
+mod pictures;
 mod places;
 mod px;
 mod raster;

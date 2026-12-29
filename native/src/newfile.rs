@@ -2,11 +2,13 @@
 //! outline and passwords. As `render/assemble.blood` does.
 use crate::attached::{Enclosed, enclosed};
 use crate::copier::{Clean, Copier, MAX_NODES, NEW_ROOT, PAGE_TREE, Writer, number_pairs, page_id, root, stays_in_clean_page, stays_in_clean_root, string_at, is_locked, lock_of};
+use crate::cut::subset;
 use crate::file::{EditError, deflated, follow, name, number, put_hex, put_name, put_text, words};
 use crate::look::annotations;
 use crate::marks::pdf_date;
 use crate::navigate::{Destination, Fit, OutlineItem, Target};
 use crate::ops::Ops;
+use crate::pictures::{Fineness, smaller_pictures};
 use crate::redact_file::{Mark, Removals};
 use crate::rights;
 use hayro_interpret::InterpreterSettings;
@@ -115,6 +117,7 @@ pub struct NewFile<'a> {
     outline: Option<Vec<OutlineItem>>,
     lock: Lock,
     smaller: bool,
+    fine: Option<Fineness>,
     /// Objects for `additions`: their numbers, texts and data.
     objects: Vec<(u32, String, Vec<u8>)>,
     additions: Vec<Addition>,
@@ -148,6 +151,7 @@ impl<'a> NewFile<'a> {
             outline: None,
             lock: Lock::Same,
             smaller: false,
+            fine: None,
             objects: vec![],
             additions: vec![],
             marks: vec![],
@@ -228,6 +232,22 @@ impl<'a> NewFile<'a> {
     pub fn smaller(mut self) -> Self {
         self.smaller = true;
         self
+    }
+
+    /// Does what [`NewFile::smaller`] does, and brings color pictures finer than `dots` pixels per inch down to that, as JPEGs of `quality` 1 to
+    /// 100, which loses detail.
+    pub fn smaller_pictures(mut self, dots: f64, quality: u32) -> Self {
+        self.fine = (dots > 0.0).then_some(Fineness { dots, quality });
+        self.smaller()
+    }
+
+    /// Adds a TrueType or OpenType font as a stream for [`NewFile::put_on`], cut down to the glyphs `keep` where that works, and gives its number.
+    /// `text` has the stream's entries.
+    pub fn font(&mut self, text: &str, body: &[u8], keep: &[u32]) -> u32 {
+        match subset(body, keep, false) {
+            Some(cut) => self.object(&format!("{text}{}", cut.lengths()), cut.bytes),
+            None => self.object(&format!("{text}/Length1 {}", body.len()), body),
+        }
     }
 
     /// Adds an object for [`NewFile::put_on`] to name in its resources, and gives its number. With an empty `body` it is `text` itself, else a
@@ -387,6 +407,9 @@ impl<'a> NewFile<'a> {
             let mut pages: Vec<usize> = first.keys().copied().collect();
             pages.sort_unstable();
             c.cut_fonts(&pages, w.level);
+            if let Some(fine) = self.fine {
+                c.fewer.streams.extend(smaller_pictures(pdf, &pages, fine));
+            }
         }
         let mut files = enclosed(pdf);
         for (_, index) in self.left_out.iter().filter(|l| l.0 == d) {

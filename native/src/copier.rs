@@ -143,7 +143,7 @@ pub struct Copier<'a> {
     pub clean: Option<Rc<dyn Clean<'a> + 'a>>,
     /// Compress streams again that are compressed already.
     pub smaller: bool,
-    /// Fonts cut down to the letters that show.
+    /// Fonts and pictures that get smaller.
     pub fewer: Fewer,
     /// The new number of each object, and 0 for those that are left out.
     map: HashMap<ObjectIdentifier, u32>,
@@ -313,7 +313,7 @@ impl<'a> Copier<'a> {
             self.entries_at(w, &mut out, s.dict(), Some(s), &[b"Length"], 0);
             return w.put_stream(num, &out, s.sealed_data().to_vec());
         }
-        if let Some(made) = self.fewer.programs.remove(&s.obj_id()).or_else(|| repacked(s, self.smaller, w.level)) {
+        if let Some(made) = self.fewer.streams.remove(&s.obj_id()).or_else(|| repacked(s, self.smaller, w.level)) {
             self.entries_at(w, &mut out, s.dict(), Some(s), made.drop, 0);
             out.extend(made.entries);
             return w.put_stream(num, &out, made.data);
