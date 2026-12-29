@@ -44,10 +44,10 @@ with a 95% interval; below 1 is faster:
   110,000 altered copies of signed files and key files crashed nothing, and none whose signed part had changed came out as sound. Checking adds 0.50 MB
   to a program that draws, against 0.17 with the Blood engine; checking and signing add 0.49 MB to one that fills in forms.
 
-- **Links, the outline, page labels and the document's details** of 1,247 files, links on the first 20 pages of each, are those of the Blood
+- **Links, the outline, page labels and the document's details** of 1,245 files, links on the first 20 pages of each, are those of the Blood
   engine to a hundredth of a point, but for one file where this finds the name of the producer.
-- **Words**: the first five pages of 1,274 files have 171,334 words with the Blood engine, and 167,128 of them are here. Of the rest, 2,892 are in
-  one file packed with Brotli, which hayro does not read. The others are mostly codes that neither can name, and Chinese under an old encoding.
+- **Words**: the first five pages of 1,274 files have 171,334 words with the Blood engine, and 170,169 of them are here. The others
+  are mostly codes that neither can name, and Chinese under an old encoding. Of 881 files that say something, 823 read the same word for word.
 
 These are numbers from a virtual machine, for a decision and not for quoting.
 
