@@ -6,6 +6,7 @@ mod making;
 mod records;
 
 use crate::annotate::{Annotation, AnnotationId};
+pub use crate::edits::NewPicture;
 use crate::edits::Pixels;
 use crate::facts::{self, FontInfo, Layer, Opening, Scale, hidden, layers};
 use crate::fields::{FieldId, FieldValue, Request, Submit, SubmitFormat};
@@ -96,6 +97,8 @@ enum Change {
     Picture(usize, Annotation, u32, u32, Arc<[u8]>, u8),
     Alter(Annotation),
     Delete(AnnotationId),
+    /// Another content for a page, and a picture that it shows by this name.
+    Content(usize, Arc<[u8]>, Option<(String, Arc<NewPicture>)>),
 }
 
 /// The page of a change that can be taken back.
@@ -217,13 +220,36 @@ impl Engine {
         Ok(&self.text)
     }
 
-    pub fn pictures(&mut self, page: usize) -> Answer<Vec<PagePicture>> {
-        let turn = self.turn(page)?;
-        let settings = self.settings.clone();
+    fn pictures_shown(&mut self, page: usize) -> Answer<Vec<crate::shown::Found>> {
+        let (settings, turns) = (self.settings.clone(), self.turns);
         let now = self.page(page)?;
-        let mut all = crate::pictures(now.pdf(), page, &now.cache, &settings).ok_or(Fault::Unreadable)?;
-        all.iter_mut().for_each(|p| p.area = through(turn, p.area));
-        Ok(all)
+        crate::pictures_shown(now.pdf(), page, &now.cache, &settings, turns).ok_or(Fault::Unreadable)
+    }
+
+    pub fn pictures(&mut self, page: usize) -> Answer<Vec<PagePicture>> { Ok(self.pictures_shown(page)?.iter().map(crate::shown::Found::picture).collect()) }
+
+    /// Has picture `number` of `pictures`, which fills `was` now, fill `to`, or go without that. `new` is shown in its place.
+    pub fn change_picture(&mut self, page: usize, number: usize, was: kurbo::Rect, to: Option<kurbo::Rect>, new: Option<NewPicture>) -> Answer<()> {
+        if new.as_ref().is_some_and(|n| !n.is_sound()) {
+            return Err(Fault::Unsupported);
+        }
+        let all = self.pictures_shown(page)?;
+        let mut added = self.made.iter().filter(|s| matches!(&s.0, Change::Content(p, _, Some(_)) if *p == page)).count();
+        let on = &self.page(page)?.pdf.pages()[page];
+        let named = |name: &str| on.resources().x_objects.contains_key(name);
+        let new = new.map(|n| {
+            let name = loop {
+                added += 1;
+                let name = format!("Added{added}");
+                if !named(&name) {
+                    break name;
+                }
+            };
+            (name, Arc::new(n))
+        });
+        let body = on.page_stream().unwrap_or_default();
+        let body = crate::shown::change(body, &all, number, was, to, new.as_ref().map(|n| &n.0[..])).ok_or(Fault::Unsupported)?;
+        self.change(Change::Content(page, body.into(), new), Some(page)).map(drop)
     }
 
     /// A page's text with its parts, in reading order.
@@ -336,6 +362,7 @@ impl Engine {
             }
             Change::Alter(a) => e.change_annotation(a)?,
             Change::Delete(id) => e.delete_annotation(*id)?,
+            Change::Content(page, body, picture) => e.set_content(*page, body.clone(), picture.clone())?,
         }
         Ok(None)
     }

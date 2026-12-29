@@ -373,7 +373,7 @@ index 401b017..9d2dca1 100644
          }
  
 diff --git a/src/device.rs b/src/device.rs
-index 0a87938..396502c 100644
+index 0a87938..d4cc5d8 100644
 --- a/src/device.rs
 +++ b/src/device.rs
 @@ -2,7 +2,7 @@ use crate::font::GlyphRun;
@@ -385,10 +385,12 @@ index 0a87938..396502c 100644
  use kurbo::{BezPath, Rect, Shape};
  
  /// A trait for a device that can be used to process PDF drawing instructions.
-@@ -46,6 +46,10 @@ pub trait Device<'a> {
+@@ -46,6 +46,12 @@ pub trait Device<'a> {
      }
      /// Called at the start of a marked-content sequence with its tag and property list.
      fn begin_marked_content(&mut self, _tag: &[u8], _properties: Option<&Dict<'_>>) {}
++    /// Called before each instruction with where it starts in its content, which is the page's outside of forms.
++    fn at_instruction(&mut self, _from: usize) {}
 +    /// Called before the content of a form is drawn, with its number.
 +    fn begin_form(&mut self, _id: Option<ObjectIdentifier>) {}
 +    /// Called after it.
@@ -505,7 +507,7 @@ index 506dfe9..42dbcb9 100644
      Some(())
  }
 diff --git a/src/interpret/mod.rs b/src/interpret/mod.rs
-index 6fa25cd..20eca6f 100644
+index 6fa25cd..650ec50 100644
 --- a/src/interpret/mod.rs
 +++ b/src/interpret/mod.rs
 @@ -48,8 +48,14 @@ pub struct InterpreterSettings {
@@ -573,7 +575,18 @@ index 6fa25cd..20eca6f 100644
  fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
      match annot.get::<Dict<'_>>(AP)?.get::<Object<'_>>(N)? {
          Object::Stream(stream) => Some(stream),
-@@ -450,7 +492,7 @@ pub fn interpret<'a>(
+@@ -189,7 +231,9 @@ pub fn interpret<'a>(
+ 
+     context.save_state();
+ 
+-    while let Some(op) = ops.next() {
++    loop {
++        device.at_instruction(ops.next_place());
++        let Some(op) = ops.next() else { break };
+         match op {
+             TypedInstruction::SaveState(_) => context.save_state(),
+             TypedInstruction::StrokeColorDeviceRgb(s) => {
+@@ -450,7 +494,7 @@ pub fn interpret<'a>(
                      });
  
                  if let Some((dict, oc_ref)) = oc {
@@ -582,7 +595,7 @@ index 6fa25cd..20eca6f 100644
                  } else {
                      context.ocg_state.begin_marked_content();
                  }
-@@ -497,10 +539,13 @@ pub fn interpret<'a>(
+@@ -497,10 +541,13 @@ pub fn interpret<'a>(
              TypedInstruction::TextFont(t) => {
                  let name = t.0;
  
@@ -596,7 +609,7 @@ index 6fa25cd..20eca6f 100644
                      context.resolve_font(&font_dict)
                  } else {
                      context.fallback_font()
-@@ -508,6 +553,7 @@ pub fn interpret<'a>(
+@@ -508,6 +555,7 @@ pub fn interpret<'a>(
  
                  context.text_state_mut().font_size = t.1.as_f32();
                  context.text_state_mut().font = font;

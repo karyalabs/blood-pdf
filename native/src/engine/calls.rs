@@ -18,6 +18,8 @@ use crate::structure::Format;
 use crate::sign::{self, Signer, Trust, Wish};
 #[cfg(feature = "signatures")]
 use crate::Rect;
+use crate::edits::NewPicture;
+use hayro_interpret::kurbo;
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -355,9 +357,22 @@ pub unsafe extern "C" fn pdfr_pictures(handle: u64, _: *const u8, _: usize, inde
 }
 
 pub unsafe extern "C" fn pdfr_change_picture(
-    _: u64, _: *const u8, _: usize, _: u64, _: u64, _: *const f64, _: usize, _: u64, _: u64, _: *const u8, _: usize,
+    handle: u64, _: *const u8, _: usize, index: u64, number: u64, areas: *const f64, count: usize, w: u64, h: u64, bytes: *const u8, len: usize,
 ) -> i64 {
-    NOT_YET
+    let (areas, bytes) = unsafe { (slice(areas, count), slice(bytes, len)) };
+    let area = |v: &[f64]| kurbo::Rect::new(v[0], v[1], v[2], v[3]);
+    let (was, to) = match areas.len() {
+        4 => (area(areas), None),
+        8 => (area(areas), Some(area(&areas[4..]))),
+        _ => return NOT_YET,
+    };
+    let size = |v: u64| u32::try_from(v).unwrap_or(0);
+    let new = match (w, h) {
+        _ if bytes.is_empty() => None,
+        (0, 0) => Some(NewPicture::Jpeg(bytes.to_vec())),
+        _ => Some(NewPicture::Pixels { width: size(w), height: size(h), rgba: bytes.to_vec() }),
+    };
+    unsafe { with(handle, |e| e.change_picture(index as usize, number as usize, was, to, new).map(|()| 0)) }
 }
 
 pub unsafe extern "C" fn pdfr_attachments(handle: u64, _: *const u8, _: usize) -> i64 {

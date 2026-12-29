@@ -166,15 +166,20 @@ pub fn render_onto<'a>(pdf: &'a Pdf, page: usize, part: Part, out: &mut [u32], c
 
 /// The pictures on page `page`, counted from 0, in drawing order, so the last one at a place is on top.
 pub fn pictures<'a>(pdf: &'a Pdf, page: usize, cache: &Cache<'a>, settings: &InterpreterSettings) -> Option<Vec<PagePicture>> {
+    Some(pictures_shown(pdf, page, cache, settings, 0)?.iter().map(shown::Found::picture).collect())
+}
+
+/// The same with the page turned clockwise by `turns` more quarters, for changing them.
+pub(crate) fn pictures_shown<'a>(pdf: &'a Pdf, page: usize, cache: &Cache<'a>, settings: &InterpreterSettings, turns: u8) -> Option<Vec<shown::Found>> {
     let page = pdf.pages().get(page)?;
     let (w, h) = page.render_dimensions();
-    let whole = kurbo::Rect::new(0.0, 0.0, w.into(), h.into());
+    let view = turned(turns, w.into(), h.into()) * page.initial_transform(true).to_kurbo();
     let mut settings = settings.clone();
     settings.render_content.remove(RenderContent::ANNOTATIONS);
-    let mut context = Context::new(page.initial_transform(true).to_kurbo(), whole, &cache.read, page.xref(), settings);
-    let mut shown = shown::Shown::new(whole);
+    let mut context = Context::new(view, kurbo::Rect::new(0.0, 0.0, w.into(), h.into()), &cache.read, page.xref(), settings);
+    let mut shown = shown::Shown::default();
     interpret_page(page, &mut context, &mut shown);
-    Some(shown.pictures)
+    Some(shown.all(page.page_stream().unwrap_or_default(), view))
 }
 
 /// What page `page`, counted from 0, says, in the order it is drawn, but with text from right to left as it is read.

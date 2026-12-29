@@ -13,6 +13,7 @@ use hayro_interpret::{InterpreterSettings, TransformExt};
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::hayro_syntax::object::{Dict, ObjRef};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 pub struct Edits<'a> {
     pdf: &'a Pdf,
@@ -24,11 +25,84 @@ pub struct Edits<'a> {
     marks: BTreeSet<u32>,
     /// The lists of the pages where one was added or deleted, or moved out of its page's object.
     pages: BTreeMap<usize, Vec<Entry<'a>>>,
+    /// The content of the pages whose words or pictures changed.
+    contents: BTreeMap<usize, Content>,
+}
+
+#[derive(Default)]
+struct Content {
+    body: Arc<[u8]>,
+    /// Pictures that the file does not have, by their names in the content.
+    pictures: Vec<(String, Arc<NewPicture>)>,
+}
+
+/// A picture that takes the place of one on a page.
+#[derive(Debug)]
+pub enum NewPicture {
+    Pixels { width: u32, height: u32, rgba: Vec<u8> },
+    /// A JPEG file, which goes into the document as it is.
+    Jpeg(Vec<u8>),
+}
+
+impl NewPicture {
+    fn add(&self, update: &mut Update<'_>) -> Option<u32> {
+        match self {
+            Self::Pixels { width, height, rgba } => add_image(update, &Pixels { width: *width, height: *height, rgba }, 1.0),
+            Self::Jpeg(file) => Some(update.add_stream(jpeg_head(file)?, file.clone())),
+        }
+    }
+
+    pub fn is_sound(&self) -> bool {
+        match self {
+            Self::Pixels { width, height, rgba } => {
+                let size = u64::from(*width) * u64::from(*height);
+                size > 0 && size <= MAX_PIXELS && rgba.len() as u64 == size * 4
+            }
+            Self::Jpeg(file) => jpeg_head(file).is_some(),
+        }
+    }
+}
+
+/// The entries of the image in JPEG file `s`.
+fn jpeg_head(s: &[u8]) -> Option<Vec<u8>> {
+    let two = |at: usize| Some(usize::from(u16::from_be_bytes([*s.get(at)?, *s.get(at + 1)?])));
+    if two(0)? != 0xffd8 {
+        return None;
+    }
+    let (mut at, mut adobe) = (2, false);
+    loop {
+        while *s.get(at)? == 0xff && *s.get(at + 1)? == 0xff {
+            at += 1;
+        }
+        if s[at] != 0xff {
+            return None;
+        }
+        let (mark, len) = (s[at + 1], two(at + 2)?);
+        match mark {
+            0xc0..=0xcf if !matches!(mark, 0xc4 | 0xc8 | 0xcc) => break,
+            0xda | 0xd9 => return None,
+            _ => adobe |= mark == 0xee && s.get(at + 4..at + 9)? == b"Adobe",
+        }
+        at += 2 + len;
+    }
+    let (bits, h, w, channels) = (*s.get(at + 4)?, two(at + 5)?, two(at + 7)?, *s.get(at + 9)?);
+    if bits != 8 || w == 0 || h == 0 {
+        return None;
+    }
+    let space = match channels {
+        1 => "Gray",
+        3 => "RGB",
+        // Adobe's programs write such ones with 0 for full ink.
+        4 if adobe => "CMYK/Decode[1 0 1 0 1 0 1 0]",
+        4 => "CMYK",
+        _ => return None,
+    };
+    Some(format!("/Type/XObject/Subtype/Image/Width {w}/Height {h}/BitsPerComponent 8/ColorSpace/Device{space}/Filter/DCTDecode").into_bytes())
 }
 
 impl<'a> Edits<'a> {
     pub fn new(pdf: &'a Pdf, settings: &InterpreterSettings) -> Result<Self, EditError> {
-        Ok(Self { pdf, settings: settings.clone(), update: Update::new(pdf), work: None, marks: BTreeSet::new(), pages: BTreeMap::new() })
+        Ok(Self { pdf, settings: settings.clone(), update: Update::new(pdf), work: None, marks: BTreeSet::new(), pages: BTreeMap::new(), contents: BTreeMap::new() })
     }
 
     /// Like [`Edits::new`], with the form's scripts at work: those for the moment a document is opened run here, and then those that go
@@ -52,7 +126,7 @@ impl<'a> Edits<'a> {
     pub fn has_begun(&self) -> bool { self.work.is_some() }
 
     /// Whether a copy would differ from the file.
-    pub fn is_changed(&self) -> bool { !(self.update.is_empty() && self.pages.is_empty()) }
+    pub fn is_changed(&self) -> bool { !(self.update.is_empty() && self.pages.is_empty() && self.contents.is_empty()) }
 
     fn work(&mut self) -> (&mut Work<'a>, &mut Update<'a>) {
         let pdf = self.pdf;
@@ -140,6 +214,48 @@ impl<'a> Edits<'a> {
         Ok(id)
     }
 
+    /// Gives `page` another content, which may show `picture` by a name that the page has not used before.
+    pub fn set_content(&mut self, page: usize, body: Arc<[u8]>, picture: Option<(String, Arc<NewPicture>)>) -> Result<(), EditError> {
+        self.pdf.pages().get(page).and_then(|p| p.raw().obj_id()).ok_or(EditError::Refused)?;
+        let content = self.contents.entry(page).or_default();
+        content.body = body;
+        content.pictures.extend(picture);
+        Ok(())
+    }
+
+    /// Puts the changed contents of pages into `update`.
+    fn put_contents(&self, update: &mut Update<'a>) -> Result<(), EditError> {
+        for (page, content) in &self.contents {
+            let raw = self.pdf.pages()[*page].raw();
+            let id = raw.obj_id().ok_or(EditError::Damaged)?;
+            let shown = |name: &str| content.body.windows(name.len() + 4).any(|w| w[0] == b'/' && &w[1..=name.len()] == name.as_bytes() && w.ends_with(b" Do"));
+            let mut names = vec![];
+            for (name, picture) in content.pictures.iter().filter(|p| shown(&p.0)) {
+                put_name(&mut names, name.as_bytes());
+                names.extend(format!(" {} 0 R", picture.add(update).ok_or(EditError::Refused)?).as_bytes());
+            }
+            let body = update.add_stream(b"/Filter/FlateDecode".to_vec(), deflated(&content.body, 6));
+            let entries = update.entries(id.obj_number, id.gen_number, Some(raw.clone()));
+            set(entries, "Contents", Some(format!("{body} 0 R").into_bytes()));
+            if names.is_empty() {
+                continue;
+            }
+            let above = std::iter::successors(Some(raw.clone()), |d| d.get::<Dict<'a>>("Parent")).take(64).find_map(|d| d.get::<Dict<'a>>("Resources"));
+            let mut list = b"<<".to_vec();
+            for (key, v) in above.iter().filter_map(|r| r.get::<Dict<'a>>("XObject")).flat_map(|x| x.entries().collect::<Vec<_>>()) {
+                put_name(&mut list, &key);
+                list.push(b' ');
+                put_value(&mut list, &v, 0);
+            }
+            list.extend(names);
+            list.extend(b">>");
+            let mut all = vec![];
+            put_dict(&mut all, above.as_ref(), &[("XObject", Some(list))], 0);
+            set(entries, "Resources", Some(all));
+        }
+        Ok(())
+    }
+
     fn find(&self, id: AnnotationId) -> Result<(usize, Vec<Entry<'a>>, usize), EditError> {
         let on = |page| {
             let all = self.list(page)?;
@@ -221,6 +337,7 @@ impl<'a> Edits<'a> {
             return Ok(self.pdf.data().as_ref().to_vec());
         }
         let mut update = self.update.clone();
+        self.put_contents(&mut update)?;
         for (page, all) in &self.pages {
             let raw = self.pdf.pages()[*page].raw();
             let id = raw.obj_id().ok_or(EditError::Damaged)?;
