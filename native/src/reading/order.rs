@@ -1,6 +1,7 @@
 //! Reading order of a page that does not say: pieces of lines are gathered into columns by the white space between them. `blocks` then
 //! makes paragraphs, headings, lists and tables of the lines of each column. This is `render/order.blood` in Rust.
 use super::is_blank;
+use crate::bidi::is_rtl;
 use crate::said::{BOLD, Letter, MONO, Said};
 
 /// A piece of a line without a wide gap in it, or an image.
@@ -43,11 +44,6 @@ const MAX_SPLITS: usize = 12;
 
 /// Stretches across the page, in order, that neither touch nor overlap.
 pub type Cover = Vec<(f64, f64)>;
-
-fn is_rtl(c: char) -> bool {
-    let number = matches!(c, '\u{660}'..='\u{669}' | '\u{66b}' | '\u{66c}' | '\u{6f0}'..='\u{6f9}');
-    !number && matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}' | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
-}
 
 /// The pieces of the letters that `left` says yes to.
 pub fn pieces(letters: &[Letter], left: &[bool]) -> Vec<Piece> {

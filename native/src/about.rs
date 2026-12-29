@@ -1,36 +1,24 @@
 //! What a document says about itself: its title and the like, and what it calls its pages. This is `render/about.blood` in Rust.
-use crate::file::{self, name, number, text, words};
+use crate::file::{follow, line, name, number, text};
 use crate::marks::iso_date;
 use crate::navigate::Info;
 use crate::places::{catalog, pairs};
 use hayro_interpret::hayro_syntax::Pdf;
-use hayro_interpret::hayro_syntax::object::{DateTime, Dict, MaybeRef, Object};
+use hayro_interpret::hayro_syntax::object::{Dict, MaybeRef, Object};
 
 pub fn info(pdf: &Pdf) -> Info {
-    let m = pdf.metadata();
-    let said = |b: &Option<Box<[u8]>>| b.as_ref().map_or(String::new(), |b| file::one_line(&words(b)));
-    // hayro reads only dates that are whole, so the file's own words come first.
-    let own = file::info_dict(pdf);
-    let date = |key: &str, read: &Option<DateTime>| match &own {
-        Some(d) => iso_date(&file::line(d, key)),
-        None => read.as_ref().map_or(String::new(), usual),
-    };
+    let Some(d) = pdf.xref().trailer().and_then(|t| t.get::<Dict<'_>>("Info")) else { return Info::default() };
+    let said = |key| line(&d, key);
     Info {
-        title: said(&m.title),
-        author: said(&m.author),
-        subject: said(&m.subject),
-        keywords: said(&m.keywords),
-        creator: said(&m.creator),
-        producer: said(&m.producer),
-        created: date("CreationDate", &m.creation_date),
-        modified: date("ModDate", &m.modification_date),
+        title: said("Title"),
+        author: said("Author"),
+        subject: said("Subject"),
+        keywords: said("Keywords"),
+        creator: said("Creator"),
+        producer: said("Producer"),
+        created: iso_date(&said("CreationDate")),
+        modified: iso_date(&said("ModDate")),
     }
-}
-
-/// `d` in the usual form. It holds the same for a file that gives no offset and for one that gives none from UTC, so neither gets one.
-fn usual(d: &DateTime) -> String {
-    let at = format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", d.year, d.month, d.day, d.hour, d.minute, d.second);
-    if (d.utc_offset_hour, d.utc_offset_minute) == (0, 0) { at } else { format!("{at}{:+03}:{:02}", d.utc_offset_hour, d.utc_offset_minute) }
 }
 
 /// What the document calls each of its pages, such as `iv` or `A-3`. Empty when it does not say; pages then go by their number.
@@ -40,7 +28,7 @@ pub fn page_labels(pdf: &Pdf) -> Vec<String> {
     let numbering = |(first, rule): (Object<'_>, MaybeRef<Object<'_>>)| {
         let first = first.into_number()?.as_f64();
         let rule = match rule {
-            MaybeRef::Ref(r) => file::follow(pdf, r)?,
+            MaybeRef::Ref(r) => follow(pdf, r)?,
             MaybeRef::NotRef(o) => o.into_dict()?,
         };
         let start = number(&rule, "St").unwrap_or(1.0).max(1.0) as usize;
