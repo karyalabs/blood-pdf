@@ -1,6 +1,7 @@
 //! An open document as the crate in `rust/` uses it: with what was filled in, added and switched so far. [`calls`] has the functions that
 //! the crate calls, which have the names and meanings of the Blood engine's.
 pub mod calls;
+pub mod fonts;
 mod making;
 mod records;
 
@@ -11,7 +12,7 @@ use crate::file::EditError;
 use crate::reading::{Flow, export::Writer};
 use crate::navigate::{Fit, Link, OutlineItem, Target};
 use crate::structure::Format;
-use crate::{Cache, Edits, PageText, Part, Places, Rect};
+use crate::{Cache, Edits, PagePicture, PageText, Part, Places, Rect};
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::page::Rotation;
 use hayro_interpret::hayro_syntax::{DecryptionError, LoadPdfError, Pdf, PdfData};
@@ -131,7 +132,7 @@ impl Engine {
         let file = Loaded::new(data, password)?;
         let layers = layers(&file.pdf);
         let mut e = Self {
-            edits: None, now: None, file, password: password.to_owned(), settings: InterpreterSettings::default(), stale: false,
+            edits: None, now: None, file, password: password.to_owned(), settings: fonts::settings(), stale: false,
             made: vec![], undone: vec![], layers, turns: 0, held: vec![], redacted: vec![],
             #[cfg(feature = "signatures")]
             refusal: String::new(),
@@ -205,6 +206,15 @@ impl Engine {
     pub fn text(&mut self, page: usize) -> Answer<&PageText> {
         self.text = self.flow(page)?.text();
         Ok(&self.text)
+    }
+
+    pub fn pictures(&mut self, page: usize) -> Answer<Vec<PagePicture>> {
+        let turn = self.turn(page)?;
+        let settings = self.settings.clone();
+        let now = self.page(page)?;
+        let mut all = crate::pictures(now.pdf(), page, &now.cache, &settings).ok_or(Fault::Unreadable)?;
+        all.iter_mut().for_each(|p| p.area = through(turn, p.area));
+        Ok(all)
     }
 
     /// A page's text with its parts, in reading order.

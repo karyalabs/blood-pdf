@@ -315,7 +315,7 @@ impl<'s, 'a> Draw<'s, 'a> {
         if at.is_empty() {
             return;
         }
-        let Some((look, inner)) = self.look(props, at) else { return };
+        let Some((look, inner, at)) = self.look(props, at) else { return };
         // Drawing a pattern uses the rasterizer too, so the shape comes after it.
         if let Some(mask) = look.mask {
             self.soft_mask(mask);
@@ -338,7 +338,7 @@ impl<'s, 'a> Draw<'s, 'a> {
         if at.is_empty() || most <= 0.0 || !most.is_finite() {
             return;
         }
-        let Some((look, inner)) = self.look(props, at) else { return };
+        let Some((look, inner, at)) = self.look(props, at) else { return };
         if let Some(mask) = look.mask {
             self.soft_mask(mask);
         }
@@ -375,8 +375,8 @@ impl<'s, 'a> Draw<'s, 'a> {
         }
     }
 
-    /// How to paint what lies in `at`. The flag says that a clip was added, to be taken off again.
-    fn look<'m>(&mut self, props: &'m DrawProps<'a>, at: Rect) -> Option<(Look<'m, 'a>, bool)> {
+    /// How to paint what lies in `at`, and how much of that is painted. The flag says that a clip was added, to be taken off again.
+    fn look<'m>(&mut self, props: &'m DrawProps<'a>, mut at: Rect) -> Option<(Look<'m, 'a>, bool, Rect)> {
         let mut inner = false;
         let src = match &props.paint {
             Paint::Color(c) => {
@@ -388,6 +388,15 @@ impl<'s, 'a> Draw<'s, 'a> {
             }
             Paint::Pattern(p) => match &**p {
                 Pattern::Shading(s) => {
+                    if let Some(path) = &s.shading.clip_path {
+                        self.push_clip(path, FillRule::NonZero);
+                        at = at.meet(self.clip().at);
+                        if at.is_empty() {
+                            self.clips.pop();
+                            return None;
+                        }
+                        inner = true;
+                    }
                     // The clip decides where it shows, so the same gradient comes back with the same place.
                     let key = (s.cache_key(), [at.x0, at.y0, at.x1, at.y1, 0, 0].map(|v| v as u64));
                     let found = if s.transfer_function.is_none() { self.s.pictures.get(&key).cloned() } else { None };
@@ -401,16 +410,12 @@ impl<'s, 'a> Draw<'s, 'a> {
                         }
                         made
                     });
-                    if let Some(path) = &s.shading.clip_path {
-                        self.push_clip(path, FillRule::NonZero);
-                        inner = true;
-                    }
                     Src::Flat(made)
                 }
                 Pattern::Tiling(t) => self.tiling(t, at)?,
             },
         };
-        Some((Look { src, mode: props.blend_mode, mask: props.soft_mask.as_ref() }, inner))
+        Some((Look { src, mode: props.blend_mode, mask: props.soft_mask.as_ref() }, inner, at))
     }
 
     fn sub<'t>(&'t mut self, canvas: Canvas) -> Draw<'t, 'a> {
@@ -611,7 +616,7 @@ impl<'s, 'a> Draw<'s, 'a> {
         if at.is_empty() {
             return;
         }
-        let Some((look, inner)) = self.look(props, at) else { return };
+        let Some((look, inner, at)) = self.look(props, at) else { return };
         let plain = matches!(look.src, Src::Color(_)) && look.mode == BlendMode::Normal && look.mask.is_none() && self.clip().mask.is_none();
         let start = |y: i32| l.start as usize + full.row(y) + (at.x0 - full.x0) as usize;
         if let (true, Src::Color(color)) = (plain, &look.src) {
@@ -704,7 +709,7 @@ impl<'s, 'a> Draw<'s, 'a> {
             Image::Stencil(s) => s.with_stencil(
                 |cov, paint| {
                     let props = DrawProps { transform: props.transform, paint: paint.clone(), soft_mask: props.soft_mask.clone(), blend_mode: props.blend_mode };
-                    let Some((look, inner)) = self.look(&props, at) else { return };
+                    let Some((look, inner, at)) = self.look(&props, at) else { return };
                     let sf = cov.scale_factors;
                     let cover = if straight {
                         let (x, y) = spans(at, place, a < 0.0, d < 0.0);

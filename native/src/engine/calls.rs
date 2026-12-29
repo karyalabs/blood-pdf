@@ -345,7 +345,9 @@ pub unsafe extern "C" fn pdfr_change_line(_: u64, _: *const u8, _: usize, _: u64
 
 pub unsafe extern "C" fn pdfr_flow_line(_: u64, _: *const u8, _: usize, _: u64, _: u64, _: *const u8, _: usize, _: *const u8, _: usize) -> i64 { NOT_YET }
 
-pub unsafe extern "C" fn pdfr_pictures(_: u64, _: *const u8, _: usize, _: u64) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_pictures(handle: u64, _: *const u8, _: usize, index: u64) -> i64 {
+    unsafe { held(handle, |e| Ok(list(&e.pictures(index as usize)?, Record::picture))) }
+}
 
 pub unsafe extern "C" fn pdfr_change_picture(
     _: u64, _: *const u8, _: usize, _: u64, _: u64, _: *const f64, _: usize, _: u64, _: u64, _: *const u8, _: usize,
