@@ -1,4 +1,4 @@
-//! Takes content out of small files, and looks for it in what comes out. These are the tests of `render/redact_tests.blood`.
+//! Takes content out of small files, and looks for it in what comes out. Most are the tests of `render/redact_tests.blood`.
 use blood_pdf_native::*;
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::Pdf;
@@ -315,4 +315,23 @@ fn a_field_goes_with_the_last_place_it_shows_in() {
     assert!(!speaks_of(&laid_open(&out), "SECRET") && speaks_of(&laid_open(&out), "public"));
     let pdf = Pdf::new(out).unwrap();
     assert_eq!(fields(&pdf, 0).unwrap().len(), 1);
+}
+
+#[test]
+fn a_password_stays_and_so_does_what_is_not_marked() {
+    let page = format!("/Contents 5 0 R/Resources<<{COURIER}>>/Annots[6 0 R]");
+    let parts = [stream("", "BT /F 10 Tf 5 100 Td (SECRET) Tj 0 60 Td (public) Tj ET"), "<</Subtype/Link/Rect[0 0 9 9]/A<</S/URI/URI(https://a.b)>>>>".to_owned()];
+    let open = Pdf::new(file_of("", &[&page, &page], &parts)).unwrap();
+    let locked = Pdf::new_with_password(NewFile::new().all(&open).lock("u", "o", 0).save().unwrap(), "u").unwrap();
+    let settings = InterpreterSettings::default();
+    // Another page shows the same content, and nobody marked that one.
+    let out = locked.reopen(redact(&locked, 1, &[MIDDLE], None, &settings).unwrap()).unwrap();
+    let text = |pdf: &Pdf, page: usize| page_text(pdf, page, &mut Cache::default(), &settings).unwrap().text;
+    assert!(text(&out, 0).contains("SECRET") && !text(&out, 1).contains("SECRET") && text(&out, 1).contains("public"));
+    // Two areas on both pages, and one of the pages twice.
+    let both = NewFile::new().pages(&locked, [0, 1, 0]).redact(&locked, 0, &[MIDDLE, area(0.0, 0.0, 9.0, 9.0)], Some(0), &settings).redact(&locked, 1, &[MIDDLE], None, &settings);
+    let plain = both.unlock().save().unwrap();
+    assert!(!speaks_of(&laid_open(&plain), "SECRET"));
+    let pdf = Pdf::new(plain).unwrap();
+    assert!((0..3).all(|p| text(&pdf, p).contains("public") && pdf.pages()[p].raw().get::<hayro_interpret::hayro_syntax::object::Array<'_>>("Annots").unwrap().iter::<Dict<'_>>().count() == 1));
 }

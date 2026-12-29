@@ -47,12 +47,30 @@ with a 95% interval; below 1 is faster:
 - **Links and the outline** of 1,240 files, on the first 20 pages of each, are those of the Blood engine to a hundredth of a point, and so are the
   page labels. Titles, authors and dates differ in 4 files with a damaged end or header, where hayro reads only whole dates or finds one entry more.
 
+- **Taking content out for good** (`redact`, or `NewFile::redact` for several areas) works as `docs/plan.md` describes, and passes the tests of
+  `render/redact_tests.blood`. `tools/check_redaction.py` got nothing back from the 1,133 pdf.js files with MuPDF and PDFium: we looked at each of the 63 lines it
+  reports, and they are names of fonts, words of the file format, comments outside the area with the same word, and small changes around it. It took 0.64 s for the slowest of 1,246 files. Pictures that
+  hayro reads wrongly are saved the way it read them when an area touches them. It adds 0.33 MB to a program that uses it. About 60,000 files damaged at random led
+  to one crash, in hayro's JPEG 2000 reader, which `hayro-syntax.patch` now prevents; some took up to 7 s.
+
+- **New files from pages** (`src/newfile.rs`): reorder, turn, take, delete and merge pages, with attachments, details, outline and passwords, as
+  `render/newfile.blood` does. `tools/check_edits.py --binary` compares the copies with the originals in PDFium and MuPDF: 1,271 of the 1,274
+  pdf.js and PDFBox files went through eight edits each, and the rest hang one of the viewers. What differs is not a fault: MuPDF marks signed fields
+  whose value is dropped, two files are mended by the copy, PDFium draws one differently once encrypted, a fuzzed stream is salvaged differently,
+  and Poppler counts a complaint twice for a page that is there twice.
+- **Smaller copies** cut fonts down to the letters used (`src/cut.rs`, `src/letters.rs`) and bring pictures down to a resolution
+  (`src/pictures.rs`). On the 1,274 pdf.js and PDFBox files, a copy with cut fonts is 0.75 to 0.80 of the original in the middle file. A font whose
+  outlines don't all stay the same is kept whole.
+- **Changes to encrypted and damaged files**: `Edits` seals what it adds with the file's own key. When the end of a file is damaged, it is written anew
+  and keeps its password. A comment on page 1 of the same files is read back by
+  PDFium, MuPDF and qpdf in all but the files that these already found damaged, 24 encrypted ones among them.
+- 3,423 damaged copies, put through copying, locking, turning and shrinking, crashed nothing and took at most 0.2 s each; all 8,199 new files open again.
+
 These are numbers from a virtual machine, for a decision and not for quoting.
 
 ## What is missing
 
-Pictures as stamps; undo; saving changes to files that are encrypted or whose end is damaged;
-editing pages, redaction and the rest of what `render/` does; letters of fields and comments that neither their font nor Helvetica has,
+Pictures as stamps; undo; the rest of what `render/` does; letters of fields and comments that neither their font nor Helvetica has,
 which stay blank; drawing on
 several threads; system fonts for text without one (hayro brings its own); overprint; knockout groups. In the text, right-to-left lines stay in the
 order they are drawn in, accents drawn apart from their letter stay apart, and boxes have the same height in every font.
@@ -60,7 +78,7 @@ order they are drawn in, accents drawn apart from their letter stay apart, and b
 ## Try it
 
 ```sh
-python3 native/prepare.py            # fetches hayro-interpret and applies hayro-interpret.patch
+python3 native/prepare.py            # fetches three of hayro's crates and applies the patches here
 cargo test --manifest-path native/Cargo.toml
 python3 bench/run.py --engines blood,hayro,pdfium,native --per-source 5 --rounds 3
 ```
@@ -68,7 +86,12 @@ python3 bench/run.py --engines blood,hayro,pdfium,native --per-source 5 --rounds
 In `native/`, `cargo run --release --example said -- 1 FILE` prints the text of a page, and `--example form -- FILE` lists fields and comments,
 and fills in a field, with the form's scripts, when a name, a value and a file for the copy follow.
 `cargo run --release --features signatures --example signatures -- FILE 0 signatures` checks signatures, and `FILE 1 sign OUT KEY` signs.
+and fills in a field, with the form's scripts, when a name, a value and a file for the copy follow. For redaction, build the example `redact` and run
+`python3 tools/check_redaction.py --binary native/target/release/examples/redact FOLDER`. `--example edit -- OUT FILE 1-3` writes a new file from pages, with
+the words of `blood-pdf edit`, and `python3 tools/check_edits.py --binary native/target/release/examples/edit FOLDER` checks such files.
 
-The patch blends CMYK from the 16 full mixes of ink, as `render/color.blood` does, works out a few colors of a CMYK profile without preparing a table for all,
+`hayro-interpret.patch` blends CMYK from the 16 full mixes of ink, as `render/color.blood` does, works out a few colors of a CMYK profile without preparing a table for all,
 leaves sRGB pictures as they are, makes very large scans smaller while they are still single bits, passes on how far each letter
 moves the pen, and draws content that is not in the file, for fields and comments that bring no drawing.
+`hayro-font.patch` names every glyph a code may stand for, so that no letter in use is cut. `hayro-syntax.patch` tells a missing password from a
+damaged file, and opens files that encrypt only their attachments.

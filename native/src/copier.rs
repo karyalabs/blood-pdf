@@ -4,7 +4,7 @@ use crate::file::{EditError, Table, deflated, follow, name, put_ids, put_literal
 use crate::letters::{Fewer, id, tagged};
 use crate::seal::Seal;
 use crate::shrink::repacked;
-use hayro_interpret::hayro_syntax::{Filter, Pdf};
+use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::hayro_syntax::crypto::{md5, sha256};
 use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, ObjRef, Object, ObjectIdentifier, Stream, String as PdfString};
 use std::cell::OnceCell;
@@ -309,7 +309,7 @@ impl<'a> Copier<'a> {
     /// Copies a stream as object `num`. Returns the number of one just like it when there is one already.
     fn stream(&mut self, w: &mut Writer, s: &Stream<'a>, num: u32) -> u32 {
         let mut out = vec![];
-        if is_locked(self.pdf) && s.filters().first() == Some(&Filter::Crypt) {
+        if s.is_locked() {
             self.entries_at(w, &mut out, s.dict(), Some(s), &[b"Length"], 0);
             return w.put_stream(num, &out, s.sealed_data().to_vec());
         }
@@ -462,6 +462,10 @@ pub fn lock_text(pdf: &Pdf, lock: &Dict<'_>) -> Vec<u8> {
     fn put<'a>(pdf: &'a Pdf, out: &mut Vec<u8>, d: &Dict<'a>, depth: usize) {
         out.extend(b"<<");
         for (key, v) in d.entries().filter(|_| depth < 8) {
+            // Attachments are written like all else, unless they are copied as they are.
+            if depth == 0 && &*key == b"EFF" && !is_locked(pdf) {
+                continue;
+            }
             put_name(out, &key);
             out.push(b' ');
             match Copier::follow(pdf, &v) {

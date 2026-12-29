@@ -37,6 +37,7 @@ mod script;
 #[cfg(feature = "signatures")]
 pub mod sign;
 mod seal;
+mod shown;
 mod shrink;
 mod stroke;
 mod typeset;
@@ -73,6 +74,7 @@ use hayro_interpret::kurbo::{self, Affine};
 use hayro_interpret::{Context, InterpreterCache, InterpreterSettings, RenderContent, TransformExt, interpret_page};
 pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
 pub use places::Places;
+pub use shown::PagePicture;
 pub use text::{FindOptions, PageText, Rect, find, find_with};
 
 /// What is kept from page to page of a document: fonts, letters, scaled pictures.
@@ -139,6 +141,19 @@ pub fn render_part<'a>(pdf: &'a Pdf, page: usize, part: Part, cache: &mut Cache<
         look::draw(pdf, page, &form, &mut context, &mut draw);
     }
     Some(Bitmap { pixels: draw.finish(), width: (x1 - x0) as u32, height: (y1 - y0) as u32 })
+}
+
+/// The pictures on page `page`, counted from 0, in drawing order, so the last one at a place is on top.
+pub fn pictures<'a>(pdf: &'a Pdf, page: usize, cache: &Cache<'a>, settings: &InterpreterSettings) -> Option<Vec<PagePicture>> {
+    let page = pdf.pages().get(page)?;
+    let (w, h) = page.render_dimensions();
+    let whole = kurbo::Rect::new(0.0, 0.0, w.into(), h.into());
+    let mut settings = settings.clone();
+    settings.render_content.remove(RenderContent::ANNOTATIONS);
+    let mut context = Context::new(page.initial_transform(true).to_kurbo(), whole, &cache.read, page.xref(), settings);
+    let mut shown = shown::Shown::new(whole);
+    interpret_page(page, &mut context, &mut shown);
+    Some(shown.pictures)
 }
 
 /// What page `page`, counted from 0, says, in the order it is drawn.

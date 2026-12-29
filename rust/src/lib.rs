@@ -258,6 +258,8 @@ pub fn start() {
 fn open_handle(bytes: &[u8], password: &[u8]) -> Result<(u64, usize), Error> {
     enter_thread();
     let mut handle = 0u64;
+    #[cfg(feature = "rust-engine")]
+    blood_pdf_native::engine::fonts::look_with(fonts::to_keep);
     // SAFETY: both slices are valid for the call and not written by anyone; `handle` is ours.
     let pages = check(unsafe { ffi::pdfr_open(bytes.as_ptr(), bytes.len(), password.as_ptr(), password.len(), &mut handle) })?;
     // A trapped call returns 0 without storing a handle.

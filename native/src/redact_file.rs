@@ -14,6 +14,7 @@ use hayro_interpret::kurbo::{Affine, Rect};
 use hayro_interpret::{InterpreterSettings, TransformExt};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 /// Entries of any dictionary that may repeat what a page shows, or lead to the structure tree that is gone.
 const TELLTALES: [&str; 12] = [
@@ -31,6 +32,9 @@ pub struct Mark {
     pub area: Rect,
     pub color: Option<u32>,
 }
+
+/// [`Removals::find`].
+pub type Eraser<'a> = fn(&'a Pdf, &InterpreterSettings, &[Mark], BTreeSet<usize>) -> Result<Rc<dyn Clean<'a> + 'a>, EditError>;
 
 /// What a page loses.
 struct Removal<'a> {
@@ -54,7 +58,7 @@ type Names = FxHashSet<Vec<u8>>;
 
 impl<'a> Removals<'a> {
     /// Goes through the pages that are marked, and through the others of `taken` for what must not stay there either.
-    pub fn find(pdf: &'a Pdf, settings: &InterpreterSettings, marks: &[Mark], taken: impl Iterator<Item = usize>) -> Result<Self, EditError> {
+    pub fn find(pdf: &'a Pdf, settings: &InterpreterSettings, marks: &[Mark], taken: BTreeSet<usize>) -> Result<Rc<dyn Clean<'a> + 'a>, EditError> {
         if marks.iter().any(|m| m.page >= pdf.pages().len()) {
             return Err(EditError::NoSuchPage);
         }
@@ -62,7 +66,6 @@ impl<'a> Removals<'a> {
             return Err(EditError::Refused);
         }
         let mut all = Removals { pdf, pages: FxHashMap::default(), gone: vec![], left: FxHashSet::default() };
-        let taken: BTreeSet<usize> = taken.collect();
         let (marked, others): (Vec<usize>, Vec<usize>) = taken.iter().partition(|p| marks.iter().any(|m| m.page == **p));
         let mut known = FxHashSet::default();
         for page in marked {
@@ -80,7 +83,7 @@ impl<'a> Removals<'a> {
             }
         }
         all.find_left();
-        Ok(all)
+        Ok(Rc::new(all))
     }
 
     /// Adds the words in `s` to those that must not stay.

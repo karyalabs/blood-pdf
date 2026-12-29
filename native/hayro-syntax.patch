@@ -161,10 +161,15 @@ index cf92b84..982657d 100644
          0x67452301_u32,
          0xefcdab89_u32,
 diff --git a/src/crypto/mod.rs b/src/crypto/mod.rs
-index 573f48f..c07db17 100644
+index 573f48f..4bd6ef0 100644
 --- a/src/crypto/mod.rs
 +++ b/src/crypto/mod.rs
-@@ -9,15 +9,16 @@ use crate::object::dict::keys::{
+@@ -5,19 +5,20 @@ use crate::crypto::aes::{AES128Cipher, AES256Cipher};
+ use crate::crypto::rc4::Rc4;
+ use crate::object;
+ use crate::object::dict::keys::{
+-    CF, CFM, ENCRYPT_META_DATA, FILTER, IDENTITY, LENGTH, O, OE, P, R, STM_F, STR_F, U, UE, V,
++    CF, CFM, EFF, ENCRYPT_META_DATA, FILTER, IDENTITY, LENGTH, O, OE, P, R, STM_F, STR_F, U, UE, V,
  };
  use crate::object::{Dict, Name, ObjectIdentifier};
  use crate::sync::HashMap;
@@ -186,7 +191,7 @@ index 573f48f..c07db17 100644
  
  /// An error that occurred during decryption.
  #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-@@ -43,7 +44,7 @@ impl core::fmt::Display for DecryptionError {
+@@ -43,10 +44,12 @@ impl core::fmt::Display for DecryptionError {
  impl core::error::Error for DecryptionError {}
  
  #[derive(Debug, Clone)]
@@ -195,7 +200,12 @@ index 573f48f..c07db17 100644
      key: Vec<u8>,
      strings: Cipher,
      streams: Cipher,
-@@ -60,15 +61,75 @@ pub(crate) enum DecryptionTarget<'a> {
++    /// The crypt filter of attachments, when they have another than other streams.
++    files: Option<Vec<u8>>,
+     crypt_filters: HashMap<Vec<u8>, Option<Cipher>>,
+     plain_metadata: bool,
+     metadata_id: Option<ObjectIdentifier>,
+@@ -60,15 +63,82 @@ pub(crate) enum DecryptionTarget<'a> {
  }
  
  impl Decryptor {
@@ -205,6 +215,7 @@ index 573f48f..c07db17 100644
 +            key: key.to_vec(),
 +            strings: Cipher::Aes256,
 +            streams: Cipher::Aes256,
++            files: None,
 +            crypt_filters: HashMap::new(),
 +            plain_metadata: false,
 +            metadata_id: None,
@@ -214,6 +225,11 @@ index 573f48f..c07db17 100644
 +    /// Whether the file was opened without its password, which only its attachments need.
 +    pub fn is_locked(&self) -> bool {
 +        self.key.is_empty()
++    }
++
++    /// The crypt filter of attachments that name none themselves.
++    pub(crate) fn files(&self) -> Option<&[u8]> {
++        self.files.as_deref()
 +    }
 +
 +    /// Whether the document's metadata stays in the clear.
@@ -263,6 +279,7 @@ index 573f48f..c07db17 100644
 +                key: vec![],
 +                strings: Cipher::Identity,
 +                streams: Cipher::Identity,
++                files: dict.get::<Name<'_>>(EFF).map(|name| name.to_vec()),
 +                crypt_filters: filters.named.into_keys().map(|name| (name, None)).collect(),
 +                plain_metadata: false,
 +                metadata_id: None,
@@ -272,7 +289,7 @@ index 573f48f..c07db17 100644
      }
  
      pub(crate) fn set_metadata_id(&mut self, id: ObjectIdentifier) {
-@@ -105,6 +166,37 @@ impl Decryptor {
+@@ -105,6 +175,37 @@ impl Decryptor {
          }
      }
  
@@ -310,7 +327,15 @@ index 573f48f..c07db17 100644
      fn with_password(dict: &Dict<'_>, id: &[u8], password: &[u8]) -> Result<Self, DecryptionError> {
          let filter = dict.get::<Name<'_>>(FILTER).ok_or(InvalidEncryption)?;
  
-@@ -358,7 +450,8 @@ fn file_key_rev56(
+@@ -154,6 +255,7 @@ impl Decryptor {
+             key,
+             strings: filters.strings,
+             streams: filters.streams,
++            files: dict.get::<Name<'_>>(EFF).filter(|_| version >= 4).map(|name| name.to_vec()),
+             crypt_filters: filters.named,
+             plain_metadata: version >= 4 && !encrypt_metadata,
+             metadata_id: None,
+@@ -358,7 +460,8 @@ fn file_key_rev56(
      Ok(cipher.decrypt_cbc(&encrypted_key, &[0; 16], false))
  }
  
@@ -393,6 +418,21 @@ index 0000000..751aeda
 +        .read_to_end(&mut out);
 +    predictor::apply(out, params)
 +}
+diff --git a/src/filter/jpx.rs b/src/filter/jpx.rs
+index b274759..8200596 100644
+--- a/src/filter/jpx.rs
++++ b/src/filter/jpx.rs
+@@ -35,6 +35,10 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterRe
+ 
+     let width = image.width();
+     let height = image.height();
++    // A damaged size would ask for more memory than there is, which ends the program.
++    if u64::from(width) * u64::from(height) > 1 << 28 {
++        return None;
++    }
+     let bpc = if params.is_indexed {
+         image.original_bit_depth()
+     } else {
 diff --git a/src/filter/mod.rs b/src/filter/mod.rs
 index 3cea0ee..411e513 100644
 --- a/src/filter/mod.rs
@@ -449,10 +489,18 @@ index c3b7f65..04cbf21 100644
  pub mod object;
  pub mod page;
 diff --git a/src/object/dict.rs b/src/object/dict.rs
-index 982a16c..f30a1ff 100644
+index 982a16c..da0e6f0 100644
 --- a/src/object/dict.rs
 +++ b/src/object/dict.rs
-@@ -606,6 +606,7 @@ pub mod keys {
+@@ -566,6 +566,7 @@ pub mod keys {
+     key!(EARLY_CHANGE, b"EarlyChange");
+     key!(EF, b"EF");
+     key!(EMBEDDED_FDFS, b"EmbeddedFDFs");
++    key!(EFF, b"EFF");
+     key!(EMBEDDED_FILE, b"EmbeddedFile");
+     key!(EMBEDDED_FILES, b"EmbeddedFiles");
+     key!(EMPTY, b"");
+@@ -606,6 +607,7 @@ pub mod keys {
      key!(FIT_WINDOW, b"FitWindow");
      key!(FL, b"FL");
      key!(FLAGS, b"Flags");
@@ -461,10 +509,19 @@ index 982a16c..f30a1ff 100644
      key!(FLATE_DECODE_ABBREVIATION, b"Fl");
      key!(FO, b"Fo");
 diff --git a/src/object/stream.rs b/src/object/stream.rs
-index 76d2a0c..4037f6f 100644
+index 76d2a0c..954ee9d 100644
 --- a/src/object/stream.rs
 +++ b/src/object/stream.rs
-@@ -133,6 +133,11 @@ impl<'a> Stream<'a> {
+@@ -4,7 +4,7 @@ use crate::crypto::DecryptionTarget;
+ use crate::filter::Filter;
+ use crate::object::Dict;
+ use crate::object::Name;
+-use crate::object::dict::keys::{DECODE_PARMS, DP, F, FILTER, IDENTITY, LENGTH, NAME, TYPE, XREF};
++use crate::object::dict::keys::{EMBEDDED_FILE, DECODE_PARMS, DP, F, FILTER, IDENTITY, LENGTH, NAME, TYPE, XREF};
+ use crate::object::{Array, ObjectIdentifier};
+ use crate::object::{Object, ObjectLike, ObjectRefLike};
+ use crate::reader::Reader;
+@@ -133,6 +133,17 @@ impl<'a> Stream<'a> {
          }
      }
  
@@ -473,9 +530,39 @@ index 76d2a0c..4037f6f 100644
 +        self.data
 +    }
 +
++    /// Whether the data needs a password that was not given.
++    pub fn is_locked(&self) -> bool {
++        self.dict.ctx().xref().decryptor().is_some_and(|d| d.is_locked())
++            && self.crypt_filter().is_some_and(|name| name != IDENTITY)
++    }
++
      /// Return the raw, underlying dictionary of the stream.
      pub fn dict(&self) -> &Dict<'a> {
          &self.dict
+@@ -214,15 +225,16 @@ impl<'a> Stream<'a> {
+         }))
+     }
+ 
+-    fn crypt_filter(&self) -> Option<Name<'a>> {
++    fn crypt_filter(&self) -> Option<Vec<u8>> {
+         let FiltersAndParams { filters, params } = self.filters_and_params();
+ 
+-        (filters.first() == Some(&Filter::Crypt)).then(|| {
+-            params
+-                .first()
+-                .and_then(|params| params.get::<Name<'a>>(NAME))
+-                .unwrap_or(Name::new_unescaped(IDENTITY))
+-        })
++        if filters.first() == Some(&Filter::Crypt) {
++            let name = params.first().and_then(|params| params.get::<Name<'a>>(NAME));
++            return Some(name.map_or(IDENTITY.to_vec(), |name| name.to_vec()));
++        }
++
++        let files = self.dict.ctx().xref().decryptor()?.files()?;
++        (self.dict.get::<Name<'_>>(TYPE).as_deref() == Some(EMBEDDED_FILE)).then(|| files.to_vec())
+     }
+ }
+ 
 diff --git a/src/page.rs b/src/page.rs
 index 24fb60b..e54adee 100644
 --- a/src/page.rs

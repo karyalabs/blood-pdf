@@ -81,7 +81,11 @@ def unpacked(m, data):
     """All that the file holds, without what belongs to its fonts and color profiles, and without annotations, which stay where they show."""
     d = m.open(stream=data, filetype="pdf")
     out, skip = [], set()
-    texts = [d.xref_object(x) for x in range(1, d.xref_length())]
+    texts = []
+    for x in range(1, d.xref_length()):
+        # Not every number has to be in use.
+        try: texts.append(d.xref_object(x))
+        except Exception: texts.append("null")
     for t in texts: skip.update(int(x) for x in re.findall(r"/FontFile[23]? (\d+) 0 R|/ICCBased (\d+) 0 R", t) for x in x if x)
     for x, t in enumerate(texts, 1):
         if x in skip or "/Type/Font" in t.replace(" ", "") or "/Rect" in t: continue
