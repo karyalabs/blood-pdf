@@ -199,7 +199,8 @@ boxes run theirs for the mouse going down before they change. What is worked out
 hide their totals there.
 
 Scripts are untrusted. They see a copy of the fields and can only ask the host for anything else. Each may take 3 million steps, 48 MB and 240
-levels, which fits in a stack of 512 KB, and after three that had to be stopped none run any more. `js_tests.blood` compares some 300
+levels, which fits in a stack of 512 KB, and after three that had to be stopped none run any more. Work that grows with a text, a
+list or the number of fields counts by its size, so that no single step runs for long. `js_tests.blood` compares some 300
 expressions with what Node gives. Left out: classes, spread, destructuring, generators, promises, getters, and characters outside the
 basic plane count as one, not two. Of Acrobat's side: pictures set by scripts, colors on boxes and buttons (text fields and lists do take them), timers, templates, sounds and databases.
 

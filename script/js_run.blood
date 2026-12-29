@@ -20,7 +20,7 @@ priv fn exec(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val) -> Flow fa
         .Declare(own, name, v) => {
             if v == 0 && !own { return .On }
             let value = if v == 0 { Val.Undef } else { eval(mut vm, mut w, v, scope, this)? }
-            if own { set_own(mut vm, scope, name, value) } else { assign_name(mut vm, scope, name, value) }
+            if own { set_own(mut vm, scope, name, value)? } else { assign_name(mut vm, scope, name, value) }
             .On
         },
         .Several(l) => { for i in 0..l.len.to_u64() { let k = kid(vm, l, i); let _ = exec(mut vm, mut w, k, scope, this)? }; .On },
@@ -62,7 +62,7 @@ priv fn exec(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val) -> Flow fa
                 stop = .None
                 let inner = new_scope(mut vm, scope)?
                 let t = vm.thrown
-                if name != 0 { set_own(mut vm, inner, name, t) }
+                if name != 0 { set_own(mut vm, inner, name, t)? }
                 out = exec(mut vm, mut w, caught, inner, this) catch { e => { stop = .Some(e); .On } }
                 vm.depth = depth
             }
@@ -83,7 +83,7 @@ priv fn exec(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val) -> Flow fa
                 let cond = kid(vm, l, i * 2)
                 if cond == 0 { continue }
                 let t = eval(mut vm, mut w, cond, scope, this)?
-                if same(vm, v, t) { from = i; break }
+                if same(mut vm, v, t)? { from = i; break }
             }
             if from == count { for i in 0..count { if kid(vm, l, i * 2) == 0 { from = i } } }
             for i in from..count {
@@ -149,12 +149,12 @@ priv fn run_loop(mut vm: Vm, mut w: World, n: u32, scope: u32, this: Val, label:
                 if o is .Str(s) { for c in scalars_of(vm.strs[s.to_u64()]) { let t = new_str(mut vm, std.text.from_scalar(c))?; all.push(t) } }
                 else if o is .Obj(id) { all = vm.objs[id.to_u64()].items.clone() }
                 else { raise<()>(mut vm, "TypeError", "that is not a list")? }
-            } else { for k in keys_of(vm, o) { let t = new_str(mut vm, k.clone())?; all.push(t) } }
+            } else { for k in keys_of(mut vm, o)? { let t = new_str(mut vm, k.clone())?; all.push(t) } }
             charge(mut vm, all.len() * 16)?
             for v in all {
                 let inner = scope
                 if vm.nodes[target.to_u64()] is .Declare(own, name, _) {
-                    if own { inner = new_scope(mut vm, scope)?; set_own(mut vm, inner, name, v) } else { assign_name(mut vm, scope, name, v) }
+                    if own { inner = new_scope(mut vm, scope)?; set_own(mut vm, inner, name, v)? } else { assign_name(mut vm, scope, name, v) }
                 } else { store(mut vm, mut w, target, scope, this, v)? }
                 if loop_on(exec(mut vm, mut w, body, inner, this)?, label) is .Some(f) { return f }
             }
@@ -404,10 +404,10 @@ priv fn invoke(mut vm: Vm, mut w: World, f: u64, this: Val, args: Vec<Val>) -> V
         let (name, other) = vm.codes[c].params[i]
         let v = if i < args.len() { args[i] } else { Val.Undef }
         if v is .Undef && other != 0 { v = eval(mut vm, mut w, other, scope, own_this)? }
-        set_own(mut vm, scope, name, v)
+        set_own(mut vm, scope, name, v)?
     }
-    if vm.codes[c].uses_arguments { let all = new_array(mut vm, args.clone())?; let name = atom(mut vm, "arguments"); set_own(mut vm, scope, name, all) }
-    for i in 0..vm.codes[c].vars.len() { let n = vm.codes[c].vars[i]; if !has_var(vm, scope, n) { vm.scopes[s].vars.push((n, .Undef)) } }
+    if vm.codes[c].uses_arguments { let all = new_array(mut vm, args.clone())?; let name = atom(mut vm, "arguments"); set_own(mut vm, scope, name, all)? }
+    for i in 0..vm.codes[c].vars.len() { let n = vm.codes[c].vars[i]; if !has_var(mut vm, scope, n)? { vm.scopes[s].vars.push((n, .Undef)) } }
     declare_inner(mut vm, code, scope, own_this)?
     let out: Val = .Undef
     let body = vm.codes[c].body
@@ -491,31 +491,30 @@ priv fn operate(mut vm: Vm, mut w: World, op: Op, x: Val, y: Val) -> Val fails {
             let a = primitive(mut vm, mut w, x)?
             let b = primitive(mut vm, mut w, y)?
             if a is .Str(_) || b is .Str(_) {
-                let s = to_text(vm, a)
-                s.push(to_text(vm, b))
-                tick(mut vm, s.len() / 64)?
+                let s = told_text(mut vm, a)?
+                s.push(told_text(mut vm, b)?)
                 return new_str(mut vm, move s)?
             }
-            return .Num(plain_number(vm, a) + plain_number(vm, b))
+            return .Num(plain_number(mut vm, a)? + plain_number(mut vm, b)?)
         },
-        .Same => return .Bool(same(vm, x, y)),
-        .NotSame => return .Bool(!same(vm, x, y)),
+        .Same => return .Bool(same(mut vm, x, y)?),
+        .NotSame => return .Bool(!same(mut vm, x, y)?),
         .Eq => return .Bool(loose(mut vm, mut w, x, y)?),
         .Ne => return .Bool(!loose(mut vm, mut w, x, y)?),
         .Lt | .Gt | .Le | .Ge => {
             let a = primitive(mut vm, mut w, x)?
             let b = primitive(mut vm, mut w, y)?
             if a is .Str(s) && b is .Str(t) {
+                tick(mut vm, std.num.min<u64>(vm.strs[s.to_u64()].len(), vm.strs[t.to_u64()].len()) / 16)?
                 let c = std.text.cmp(vm.strs[s.to_u64()], vm.strs[t.to_u64()])
                 return .Bool(match op { .Lt => c is .Less, .Gt => c is .Greater, .Le => !(c is .Greater), _ => !(c is .Less) })
             }
-            let (p, q) = (plain_number(vm, a), plain_number(vm, b))
+            let (p, q) = (plain_number(mut vm, a)?, plain_number(mut vm, b)?)
             return .Bool(match op { .Lt => p < q, .Gt => p > q, .Le => p <= q, _ => p >= q })
         },
         .In => {
             let s = text_of(mut vm, mut w, x)?
-            for k in keys_of(vm, y) { if k == s { return .Bool(true) } }
-            return .Bool(y is .Obj(_) && has_method(prefix_of(vm, y), s))
+            return .Bool(has_key(mut vm, y, s)? || y is .Obj(_) && has_method(prefix_of(vm, y), s))
         },
         .Instance => return .Bool(is_instance(mut vm, mut w, x, y)?),
         _ => {},
@@ -542,22 +541,29 @@ priv fn truthy(vm: Vm, v: Val) -> bool {
     match v { .Undef | .Null => false, .Bool(b) => b, .Num(n) => n != 0.0 && !std.f64.is_nan(n), .Str(s) => !vm.strs[s.to_u64()].is_empty(), .Obj(_) => true }
 }
 
-priv fn same(vm: Vm, x: Val, y: Val) -> bool {
+priv fn same(mut vm: Vm, x: Val, y: Val) -> bool fails { Stop } {
+    if x is .Str(a) && y is .Str(b) {
+        let (i, k) = (a.to_u64(), b.to_u64())
+        if i == k { return true }
+        if vm.strs[i].len() != vm.strs[k].len() { return false }
+        tick(mut vm, vm.strs[i].len() / 32)?
+        return vm.strs[i] == vm.strs[k]
+    }
     match x {
         .Undef => y is .Undef,
         .Null => y is .Null,
         .Bool(a) => y is .Bool(b) && a == b,
         .Num(a) => y is .Num(b) && a == b,
-        .Str(a) => y is .Str(b) && (a == b || vm.strs[a.to_u64()] == vm.strs[b.to_u64()]),
+        .Str(_) => false,
         .Obj(a) => y is .Obj(b) && a == b,
     }
 }
 
 priv fn loose(mut vm: Vm, mut w: World, x: Val, y: Val) -> bool fails { Stop } {
     if x is .Undef | .Null || y is .Undef | .Null { return x is .Undef | .Null && y is .Undef | .Null }
-    if (x is .Obj(_) && y is .Obj(_)) || (x is .Str(_) && y is .Str(_)) { return same(vm, x, y) }
+    if (x is .Obj(_) && y is .Obj(_)) || (x is .Str(_) && y is .Str(_)) { return same(mut vm, x, y)? }
     let a = primitive(mut vm, mut w, x)?
     let b = primitive(mut vm, mut w, y)?
-    if a is .Str(_) && b is .Str(_) { return same(vm, a, b) }
-    plain_number(vm, a) == plain_number(vm, b)
+    if a is .Str(_) && b is .Str(_) { return same(mut vm, a, b)? }
+    plain_number(mut vm, a)? == plain_number(mut vm, b)?
 }

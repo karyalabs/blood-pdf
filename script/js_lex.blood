@@ -1,6 +1,9 @@
 /// Splits a script into words.
 namespace script
 
+/// How long a name may be.
+priv const MAX_NAME: u64 = 4096
+
 @derive(Copy, Eq)
 priv enum Sort { End, Num, Str, Word, Sign, Regex, Template }
 
@@ -146,6 +149,8 @@ priv fn lex(mut vm: Vm, s: str) -> Lexed fails { BadScript } {
             value = true
         } else if starts_name(c) {
             while i < n && (starts_name(s.byte(i)) || is_digit(s.byte(i))) { i += 1 }
+            // Names are copied wherever they are used.
+            if i - from > MAX_NAME { fail BadScript { why: "a name that is too long", at: from } }
             let word = s[from..i].clone()
             t.kind = .Word
             t.text = atom(mut vm, word)

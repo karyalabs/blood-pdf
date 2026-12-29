@@ -367,6 +367,23 @@ test "scripts end, whatever they try" {
     for s in all { let said = told(s); if !said.contains("too") && s.len() > 0 { assert "$s gave $said" == "" } }
 }
 
+/// Scripts whose single steps are long: each would take minutes if only steps counted.
+test "work on long texts and lists counts" {
+    let all: Vec<str> = [
+        "var s=Array(1e6).join('aaaa');while(1)s.length", "var s=Array(1e6).join('1111');while(1)+s", "var s=Array(1e6).join('aa'),t=s+'b',u=s+'b';while(1)t==u", "var s=Array(1e6).join('aa'),t=s+'b',u=s+'b';while(1)t<u",
+        "var a=Array(1e6);while(1)a+''==1", "var a=Array(1e6);while(1)1 in a", "var o={};for(var i=0;i<1e5;i++)o['k'+i]=1;while(1)for(var k in o)break", "var o={};for(var i=0;i<1e5;i++)o['k'+i]=1;while(1)o.hasOwnProperty('x')",
+        "var s=Array(1e6).join('ab');while(1)s.indexOf(s+'c')", "var s=Array(1e6).join('a');while(1)s.lastIndexOf('b')", "var s=Array(1e5).join('a');while(1)s.indexOf(s.slice(9e4)+'b')", "var s=Array(1e5).join('a');while(1)s.split(s.slice(9e4)+'b')",
+        "var a=[];for(var i=0;i<1e4;i++)a.push(Array(1e3).join('x')+i);while(1)a.sort()", "var a=[],s=Array(1e5).join('x');for(var i=0;i<100;i++)a.push(s+i%10);while(1)a.indexOf(s+'y')", "var a=Array(1e6);while(1)a.concat(a,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a)",
+        "var s=Array(1e5).join('a'),t=Array(1e5).join('$$&');while(1)s.replace(/x*/g,t)", "var s=Array(1e6).join('a');while(1)s.replace(/a+/,Array(1e5).join('$$&'))", "var s=Array(1e5).join('a');/^(a*)a*\\1b/.test(s+s)", "var s=Array(1e6).join('ab');while(1){/^b/.test(s)}",
+        "var i=0;while(1)try{new RegExp('a{19000}'+Array(900).join('|')+i++)}catch(e){}", "var s=Array(1e6).join('ab');while(1)parseInt(s)", "var s=Array(1e6).join('%41');while(1)unescape(s)", "var s=Array(1e6).join('ab');while(1)getField(s)",
+        "var f=getField('a');f.value=Array(1e6).join('ab');while(1)f.value=f.value+''", "event.value=Array(1e6).join('1');while(1)AFNumber_Format(2,0,0,0,'',true)", "var s=Array(1e6).join('a,');while(1)AFSimple_Calculate('SUM',s)", "var a=Array(1e6);while(1)resetForm(a)",
+        "var s=Array(1e5).join('d');while(1)util.printd(s,new Date())", "var f=new Function('var '+Array(9999).join('x').split('').map(function(x,i){return x+i}).join());while(1)f()",
+    ]
+    for s in all { let said = told(s); if !said.contains("too") { assert "$s gave $said" == "" } }
+    // Such names and lists of variables come from no program for forms.
+    assert told("${std.text.repeat("a", 5000)}=1").contains("too long")
+}
+
 test "nesting is limited too" {
     for (open, close) in [("(", ")"), ("[", "]"), ("{", "}"), ("!", "1"), ("f(", ")"), ("a=", "1"), ("1?", ":1"), ("function(){", "}"), ("x=>", "x"), ("if(1)", ";"), ("new ", "x"), ("1**", "1"), ("a.b[", "]")] {
         let s = ""

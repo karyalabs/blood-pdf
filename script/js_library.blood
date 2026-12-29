@@ -80,7 +80,7 @@ priv fn method(mut vm: Vm, mut w: World, k: u8, s: str, this: Val, args: Vec<Val
             if s == "toString" { return new_str(mut vm, "function () {}")? }
             let on = arg(args, 0)
             let rest: Vec<Val> = []
-            if s == "apply" { if arg(args, 1) is .Obj(l) { rest = vm.objs[l.to_u64()].items.clone() } } else { for i in 1..args.len() { rest.push(args[i]) } }
+            if s == "apply" { if arg(args, 1) is .Obj(l) { let i = l.to_u64(); tick(mut vm, vm.objs[i].items.len() / 8)?; rest = vm.objs[i].items.clone() } } else { for i in 1..args.len() { rest.push(args[i]) } }
             if s == "bind" { return this }
             call_value(mut vm, mut w, this, on, rest)?
         },
@@ -89,8 +89,7 @@ priv fn method(mut vm: Vm, mut w: World, k: u8, s: str, this: Val, args: Vec<Val
             if s == "toString" { return new_str(mut vm, to_text(vm, this))? }
             let name = str_arg(mut vm, mut w, args, 0)?
             let .Obj(o) = this else { return .Bool(false) }
-            for p in vm.objs[o.to_u64()].props { if vm.names[p.0.to_u64()] == name { return .Bool(true) } }
-            .Bool(false)
+            .Bool(has_prop(mut vm, o.to_u64(), name)?)
         },
         'M' => .Num(math(mut vm, mut w, s, args)?),
         _ => host_method(mut vm, mut w, k, s, this, args)?,
@@ -124,13 +123,26 @@ priv fn math(mut vm: Vm, mut w: World, s: str, args: Vec<Val>) -> f64 fails { St
 /// A place given by a script: from the end when below 0.
 priv fn place_in(v: f64, n: u64) -> u64 { let k = v.trunc(); if k < 0.0 { std.num.max<f64>(n.to_f64() + k, 0.0).to_u64() } else { std.num.min<f64>(k, n.to_f64()).to_u64() } }
 
-priv fn find_scalars(s: [u32], what: [u32], from: u64) -> Option<u64> {
-    let i = from
-    while i + what.len() <= s.len() {
-        let good = true
-        for k in 0..what.len() { if s[i + k] != what[k] { good = false; break } }
-        if good { return .Some(i) }
-        i += 1
+/// How many characters of `what` stand in `s` from `at` on.
+priv fn agreeing(s: [u32], what: [u32], at: u64) -> u64 {
+    let k: u64 = 0
+    while k < what.len() && at + k < s.len() && s[at + k] == what[k] { k += 1 }
+    k
+}
+
+/// Where `what` is in `s`, first or last, going on from `from`. The way through `s` is on the caller's account, and what agrees for a while on
+/// the script's.
+priv fn find_scalars(mut vm: Vm, s: [u32], what: [u32], from: u64, back: bool) -> Option<u64> fails { Stop } {
+    if what.len() > s.len() { return .None }
+    let last = s.len() - what.len()
+    let i = if back { std.num.min<u64>(from, last) } else { from }
+    let alike: u64 = 0
+    while i <= last {
+        let k = agreeing(s, what, i)
+        if k == what.len() { return .Some(i) }
+        alike += k
+        if alike > 4096 { tick(mut vm, alike / 8)?; alike = 0 }
+        if back { if i == 0 { break }; i -= 1 } else { i += 1 }
     }
     .None
 }
@@ -143,7 +155,7 @@ priv fn string_method(mut vm: Vm, mut w: World, name: str, this: Val, args: Vec<
         "trim" => return new_str(mut vm, text.replace("\u{a0}", " ").trim())?,
         "trimStart" => return new_str(mut vm, text.trim_start())?,
         "trimEnd" => return new_str(mut vm, text.trim_end())?,
-        "concat" => { for a in args { text.push(text_of(mut vm, mut w, a)?) }; return new_str(mut vm, text)? },
+        "concat" => { for a in args { text.push(text_of(mut vm, mut w, a)?); if text.len() > MAX_TEXT { fail Stop.Limit } }; return new_str(mut vm, text)? },
         "localeCompare" => { let other = str_arg(mut vm, mut w, args, 0)?; return .Num(match std.text.cmp(text, other) { .Less => -1.0, .Greater => 1.0, _ => 0.0 }) },
         "repeat" => {
             let n = num_arg(mut vm, mut w, args, 0, 0.0)?
@@ -183,10 +195,10 @@ priv fn string_method(mut vm: Vm, mut w: World, name: str, this: Val, args: Vec<
             let what = scalars_of(str_arg(mut vm, mut w, args, 0)?)
             let from = std.num.clamp<f64>(num_arg(mut vm, mut w, args, 1, if name == "lastIndexOf" || name == "endsWith" { n.to_f64() } else { 0.0 })?, 0.0, n.to_f64()).to_u64()
             let at: Option<u64> = .None
-            if name == "lastIndexOf" { for i in 0..(from + 1) { if from - i + what.len() <= n && begins_with(s.view_of(), what.view_of(), from - i) { at = .Some(from - i); break } } }
-            else if name == "startsWith" { return .Bool(begins_with(s.view_of(), what.view_of(), from)) }
+            tick(mut vm, what.len() / 8)?
+            if name == "startsWith" { return .Bool(begins_with(s.view_of(), what.view_of(), from)) }
             else if name == "endsWith" { return .Bool(from >= what.len() && begins_with(s.view_of(), what.view_of(), from - what.len())) }
-            else { at = find_scalars(s.view_of(), what.view_of(), from) }
+            else { at = find_scalars(mut vm, s.view_of(), what.view_of(), from, name == "lastIndexOf")? }
             if name == "includes" { .Bool(at.is_some()) } else { .Num(if at is .Some(i) { i.to_f64() } else { -1.0 }) }
         },
         "slice" | "substring" | "substr" => {
@@ -222,9 +234,7 @@ priv fn string_method(mut vm: Vm, mut w: World, name: str, this: Val, args: Vec<
 }
 
 priv fn begins_with(s: [u32], what: [u32], at: u64) -> bool {
-    if at + what.len() > s.len() { return false }
-    for k in 0..what.len() { if s[at + k] != what[k] { return false } }
-    true
+    agreeing(s, what, at) == what.len()
 }
 
 priv fn is_regex(vm: Vm, v: Val) -> bool { v is .Obj(o) && vm.objs[o.to_u64()].class is .Regex }
@@ -268,7 +278,7 @@ priv fn split(mut vm: Vm, mut w: World, text: str, args: Vec<Val>) -> Val fails 
     } else {
         let what = scalars_of(str_arg(mut vm, mut w, args, 0)?)
         if what.is_empty() { for c in s { out.push(new_str(mut vm, std.text.from_scalar(c))?) }; out.truncate(most); return new_array(mut vm, move out)? }
-        while find_scalars(s.view_of(), what.view_of(), from) is .Some(i) { out.push(new_str(mut vm, scalars_text(s.view_of()[from..i]))?); from = i + what.len() }
+        while find_scalars(mut vm, s.view_of(), what.view_of(), from, false)? is .Some(i) { out.push(new_str(mut vm, scalars_text(s.view_of()[from..i]))?); from = i + what.len() }
     }
     out.push(new_str(mut vm, scalars_text(s.view_of()[from..s.len()]))?)
     out.truncate(most)
@@ -291,7 +301,7 @@ priv fn replace(mut vm: Vm, mut w: World, text: str, args: Vec<Val>, all: bool) 
     while at <= s.len() {
         let m: Vec<i64> = []
         if re { if run_pattern(mut vm, p, s.view_of(), at)? is .Some(found) { m = found.clone() } }
-        else if find_scalars(s.view_of(), what.view_of(), at) is .Some(i) { m = [i.to_i64(), (i + what.len()).to_i64()] }
+        else if find_scalars(mut vm, s.view_of(), what.view_of(), at, false)? is .Some(i) { m = [i.to_i64(), (i + what.len()).to_i64()] }
         if m.is_empty() { break }
         let (a, b) = (m[0].to_u64(), m[1].to_u64())
         out.push(scalars_text(s.view_of()[from..a]))
@@ -302,7 +312,7 @@ priv fn replace(mut vm: Vm, mut w: World, text: str, args: Vec<Val>, all: bool) 
             given.push(new_str(mut vm, text.clone())?)
             let v = call_value(mut vm, mut w, by, .Undef, given)?
             out.push(text_of(mut vm, mut w, v)?)
-        } else { put_replacement(mut out, with, s.view_of(), m) }
+        } else { tick(mut vm, 1 + with.len() / 8)?; put_replacement(mut out, with, s.view_of(), m) }
         if out.len() > MAX_TEXT { fail Stop.Limit }
         from = b
         at = b
@@ -318,6 +328,8 @@ priv fn put_replacement(mut out: str, with: str, s: [u32], m: Vec<i64>) {
     let i: u64 = 0
     let r = scalars_of(with)
     while i < r.len() {
+        // The caller stops the script for it.
+        if out.len() > MAX_TEXT { return }
         if r[i] == '$' && i + 1 < r.len() {
             let c = r[i + 1]
             if c == '$' { out.push("$"); i += 2; continue }
@@ -340,6 +352,7 @@ priv fn regex_method(mut vm: Vm, mut w: World, name: str, this: Val, args: Vec<V
     let at = re.to_u64()
     let p = pattern_index(vm, re)
     let s = scalars_of(str_arg(mut vm, mut w, args, 0)?)
+    tick(mut vm, s.len() / 8)?
     let global = vm.patterns[p].global
     let from = if global { std.num.max<f64>(vm.objs[at].num, 0.0).to_u64() } else { 0 }
     let found = if from <= s.len() { run_pattern(mut vm, p, s.view_of(), from)? } else { Option<Vec<i64>>.None }
@@ -425,6 +438,9 @@ priv fn array_method(mut vm: Vm, mut w: World, name: str, this: Val, args: Vec<V
             return new_array(mut vm, move gone)?
         },
         "concat" => {
+            let count = n
+            for a in args { if a is .Obj(b) { count += vm.objs[b.to_u64()].items.len() } }
+            room(vm, count * 16)?
             let out = vm.objs[at].items.clone()
             for a in args { if a is .Obj(b) && vm.objs[b.to_u64()].class is .Array { for v in vm.objs[b.to_u64()].items { out.push(v) } } else { out.push(a) } }
             return new_array(mut vm, move out)?
@@ -445,7 +461,7 @@ priv fn array_method(mut vm: Vm, mut w: World, name: str, this: Val, args: Vec<V
         "indexOf" | "includes" | "lastIndexOf" => {
             let what = arg(args, 0)
             let found: Option<u64> = .None
-            for i in 0..n { if same(vm, vm.objs[at].items[i], what) { found = .Some(i); if name != "lastIndexOf" { break } } }
+            for i in 0..n { if same(mut vm, vm.objs[at].items[i], what)? { found = .Some(i); if name != "lastIndexOf" { break } } }
             return if name == "includes" { .Bool(found.is_some()) } else { .Num(if found is .Some(i) { i.to_f64() } else { -1.0 }) }
         },
         "fill" => { let v = arg(args, 0); for i in 0..n { vm.objs[at].items[i] = v }; return this },
@@ -513,7 +529,8 @@ priv fn comes_after(mut vm: Vm, mut w: World, a: Val, b: Val, by: Val) -> bool f
     if a is .Undef { return !(b is .Undef) }
     if b is .Undef { return false }
     if by is .Obj(_) { let v = call_value(mut vm, mut w, by, .Undef, [a, b])?; return number_of(mut vm, mut w, v)? > 0.0 }
-    std.text.cmp(to_text(vm, a), to_text(vm, b)) is .Greater
+    let (s, t) = (told_text(mut vm, a)?, told_text(mut vm, b)?)
+    std.text.cmp(s, t) is .Greater
 }
 
 /// The number at the start of `s` in `base`, which 0 leaves open.
@@ -557,7 +574,7 @@ priv fn construct_native(mut vm: Vm, mut w: World, name: str, args: Vec<Val>) ->
         "Object" => return if arg(args, 0) is .Obj(_) { args[0] } else { .Obj(new_plain(mut vm)?) },
         "Date" => {
             let o = blank(.Date, vm.protos[P_DATE])
-            o.num = if args.is_empty() { w.now } else if args.len() > 1 { date_parts(mut vm, mut w, args)? } else if args[0] is .Str(s) { read_date(vm.strs[s.to_u64()], w.now) } else { number_of(mut vm, mut w, args[0])? }
+            o.num = if args.is_empty() { w.now } else if args.len() > 1 { date_parts(mut vm, mut w, args)? } else if args[0] is .Str(s) { tick(mut vm, vm.strs[s.to_u64()].len())?; read_date(vm.strs[s.to_u64()], w.now) } else { number_of(mut vm, mut w, args[0])? }
             return .Obj(add_obj(mut vm, move o)?)
         },
         "RegExp" => {
@@ -607,12 +624,12 @@ priv fn call_global(mut vm: Vm, mut w: World, name: str, args: Vec<Val>) -> Val 
         "Number.isFinite" => .Bool(arg(args, 0) is .Num(v) && v.is_finite()),
         "Number.isInteger" => .Bool(arg(args, 0) is .Num(v) && v.is_finite() && v == v.trunc()),
         "Array.isArray" => .Bool(arg(args, 0) is .Obj(o) && vm.objs[o.to_u64()].class is .Array),
-        "Object.keys" => { let out: Vec<Val> = []; for k in keys_of(vm, arg(args, 0)) { out.push(new_str(mut vm, k.clone())?) }; new_array(mut vm, move out)? },
+        "Object.keys" => { let out: Vec<Val> = []; for k in keys_of(mut vm, arg(args, 0))? { out.push(new_str(mut vm, k.clone())?) }; new_array(mut vm, move out)? },
         "String.fromCharCode" => { let s = ""; for a in args { let v = number_of(mut vm, mut w, a)?; std.text.push_scalar(mut s, if v >= 0.0 && v < 55296.0 { v.to_u32() } else { 0xfffd }) }; new_str(mut vm, move s)? },
         "Date" => new_str(mut vm, date_text("ddd mmm dd yyyy HH:MM:ss", w.now))?,
         "Date.now" => .Num(w.now),
         "Date.UTC" => .Num(date_parts(mut vm, mut w, args)?),
-        "Date.parse" => { let s = str_arg(mut vm, mut w, args, 0)?; .Num(read_date(s, w.now)) },
+        "Date.parse" => { let s = str_arg(mut vm, mut w, args, 0)?; tick(mut vm, s.len())?; .Num(read_date(s, w.now)) },
         "eval" => {
             let .Str(s) = arg(args, 0) else { return arg(args, 0) }
             let source = vm.strs[s.to_u64()].clone()
@@ -627,6 +644,7 @@ priv fn call_global(mut vm: Vm, mut w: World, name: str, args: Vec<Val>) -> Val 
         },
         "escape" | "encodeURIComponent" | "encodeURI" => {
             let s = str_arg(mut vm, mut w, args, 0)?
+            tick(mut vm, s.len())?
             let out = ""
             for b in std.bytes.of_str(s) {
                 let c = b.to_u32()
@@ -637,6 +655,7 @@ priv fn call_global(mut vm: Vm, mut w: World, name: str, args: Vec<Val>) -> Val 
         },
         "unescape" | "decodeURIComponent" | "decodeURI" => {
             let s = std.bytes.of_str(str_arg(mut vm, mut w, args, 0)?)
+            tick(mut vm, s.len() / 4)?
             let out: Vec<u8> = []
             let i: u64 = 0
             while i < s.len() {
