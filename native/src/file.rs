@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 /// Why a change was not made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditError {
+    /// Something in it is nested too deep or too large to go through.
+    TooLarge,
     /// The field or annotation takes no such change, or is not there.
     Refused,
     /// The file is too damaged to change.
