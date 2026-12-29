@@ -70,10 +70,23 @@ index 4540f0b..c4e8de4 100644
 -    .unwrap()
 -});
 diff --git a/src/color/icc.rs b/src/color/icc.rs
-index b619ac2..0e57b8d 100644
+index b619ac2..74cc453 100644
 --- a/src/color/icc.rs
 +++ b/src/color/icc.rs
-@@ -68,7 +68,7 @@ impl ICCProfile {
+@@ -1,3 +1,4 @@
++use super::inks::Inks;
+ use super::{ToLuma, ToRgb};
+ use moxcms::{
+     ColorProfile, DataColorSpace, InPlaceTransformExecutor, Layout, Transform8BitExecutor,
+@@ -13,6 +14,7 @@ struct ICCColorRepr {
+     src_profile: Option<ColorProfile>,
+     src_layout: Layout,
+     transform_u8: OnceLock<Option<Arc<Transform8BitExecutor>>>,
++    inks: Option<Inks>,
+     transform_in_place_u8: Option<Arc<dyn InPlaceTransformExecutor<u8> + Send + Sync>>,
+     transform_in_place_luma_u8: Option<Arc<dyn InPlaceTransformExecutor<u8> + Send + Sync>>,
+ }
+@@ -68,7 +70,7 @@ impl ICCProfile {
          } else {
              None
          };
@@ -82,16 +95,25 @@ index b619ac2..0e57b8d 100644
              src_profile
                  .create_in_place_transform_8bit(
                      src_layout,
-@@ -79,7 +79,7 @@ impl ICCProfile {
+@@ -79,7 +81,8 @@ impl ICCProfile {
          } else {
              None
          };
 -        let (src_profile, transform_u8) = if transform_in_place_u8.is_some() {
-+        let (src_profile, transform_u8) = if transform_in_place_u8.is_some() || is_srgb && src_layout == Layout::Rgb {
++        let inks = if number_components == 4 { Inks::new(&src_profile) } else { None };
++        let (src_profile, transform_u8) = if inks.is_some() || transform_in_place_u8.is_some() || is_srgb && src_layout == Layout::Rgb {
              (Some(src_profile), OnceLock::new())
          } else {
              let transform_u8 = src_profile
-@@ -144,6 +144,13 @@ impl ICCProfile {
+@@ -100,6 +103,7 @@ impl ICCProfile {
+             src_profile,
+             src_layout,
+             transform_u8,
++            inks,
+             transform_in_place_u8,
+             transform_in_place_luma_u8,
+         })))
+@@ -144,6 +148,24 @@ impl ICCProfile {
  
  impl ToRgb for ICCProfile {
      fn convert(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
@@ -102,6 +124,491 @@ index b619ac2..0e57b8d 100644
 +            return Some(());
 +        }
 +
++        if let Some(inks) = &self.0.inks
++            && input.len() <= 4 * 4096
++            && self.0.transform_u8.get().is_none()
++        {
++            for (output, input) in output.as_chunks_mut::<3>().0.iter_mut().zip(input.as_chunks::<4>().0) {
++                *output = inks.convert(*input);
++            }
++
++            return Some(());
++        }
++
          self.transform_u8()?.transform(input, output).ok()?;
  
          Some(())
+diff --git b/src/color/inks.rs b/src/color/inks.rs
+new file mode 100644
+index 0000000..d27672f
+--- /dev/null
++++ b/src/color/inks.rs
+@@ -0,0 +1,103 @@
++//! The color of a few CMYK values by a profile's own table. The transform that suits whole pictures first works out 83,521 colors, which takes
++//! longer than drawing most pages.
++
++use moxcms::{ColorProfile, DataColorSpace, LutDataType, LutStore, LutWarehouse, ProfileVersion};
++
++pub(super) struct Inks {
++    lut: LutDataType,
++    /// What the numbers of the table are multiplied by: before version 4, 0xff00 stood for 100 percent.
++    full: f32,
++}
++
++fn at(store: &LutStore, index: usize) -> f32 {
++    match store {
++        LutStore::Store8(v) => v.get(index).map_or(0.0, |v| f32::from(*v) / 255.0),
++        LutStore::Store16(v) => v.get(index).map_or(0.0, |v| f32::from(*v) / 65535.0),
++    }
++}
++
++/// Looks `v` up in the curve of `n` entries that starts at `start`.
++fn curve(store: &LutStore, start: usize, n: usize, v: f32) -> f32 {
++    let place = v.clamp(0.0, 1.0) * (n - 1) as f32;
++    let low = place as usize;
++    let (a, b) = (at(store, start + low), at(store, start + (low + 1).min(n - 1)));
++    a + (b - a) * (place - low as f32)
++}
++
++impl Inks {
++    pub(super) fn new(profile: &ColorProfile) -> Option<Self> {
++        let Some(LutWarehouse::Lut(lut)) = &profile.lut_a_to_b_perceptual else {
++            return None;
++        };
++        let fits = lut.num_input_channels == 4
++            && lut.num_output_channels == 3
++            && lut.num_clut_grid_points > 1
++            && lut.num_input_table_entries > 1
++            && lut.num_output_table_entries > 1
++            && profile.pcs == DataColorSpace::Lab;
++
++        fits.then(|| Self {
++            lut: lut.clone(),
++            full: if profile.version() < ProfileVersion::V4_0 {
++                65535.0 / 65280.0
++            } else {
++                1.0
++            },
++        })
++    }
++
++    pub(super) fn convert(&self, inks: [u8; 4]) -> [u8; 3] {
++        let lut = &self.lut;
++        let (n, grid) = (lut.num_input_table_entries as usize, lut.num_clut_grid_points as usize);
++        let mut low = [0; 4];
++        let mut part = [0.0; 4];
++        for i in 0..4 {
++            let v = curve(&lut.input_table, i * n, n, f32::from(inks[i]) / 255.0) * (grid - 1) as f32;
++            low[i] = (v as usize).min(grid - 2);
++            part[i] = v - low[i] as f32;
++        }
++
++        let mut sum = [0.0; 3];
++        for corner in 0..16 {
++            let mut share = 1.0;
++            let mut index = 0;
++            for i in 0..4 {
++                let high = corner >> i & 1;
++                share *= if high == 1 { part[i] } else { 1.0 - part[i] };
++                index = index * grid + low[i] + high;
++            }
++            if share > 0.0 {
++                for (c, sum) in sum.iter_mut().enumerate() {
++                    *sum += share * at(&lut.clut_table, index * 3 + c);
++                }
++            }
++        }
++
++        let n = lut.num_output_table_entries as usize;
++        let [l, a, b] = [0, 1, 2].map(|c| curve(&lut.output_table, c * n, n, sum[c]) * self.full);
++        lab_to_srgb(l * 100.0, a * 255.0 - 128.0, b * 255.0 - 128.0)
++    }
++}
++
++/// From Lab under D50, the light of profiles.
++fn lab_to_srgb(l: f32, a: f32, b: f32) -> [u8; 3] {
++    let y = (l + 16.0) / 116.0;
++    let cube = |v: f32| {
++        if v > 6.0 / 29.0 {
++            v * v * v
++        } else {
++            (v - 4.0 / 29.0) * 108.0 / 841.0
++        }
++    };
++    let (x, y, z) = (0.9642 * cube(y + a / 500.0), cube(y), 0.8249 * cube(y - b / 200.0));
++    [
++        3.133_856 * x - 1.616_867 * y - 0.490_615 * z,
++        -0.978_768 * x + 1.916_142 * y + 0.033_454 * z,
++        0.071_945 * x - 0.228_991 * y + 1.405_243 * z,
++    ]
++    .map(|v| {
++        let v = v.clamp(0.0, 1.0);
++        let v = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
++        (v * 255.0 + 0.5) as u8
++    })
++}
+diff --git a/src/color/mod.rs b/src/color/mod.rs
+index cebadd2..f327806 100644
+--- a/src/color/mod.rs
++++ b/src/color/mod.rs
+@@ -8,6 +8,7 @@ mod device_n;
+ mod device_rgb;
+ mod icc;
+ mod indexed;
++mod inks;
+ mod lab;
+ mod pattern;
+ mod separation;
+@@ -316,6 +317,10 @@ impl ColorSpace {
+         matches!(self.0.as_ref(), ColorSpaceType::Indexed(_))
+     }
+ 
++    pub(crate) fn is_device_gray(&self) -> bool {
++        matches!(self.0.as_ref(), ColorSpaceType::DeviceGray(_))
++    }
++
+     pub(crate) fn is_device_gray_or_rgb(&self) -> bool {
+         matches!(
+             self.0.as_ref(),
+diff --git a/src/context.rs b/src/context.rs
+index 401b017..b97c773 100644
+--- a/src/context.rs
++++ b/src/context.rs
+@@ -357,6 +357,16 @@ impl<'a> Context<'a> {
+             })
+     }
+ 
++    /// Whether the layer that `holder` belongs to shows, if it belongs to one.
++    pub fn shows(&mut self, holder: &Dict<'a>) -> bool {
++        let layered = crate::x_object::xobject_oc(holder, self);
++        let visible = self.ocg_state.is_visible();
++        if layered {
++            self.ocg_state.end_marked_content();
++        }
++        visible
++    }
++
+     pub(crate) fn num_states(&self) -> usize {
+         self.stack.len()
+     }
+diff --git a/src/font/mod.rs b/src/font/mod.rs
+index 52a8468..e584d9c 100644
+--- a/src/font/mod.rs
++++ b/src/font/mod.rs
+@@ -9,7 +9,7 @@ use crate::{CacheKey, InterpreterSettings, Paint};
+ use hayro_cmap::{BfString, WritingMode};
+ use hayro_syntax::page::Resources;
+ use hayro_syntax::xref::XRef;
+-use kurbo::{Affine, Rect};
++use kurbo::{Affine, Rect, Vec2};
+ use std::ops::Deref;
+ 
+ mod type3;
+@@ -50,6 +50,8 @@ impl Glyph<'_> {
+ pub struct PositionedGlyph<'a> {
+     pub(crate) glyph: Glyph<'a>,
+     pub(crate) transform: Affine,
++    pub(crate) pen: Affine,
++    pub(crate) advance: Vec2,
+ }
+ 
+ impl PositionedGlyph<'_> {
+@@ -57,6 +59,16 @@ impl PositionedGlyph<'_> {
+     pub fn transform(&self) -> Affine {
+         self.transform
+     }
++
++    /// Return the transform from ems, starting where the pen is, to text space.
++    pub fn pen(&self) -> Affine {
++        self.pen
++    }
++
++    /// Return how far the glyph moves the pen, in ems, without the gaps that the page adds.
++    pub fn advance(&self) -> Vec2 {
++        self.advance
++    }
+ }
+ 
+ impl<'a> Deref for PositionedGlyph<'a> {
+diff --git a/src/interpret/mod.rs b/src/interpret/mod.rs
+index 6fa25cd..3f08597 100644
+--- a/src/interpret/mod.rs
++++ b/src/interpret/mod.rs
+@@ -166,6 +166,41 @@ fn interpret_annotation<'a>(
+     }
+ }
+ 
++/// Draw a form such as the appearance of an annotation, with `place` taking its space to the page's.
++pub fn draw_appearance<'a>(
++    stream: &Stream<'a>,
++    place: Affine,
++    resources: &Resources<'a>,
++    context: &mut Context<'a>,
++    device: &mut impl Device<'a>,
++) {
++    if let Some(form) = FormXObject::new(stream) {
++        context.save_state();
++        context.pre_concat_affine(place);
++        context.push_root_transform();
++        form.draw(resources, context, device);
++        context.pop_root_transform();
++        context.restore_state(device);
++    }
++}
++
++/// Draw content that is not part of the file, with `place` taking its space to the page's.
++pub fn draw_content<'a>(
++    content: &[u8],
++    place: Affine,
++    resources: &Resources<'a>,
++    context: &mut Context<'a>,
++    device: &mut impl Device<'a>,
++) {
++    context.path_mut().truncate(0);
++    context.save_state();
++    context.pre_concat_affine(place);
++    context.push_root_transform();
++    interpret(TypedIter::new(content), resources, context, device);
++    context.pop_root_transform();
++    context.restore_state(device);
++}
++
+ fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
+     match annot.get::<Dict<'_>>(AP)?.get::<Object<'_>>(N)? {
+         Object::Stream(stream) => Some(stream),
+diff --git a/src/interpret/text.rs b/src/interpret/text.rs
+index 893118f..f1713eb 100644
+--- a/src/interpret/text.rs
++++ b/src/interpret/text.rs
+@@ -45,13 +45,19 @@ pub(crate) fn append_text_string<'a>(
+         if show_glyphs && ctx.ocg_state.is_visible() {
+             let origin_displacement = font.origin_displacement(code);
+             let glyph_id = font.map_code(code);
+-            let transform = ctx.text_state().full_transform()
++            let pen = ctx.text_state().full_transform();
++            let transform = pen
+                 * Affine::scale(1.0 / UNITS_PER_EM as f64)
+                 * Affine::translate(origin_displacement)
+                 * Affine::scale_non_uniform(font.glyph_stretch(glyph_id, code), 1.0);
+             let glyph = get_glyph(&font, glyph_id, code, ctx, resources);
+ 
+-            ctx.glyph_scratch.push(PositionedGlyph { glyph, transform });
++            ctx.glyph_scratch.push(PositionedGlyph {
++                glyph,
++                transform,
++                pen,
++                advance: font.code_advance(code) / UNITS_PER_EM as f64,
++            });
+         }
+ 
+         ctx.text_state_mut().apply_code_advance(code);
+diff --git a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
+index 8ecb38a..133d468 100644
+--- a/src/x_object/decode/image.rs
++++ b/src/x_object/decode/image.rs
+@@ -1,5 +1,5 @@
+ use super::mask::decode_mask;
+-use super::{DecodeContext, decode_context, decode_u8_samples, fix_image_length, unpack_samples};
++use super::{DecodeContext, decode_context, decode_u8_samples, fix_image_length, shrink_bits, unpack_samples};
+ use crate::color::{ColorComponents, ToLuma, ToRgb};
+ use crate::interpret::state::ActiveTransferFunction;
+ use crate::x_object::image::ImageXObject;
+@@ -57,6 +57,27 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
+             return None;
+         }
+ 
++        // Only plain gray: the mean of two colors of another space is not the color of their mean, and masks have to fit the picture.
++        let dict = self.obj.stream.dict();
++        if self.ctx.color_space.is_device_gray()
++            && self.obj.transfer_function.is_none()
++            && !dict.contains_key(SMASK)
++            && !dict.contains_key(MASK)
++            && matches!(self.ctx.decode_arr.as_slice(), [(0.0, 1.0)] | [(1.0, 0.0)])
++            && let Some(mut data) = shrink_bits(&mut self.ctx, self.target_dimension)
++        {
++            if self.ctx.decode_arr[0].0 == 1.0 {
++                data.iter_mut().for_each(|value| *value = 255 - *value);
++            }
++            return Some(ImageData::Luma(LumaData {
++                data,
++                width: self.ctx.width,
++                height: self.ctx.height,
++                interpolate: self.obj.interpolate,
++                scale_factors: self.ctx.scale_factors,
++            }));
++        }
++
+         let component_ranges = self.ctx.color_space.component_ranges();
+         let default_decode = self
+             .ctx
+@@ -147,6 +168,24 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
+             }));
+         }
+ 
++        // With one component there are 256 colors at most, and often they are all gray.
++        if num_components == 1 && components.len() > 4096 {
++            let mut colors = vec![[0; 3]; 256];
++            let values: Vec<u8> = (0..=255).collect();
++            self.ctx.color_space.convert(&values, colors.as_flattened_mut())?;
++            if let Some(transfer_function) = &self.obj.transfer_function {
++                transfer_function.apply_to(colors.as_flattened_mut());
++            }
++            let (width, height) = (self.ctx.width, self.ctx.height);
++            let (interpolate, scale_factors) = (self.obj.interpolate, self.ctx.scale_factors);
++            if colors.iter().all(|c| c[0] == c[1] && c[1] == c[2]) {
++                components.iter_mut().for_each(|value| *value = colors[*value as usize][0]);
++                return Some(ImageData::Luma(LumaData { data: components, width, height, interpolate, scale_factors }));
++            }
++            let data = components.iter().map(|value| colors[*value as usize]).collect::<Vec<_>>().into_flattened();
++            return Some(ImageData::Rgb(RgbData { data, width, height, interpolate, scale_factors }));
++        }
++
+         let mut rgb_data = self.convert_to_rgb(components)?;
+ 
+         self.apply_transfer_function(&mut rgb_data);
+diff --git a/src/x_object/decode/mask.rs b/src/x_object/decode/mask.rs
+index 581bac6..66dd1fe 100644
+--- a/src/x_object/decode/mask.rs
++++ b/src/x_object/decode/mask.rs
+@@ -1,4 +1,4 @@
+-use super::{DecodeContext, decode_context, fix_image_length, unpack_samples};
++use super::{DecodeContext, decode_context, fix_image_length, shrink_bits, unpack_samples};
+ use crate::LumaData;
+ use crate::function::interpolate;
+ use crate::x_object::image::{ImageKind, ImageXObject};
+@@ -24,13 +24,24 @@ pub(crate) fn decode_mask(
+     obj: &ImageXObject<'_>,
+     target_dimension: Option<(u32, u32)>,
+ ) -> Option<DecodedMask> {
+-    let ctx = decode_context(obj, target_dimension)?;
+-    let width = ctx.width;
+-    let scale_factors = ctx.scale_factors;
++    let mut ctx = decode_context(obj, target_dimension)?;
+ 
+     // Stencil masks use 1 for painted, the inverse of soft masks.
+     let invert = obj.kind == ImageKind::StencilMask;
+-    let (data, height) = decode_mask_data(ctx, invert)?;
++    let shrunk = if ctx.color_space.num_components() == 1 && matches!(ctx.decode_arr.as_slice(), [(0.0, 1.0)] | [(1.0, 0.0)]) {
++        shrink_bits(&mut ctx, target_dimension)
++    } else {
++        None
++    };
++    let (width, scale_factors) = (ctx.width, ctx.scale_factors);
++    let (data, height) = if let Some(mut data) = shrunk {
++        if invert ^ (ctx.decode_arr[0].0 == 1.0) {
++            data.iter_mut().for_each(|value| *value = 255 - *value);
++        }
++        (data, ctx.height)
++    } else {
++        decode_mask_data(ctx, invert)?
++    };
+ 
+     Some(DecodedMask {
+         luma: LumaData {
+diff --git a/src/x_object/decode/mod.rs b/src/x_object/decode/mod.rs
+index e7614da..7c98a33 100644
+--- a/src/x_object/decode/mod.rs
++++ b/src/x_object/decode/mod.rs
+@@ -36,8 +36,13 @@ fn decode_context<'a>(
+     let color_space = obj.color_space.clone();
+     let is_indexed = obj.color_space.as_ref().is_some_and(|cs| cs.is_indexed());
+ 
++    // Asking for a scan as if it were indexed keeps its pixels single bits, which `shrink_bits` wants.
++    let keep_bits = dict_bpc == Some(1)
++        && color_space.as_ref().is_some_and(|c| c.is_device_gray())
++        && target_dimension.is_some_and(|target| shrink_side(obj.width(), obj.height(), target).is_some());
++
+     let decode_params = ImageDecodeParams {
+-        is_indexed,
++        is_indexed: is_indexed || keep_bits,
+         bpc: dict_bpc,
+         num_components: color_space.as_ref().map(|c| c.num_components()),
+         target_dimension,
+@@ -384,3 +389,74 @@ fn for_each_sample(
+ 
+     Some(())
+ }
++
++fn shrink_side(width: u32, height: u32, target: (u32, u32)) -> Option<usize> {
++    match (width / target.0.max(1)).min(height / target.1.max(1)) {
++        12.. => Some(4),
++        6.. => Some(2),
++        _ => None,
++    }
++}
++
++/// Makes a picture of single bits smaller right away when it is shown at less than a sixth of its size, as a byte for each pixel of a scan
++/// that large takes very long: each byte is the mean of `side` by `side` bits, 255 for all set. Two thirds of the shrinking is left to do.
++fn shrink_bits(ctx: &mut DecodeContext<'_>, target: Option<(u32, u32)>) -> Option<Vec<u8>> {
++    let side = shrink_side(ctx.width, ctx.height, target?)?;
++    let row_bytes = ctx.width.div_ceil(8) as usize;
++    if ctx.bits_per_component != 1 || ctx.decoded.data.len() < row_bytes * ctx.height as usize {
++        return None;
++    }
++
++    // How many bits of each group of a byte are set.
++    let mut counts = [[0_u8; 4]; 256];
++    for (byte, groups) in counts.iter_mut().enumerate() {
++        for (i, group) in groups.iter_mut().take(8 / side).enumerate() {
++            *group = ((byte >> (8 - side * (i + 1))) & ((1 << side) - 1)).count_ones() as u8;
++        }
++    }
++
++    let (width, height) = (ctx.width.div_ceil(side as u32), ctx.height.div_ceil(side as u32));
++    let mut out = vec![0; width as usize * height as usize];
++    let lines = ctx.decoded.data.chunks(row_bytes * side).take(height as usize);
++    for (rows, out) in lines.zip(out.chunks_exact_mut(width as usize)) {
++        for row in rows.chunks_exact(row_bytes) {
++            if side == 2 {
++                add_counts::<4>(row, out, &counts);
++            } else {
++                add_counts::<2>(row, out, &counts);
++            }
++        }
++        let bits = (rows.len() / row_bytes * side) as u32;
++        let gain = 255 * 256 / bits;
++        for value in out.iter_mut() {
++            *value = ((u32::from(*value) * gain + 255) >> 8) as u8;
++        }
++        // The last group of a line may reach beyond the picture.
++        let rest = ctx.width as usize % side;
++        if rest > 0 {
++            let last = out.last_mut()?;
++            *last = (u32::from(*last) * side as u32 / rest as u32).min(255) as u8;
++        }
++    }
++
++    ctx.scale_factors.0 *= ctx.width as f32 / width as f32;
++    ctx.scale_factors.1 *= ctx.height as f32 / height as f32;
++    ctx.width = width;
++    ctx.height = height;
++
++    Some(out)
++}
++
++fn add_counts<const N: usize>(row: &[u8], out: &mut [u8], counts: &[[u8; 4]; 256]) {
++    let (groups, rest) = out.as_chunks_mut::<N>();
++    for (group, byte) in groups.iter_mut().zip(row) {
++        for (value, count) in group.iter_mut().zip(&counts[*byte as usize]) {
++            *value += count;
++        }
++    }
++    if let Some(byte) = row.get(groups.len()) {
++        for (value, count) in rest.iter_mut().zip(&counts[*byte as usize]) {
++            *value += count;
++        }
++    }
++}
+diff --git a/src/x_object/mod.rs b/src/x_object/mod.rs
+index 8fcc59b..10fec97 100644
+--- a/src/x_object/mod.rs
++++ b/src/x_object/mod.rs
+@@ -59,7 +59,7 @@ impl<'a> XObject<'a> {
+     }
+ }
+ 
+-fn xobject_oc(dict: &Dict<'_>, context: &mut Context<'_>) -> bool {
++pub(crate) fn xobject_oc(dict: &Dict<'_>, context: &mut Context<'_>) -> bool {
+     let Some(oc_dict) = dict.get::<Dict<'_>>(OC) else {
+         return false;
+     };
