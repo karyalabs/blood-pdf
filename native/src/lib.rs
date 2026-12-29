@@ -17,6 +17,7 @@ mod raster;
 mod said;
 mod scale;
 mod script;
+mod seal;
 mod stroke;
 mod typeset;
 mod work;

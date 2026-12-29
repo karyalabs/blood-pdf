@@ -28,7 +28,7 @@ pub struct Edits<'a> {
 
 impl<'a> Edits<'a> {
     pub fn new(pdf: &'a Pdf, settings: &InterpreterSettings) -> Result<Self, EditError> {
-        Ok(Self { pdf, settings: settings.clone(), update: Update::new(pdf)?, work: None, marks: BTreeSet::new(), pages: BTreeMap::new() })
+        Ok(Self { pdf, settings: settings.clone(), update: Update::new(pdf), work: None, marks: BTreeSet::new(), pages: BTreeMap::new() })
     }
 
     /// Like [`Edits::new`], with the form's scripts at work: those for the moment a document is opened run here, and then those that go
@@ -182,10 +182,12 @@ impl<'a> Edits<'a> {
     }
 
     /// A copy of the file with the changes: the original byte for byte, and what changed after it.
-    pub fn save(mut self) -> Result<Vec<u8>, EditError> {
+    /// Encrypted like the original, if that is.
+    pub fn save(&self) -> Result<Vec<u8>, EditError> {
         if self.update.is_empty() && self.pages.is_empty() {
             return Ok(self.pdf.data().as_ref().to_vec());
         }
+        let mut update = self.update.clone();
         for (page, all) in &self.pages {
             let raw = self.pdf.pages()[*page].raw();
             let id = raw.obj_id().ok_or(EditError::Damaged)?;
@@ -197,21 +199,25 @@ impl<'a> Edits<'a> {
                 }
             }
             out.push(b']');
-            set(self.update.entries(id.obj_number, id.gen_number, Some(raw.clone())), "Annots", Some(out));
+            set(update.entries(id.obj_number, id.gen_number, Some(raw.clone())), "Annots", Some(out));
         }
         // The drawings are made from the file as it will be.
-        let file = self.update.file();
-        let pdf = Pdf::new(file).map_err(|_| EditError::Damaged)?;
+        let open = |update: &Update<'a>| self.pdf.reopen(update.file()?).map_err(|_| EditError::Damaged);
+        let mut pdf = open(&update)?;
+        if pdf.pages().len() != self.pdf.pages().len() {
+            list_pages(&mut update, self.pdf)?;
+            pdf = open(&update)?;
+        }
         if pdf.pages().len() != self.pdf.pages().len() {
             return Err(EditError::Damaged);
         }
         let mut form = Form::new(&pdf, FormFonts::default(), self.settings.clone());
         let (mut fields, mut undrawn) = (BTreeSet::new(), false);
-        if let Some(work) = self.work {
-            (fields, undrawn, form.formats) = (work.redraw, work.undrawn, work.formats);
+        if let Some(work) = &self.work {
+            (fields, undrawn, form.formats) = (work.redraw.clone(), work.undrawn, work.formats.clone());
         }
         for (num, field) in fields.iter().map(|n| (*n, true)).chain(self.marks.iter().map(|n| (*n, false))) {
-            let generation = self.update.generation(num);
+            let generation = update.generation(num);
             let a = follow(&pdf, ObjRef::new(num, generation)).ok_or(EditError::Damaged)?;
             if !field && a.contains_key("AP") {
                 continue;
@@ -225,14 +231,32 @@ impl<'a> Edits<'a> {
                 undrawn = true;
             }
             let (head, data) = drawing(&a, look, field);
-            let n = self.update.add_stream(head, data);
-            let entries = self.update.entries(num, generation, None);
+            let n = update.add_stream(head, data);
+            let entries = update.entries(num, generation, None);
             set(entries, "AP", Some(format!("<</N {n} 0 R>>").into_bytes()));
             set(entries, "AS", None);
         }
-        note_changes(&mut self.update, self.pdf, undrawn);
-        Ok(self.update.file())
+        note_changes(&mut update, self.pdf, undrawn);
+        update.file()
     }
+}
+
+/// Writes a new page tree, for a file whose own does not lead to the pages that were found in it.
+fn list_pages<'a>(update: &mut Update<'a>, pdf: &'a Pdf) -> Result<(), EditError> {
+    let tree = update.new_number();
+    let mut kids = b"[".to_vec();
+    for page in pdf.pages().iter() {
+        let id = page.raw().obj_id().ok_or(EditError::Damaged)?;
+        set(update.entries(id.obj_number, id.gen_number, Some(page.raw().clone())), "Parent", Some(format!("{tree} 0 R").into_bytes()));
+        kids.extend(format!("{} {} R ", id.obj_number, id.gen_number).as_bytes());
+    }
+    kids.push(b']');
+    let count = pdf.pages().len().to_string().into_bytes();
+    *update.entries(tree, 0, None) = vec![("Type", Some(b"/Pages".to_vec())), ("Count", Some(count)), ("Kids", Some(kids))];
+    let root = pdf.xref().root_id();
+    let dict = follow(pdf, ObjRef::new(root.obj_number, root.gen_number)).ok_or(EditError::Damaged)?;
+    set(update.entries(root.obj_number, root.gen_number, Some(dict)), "Pages", Some(format!("{tree} 0 R").into_bytes()));
+    Ok(())
 }
 
 /// The entries and the content of a form that draws `look`.

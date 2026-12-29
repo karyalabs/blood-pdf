@@ -1,0 +1,345 @@
+diff --git a/src/crypto/aes.rs b/src/crypto/aes.rs
+index 17555f4..86228b5 100644
+--- a/src/crypto/aes.rs
++++ b/src/crypto/aes.rs
+@@ -1,4 +1,5 @@
+ //! Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/crypto.js>.
++#![allow(missing_docs)]
+ 
+ // TODO: Explore performance improvements.
+ 
+@@ -282,15 +283,15 @@ impl AESCore {
+ }
+ 
+ #[derive(Clone)]
+-pub(crate) struct AESCipher<const KEY_SIZE: usize, const ROUNDS: usize> {
++pub struct AESCipher<const KEY_SIZE: usize, const ROUNDS: usize> {
+     round_keys: [[u8; 16]; ROUNDS],
+ }
+ 
+-pub(crate) type AES128Cipher = AESCipher<16, 11>;
+-pub(crate) type AES256Cipher = AESCipher<32, 15>;
++pub type AES128Cipher = AESCipher<16, 11>;
++pub type AES256Cipher = AESCipher<32, 15>;
+ 
+ impl<const KEY_SIZE: usize, const ROUNDS: usize> AESCipher<KEY_SIZE, ROUNDS> {
+-    pub(crate) fn new(key: &[u8]) -> Option<Self> {
++    pub fn new(key: &[u8]) -> Option<Self> {
+         if key.len() != KEY_SIZE {
+             return None;
+         }
+@@ -363,7 +364,7 @@ impl<const KEY_SIZE: usize, const ROUNDS: usize> AESCipher<KEY_SIZE, ROUNDS> {
+         }
+     }
+ 
+-    pub(crate) fn encrypt_block(&self, input: &[u8; 16]) -> [u8; 16] {
++    pub fn encrypt_block(&self, input: &[u8; 16]) -> [u8; 16] {
+         let mut state = *input;
+ 
+         AESCore::add_round_key(&mut state, &self.round_keys[0]);
+@@ -383,7 +384,7 @@ impl<const KEY_SIZE: usize, const ROUNDS: usize> AESCipher<KEY_SIZE, ROUNDS> {
+         state
+     }
+ 
+-    pub(crate) fn decrypt_block(&self, input: &[u8; 16]) -> [u8; 16] {
++    pub fn decrypt_block(&self, input: &[u8; 16]) -> [u8; 16] {
+         let mut state = *input;
+ 
+         let main_rounds = ROUNDS - 1;
+@@ -404,7 +405,7 @@ impl<const KEY_SIZE: usize, const ROUNDS: usize> AESCipher<KEY_SIZE, ROUNDS> {
+         state
+     }
+ 
+-    pub(crate) fn encrypt_cbc(&self, data: &[u8], iv: &[u8; 16]) -> Vec<u8> {
++    pub fn encrypt_cbc(&self, data: &[u8], iv: &[u8; 16]) -> Vec<u8> {
+         let mut result = Vec::new();
+         let mut current_iv = *iv;
+ 
+@@ -428,7 +429,7 @@ impl<const KEY_SIZE: usize, const ROUNDS: usize> AESCipher<KEY_SIZE, ROUNDS> {
+         result
+     }
+ 
+-    pub(crate) fn decrypt_cbc(&self, data: &[u8], iv: &[u8; 16], unpad: bool) -> Vec<u8> {
++    pub fn decrypt_cbc(&self, data: &[u8], iv: &[u8; 16], unpad: bool) -> Vec<u8> {
+         let mut result = Vec::new();
+         let mut prev_block = *iv;
+ 
+diff --git a/src/crypto/md5.rs b/src/crypto/md5.rs
+index cf92b84..982657d 100644
+--- a/src/crypto/md5.rs
++++ b/src/crypto/md5.rs
+@@ -1,4 +1,5 @@
+ //! Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/calculate_md5.js>.
++#![allow(missing_docs)]
+ 
+ use alloc::vec::Vec;
+ 
+@@ -19,7 +20,7 @@ const CONSTANTS: [u32; 64] = [
+     0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+ ];
+ 
+-pub(crate) fn calculate(data: &[u8]) -> [u8; 16] {
++pub fn calculate(data: &[u8]) -> [u8; 16] {
+     let mut state = [
+         0x67452301_u32,
+         0xefcdab89_u32,
+diff --git a/src/crypto/mod.rs b/src/crypto/mod.rs
+index 573f48f..aafc1be 100644
+--- a/src/crypto/mod.rs
++++ b/src/crypto/mod.rs
+@@ -12,12 +12,12 @@ use crate::sync::HashMap;
+ use alloc::vec::Vec;
+ use core::ops::{Deref, RangeInclusive};
+ 
+-mod aes;
+-mod md5;
++pub mod aes;
++pub mod md5;
+ mod rc4;
+-mod sha256;
+-mod sha384;
+-mod sha512;
++pub mod sha256;
++pub mod sha384;
++pub mod sha512;
+ 
+ /// An error that occurred during decryption.
+ #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+@@ -43,7 +43,7 @@ impl core::fmt::Display for DecryptionError {
+ impl core::error::Error for DecryptionError {}
+ 
+ #[derive(Debug, Clone)]
+-pub(crate) struct Decryptor {
++pub struct Decryptor {
+     key: Vec<u8>,
+     strings: Cipher,
+     streams: Cipher,
+@@ -60,6 +60,45 @@ pub(crate) enum DecryptionTarget<'a> {
+ }
+ 
+ impl Decryptor {
++    /// Encrypts everything with AES and this key of 32 bytes.
++    pub fn aes256(key: &[u8]) -> Self {
++        Self {
++            key: key.to_vec(),
++            strings: Cipher::Aes256,
++            streams: Cipher::Aes256,
++            crypt_filters: HashMap::new(),
++            plain_metadata: false,
++            metadata_id: None,
++        }
++    }
++
++    /// Whether the document's metadata stays in the clear.
++    pub fn plain_metadata(&self) -> bool {
++        self.plain_metadata
++    }
++
++    /// The reverse of `decrypt`, for a string or a stream without a crypt filter of its own.
++    pub fn encrypt(
++        &self,
++        id: ObjectIdentifier,
++        data: &[u8],
++        is_string: bool,
++        iv: [u8; 16],
++    ) -> Vec<u8> {
++        let with_iv = |body: Vec<u8>| [&iv[..], &body].concat();
++
++        match if is_string { self.strings } else { self.streams } {
++            Cipher::Identity => data.to_vec(),
++            Cipher::Rc4 => Rc4::new(&self.object_key(id, false)).decrypt(data),
++            Cipher::Aes128 => AES128Cipher::new(&self.object_key(id, true))
++                .map(|c| with_iv(c.encrypt_cbc(data, &iv)))
++                .unwrap_or_default(),
++            Cipher::Aes256 => AES256Cipher::new(&self.key)
++                .map(|c| with_iv(c.encrypt_cbc(data, &iv)))
++                .unwrap_or_default(),
++        }
++    }
++
+     pub(crate) fn new(
+         dict: &Dict<'_>,
+         id: &[u8],
+@@ -358,7 +397,8 @@ fn file_key_rev56(
+     Ok(cipher.decrypt_cbc(&encrypted_key, &[0; 16], false))
+ }
+ 
+-fn hash_rev56(
++/// The hash of a password in encryption of revision 5 and 6.
++pub fn hash_rev56(
+     password: &[u8],
+     salt: &[u8],
+     user_key: &[u8],
+diff --git a/src/crypto/sha256.rs b/src/crypto/sha256.rs
+index 06cfd8f..b387b21 100644
+--- a/src/crypto/sha256.rs
++++ b/src/crypto/sha256.rs
+@@ -1,4 +1,5 @@
+ //! Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/calculate_sha256.js>.
++#![allow(missing_docs)]
+ 
+ use alloc::vec;
+ 
+@@ -48,7 +49,7 @@ const fn little_sigma_1(x: u32) -> u32 {
+     rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10)
+ }
+ 
+-pub(crate) fn calculate(data: &[u8]) -> [u8; 32] {
++pub fn calculate(data: &[u8]) -> [u8; 32] {
+     let mut h = [
+         0x6a09e667_u32,
+         0xbb67ae85,
+diff --git a/src/crypto/sha384.rs b/src/crypto/sha384.rs
+index d046f46..34aace9 100644
+--- a/src/crypto/sha384.rs
++++ b/src/crypto/sha384.rs
+@@ -1,6 +1,7 @@
+ //! Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/calculate_sha_other.js>.
++#![allow(missing_docs)]
+ 
+-pub(crate) fn calculate(data: &[u8]) -> [u8; 48] {
++pub fn calculate(data: &[u8]) -> [u8; 48] {
+     let mut h = [
+         0xcbbb9d5dc1059ed8_u64,
+         0x629a292a367cd507,
+diff --git a/src/crypto/sha512.rs b/src/crypto/sha512.rs
+index 74130f7..db84f11 100644
+--- a/src/crypto/sha512.rs
++++ b/src/crypto/sha512.rs
+@@ -1,4 +1,5 @@
+ //! Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/calculate_sha_other.js>.
++#![allow(missing_docs)]
+ 
+ use alloc::vec;
+ 
+@@ -186,7 +187,7 @@ pub(super) fn calculate_with_initial_values(data: &[u8], h: &mut [u64; 8]) {
+     }
+ }
+ 
+-pub(crate) fn calculate(data: &[u8]) -> [u8; 64] {
++pub fn calculate(data: &[u8]) -> [u8; 64] {
+     let mut h = [
+         0x6a09e667f3bcc908_u64,
+         0xbb67ae8584caa73b,
+diff --git a/src/lib.rs b/src/lib.rs
+index c3b7f65..04cbf21 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -85,7 +85,8 @@ pub(crate) mod trivia;
+ pub(crate) mod util;
+ 
+ pub mod content;
+-mod crypto;
++#[doc(hidden)]
++pub mod crypto;
+ pub mod metadata;
+ pub mod object;
+ pub mod page;
+diff --git a/src/pdf.rs b/src/pdf.rs
+index 19ffcde..e1dd80e 100644
+--- a/src/pdf.rs
++++ b/src/pdf.rs
+@@ -56,8 +56,10 @@ impl Pdf {
+         data: impl Into<PdfData>,
+         password: &str,
+     ) -> Result<Self, LoadPdfError> {
+-        let data = data.into();
+-        let password = password.as_bytes();
++        Self::open(data.into(), password.as_bytes())
++    }
++
++    fn open(data: PdfData, password: &[u8]) -> Result<Self, LoadPdfError> {
+         let version = find_version(data.as_ref()).unwrap_or(PdfVersion::Pdf10);
+         let xref = match root_xref(data.clone(), password) {
+             Ok(x) => x,
+@@ -80,6 +82,11 @@ impl Pdf {
+         })
+     }
+ 
++    /// Reads another file with the password of this one.
++    pub fn reopen(&self, data: impl Into<PdfData>) -> Result<Self, LoadPdfError> {
++        Self::open(data.into(), self.xref.password())
++    }
++
+     /// Return the number of objects present in the PDF file.
+     pub fn len(&self) -> usize {
+         self.xref.len()
+diff --git a/src/xref.rs b/src/xref.rs
+index 13be4d8..349a9fc 100644
+--- a/src/xref.rs
++++ b/src/xref.rs
+@@ -262,6 +262,14 @@ impl XRef {
+         repaired: bool,
+         password: &[u8],
+     ) -> Result<Self, XRefError> {
++        // Where the trailer is in the data.
++        let trailer = match input {
++            XRefInput::TrailerDictData(d) => (d.as_ptr() as usize)
++                .checked_sub(data.as_ref().as_ptr() as usize)
++                .map(|start| start..start + d.len()),
++            XRefInput::RootRef(_) => None,
++        };
++
+         // The trailer can only be resolved once the xref exists.
+         let trailer_data = TrailerData::dummy();
+ 
+@@ -273,6 +281,7 @@ impl XRef {
+             metadata: Arc::new(Metadata::default()),
+             trailer_data,
+             password: password.to_vec(),
++            trailer,
+         })));
+ 
+         // Read the trailer twice so the catalog can be in an encrypted object stream.
+@@ -395,6 +404,43 @@ impl XRef {
+         self.trailer_data().root_ref
+     }
+ 
++    /// The trailer that led to the root dictionary, unless the file has none.
++    pub fn trailer(&self) -> Option<Dict<'_>> {
++        let Inner::Some(r) = &self.0 else { return None };
++        let data = r.data.get().as_ref().get(r.trailer.clone()?)?;
++        Reader::new(data).read_with_context::<Dict<'_>>(&ReaderContext::new(self, false))
++    }
++
++    /// What encrypts the file.
++    pub fn decryptor(&self) -> Option<&Decryptor> {
++        let Inner::Some(r) = &self.0 else { return None };
++        r.decryptor.as_deref()
++    }
++
++    /// The password that the file was opened with.
++    pub fn password(&self) -> &[u8] {
++        match &self.0 {
++            Inner::Dummy => &[],
++            Inner::Some(r) => &r.password,
++        }
++    }
++
++    /// Whether the tables of the file were wrong, so that its objects had to be searched for.
++    pub fn is_repaired(&self) -> bool {
++        let Inner::Some(r) = &self.0 else { return false };
++        r.map.get().repaired
++    }
++
++    /// All objects with their place: an offset and `None`, or the number of an object stream and the place in there.
++    pub fn places(&self) -> Vec<(ObjectIdentifier, usize, Option<u32>)> {
++        let Inner::Some(r) = &self.0 else { return vec![] };
++        let place = |(id, e): (&ObjectIdentifier, &EntryType)| match *e {
++            EntryType::Normal(offset) => (*id, offset, None),
++            EntryType::ObjStream(stream, index) => (*id, stream as usize, Some(index)),
++        };
++        r.map.get().xref_map.iter().map(place).collect()
++    }
++
+     /// Whether the PDF has optional content groups.
+     pub fn has_optional_content_groups(&self) -> bool {
+         match &self.0 {
+@@ -643,6 +689,7 @@ struct SomeRepr {
+     decryptor: Option<Arc<Decryptor>>,
+     has_ocgs: bool,
+     password: Vec<u8>,
++    trailer: Option<Range<usize>>,
+     trailer_data: TrailerData,
+ }
+ 
