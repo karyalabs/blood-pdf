@@ -401,7 +401,7 @@ fn last_table(data: &[u8]) -> Option<(usize, bool)> {
 }
 
 /// The document's properties, unless the end of the file is damaged.
-pub fn info_dict(pdf: &Pdf) -> Option<Dict<'_>> { follow(pdf, last_table(pdf.data().as_ref())?.2.get_ref("Info")?) }
+pub fn info_dict(pdf: &Pdf) -> Option<Dict<'_>> { follow(pdf, pdf.xref().trailer()?.get_ref("Info")?) }
 
 /// The dictionary `r` refers to.
 pub fn follow<'a>(pdf: &'a Pdf, r: ObjRef) -> Option<Dict<'a>> { pdf.xref().get::<Dict<'a>>(r.into()) }

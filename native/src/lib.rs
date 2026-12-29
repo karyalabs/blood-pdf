@@ -18,6 +18,7 @@ mod ops;
 mod places;
 mod px;
 mod raster;
+mod reading;
 mod said;
 mod scale;
 mod script;
@@ -28,6 +29,9 @@ mod work;
 /// Search, highlights and finding letters by their place are those of the Rust crate.
 #[path = "../../rust/src/text.rs"]
 mod text;
+#[allow(dead_code)]
+#[path = "../../rust/src/structure.rs"]
+mod structure;
 /// So are the types that say what a field or an annotation is. What reads them from the Blood engine's records is not used here.
 #[allow(dead_code)]
 #[path = "../../rust/src/annotate.rs"]
@@ -60,6 +64,8 @@ pub struct Cache<'a> {
     shared: Shared,
     /// The fonts of fields and comments whose drawing is written here.
     fonts: typeset::FormFonts<'a>,
+    /// The structure of the document, once a page's text was asked for.
+    tags: Option<reading::tags::Tags>,
 }
 
 pub struct Bitmap {
@@ -117,15 +123,22 @@ pub fn render_part<'a>(pdf: &'a Pdf, page: usize, part: Part, cache: &mut Cache<
     Some(Bitmap { pixels: draw.finish(), width: (x1 - x0) as u32, height: (y1 - y0) as u32 })
 }
 
-/// What page `page`, counted from 0, says, for selecting, copying and searching.
-pub fn page_text<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<PageText> {
+/// What page `page`, counted from 0, says, in the order it is drawn.
+fn said<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<said::Said> {
     let page = pdf.pages().get(page)?;
     let (w, h) = page.render_dimensions();
     let whole = kurbo::Rect::new(0.0, 0.0, w.into(), h.into());
     let mut context = Context::new(page.initial_transform(true).to_kurbo(), whole, &cache.read, page.xref(), settings.clone());
     let mut said = said::Said::new(whole);
     interpret_page(page, &mut context, &mut said);
-    Some(said.finish())
+    Some(said)
+}
+
+/// What page `page`, counted from 0, says, in reading order, for selecting, copying and searching.
+pub fn page_text<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<PageText> {
+    let said = said(pdf, page, cache, settings)?;
+    let tags = cache.tags.get_or_insert_with(|| reading::tags::Tags::read(pdf));
+    Some(reading::arrange(&said, tags, page).text())
 }
 
 /// The annotations of page `page`, counted from 0, in drawing order, with the answers to others among them. Links and form fields are

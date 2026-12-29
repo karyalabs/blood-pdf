@@ -302,12 +302,39 @@ index 401b017..e7e002a 100644
      pub(crate) fn num_states(&self) -> usize {
          self.stack.len()
      }
+diff --git a/src/device.rs b/src/device.rs
+index 0a87938..396502c 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -2,7 +2,7 @@ use crate::font::GlyphRun;
+ use crate::x_object::soft_mask::SoftMask;
+ use crate::{BlendMode, ClipPath, FillRule, Image};
+ use crate::{DrawMode, DrawProps, ImageDrawProps};
+-use hayro_syntax::object::Dict;
++use hayro_syntax::object::{Dict, ObjectIdentifier};
+ use kurbo::{BezPath, Rect, Shape};
+ 
+ /// A trait for a device that can be used to process PDF drawing instructions.
+@@ -46,6 +46,10 @@ pub trait Device<'a> {
+     }
+     /// Called at the start of a marked-content sequence with its tag and property list.
+     fn begin_marked_content(&mut self, _tag: &[u8], _properties: Option<&Dict<'_>>) {}
++    /// Called before the content of a form is drawn, with its number.
++    fn begin_form(&mut self, _id: Option<ObjectIdentifier>) {}
++    /// Called after it.
++    fn end_form(&mut self) {}
+     /// Called at the end of a marked content sequence (EMC).
+     fn end_marked_content(&mut self) {}
+ }
 diff --git a/src/font/mod.rs b/src/font/mod.rs
-index 52a8468..e584d9c 100644
+index 52a8468..874860c 100644
 --- a/src/font/mod.rs
 +++ b/src/font/mod.rs
-@@ -9,7 +9,7 @@ use crate::{CacheKey, InterpreterSettings, Paint};
+@@ -7,9 +7,10 @@ use crate::interpret::state::State;
+ use crate::util::hash128;
+ use crate::{CacheKey, InterpreterSettings, Paint};
  use hayro_cmap::{BfString, WritingMode};
++use hayro_syntax::object::Dict;
  use hayro_syntax::page::Resources;
  use hayro_syntax::xref::XRef;
 -use kurbo::{Affine, Rect};
@@ -315,7 +342,7 @@ index 52a8468..e584d9c 100644
  use std::ops::Deref;
  
  mod type3;
-@@ -50,6 +50,8 @@ impl Glyph<'_> {
+@@ -50,6 +51,8 @@ impl Glyph<'_> {
  pub struct PositionedGlyph<'a> {
      pub(crate) glyph: Glyph<'a>,
      pub(crate) transform: Affine,
@@ -324,7 +351,7 @@ index 52a8468..e584d9c 100644
  }
  
  impl PositionedGlyph<'_> {
-@@ -57,6 +59,16 @@ impl PositionedGlyph<'_> {
+@@ -57,6 +60,16 @@ impl PositionedGlyph<'_> {
      pub fn transform(&self) -> Affine {
          self.transform
      }
@@ -341,8 +368,24 @@ index 52a8468..e584d9c 100644
  }
  
  impl<'a> Deref for PositionedGlyph<'a> {
+@@ -71,9 +84,15 @@ impl<'a> Deref for PositionedGlyph<'a> {
+ pub struct GlyphRun<'run, 'a> {
+     pub(crate) glyphs: &'run [PositionedGlyph<'a>],
+     pub(crate) writing_mode: WritingMode,
++    pub(crate) font_dict: Option<&'run Dict<'a>>,
+ }
+ 
+ impl<'run, 'a> GlyphRun<'run, 'a> {
++    /// Return the dictionary of the font, if the page selected one that is there.
++    pub fn font_dict(&self) -> Option<&'run Dict<'a>> {
++        self.font_dict
++    }
++
+     /// Return the glyphs in the run.
+     pub fn glyphs(&self) -> &'run [PositionedGlyph<'a>] {
+         self.glyphs
 diff --git a/src/interpret/mod.rs b/src/interpret/mod.rs
-index 6fa25cd..bcbac48 100644
+index 6fa25cd..20eca6f 100644
 --- a/src/interpret/mod.rs
 +++ b/src/interpret/mod.rs
 @@ -48,8 +48,14 @@ pub struct InterpreterSettings {
@@ -419,8 +462,59 @@ index 6fa25cd..bcbac48 100644
                  } else {
                      context.ocg_state.begin_marked_content();
                  }
+@@ -497,10 +539,13 @@ pub fn interpret<'a>(
+             TypedInstruction::TextFont(t) => {
+                 let name = t.0;
+ 
++                let mut selected = None;
+                 let font = if let Some(font_dict) = font_dict_cache.get(name).cloned() {
++                    selected = Some(font_dict.clone());
+                     context.resolve_font(&font_dict)
+                 } else if let Some(font_dict) = resources.get_font(name) {
+                     font_dict_cache.insert(name.clone(), font_dict.clone());
++                    selected = Some(font_dict.clone());
+                     context.resolve_font(&font_dict)
+                 } else {
+                     context.fallback_font()
+@@ -508,6 +553,7 @@ pub fn interpret<'a>(
+ 
+                 context.text_state_mut().font_size = t.1.as_f32();
+                 context.text_state_mut().font = font;
++                context.text_state_mut().font_dict = selected;
+             }
+             TypedInstruction::ShowText(s) => {
+                 if context.text_state().font.is_none() {
+diff --git a/src/interpret/state.rs b/src/interpret/state.rs
+index e1bd58b..f8502d8 100644
+--- a/src/interpret/state.rs
++++ b/src/interpret/state.rs
+@@ -121,6 +121,8 @@ pub(crate) struct TextState<'a> {
+     pub(crate) horizontal_scaling: f32,
+     pub(crate) leading: f32,
+     pub(crate) font: Option<TextStateFont<'a>>,
++    /// What the page selected, for devices.
++    pub(crate) font_dict: Option<Dict<'a>>,
+     pub(crate) font_size: f32,
+     pub(crate) rise: f32,
+     pub(crate) render_mode: TextRenderingMode,
+@@ -218,6 +220,7 @@ impl Default for TextState<'_> {
+             horizontal_scaling: 100.0,
+             leading: 0.0,
+             font: None,
++            font_dict: None,
+             // Unspecified; defaulted to avoid an `Option`.
+             font_size: 1.0,
+             render_mode: TextRenderingMode::default(),
+@@ -357,6 +360,7 @@ pub(crate) fn handle_gs_single<'a>(
+             let font = context.resolve_font(&font_dict);
+             context.text_state_mut().font_size = size;
+             context.text_state_mut().font = font;
++            context.text_state_mut().font_dict = Some(font_dict);
+         }
+         "D" => {
+             let arr = dict.get::<Array<'_>>(key)?;
 diff --git a/src/interpret/text.rs b/src/interpret/text.rs
-index 893118f..f1713eb 100644
+index 893118f..8502814 100644
 --- a/src/interpret/text.rs
 +++ b/src/interpret/text.rs
 @@ -45,13 +45,19 @@ pub(crate) fn append_text_string<'a>(
@@ -445,6 +539,14 @@ index 893118f..f1713eb 100644
          }
  
          ctx.text_state_mut().apply_code_advance(code);
+@@ -88,6 +94,7 @@ pub(crate) fn show_glyph_run<'a>(ctx: &mut Context<'a>, device: &mut impl Device
+         let run = GlyphRun {
+             glyphs: &ctx.glyph_scratch,
+             writing_mode,
++            font_dict: ctx.text_state().font_dict.as_ref(),
+         };
+ 
+         let clip_path = if matches!(
 diff --git a/src/ocg.rs b/src/ocg.rs
 index 344c964..ca183d7 100644
 --- a/src/ocg.rs
@@ -748,6 +850,26 @@ index e7614da..7c98a33 100644
 +        }
 +    }
 +}
+diff --git a/src/x_object/form.rs b/src/x_object/form.rs
+index 37775ca..7a2f72d 100644
+--- a/src/x_object/form.rs
++++ b/src/x_object/form.rs
+@@ -108,6 +108,7 @@ impl<'a> FormXObject<'a> {
+             fill: FillRule::NonZero,
+         });
+ 
++        device.begin_form(self.dict.obj_id());
+         interpret(
+             iter,
+             self.resources.as_ref().unwrap_or(resources),
+@@ -115,6 +116,7 @@ impl<'a> FormXObject<'a> {
+             device,
+         );
+ 
++        device.end_form();
+         device.pop_clip();
+ 
+         if self.is_transparency_group {
 diff --git a/src/x_object/mod.rs b/src/x_object/mod.rs
 index 8fcc59b..ce8eb66 100644
 --- a/src/x_object/mod.rs
