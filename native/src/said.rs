@@ -1,13 +1,16 @@
 //! What a page says: every letter with its box and look, in the order the page draws them, with spaces and line ends where it only leaves
 //! room, and the marks around them. This is `render/textlayer.blood` and `render/marked.blood` in Rust. Text that runs from right to left
-//! stays in the order it is drawn in. `reading` puts it all in reading order.
+//! is put in the order it is read in at the end. `reading` puts the whole page in reading order.
+use crate::bidi::{Drawn, is_rtl, reading_order};
 use crate::file::{name, number, plain as plain_name, words};
+use crate::shapes;
 use crate::text::Rect;
 use hayro_interpret::font::GlyphRun;
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro_interpret::hayro_syntax::object::{Array, Dict, ObjectIdentifier, String as PdfString};
 use hayro_interpret::kurbo::{self, Affine, BezPath, Point};
 use hayro_interpret::{BlendMode, ClipPath, Device, DrawMode, DrawProps, Image, ImageDrawProps, SoftMask};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// A gap this wide, in ems, separates words.
@@ -63,6 +66,9 @@ pub struct Mark {
 
 pub struct Said {
     pub letters: Vec<Letter>,
+    /// Which glyph each came from; a ligature's share theirs.
+    glyphs: Vec<u32>,
+    glyph: u32,
     /// Number 0 stands for none.
     pub marks: Vec<Mark>,
     /// Where images are, with their marks.
@@ -73,6 +79,8 @@ pub struct Said {
     forms: Vec<Option<ObjectIdentifier>>,
     now: u32,
     styles: HashMap<ObjectIdentifier, u8>,
+    /// Where the last glyph began and ended.
+    begin: Point,
     end: Point,
     dir: kurbo::Vec2,
     em: f64,
@@ -94,12 +102,21 @@ fn name_style(font: &Dict<'_>) -> u8 {
 impl Said {
     pub fn new(page: kurbo::Rect) -> Said {
         Said {
-            letters: vec![], marks: vec![Mark::default()], images: vec![], page, open: vec![], forms: vec![], now: 0, styles: HashMap::new(),
-            end: Point::ZERO, dir: kurbo::Vec2::new(1.0, 0.0), em: 0.0, blank: true,
+            letters: vec![], glyphs: vec![], glyph: 0, marks: vec![Mark::default()], images: vec![], page, open: vec![], forms: vec![], now: 0,
+            styles: HashMap::new(), begin: Point::ZERO, end: Point::ZERO, dir: kurbo::Vec2::new(1.0, 0.0), em: 0.0, blank: true,
+        }
+    }
+
+    /// Puts text that runs from right to left in the order it is read.
+    pub fn finish(&mut self) {
+        let drawn: Vec<_> = self.letters.iter().zip(&self.glyphs).map(|(l, &glyph)| Drawn { c: l.c, glyph, x0: l.at.x0, x1: l.at.x1 }).collect();
+        if let Some(order) = reading_order(&drawn) {
+            self.letters = order.into_iter().map(|(i, c)| Letter { c, ..self.letters[i] }).collect();
         }
     }
 
     fn push(&mut self, c: char, at: kurbo::Rect, look: Look) {
+        self.glyphs.push(self.glyph);
         self.letters.push(Letter { c, at: Rect { x0: at.x0 as f32, y0: at.y0 as f32, x1: at.x1 as f32, y1: at.y1 as f32 }, look });
     }
 
@@ -108,6 +125,27 @@ impl Said {
         self.letters.iter().rev().take(LOOK_BACK).any(|l| {
             l.c == c && l.at.x1 > l.at.x0 && (f64::from(l.at.x0) - at.x0).abs() < near && (f64::from(l.at.y0) - at.y0).abs() < near
         })
+    }
+
+    /// Joins glyph `c`, in the box `at`, with the last letter when one is an accent over or under the other. That letter then stands for
+    /// both, in the letter's box.
+    fn join_accent(&mut self, c: char, at: kurbo::Rect, look: Look) -> bool {
+        let Some(&Letter { c: last, at: r, look: before }) = self.letters.last() else { return false };
+        let was = kurbo::Rect::new(r.x0.into(), r.y0.into(), r.x1.into(), r.y1.into());
+        let (whole, mark, letter, look) = match (shapes::accented(last, c), shapes::accented(c, last)) {
+            (Some(whole), _) => (whole, was, at, look),
+            (_, Some(whole)) => (whole, at, was, before),
+            _ => return false,
+        };
+        // The middle of the accent lies within the letter, and the two are about as high.
+        let mid = mark.center();
+        if mid.x <= letter.x0 || mid.x >= letter.x1 || mid.y <= letter.y0 || mid.y >= letter.y1 {
+            return false;
+        }
+        self.letters.pop();
+        self.glyphs.pop();
+        self.push(whole, letter, look);
+        true
     }
 
     fn style(&mut self, font: Option<&Dict<'_>>) -> u8 {
@@ -134,8 +172,13 @@ impl Said {
             whole = Rect { x0: whole.x0.min(l.at.x0), y0: whole.y0.min(l.at.y0), x1: whole.x1.max(l.at.x1), y1: whole.y1.max(l.at.y1) };
         }
         self.letters.truncate(from);
+        self.glyphs.truncate(from);
+        self.glyph += 1;
         let look = Look { mark, ..first.look };
-        spread(said, whole, |c, at| self.letters.push(Letter { c, at, look }));
+        spread(said, whole, |c, at| {
+            self.letters.push(Letter { c, at, look });
+            self.glyphs.push(self.glyph);
+        });
     }
 
     /// Adds a glyph that stands for `said`. `tf` takes ems from where the pen is to the page, and `advance` is how far the pen goes.
@@ -154,6 +197,7 @@ impl Said {
         let start = tf * Point::ZERO;
         let end = tf * advance.to_point();
         let blank = said.chars().all(char::is_whitespace);
+        let rtl = is_rtl(first);
         let look = Look { em: em as f32, base: start.y as f32, style, flat: !vertical && dir.y.abs() < 0.02, mark: self.now };
         if !self.letters.is_empty() {
             let size = em.max(self.em);
@@ -162,16 +206,31 @@ impl Said {
             if (ahead < -0.02 || aside > 0.02) && self.drawn_before(first, whole, em * 0.1) {
                 return;
             }
+            // An accent and its letter are drawn over each other.
+            if ahead < -0.1 && !vertical && said.len() == first.len_utf8() && self.join_accent(first, whole, look) {
+                if (end - self.end).dot(dir) > 0.0 {
+                    self.end = end;
+                }
+                return;
+            }
             let gap = kurbo::Rect::from_points(self.end, self.end);
-            if dir.dot(self.dir) < 0.9 || aside > LINE_STEP || ahead < -BACK_STEP {
+            // Arabic and Hebrew drawn in reading order go back by the width of each glyph.
+            let before = (self.begin - end).dot(dir) / size;
+            let after_rtl = self.blank || self.letters.last().is_some_and(|l| is_rtl(l.c));
+            let onward = (rtl || blank) && ahead < 0.0 && before > -0.3 && before < 2.0 && after_rtl;
+            self.glyph += 1;
+            if dir.dot(self.dir) < 0.9 || aside > LINE_STEP || (ahead < -BACK_STEP && !onward) {
                 self.push('\n', gap, look);
-            } else if ahead > WORD_GAP && !self.blank && !blank {
+                self.blank = true;
+            } else if (if onward { before } else { ahead }) > WORD_GAP && !self.blank && !blank {
                 self.push(' ', gap, look);
             }
         }
         // The letters of a ligature share its box.
-        let n = said.chars().count() as f64;
-        for (k, c) in said.chars().enumerate() {
+        self.glyph += 1;
+        let n = said.chars().count();
+        for (i, c) in said.chars().enumerate() {
+            let (k, n) = (if rtl { n - 1 - i } else { i }, n as f64);
             let (from, to) = (k as f64 / n, (k as f64 + 1.0) / n);
             let mut part = area;
             if vertical {
@@ -181,7 +240,7 @@ impl Said {
             }
             self.push(if c < ' ' { ' ' } else { c }, tf.transform_rect_bbox(part), look);
         }
-        (self.blank, self.end, self.dir, self.em) = (blank, end, dir, em);
+        (self.blank, self.begin, self.end, self.dir, self.em) = (blank, start, end, dir, em);
     }
 }
 
@@ -193,16 +252,19 @@ pub fn spread(said: &str, whole: Rect, mut put: impl FnMut(char, Rect)) {
     }
 }
 
-/// The letters of a ligature that is a character of its own.
-fn plain(said: &str) -> &str {
-    match said {
-        "\u{fb00}" => "ff",
-        "\u{fb01}" => "fi",
-        "\u{fb02}" => "fl",
-        "\u{fb03}" => "ffi",
-        "\u{fb04}" => "ffl",
-        _ => said,
+/// `said` with ligatures and ready-made shapes as their letters.
+fn plain(said: &str) -> Cow<'_, str> {
+    if said.chars().all(|c| shapes::plain(c).is_none()) {
+        return Cow::Borrowed(said);
     }
+    let mut out = String::new();
+    for c in said.chars() {
+        match shapes::plain(c) {
+            Some(letters) => out.extend(letters),
+            None => out.push(c),
+        }
+    }
+    Cow::Owned(out)
 }
 
 impl<'a> Device<'a> for Said {
@@ -218,7 +280,7 @@ impl<'a> Device<'a> for Said {
                 // What the file does not tell still takes its place.
                 None => "\u{fffd}",
             };
-            self.add(plain(said), props.transform * g.pen(), g.advance(), vertical, style);
+            self.add(&plain(said), props.transform * g.pen(), g.advance(), vertical, style);
         }
     }
 
@@ -282,9 +344,10 @@ mod tests {
         for (word, x, y) in words {
             for (i, c) in word.chars().enumerate() {
                 let tf = Affine::new([10.0, 0.0, 0.0, -10.0, x + 5.0 * i as f64, *y]);
-                s.add(plain(&c.to_string()), tf, kurbo::Vec2::new(0.5, 0.0), false, 0);
+                s.add(&plain(&c.to_string()), tf, kurbo::Vec2::new(0.5, 0.0), false, 0);
             }
         }
+        s.finish();
         s
     }
 
@@ -301,6 +364,29 @@ mod tests {
     fn a_shadow_is_not_said_twice() {
         assert_eq!(text(&say(&[("bold", 10.0, 20.0), ("bold", 10.3, 20.0), ("er", 30.3, 20.0)])), "bolder");
         assert_eq!(text(&say(&[("aa", 10.0, 20.0)])), "aa");
+    }
+
+    #[test]
+    fn right_to_left_text_is_read_the_same_however_it_is_drawn() {
+        let (across, back) = (say(&[("גבא", 10.0, 20.0)]), say(&[("א", 20.0, 20.0), ("ב", 15.0, 20.0), ("ג", 10.0, 20.0)]));
+        assert_eq!([text(&across), text(&back)], ["אבג"; 2]);
+        // The boxes go with their letters.
+        assert_eq!((across.letters[0].at.x0, across.letters[2].at.x0), (20.0, 10.0));
+        // Room between two letters is a space, drawn either way.
+        assert_eq!(text(&say(&[("ב", 10.0, 20.0), ("א", 20.0, 20.0)])), "א ב");
+        assert_eq!(text(&say(&[("א", 20.0, 20.0), ("ב", 10.0, 20.0)])), "א ב");
+        // Lam with alef in one glyph, then the final shape of meem.
+        assert_eq!(text(&say(&[("\u{fee2}\u{fefb}", 10.0, 20.0)])), "لام");
+    }
+
+    #[test]
+    fn accents_join_their_letters() {
+        for (first, then) in [("´", "e"), ("e", "´")] {
+            let t = say(&[(first, 10.0, 20.0), (then, 10.0, 20.0), ("t", 15.0, 20.0)]);
+            assert_eq!((text(&t).as_str(), t.letters[0].at.x1), ("ét", 15.0));
+        }
+        assert_eq!(text(&say(&[("¨", 10.0, 20.0), ("ı", 10.0, 20.0)])), "ï");
+        assert_eq!(text(&say(&[("´", 10.0, 20.0), ("x", 10.0, 20.0)])), "´x");
     }
 
     #[test]

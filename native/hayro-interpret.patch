@@ -271,10 +271,56 @@ index cebadd2..f327806 100644
          matches!(
              self.0.as_ref(),
 diff --git a/src/context.rs b/src/context.rs
-index 401b017..e7e002a 100644
+index 401b017..862ac19 100644
 --- a/src/context.rs
 +++ b/src/context.rs
-@@ -88,7 +88,9 @@ impl<'a> Context<'a> {
+@@ -19,8 +19,12 @@ use hayro_syntax::page::Resources;
+ use hayro_syntax::xref::XRef;
+ use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
+ use smallvec::smallvec;
++use std::sync::Arc;
++use std::sync::atomic::{AtomicU32, Ordering};
+ 
+-pub(crate) const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
++const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
++/// How much content within content within content a page may have. Few bytes that draw each other over and over would take forever.
++const MAX_NESTED: u32 = 200_000;
+ 
+ /// A cache shared by interpreter invocations on the same document.
+ // TODO: Cache keys are only unique within a document (streams, for example, are keyed by
+@@ -29,6 +33,7 @@ pub(crate) const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
+ pub struct InterpreterCache<'a> {
+     pub(crate) font_cache: FontCache<'a>,
+     pub(crate) object_cache: Cache,
++    nested: Arc<AtomicU32>,
+ }
+ 
+ impl<'a> Default for InterpreterCache<'a> {
+@@ -43,8 +48,15 @@ impl<'a> InterpreterCache<'a> {
+         Self {
+             font_cache: FontCache::new(),
+             object_cache: Cache::new(),
++            nested: Arc::default(),
+         }
+     }
++
++    /// Whether content may be drawn at `depth`. Counts what lies deeper than usual.
++    pub(crate) fn may_nest(&self, depth: u32) -> bool {
++        depth <= MAX_NESTED_INTERPRETATION_DEPTH
++            && (depth <= 2 || self.nested.fetch_add(1, Ordering::Relaxed) < MAX_NESTED)
++    }
+ }
+ 
+ /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
+@@ -75,6 +87,7 @@ impl<'a> Context<'a> {
+         settings: InterpreterSettings,
+     ) -> Self {
+         let state = State::new(initial_transform);
++        cache.nested.store(0, Ordering::Relaxed);
+ 
+         Self::new_with(initial_transform, bbox, cache, xref, settings, state, 0)
+     }
+@@ -88,7 +101,9 @@ impl<'a> Context<'a> {
          state: State<'a>,
          nesting_depth: u32,
      ) -> Self {
@@ -285,7 +331,7 @@ index 401b017..e7e002a 100644
              let root_ref = xref.root_id();
              xref.get::<Dict<'_>>(root_ref)
                  .map(|catalog| OcgState::from_catalog(&catalog))
-@@ -357,6 +359,16 @@ impl<'a> Context<'a> {
+@@ -357,6 +372,16 @@ impl<'a> Context<'a> {
              })
      }
  
@@ -302,6 +348,15 @@ index 401b017..e7e002a 100644
      pub(crate) fn num_states(&self) -> usize {
          self.stack.len()
      }
+@@ -366,7 +391,7 @@ impl<'a> Context<'a> {
+     }
+ 
+     pub(crate) fn begin_nested_interpretation(&mut self) -> bool {
+-        if self.nesting_depth >= MAX_NESTED_INTERPRETATION_DEPTH {
++        if !self.interpreter_cache.may_nest(self.nesting_depth + 1) {
+             return false;
+         }
+ 
 diff --git a/src/device.rs b/src/device.rs
 index 0a87938..396502c 100644
 --- a/src/device.rs
@@ -393,6 +448,19 @@ index 52a8468..5d41387 100644
      /// Return the glyphs in the run.
      pub fn glyphs(&self) -> &'run [PositionedGlyph<'a>] {
          self.glyphs
+diff --git a/src/font/type3.rs b/src/font/type3.rs
+index 506dfe9..9c481db 100644
+--- a/src/font/type3.rs
++++ b/src/font/type3.rs
+@@ -19,7 +19,7 @@ pub(crate) fn render_glyph<'a>(
+     paint: &Paint<'a>,
+     device: &mut impl Device<'a>,
+ ) -> Option<()> {
+-    if glyph.nesting_depth > crate::context::MAX_NESTED_INTERPRETATION_DEPTH {
++    if !glyph.cache.may_nest(glyph.nesting_depth) {
+         return None;
+     }
+ 
 diff --git a/src/interpret/mod.rs b/src/interpret/mod.rs
 index 6fa25cd..20eca6f 100644
 --- a/src/interpret/mod.rs
@@ -662,6 +730,19 @@ index 344c964..ca183d7 100644
              _ => self.begin_single_oc(ref_id),
          }
      }
+diff --git a/src/pattern.rs b/src/pattern.rs
+index 9441513..1eebc34 100644
+--- a/src/pattern.rs
++++ b/src/pattern.rs
+@@ -210,7 +210,7 @@ impl<'a> TilingPattern<'a> {
+ 
+     /// Interpret the contents of the pattern into the given device.
+     pub fn interpret(&self, device: &mut impl Device<'a>, initial_transform: Affine) -> Option<()> {
+-        if self.nesting_depth > crate::context::MAX_NESTED_INTERPRETATION_DEPTH {
++        if !self.cache.may_nest(self.nesting_depth) {
+             return None;
+         }
+ 
 diff --git a/src/types.rs b/src/types.rs
 index 5e68758..9cb7b65 100644
 --- a/src/types.rs

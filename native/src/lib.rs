@@ -4,6 +4,7 @@
 //! outline. See README.md for what it showed.
 mod about;
 mod attached;
+mod bidi;
 mod blend;
 mod copier;
 mod cut;
@@ -37,6 +38,7 @@ mod script;
 #[cfg(feature = "signatures")]
 pub mod sign;
 mod seal;
+mod shapes;
 mod shown;
 mod shrink;
 mod stroke;
@@ -156,11 +158,12 @@ pub fn pictures<'a>(pdf: &'a Pdf, page: usize, cache: &Cache<'a>, settings: &Int
     Some(shown.pictures)
 }
 
-/// What page `page`, counted from 0, says, in the order it is drawn.
+/// What page `page`, counted from 0, says, in the order it is drawn, but with text from right to left as it is read.
 fn said<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<said::Said> {
     let page = pdf.pages().get(page)?;
     let (w, h) = page.render_dimensions();
     let whole = kurbo::Rect::new(0.0, 0.0, w.into(), h.into());
+    // The drawings of annotations come after, as in `render`.
     let mut content = settings.clone();
     content.render_content.remove(RenderContent::ANNOTATIONS);
     let mut context = Context::new(page.initial_transform(true).to_kurbo(), whole, &cache.read, page.xref(), content);
@@ -170,6 +173,7 @@ fn said<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &Interpr
         let form = form::Form::new(pdf, cache.fonts.clone(), settings.clone());
         look::draw(pdf, page, &form, &mut context, &mut said);
     }
+    said.finish();
     Some(said)
 }
 

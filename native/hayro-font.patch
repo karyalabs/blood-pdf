@@ -1,12 +1,12 @@
 diff --git a/src/cid.rs b/src/cid.rs
-index 256dccc..6c0cb60 100644
+index 256dccc..257f47a 100644
 --- a/src/cid.rs
 +++ b/src/cid.rs
 @@ -4,6 +4,7 @@ use crate::FontLoader;
  use crate::GlyphId;
  use crate::generated::glyph_names;
  use crate::program::{FontProgram, ProgramKind};
-+use crate::standin::{Standins, is_gbk_name, script_of, windows_glyph_char};
++use crate::standin::{Standins, is_gbk_name, script_of};
  use crate::standard_font::{StandardMatch, select_standard_font};
  use crate::{
      FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_factor, strip_subset_prefix,
@@ -135,7 +135,7 @@ index 256dccc..6c0cb60 100644
 +            return None;
 +        }
 +        let name = self.postscript_name.as_deref().unwrap_or("");
-+        windows_glyph_char(name, self.code_to_cid(code)?).map(BfString::Char)
++        crate::windows::glyph_char(name, self.code_to_cid(code)?).map(BfString::Char)
 +    }
 +
      pub(crate) fn map_code(&self, code: CharCode) -> GlyphId {
@@ -205,10 +205,10 @@ index 256dccc..6c0cb60 100644
  
          if self.to_unicode_is_cid_indexed {
 diff --git a/src/lib.rs b/src/lib.rs
-index 80ed5de..4bb2302 100644
+index 80ed5de..d68d7c5 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -42,11 +42,13 @@ use std::ops::Deref;
+@@ -42,21 +42,25 @@ use std::ops::Deref;
  use std::rc::Rc;
  use std::sync::Arc;
  
@@ -222,7 +222,11 @@ index 80ed5de..4bb2302 100644
  mod true_type;
  mod type1;
  mod type3;
-@@ -57,6 +59,7 @@ pub use hayro_syntax;
+ mod util;
++mod windows;
+ 
+ pub use hayro_cmap;
+ pub use hayro_syntax;
  pub use kurbo;
  pub use outline::OutlineFontData;
  pub use standard_font::StandardFont;
@@ -230,7 +234,7 @@ index 80ed5de..4bb2302 100644
  pub use type3::{Type3Font, Type3Glyph};
  
  /// A callback that resolves a font query to font data and its index in a collection.
-@@ -201,6 +204,10 @@ impl<'a> Font<'a> {
+@@ -201,6 +205,10 @@ impl<'a> Font<'a> {
      }
  
      fn new(dict: &Dict<'a>, loader: &FontLoader<'_>) -> Option<Self> {
@@ -241,7 +245,7 @@ index 80ed5de..4bb2302 100644
          let f_type = match dict.get::<Name<'_>>(SUBTYPE)?.deref() {
              TYPE1 | MM_TYPE1 => FontType::Type1(Rc::new(Type1Font::new(dict, loader)?)),
              // PDFBOX-5463: PDF viewers seem to accept OpenType as well.
-@@ -314,6 +321,7 @@ pub struct OutlineGlyph {
+@@ -314,6 +322,7 @@ pub struct OutlineGlyph {
      id: GlyphId,
      program: FontProgram,
      hidden: bool,
@@ -249,7 +253,7 @@ index 80ed5de..4bb2302 100644
      font: OutlineFont,
      char_code: CharCode,
  }
-@@ -324,7 +332,7 @@ impl OutlineGlyph {
+@@ -324,7 +333,7 @@ impl OutlineGlyph {
          if self.hidden {
              BezPath::new()
          } else {
@@ -258,7 +262,7 @@ index 80ed5de..4bb2302 100644
          }
      }
  
-@@ -334,7 +342,7 @@ impl OutlineGlyph {
+@@ -334,7 +343,7 @@ impl OutlineGlyph {
              return Some(BezPath::new());
          }
  
@@ -267,7 +271,7 @@ index 80ed5de..4bb2302 100644
      }
  
      /// Return the identifier of the glyph.
-@@ -342,6 +350,7 @@ impl OutlineGlyph {
+@@ -342,12 +351,15 @@ impl OutlineGlyph {
          GlyphIdentifier {
              program: self.program.clone(),
              glyph: (!self.hidden).then_some(self.id),
@@ -275,7 +279,16 @@ index 80ed5de..4bb2302 100644
          }
      }
  
-@@ -370,10 +379,19 @@ impl OutlineGlyph {
+     /// Returns the Unicode code point for this glyph, if available.
+     pub fn as_unicode(&self) -> Option<BfString> {
+-        self.font.char_code_to_unicode(self.char_code)
++        self.font
++            .char_code_to_unicode(self.char_code)
++            .or_else(|| self.font.glyph_to_unicode(self.id, self.char_code))
+     }
+ 
+     /// Return the raw font bytes and metadata, if available.
+@@ -370,10 +382,19 @@ impl OutlineGlyph {
          self.font.glyph_advance_width(self.char_code)
      }
  
@@ -296,7 +309,7 @@ index 80ed5de..4bb2302 100644
              hidden: id == GlyphId::NOTDEF && font.hides_notdef(),
              font,
              char_code,
-@@ -386,6 +404,7 @@ impl OutlineGlyph {
+@@ -386,6 +407,7 @@ impl OutlineGlyph {
  pub struct GlyphIdentifier {
      program: FontProgram,
      glyph: Option<GlyphId>,
@@ -304,7 +317,7 @@ index 80ed5de..4bb2302 100644
  }
  
  impl GlyphIdentifier {
-@@ -409,6 +428,21 @@ pub enum FontQuery {
+@@ -409,6 +431,21 @@ pub enum FontQuery {
      Fallback(FallbackFontQuery),
  }
  
@@ -326,7 +339,7 @@ index 80ed5de..4bb2302 100644
  /// A query for a font with specific properties.
  #[derive(Debug, Clone, Hash)]
  pub struct FallbackFontQuery {
-@@ -434,6 +468,8 @@ pub struct FallbackFontQuery {
+@@ -434,6 +471,8 @@ pub struct FallbackFontQuery {
      pub is_small_cap: bool,
      /// The character collection of a CID font.
      pub character_collection: Option<CharacterCollection>,
@@ -335,7 +348,7 @@ index 80ed5de..4bb2302 100644
  }
  
  impl FallbackFontQuery {
-@@ -460,6 +496,7 @@ impl FallbackFontQuery {
+@@ -460,6 +499,7 @@ impl FallbackFontQuery {
                  .map(|n| FontStretch::from_string(n.as_str()))
                  .unwrap_or(FontStretch::Normal),
              font_weight: descriptor.get::<u32>(FONT_WEIGHT).unwrap_or(400),
@@ -343,7 +356,7 @@ index 80ed5de..4bb2302 100644
              is_serif: flags.contains(FontFlags::SERIF),
              is_italic: is_italic || flags.contains(FontFlags::ITALIC),
              is_bold,
-@@ -510,6 +547,7 @@ impl Default for FallbackFontQuery {
+@@ -510,6 +550,7 @@ impl Default for FallbackFontQuery {
              is_bold: false,
              is_small_cap: false,
              character_collection: None,
@@ -351,7 +364,7 @@ index 80ed5de..4bb2302 100644
          }
      }
  }
-@@ -585,8 +623,7 @@ impl ProgramLoader<'_> {
+@@ -585,8 +626,7 @@ impl ProgramLoader<'_> {
          let key = hash128(&("resolved font program", query));
  
          self.get_or_insert_with(key, || {
@@ -361,7 +374,7 @@ index 80ed5de..4bb2302 100644
          })
      }
  
-@@ -654,7 +691,8 @@ bitflags! {
+@@ -654,7 +694,8 @@ bitflags! {
  }
  
  pub(crate) fn stretch_factor(expected_width: f32, actual_width: f32) -> f64 {
@@ -371,6 +384,19 @@ index 80ed5de..4bb2302 100644
          f64::from(expected_width / actual_width)
      } else {
          1.0
+@@ -738,6 +779,12 @@ fn bf_string_from_str(s: &str) -> Option<BfString> {
+     }
+ }
+ 
++/// What a code of a simple font most likely stands for when the font does not say.
++pub(crate) fn likely_unicode(code: u32) -> Option<BfString> {
++    let name = win_ansi::get(u8::try_from(code).ok()?)?;
++    glyph_name_to_unicode(name, false)
++}
++
+ pub(crate) fn unicode_from_name(name: &str) -> Option<char> {
+     let convert = |input: &str| u32::from_str_radix(input, 16).ok().and_then(char::from_u32);
+ 
 diff --git a/src/likely.rs b/src/likely.rs
 new file mode 100644
 index 0000000..d8a3cf0
@@ -492,16 +518,21 @@ index 0000000..d8a3cf0
 +    }
 +}
 diff --git a/src/outline.rs b/src/outline.rs
-index 622c5e4..c8fadd8 100644
+index 622c5e4..8a17716 100644
 --- a/src/outline.rs
 +++ b/src/outline.rs
-@@ -1,4 +1,5 @@
- use crate::CharCode;
+@@ -1,8 +1,10 @@
 +use crate::GlyphId;
+ use crate::CharCode;
  use crate::cid::Type0Font;
  use crate::program::FontProgram;
  use crate::true_type::TrueTypeFont;
-@@ -41,12 +42,22 @@ impl OutlineFont {
+ use crate::type1::Type1Font;
++use crate::likely_unicode;
+ use hayro_cmap::BfString;
+ use std::rc::Rc;
+ 
+@@ -41,12 +43,22 @@ impl OutlineFont {
          }
      }
  
@@ -525,16 +556,36 @@ index 622c5e4..c8fadd8 100644
          }
      }
  
+@@ -58,6 +70,18 @@ impl OutlineFont {
+         }
+     }
+ 
++    /// What the glyph that `char_code` shows stands for, when the PDF does not say.
++    pub(crate) fn glyph_to_unicode(&self, glyph: GlyphId, char_code: CharCode) -> Option<BfString> {
++        let own = || self.program().glyph_char(glyph).map(BfString::Char);
++        match self {
++            Self::Type1(_) => likely_unicode(char_code.value),
++            Self::TrueType(t) if t.is_standard() => likely_unicode(char_code.value),
++            Self::TrueType(_) => own().or_else(|| likely_unicode(char_code.value)),
++            Self::Type0(t) if t.standins().is_some() => None,
++            Self::Type0(_) => own(),
++        }
++    }
++
+     pub(crate) fn glyph_advance_width(&self, char_code: CharCode) -> Option<f32> {
+         match self {
+             Self::Type1(t) => t.glyph_width(char_code.value as u8),
 diff --git a/src/program/mod.rs b/src/program/mod.rs
-index cf93c79..4e0658d 100644
+index cf93c79..9ad18c3 100644
 --- a/src/program/mod.rs
 +++ b/src/program/mod.rs
-@@ -1,12 +1,13 @@
+@@ -1,12 +1,14 @@
  use crate::FontData;
  use crate::GlyphId;
 -use crate::{HintingCache, UNITS_PER_EM};
 +use crate::{FontQuery, FontResolverFn, HintingCache, UNITS_PER_EM};
  use kurbo::{Affine, BezPath};
++use rustc_hash::FxHashMap;
  use siphasher::sip128::{Hasher128, SipHasher13};
  use skrifa::font::Kind;
  use skrifa::raw::model::attribute::Style;
@@ -544,7 +595,16 @@ index cf93c79..4e0658d 100644
  use skrifa::raw::{FontRef, TableProvider};
  use skrifa::{
      DrawMemory, Font, GlyphSource, GlyphSourceOrder, HintOptions, OutlineSource, RasterTarget,
-@@ -26,6 +27,11 @@ pub(crate) struct FontProgram(Arc<Inner>);
+@@ -15,7 +17,7 @@ use skrifa::{
+ use std::fmt::{Debug, Formatter};
+ use std::hash::{Hash, Hasher};
+ use std::ops::Range;
+-use std::sync::Arc;
++use std::sync::{Arc, OnceLock};
+ 
+ mod pen;
+ 
+@@ -26,6 +28,11 @@ pub(crate) struct FontProgram(Arc<Inner>);
  
  impl FontProgram {
      pub(crate) fn new(data: FontData, index: u32) -> Option<Self> {
@@ -556,7 +616,7 @@ index cf93c79..4e0658d 100644
          let mut font = Font::new(data.clone(), index)?;
  
          // Some embedded OpenType fonts lack `maxp`, so skrifa finds no glyphs.
-@@ -51,7 +57,7 @@ impl FontProgram {
+@@ -51,10 +58,11 @@ impl FontProgram {
          let scaler = ScalerFont::unhinted(font.clone(), Some(UNITS_PER_EM));
  
          Some(Self(Arc::new(Inner {
@@ -565,7 +625,11 @@ index cf93c79..4e0658d 100644
              data,
              font,
              scaler,
-@@ -99,6 +105,13 @@ impl FontProgram {
++            chars: OnceLock::new(),
+         })))
+     }
+ 
+@@ -99,6 +107,13 @@ impl FontProgram {
          self.font().glyph_by_cid(cid).map(GlyphId::from_skrifa)
      }
  
@@ -579,7 +643,40 @@ index cf93c79..4e0658d 100644
      pub(crate) fn builtin_encoding_glyph(&self, code: u8) -> Option<GlyphId> {
          let font = self.font();
          let glyph = match font.kind() {
-@@ -324,6 +337,15 @@ fn cff_table_font(data: &FontData, index: u32) -> Option<Font> {
+@@ -129,6 +144,24 @@ impl FontProgram {
+             .map(GlyphId::from_skrifa)
+     }
+ 
++    /// The first character that the font maps to a glyph.
++    pub(crate) fn glyph_char(&self, glyph: GlyphId) -> Option<char> {
++        let read = || {
++            let mut chars = FxHashMap::default();
++            let Ok(font) = FontRef::from_index(self.data().as_ref().as_ref(), 0) else {
++                return chars;
++            };
++            for (c, glyph) in skrifa::charmap::Charmap::new(&font).mappings().take(0x11_0000) {
++                if let Some(c) = char::from_u32(c) {
++                    let first = chars.entry(GlyphId::from_skrifa(glyph)).or_insert(c);
++                    *first = c.min(*first);
++                }
++            }
++            chars
++        };
++        self.0.chars.get_or_init(read).get(&glyph).copied()
++    }
++
+     pub(crate) fn cmap_variant_glyph(&self, c: char, selector: char) -> Option<GlyphId> {
+         self.font()
+             .charmap()
+@@ -303,6 +336,7 @@ struct Inner {
+     data: FontData,
+     font: Font,
+     scaler: ScalerFont,
++    chars: OnceLock<FxHashMap<GlyphId, char>>,
+ }
+ 
+ fn cff_table_font(data: &FontData, index: u32) -> Option<Font> {
+@@ -324,6 +358,15 @@ fn cff_table_font(data: &FontData, index: u32) -> Option<Font> {
      Font::new(table, 0)
  }
  
@@ -717,17 +814,16 @@ index 59bf5cb..3b2cde5 100644
          }) else {
 diff --git a/src/standin.rs b/src/standin.rs
 new file mode 100644
-index 0000000..ba5e3d7
+index 0000000..1063383
 --- /dev/null
 +++ b/src/standin.rs
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,143 @@
 +//! Letters that a font which is not in the file lacks a glyph for in the font drawn instead, taken from another one, such as Chinese
-+//! and Cyrillic ones. This is what `render/pdffont.blood`, `cjk.blood` and `winglyphs.blood` do.
++//! and Cyrillic ones. This is what `render/pdffont.blood` and `cjk.blood` do.
 +use crate::program::{FontProgram, resolved};
-+use crate::{FallbackFontQuery, FontQuery, FontResolverFn, GlyphId, Script, glyph_name_to_unicode};
-+use hayro_cmap::{BfString, CidFamily};
++use crate::{FallbackFontQuery, FontQuery, FontResolverFn, GlyphId, Script};
++use hayro_cmap::CidFamily;
 +use kurbo::Affine;
-+use skrifa::raw::tables::post::DEFAULT_GLYPH_NAMES;
 +use std::cell::OnceCell;
 +use std::fmt::{Debug, Formatter};
 +
@@ -852,36 +948,6 @@ index 0000000..ba5e3d7
 +        || matches!(c, 0x2025 | 0x2026 | 0x30FC | 0x301C | 0xFF0D | 0xFF1D | 0x2500 | 0x226A | 0x226B)
 +}
 +
-+/// The character that glyph `gid` of the Windows font called `name` shows, as far as the font is known. Some programs write such numbers
-+/// and neither embed the font nor say what they mean. Fonts that are not known are taken to follow Arial, as most do for ASCII.
-+pub(crate) fn windows_glyph_char(name: &str, gid: u32) -> Option<char> {
-+    let name = name.to_ascii_lowercase();
-+    if name.contains("calibri") {
-+        let g = u16::try_from(gid).ok()?;
-+        let run = CALIBRI_GLYPHS.iter().find(|r| (r.0..=r.1).contains(&g))?;
-+        return char::from_u32(u32::from(run.2 + (g - run.0)));
-+    }
-+    if gid < 3 {
-+        return None;
-+    }
-+    if gid <= 97 {
-+        return char::from_u32(gid + 29);
-+    }
-+    if ["black", "verdana", "tahoma", "trebuchet", "georgia"].iter().any(|n| name.contains(n)) {
-+        // These keep to the order of the Macintosh character set.
-+        return match gid {
-+            264 => Some('\u{105}'),
-+            291 => Some('\u{15b}'),
-+            _ => match glyph_name_to_unicode(DEFAULT_GLYPH_NAMES.get(gid as usize)?, false)? {
-+                BfString::Char(c) => Some(c),
-+                BfString::String(_) => None,
-+            },
-+        };
-+    }
-+    let c = *WINDOWS_GLYPHS.get(gid as usize - 98)?;
-+    (c != 0).then(|| char::from_u32(c.into())).flatten()
-+}
-+
 +/// Whether a font is named in Chinese, in GBK. Old Windows programs called the Chinese system fonts so, and wrote their text in GBK too,
 +/// whatever the PDF says of its encoding. These start the names of `SimSun`, `SimHei`, `KaiTi`, `FangSong`, `LiShu` and `YouYuan`.
 +pub(crate) fn is_gbk_name(name: &[u8]) -> bool {
@@ -895,69 +961,6 @@ index 0000000..ba5e3d7
 +    ];
 +    STARTS.iter().any(|s| name.starts_with(s))
 +}
-+
-+/// Glyphs 98 to 747 of Arial, Times New Roman and Courier New; 0 where the glyph has no character of its own. Glyphs 3 to 97 are ASCII
-+/// from the space on.
-+const WINDOWS_GLYPHS: [u16; 650] = [
-+    196, 197, 199, 201, 209, 214, 220, 225, 224, 226, 228, 227, 229, 231, 233, 232,
-+    234, 235, 237, 236, 238, 239, 241, 243, 242, 244, 246, 245, 250, 249, 251, 252,
-+    8224, 176, 162, 163, 167, 8226, 182, 223, 174, 169, 8482, 180, 168, 8800, 198, 216,
-+    8734, 177, 8804, 8805, 165, 181, 8706, 8721, 8719, 0, 8747, 170, 186, 8486, 230, 248,
-+    191, 161, 172, 8730, 402, 8776, 8710, 171, 187, 8230, 192, 195, 213, 338, 339, 8211,
-+    8212, 8220, 8221, 8216, 8217, 247, 9674, 255, 376, 8260, 8364, 8249, 8250, 64257, 64258, 8225,
-+    183, 8218, 8222, 8240, 194, 202, 193, 203, 200, 205, 206, 207, 204, 211, 212, 210,
-+    218, 219, 217, 305, 710, 732, 713, 728, 729, 730, 184, 733, 731, 711, 321, 322,
-+    352, 353, 381, 382, 166, 208, 240, 221, 253, 222, 254, 8722, 215, 185, 178, 179,
-+    189, 188, 190, 8355, 286, 287, 304, 350, 351, 262, 263, 268, 269, 273, 175, 183,
-+    258, 259, 260, 261, 270, 271, 272, 280, 281, 282, 283, 313, 314, 317, 318, 319,
-+    320, 323, 324, 327, 328, 336, 337, 340, 341, 344, 345, 346, 347, 354, 355, 356,
-+    357, 366, 367, 368, 369, 377, 378, 379, 380, 915, 920, 934, 945, 948, 949, 963,
-+    964, 966, 8215, 8252, 8319, 8359, 8592, 8593, 8594, 8595, 8596, 8597, 8616, 8735, 8745, 8801,
-+    8962, 8976, 8992, 8993, 9472, 9474, 9484, 9488, 9492, 9496, 9500, 9508, 9516, 9524, 9532, 9552,
-+    9553, 9554, 9555, 9556, 9557, 9558, 9559, 9560, 9561, 9562, 9563, 9564, 9565, 9566, 9567, 9568,
-+    9569, 9570, 9571, 9572, 9573, 9574, 9575, 9576, 9577, 9578, 9579, 9580, 9600, 9604, 9608, 9612,
-+    9616, 9617, 9618, 9619, 9632, 9644, 9650, 9658, 9660, 9668, 9675, 9688, 9689, 9786, 9787, 9788,
-+    9792, 9794, 9824, 9827, 9829, 9830, 9834, 9835, 306, 307, 329, 8242, 8243, 8453, 8467, 9633,
-+    9642, 9643, 9679, 9702, 256, 257, 264, 265, 266, 267, 274, 275, 276, 277, 278, 279,
-+    284, 285, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301,
-+    302, 303, 308, 309, 310, 311, 312, 315, 316, 325, 326, 330, 331, 332, 333, 334,
-+    335, 342, 343, 348, 349, 358, 359, 360, 361, 362, 363, 364, 365, 370, 371, 372,
-+    373, 374, 375, 383, 506, 507, 508, 509, 510, 511, 903, 7808, 7809, 7810, 7811, 7812,
-+    7813, 7922, 7923, 8219, 8254, 8356, 8494, 8539, 8540, 8541, 8542, 0, 0, 900, 901, 902,
-+    904, 905, 906, 908, 910, 911, 912, 913, 914, 916, 917, 918, 919, 921, 922, 923,
-+    924, 925, 926, 927, 928, 929, 931, 932, 933, 935, 936, 937, 938, 939, 940, 941,
-+    942, 943, 944, 946, 947, 950, 951, 952, 953, 954, 955, 956, 957, 958, 959, 961,
-+    962, 965, 967, 968, 969, 970, 971, 972, 973, 974, 1025, 1026, 1027, 1028, 1029, 1030,
-+    1031, 1032, 1033, 1034, 1035, 1036, 1038, 1039, 1040, 1041, 1042, 1043, 1044, 1045, 1046, 1047,
-+    1048, 1049, 1050, 1051, 1052, 1053, 1054, 1055, 1056, 1057, 1058, 1059, 1060, 1061, 1062, 1063,
-+    1064, 1065, 1066, 1067, 1068, 1069, 1070, 1071, 1072, 1073, 1074, 1075, 1076, 1077, 1078, 1079,
-+    1080, 1081, 1082, 1083, 1084, 1085, 1086, 1087, 1088, 1089, 1090, 1091, 1092, 1093, 1094, 1095,
-+    1096, 1097, 1098, 1099, 1100, 1101, 1102, 1103, 1105, 1106, 1107, 1108, 1109, 1110, 1111, 1112,
-+    1113, 1114, 1115, 1116, 1118, 1119, 1168, 1169, 8213, 8470, 960, 1456, 1457, 1458, 1459, 1460,
-+    1461, 1462, 1463, 1464, 1465, 1467, 1468, 1469, 1470, 1471, 1472, 1473, 1474, 1475, 1488, 1489,
-+    1490, 1491, 1492, 1493, 1494, 1495, 1496, 1497, 1498, 1499, 1500, 1501, 1502, 1503, 1504, 1505,
-+    1506, 1507, 1508, 1509, 1510, 1511, 1512, 1513, 1514, 1520, 1521, 1522, 1523, 1524, 8362, 0,
-+    0, 0, 0, 0, 64288, 64298, 64299, 64300, 64301, 64302, 64303, 64304, 64305, 64306, 64307, 64308,
-+    64309, 64310, 64312, 64313, 64314, 64315, 64316, 64318, 64320, 64321, 64323, 64324, 64326, 64327, 64328, 64329,
-+    64330, 64331, 64332, 64333, 64334, 64335, 8204, 8205, 8206, 8207,
-+];
-+
-+/// Runs of glyphs in Calibri that follow the character set: first, last, character of the first. The numbers are those Mozilla's pdf.js
-+/// lists.
-+const CALIBRI_GLYPHS: [(u16, u16, u16); 89] = [
-+    (1, 1, 32), (4, 4, 65), (5, 6, 192), (9, 9, 196), (17, 18, 66), (21, 21, 268), (24, 24, 68), (28, 28, 69),
-+    (29, 30, 200), (32, 32, 282), (38, 39, 70), (44, 44, 72), (47, 47, 73), (48, 49, 204), (58, 58, 74), (60, 60, 75),
-+    (62, 62, 76), (68, 69, 77), (75, 75, 79), (76, 76, 210), (80, 80, 214), (87, 87, 80), (89, 90, 81), (92, 92, 344),
-+    (94, 94, 83), (97, 97, 352), (100, 100, 84), (104, 104, 85), (109, 109, 220), (115, 116, 86), (121, 122, 88), (124, 124, 221),
-+    (127, 127, 90), (129, 129, 381), (258, 258, 97), (259, 260, 224), (263, 263, 228), (268, 268, 261), (271, 272, 98), (273, 273, 263),
-+    (275, 275, 269), (282, 282, 100), (286, 286, 101), (287, 288, 232), (290, 290, 283), (295, 295, 281), (296, 296, 102), (336, 336, 103),
-+    (346, 346, 104), (349, 349, 105), (350, 351, 236), (361, 361, 106), (364, 364, 107), (367, 367, 108), (371, 371, 322), (373, 374, 109),
-+    (381, 381, 111), (382, 383, 242), (386, 386, 246), (393, 393, 112), (395, 396, 113), (398, 398, 345), (400, 400, 115), (401, 401, 347),
-+    (403, 403, 353), (410, 410, 116), (437, 437, 117), (442, 442, 252), (448, 449, 118), (454, 455, 120), (457, 457, 253), (460, 460, 122),
-+    (462, 462, 382), (463, 463, 380), (853, 853, 44), (855, 855, 58), (856, 856, 46), (876, 876, 47), (878, 878, 45), (882, 882, 45),
-+    (894, 895, 40), (896, 896, 91), (897, 897, 93), (923, 923, 64), (940, 940, 163), (1004, 1013, 48), (1081, 1081, 37), (1085, 1085, 43),
-+    (1086, 1086, 45),
-+];
 diff --git a/src/true_type.rs b/src/true_type.rs
 index 867d3e6..59c56e4 100644
 --- a/src/true_type.rs
@@ -1012,3 +1015,138 @@ index 1e4fdaf..e028347 100644
      pub(crate) fn is_standard(&self) -> bool {
          matches!(self.0, Kind::Standard(_))
      }
+diff --git a/src/type3.rs b/src/type3.rs
+index 13a797b..f8e1b68 100644
+--- a/src/type3.rs
++++ b/src/type3.rs
+@@ -1,7 +1,7 @@
+ use crate::GlyphId;
+ use crate::true_type::{Width, read_encoding, read_widths};
+ use crate::util::{CacheKey, hash128};
+-use crate::{CMapResolverFn, Encoding, UNITS_PER_EM, glyph_name_to_unicode, read_to_unicode};
++use crate::{CMapResolverFn, Encoding, UNITS_PER_EM, glyph_name_to_unicode, likely_unicode, read_to_unicode};
+ use hayro_cmap::{BfString, CMap};
+ use hayro_syntax::object::Dict;
+ use hayro_syntax::object::Stream;
+@@ -31,7 +31,9 @@ impl<'a> Type3Glyph<'a> {
+ 
+     /// Returns the Unicode code point for this glyph, if available.
+     pub fn as_unicode(&self) -> Option<BfString> {
+-        self.font.char_code_to_unicode(self.char_code)
++        self.font
++            .char_code_to_unicode(self.char_code)
++            .or_else(|| likely_unicode(self.char_code))
+     }
+ 
+     /// Get the glyph ID within the font.
+diff --git a/src/windows.rs b/src/windows.rs
+new file mode 100644
+index 0000000..1fa582d
+--- /dev/null
++++ b/src/windows.rs
+@@ -0,0 +1,105 @@
++//! What the glyphs of well-known Windows fonts stand for. Some producers write glyph numbers of a font
++//! they neither embed nor map to text, so only knowing the font tells what the text says.
++
++use skrifa::raw::tables::post::DEFAULT_GLYPH_NAMES;
++
++/// Glyphs 98 to 747 of Arial, Times New Roman and Courier New; 0 where the glyph has no character of its own.
++/// Glyphs 3 to 97 are ASCII from the space on.
++#[rustfmt::skip]
++const GLYPHS: [u16; 650] = [
++    196, 197, 199, 201, 209, 214, 220, 225, 224, 226, 228, 227, 229, 231, 233, 232,
++    234, 235, 237, 236, 238, 239, 241, 243, 242, 244, 246, 245, 250, 249, 251, 252,
++    8224, 176, 162, 163, 167, 8226, 182, 223, 174, 169, 8482, 180, 168, 8800, 198, 216,
++    8734, 177, 8804, 8805, 165, 181, 8706, 8721, 8719, 0, 8747, 170, 186, 8486, 230, 248,
++    191, 161, 172, 8730, 402, 8776, 8710, 171, 187, 8230, 192, 195, 213, 338, 339, 8211,
++    8212, 8220, 8221, 8216, 8217, 247, 9674, 255, 376, 8260, 8364, 8249, 8250, 64257, 64258, 8225,
++    183, 8218, 8222, 8240, 194, 202, 193, 203, 200, 205, 206, 207, 204, 211, 212, 210,
++    218, 219, 217, 305, 710, 732, 713, 728, 729, 730, 184, 733, 731, 711, 321, 322,
++    352, 353, 381, 382, 166, 208, 240, 221, 253, 222, 254, 8722, 215, 185, 178, 179,
++    189, 188, 190, 8355, 286, 287, 304, 350, 351, 262, 263, 268, 269, 273, 175, 183,
++    258, 259, 260, 261, 270, 271, 272, 280, 281, 282, 283, 313, 314, 317, 318, 319,
++    320, 323, 324, 327, 328, 336, 337, 340, 341, 344, 345, 346, 347, 354, 355, 356,
++    357, 366, 367, 368, 369, 377, 378, 379, 380, 915, 920, 934, 945, 948, 949, 963,
++    964, 966, 8215, 8252, 8319, 8359, 8592, 8593, 8594, 8595, 8596, 8597, 8616, 8735, 8745, 8801,
++    8962, 8976, 8992, 8993, 9472, 9474, 9484, 9488, 9492, 9496, 9500, 9508, 9516, 9524, 9532, 9552,
++    9553, 9554, 9555, 9556, 9557, 9558, 9559, 9560, 9561, 9562, 9563, 9564, 9565, 9566, 9567, 9568,
++    9569, 9570, 9571, 9572, 9573, 9574, 9575, 9576, 9577, 9578, 9579, 9580, 9600, 9604, 9608, 9612,
++    9616, 9617, 9618, 9619, 9632, 9644, 9650, 9658, 9660, 9668, 9675, 9688, 9689, 9786, 9787, 9788,
++    9792, 9794, 9824, 9827, 9829, 9830, 9834, 9835, 306, 307, 329, 8242, 8243, 8453, 8467, 9633,
++    9642, 9643, 9679, 9702, 256, 257, 264, 265, 266, 267, 274, 275, 276, 277, 278, 279,
++    284, 285, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301,
++    302, 303, 308, 309, 310, 311, 312, 315, 316, 325, 326, 330, 331, 332, 333, 334,
++    335, 342, 343, 348, 349, 358, 359, 360, 361, 362, 363, 364, 365, 370, 371, 372,
++    373, 374, 375, 383, 506, 507, 508, 509, 510, 511, 903, 7808, 7809, 7810, 7811, 7812,
++    7813, 7922, 7923, 8219, 8254, 8356, 8494, 8539, 8540, 8541, 8542, 0, 0, 900, 901, 902,
++    904, 905, 906, 908, 910, 911, 912, 913, 914, 916, 917, 918, 919, 921, 922, 923,
++    924, 925, 926, 927, 928, 929, 931, 932, 933, 935, 936, 937, 938, 939, 940, 941,
++    942, 943, 944, 946, 947, 950, 951, 952, 953, 954, 955, 956, 957, 958, 959, 961,
++    962, 965, 967, 968, 969, 970, 971, 972, 973, 974, 1025, 1026, 1027, 1028, 1029, 1030,
++    1031, 1032, 1033, 1034, 1035, 1036, 1038, 1039, 1040, 1041, 1042, 1043, 1044, 1045, 1046, 1047,
++    1048, 1049, 1050, 1051, 1052, 1053, 1054, 1055, 1056, 1057, 1058, 1059, 1060, 1061, 1062, 1063,
++    1064, 1065, 1066, 1067, 1068, 1069, 1070, 1071, 1072, 1073, 1074, 1075, 1076, 1077, 1078, 1079,
++    1080, 1081, 1082, 1083, 1084, 1085, 1086, 1087, 1088, 1089, 1090, 1091, 1092, 1093, 1094, 1095,
++    1096, 1097, 1098, 1099, 1100, 1101, 1102, 1103, 1105, 1106, 1107, 1108, 1109, 1110, 1111, 1112,
++    1113, 1114, 1115, 1116, 1118, 1119, 1168, 1169, 8213, 8470, 960, 1456, 1457, 1458, 1459, 1460,
++    1461, 1462, 1463, 1464, 1465, 1467, 1468, 1469, 1470, 1471, 1472, 1473, 1474, 1475, 1488, 1489,
++    1490, 1491, 1492, 1493, 1494, 1495, 1496, 1497, 1498, 1499, 1500, 1501, 1502, 1503, 1504, 1505,
++    1506, 1507, 1508, 1509, 1510, 1511, 1512, 1513, 1514, 1520, 1521, 1522, 1523, 1524, 8362, 0,
++    0, 0, 0, 0, 64288, 64298, 64299, 64300, 64301, 64302, 64303, 64304, 64305, 64306, 64307, 64308,
++    64309, 64310, 64312, 64313, 64314, 64315, 64316, 64318, 64320, 64321, 64323, 64324, 64326, 64327, 64328, 64329,
++    64330, 64331, 64332, 64333, 64334, 64335, 8204, 8205, 8206, 8207,
++];
++
++/// Runs of glyphs in Calibri that follow the character set: first, last, character of the first.
++/// The numbers are those Mozilla's pdf.js lists.
++#[rustfmt::skip]
++const CALIBRI: [(u16, u16, u16); 89] = [
++    (1, 1, 32), (4, 4, 65), (5, 6, 192), (9, 9, 196), (17, 18, 66), (21, 21, 268), (24, 24, 68), (28, 28, 69),
++    (29, 30, 200), (32, 32, 282), (38, 39, 70), (44, 44, 72), (47, 47, 73), (48, 49, 204), (58, 58, 74), (60, 60, 75),
++    (62, 62, 76), (68, 69, 77), (75, 75, 79), (76, 76, 210), (80, 80, 214), (87, 87, 80), (89, 90, 81), (92, 92, 344),
++    (94, 94, 83), (97, 97, 352), (100, 100, 84), (104, 104, 85), (109, 109, 220), (115, 116, 86), (121, 122, 88), (124, 124, 221),
++    (127, 127, 90), (129, 129, 381), (258, 258, 97), (259, 260, 224), (263, 263, 228), (268, 268, 261), (271, 272, 98), (273, 273, 263),
++    (275, 275, 269), (282, 282, 100), (286, 286, 101), (287, 288, 232), (290, 290, 283), (295, 295, 281), (296, 296, 102), (336, 336, 103),
++    (346, 346, 104), (349, 349, 105), (350, 351, 236), (361, 361, 106), (364, 364, 107), (367, 367, 108), (371, 371, 322), (373, 374, 109),
++    (381, 381, 111), (382, 383, 242), (386, 386, 246), (393, 393, 112), (395, 396, 113), (398, 398, 345), (400, 400, 115), (401, 401, 347),
++    (403, 403, 353), (410, 410, 116), (437, 437, 117), (442, 442, 252), (448, 449, 118), (454, 455, 120), (457, 457, 253), (460, 460, 122),
++    (462, 462, 382), (463, 463, 380), (853, 853, 44), (855, 855, 58), (856, 856, 46), (876, 876, 47), (878, 878, 45), (882, 882, 45),
++    (894, 895, 40), (896, 896, 91), (897, 897, 93), (923, 923, 64), (940, 940, 163), (1004, 1013, 48), (1081, 1081, 37), (1085, 1085, 43),
++    (1086, 1086, 45),
++];
++
++/// The character that glyph `glyph` of the font called `name` shows, as far as the font is known. Fonts that
++/// are not known are taken to follow Arial, as most do for ASCII.
++pub(crate) fn glyph_char(name: &str, glyph: u32) -> Option<char> {
++    let glyph = u16::try_from(glyph).ok()?;
++    let name = name.to_ascii_lowercase();
++    if name.contains("calibri") {
++        let run = CALIBRI.iter().find(|r| (r.0..=r.1).contains(&glyph))?;
++        return char::from_u32(u32::from(run.2 + (glyph - run.0)));
++    }
++    match glyph {
++        0..3 => return None,
++        3..98 => return char::from_u32(u32::from(glyph) + 29),
++        _ => {}
++    }
++    // These keep to the order of the Macintosh character set.
++    if ["black", "verdana", "tahoma", "trebuchet", "georgia"]
++        .iter()
++        .any(|n| name.contains(n))
++    {
++        return match glyph {
++            264 => Some('\u{105}'),
++            291 => Some('\u{15b}'),
++            _ => {
++                let name = DEFAULT_GLYPH_NAMES.get(usize::from(glyph))?;
++                let mut chars = crate::glyph_names::get(name)?.chars();
++                chars.next().filter(|_| chars.next().is_none())
++            }
++        };
++    }
++    let c = GLYPHS
++        .get(usize::from(glyph) - 98)
++        .copied()
++        .filter(|&c| c != 0)?;
++    char::from_u32(u32::from(c))
++}

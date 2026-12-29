@@ -4,7 +4,7 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 license = "MIT"
-description = "An experiment: this project's way of drawing pages, in Rust, behind hayro's PDF reader"
+description = "The engine of blood-pdf in Rust: this project's way of drawing pages, behind hayro's PDF reader"
 
 [dependencies]
 # `prepare.py` puts these there, with our changes.

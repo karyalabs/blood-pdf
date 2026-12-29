@@ -12,4 +12,6 @@ node_modules/
 /bindings/swift/.build/
 sign/wycheproof_generated_tests.blood
 /lib/
-/native/vendor/
+# `native/prepare.py` puts the rest there. Cargo wants to see the manifests even when nothing there is built.
+/native/vendor/*/*
+!/native/vendor/*/Cargo.toml
