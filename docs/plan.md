@@ -294,6 +294,8 @@ line as `edit`. The random bytes a password needs come from the caller, since `r
 A signature can't hold in a file that is written anew, so its value is left out and the field stays. So is the XML copy of a form.
 What was filled in or annotated has to be saved first; `NewFile` in Rust does that by itself.
 
+`native/src/newfile.rs` is the same in Rust, with `cut.rs` and `letters.rs` for fonts and `pictures.rs` for images. It passes the same check.
+
 `tools/check_edits.py` puts files through eight edits, compares pages with the original as PDFium and MuPDF draw them, and has Poppler read the result.
 
 The Blood viewer changes pages from its list of them (`viewer/pages.blood`): the new file takes the place of the one shown, and "Save" writes it next
@@ -516,7 +518,10 @@ Ed25519, and pyHanko calls a note added later a forbidden change where we say "u
 valid. Those still valid had changes only after the signed part, or in parts of the signature that nobody signs; pyHanko accepts these too
 where it can read the file.
 
-Left out: other curves such as P-521 and Brainpool, limits on names in certificates, changes to encrypted files after signing (reported
+`native/src/sign/` is the same in Rust, with the arithmetic from the RustCrypto project's crates. It knows P-521 too, and tells what was changed in
+encrypted files after signing.
+
+Left out in Blood: other curves such as P-521 and Brainpool, limits on names in certificates, changes to encrypted files after signing (reported
 as not known), and several signers in one signature.
 
 ## Viewer
@@ -687,9 +692,9 @@ times every native engine with the same code, in a new process for each sample, 
 documents apart. No engine is the reference for pictures: a page counts as right when two unrelated engines agree with it. Files are
 drawn from pinned test suites by the hash of their path. Numbers from it, and from nowhere else, may be used in public, and only from a real machine.
 
-## The engine in Rust, an experiment
+## The engine in Rust
 
-`native/` draws with this engine's methods written in Rust, on top of hayro's reader. Nothing uses it. What it measured and what it lacks is in
+`native/` draws with this engine's methods written in Rust, on top of hayro's reader. The Rust crate and the GPUI view take it with the feature `rust-engine`. What it measured and what it lacks is in
 [`native/README.md`](../native/README.md).
 
 ## Ways to look at a document

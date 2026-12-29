@@ -6,6 +6,9 @@ use std::sync::Arc;
 use crate::navigate::{Reader, Writer};
 use crate::{check, Edit, enter_thread, Document, Error, OutlineItem, Permissions, Rect, Source};
 
+#[cfg(feature = "rust-engine")]
+use blood_pdf_native::engine::calls as ffi;
+#[cfg(not(feature = "rust-engine"))]
 mod ffi {
     extern "C" {
         pub fn pdfr_edit_new(handle: *mut u64) -> i64;
@@ -300,6 +303,8 @@ impl NewFile {
         for (which, value) in &self.details { done(unsafe { ffi::pdfr_edit_detail(h, *which as u32, value.as_ptr(), value.len()) })?; }
         // Each document is taken from once, so its pages go in together and are put in order after.
         let mut order = vec![0u32; self.parts.len()];
+        // The engine in Rust copies the pages only at the end.
+        let mut kept = Vec::with_capacity(self.docs.len());
         for (d, doc) in self.docs.iter().enumerate() {
             let mut picks = Vec::new();
             let mut places = Vec::new();
@@ -311,7 +316,8 @@ impl NewFile {
             }
             for (_, index) in self.left_out.iter().filter(|(from, _)| *from == d) { done(unsafe { ffi::pdfr_edit_leave_out(h, *index as u64) })?; }
             for (_, add) in self.additions.iter().filter(|(from, _)| *from == d) { add(&Maker(h))?; }
-            let doc = &doc.saved()?;
+            kept.push(doc.saved()?);
+            let doc = &kept[d];
             let bytes = &doc.0.bytes;
             let redacted = self.redactions(d);
             let first = doc.0.with_handle(|from| {

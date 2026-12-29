@@ -51,6 +51,9 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[cfg(feature = "rust-engine")]
+use blood_pdf_native::engine::calls as ffi;
+#[cfg(not(feature = "rust-engine"))]
 mod ffi {
     extern "C" {
         pub fn pdfr_open(p: *const u8, n: usize, password: *const u8, password_len: usize, handle: *mut u64) -> i64;
@@ -255,6 +258,8 @@ pub fn start() {
 fn open_handle(bytes: &[u8], password: &[u8]) -> Result<(u64, usize), Error> {
     enter_thread();
     let mut handle = 0u64;
+    #[cfg(feature = "rust-engine")]
+    blood_pdf_native::engine::fonts::look_with(fonts::to_keep);
     // SAFETY: both slices are valid for the call and not written by anyone; `handle` is ours.
     let pages = check(unsafe { ffi::pdfr_open(bytes.as_ptr(), bytes.len(), password.as_ptr(), password.len(), &mut handle) })?;
     // A trapped call returns 0 without storing a handle.

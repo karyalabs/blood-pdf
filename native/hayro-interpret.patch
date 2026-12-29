@@ -138,7 +138,7 @@ index b619ac2..74cc453 100644
          self.transform_u8()?.transform(input, output).ok()?;
  
          Some(())
-diff --git b/src/color/inks.rs b/src/color/inks.rs
+diff --git a/src/color/inks.rs b/src/color/inks.rs
 new file mode 100644
 index 0000000..d27672f
 --- /dev/null
@@ -271,10 +271,82 @@ index cebadd2..f327806 100644
          matches!(
              self.0.as_ref(),
 diff --git a/src/context.rs b/src/context.rs
-index 401b017..b97c773 100644
+index 401b017..9d2dca1 100644
 --- a/src/context.rs
 +++ b/src/context.rs
-@@ -357,6 +357,16 @@ impl<'a> Context<'a> {
+@@ -19,8 +19,12 @@ use hayro_syntax::page::Resources;
+ use hayro_syntax::xref::XRef;
+ use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
+ use smallvec::smallvec;
++use std::sync::{Arc, Mutex};
++use std::sync::atomic::{AtomicU32, Ordering};
+ 
+-pub(crate) const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
++const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
++/// How much content within content within content a page may have. Few bytes that draw each other over and over would take forever.
++const MAX_NESTED: u32 = 200_000;
+ 
+ /// A cache shared by interpreter invocations on the same document.
+ // TODO: Cache keys are only unique within a document (streams, for example, are keyed by
+@@ -29,6 +33,9 @@ pub(crate) const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
+ pub struct InterpreterCache<'a> {
+     pub(crate) font_cache: FontCache<'a>,
+     pub(crate) object_cache: Cache,
++    nested: Arc<AtomicU32>,
++    /// The Type 3 glyphs being drawn, one within the other.
++    open: Arc<Mutex<Vec<u128>>>,
+ }
+ 
+ impl<'a> Default for InterpreterCache<'a> {
+@@ -43,8 +50,27 @@ impl<'a> InterpreterCache<'a> {
+         Self {
+             font_cache: FontCache::new(),
+             object_cache: Cache::new(),
++            nested: Arc::default(),
++            open: Arc::default(),
+         }
+     }
++
++    /// Whether content may be drawn at `depth`. Counts what lies deeper than usual.
++    pub(crate) fn may_nest(&self, depth: u32) -> bool {
++        depth <= MAX_NESTED_INTERPRETATION_DEPTH
++            && (depth <= 2 || self.nested.fetch_add(1, Ordering::Relaxed) < MAX_NESTED)
++    }
++
++    /// Runs `draw`, unless the Type 3 glyph `key` is being drawn already: one that shows itself would show a whole page of itself in each.
++    pub(crate) fn within_glyph(&self, key: u128, draw: impl FnOnce()) {
++        let open = || self.open.lock().unwrap_or_else(|e| e.into_inner());
++        if open().contains(&key) {
++            return;
++        }
++        open().push(key);
++        draw();
++        open().pop();
++    }
+ }
+ 
+ /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
+@@ -75,6 +101,8 @@ impl<'a> Context<'a> {
+         settings: InterpreterSettings,
+     ) -> Self {
+         let state = State::new(initial_transform);
++        cache.nested.store(0, Ordering::Relaxed);
++        cache.open.lock().unwrap_or_else(|e| e.into_inner()).clear();
+ 
+         Self::new_with(initial_transform, bbox, cache, xref, settings, state, 0)
+     }
+@@ -88,7 +116,9 @@ impl<'a> Context<'a> {
+         state: State<'a>,
+         nesting_depth: u32,
+     ) -> Self {
+-        let ocg_state = {
++        let ocg_state = if let Some(hidden) = &settings.hidden_layers {
++            OcgState::with_hidden(hidden.clone())
++        } else {
+             let root_ref = xref.root_id();
+             xref.get::<Dict<'_>>(root_ref)
+                 .map(|catalog| OcgState::from_catalog(&catalog))
+@@ -357,6 +387,16 @@ impl<'a> Context<'a> {
              })
      }
  
@@ -291,12 +363,48 @@ index 401b017..b97c773 100644
      pub(crate) fn num_states(&self) -> usize {
          self.stack.len()
      }
+@@ -366,7 +406,7 @@ impl<'a> Context<'a> {
+     }
+ 
+     pub(crate) fn begin_nested_interpretation(&mut self) -> bool {
+-        if self.nesting_depth >= MAX_NESTED_INTERPRETATION_DEPTH {
++        if !self.interpreter_cache.may_nest(self.nesting_depth + 1) {
+             return false;
+         }
+ 
+diff --git a/src/device.rs b/src/device.rs
+index 0a87938..396502c 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -2,7 +2,7 @@ use crate::font::GlyphRun;
+ use crate::x_object::soft_mask::SoftMask;
+ use crate::{BlendMode, ClipPath, FillRule, Image};
+ use crate::{DrawMode, DrawProps, ImageDrawProps};
+-use hayro_syntax::object::Dict;
++use hayro_syntax::object::{Dict, ObjectIdentifier};
+ use kurbo::{BezPath, Rect, Shape};
+ 
+ /// A trait for a device that can be used to process PDF drawing instructions.
+@@ -46,6 +46,10 @@ pub trait Device<'a> {
+     }
+     /// Called at the start of a marked-content sequence with its tag and property list.
+     fn begin_marked_content(&mut self, _tag: &[u8], _properties: Option<&Dict<'_>>) {}
++    /// Called before the content of a form is drawn, with its number.
++    fn begin_form(&mut self, _id: Option<ObjectIdentifier>) {}
++    /// Called after it.
++    fn end_form(&mut self) {}
+     /// Called at the end of a marked content sequence (EMC).
+     fn end_marked_content(&mut self) {}
+ }
 diff --git a/src/font/mod.rs b/src/font/mod.rs
-index 52a8468..e584d9c 100644
+index 52a8468..5d41387 100644
 --- a/src/font/mod.rs
 +++ b/src/font/mod.rs
-@@ -9,7 +9,7 @@ use crate::{CacheKey, InterpreterSettings, Paint};
+@@ -7,9 +7,10 @@ use crate::interpret::state::State;
+ use crate::util::hash128;
+ use crate::{CacheKey, InterpreterSettings, Paint};
  use hayro_cmap::{BfString, WritingMode};
++use hayro_syntax::object::Dict;
  use hayro_syntax::page::Resources;
  use hayro_syntax::xref::XRef;
 -use kurbo::{Affine, Rect};
@@ -304,7 +412,16 @@ index 52a8468..e584d9c 100644
  use std::ops::Deref;
  
  mod type3;
-@@ -50,6 +50,8 @@ impl Glyph<'_> {
+@@ -17,7 +18,7 @@ mod type3;
+ pub(crate) use hayro_font::{CharCode, Font, FontCache, FontGlyph, UNITS_PER_EM};
+ pub use hayro_font::{
+     FallbackFontQuery, FontData, FontQuery, FontStretch, GlyphId, GlyphIdentifier, HintingCache,
+-    OutlineFontData, OutlineGlyph, StandardFont,
++    OutlineFontData, OutlineGlyph, Script, StandardFont,
+ };
+ 
+ /// A glyph that can be drawn.
+@@ -50,6 +51,8 @@ impl Glyph<'_> {
  pub struct PositionedGlyph<'a> {
      pub(crate) glyph: Glyph<'a>,
      pub(crate) transform: Affine,
@@ -313,7 +430,7 @@ index 52a8468..e584d9c 100644
  }
  
  impl PositionedGlyph<'_> {
-@@ -57,6 +59,16 @@ impl PositionedGlyph<'_> {
+@@ -57,6 +60,16 @@ impl PositionedGlyph<'_> {
      pub fn transform(&self) -> Affine {
          self.transform
      }
@@ -330,11 +447,91 @@ index 52a8468..e584d9c 100644
  }
  
  impl<'a> Deref for PositionedGlyph<'a> {
+@@ -71,9 +84,15 @@ impl<'a> Deref for PositionedGlyph<'a> {
+ pub struct GlyphRun<'run, 'a> {
+     pub(crate) glyphs: &'run [PositionedGlyph<'a>],
+     pub(crate) writing_mode: WritingMode,
++    pub(crate) font_dict: Option<&'run Dict<'a>>,
+ }
+ 
+ impl<'run, 'a> GlyphRun<'run, 'a> {
++    /// Return the dictionary of the font, if the page selected one that is there.
++    pub fn font_dict(&self) -> Option<&'run Dict<'a>> {
++        self.font_dict
++    }
++
+     /// Return the glyphs in the run.
+     pub fn glyphs(&self) -> &'run [PositionedGlyph<'a>] {
+         self.glyphs
+diff --git a/src/font/type3.rs b/src/font/type3.rs
+index 506dfe9..42dbcb9 100644
+--- a/src/font/type3.rs
++++ b/src/font/type3.rs
+@@ -1,3 +1,4 @@
++use crate::cache::CacheKey;
+ use crate::context::Context;
+ use crate::device::Device;
+ use crate::font::{GlyphRun, Type3Glyph, UNITS_PER_EM};
+@@ -19,7 +20,7 @@ pub(crate) fn render_glyph<'a>(
+     paint: &Paint<'a>,
+     device: &mut impl Device<'a>,
+ ) -> Option<()> {
+-    if glyph.nesting_depth > crate::context::MAX_NESTED_INTERPRETATION_DEPTH {
++    if !glyph.cache.may_nest(glyph.nesting_depth) {
+         return None;
+     }
+ 
+@@ -74,13 +75,15 @@ pub(crate) fn render_glyph<'a>(
+         .map(Resources::new);
+     let resources = resources.as_ref().unwrap_or(&glyph.parent_resources);
+ 
+-    if is_shape_glyph {
+-        context.shape_paints = Some((paint.clone(), glyph.stroke_paint.clone()));
+-        let mut device = Type3ShapeGlyphDevice(device);
+-        interpret(iter, resources, &mut context, &mut device);
+-    } else {
+-        interpret(iter, resources, &mut context, device);
+-    }
++    glyph.cache.within_glyph(program.cache_key(), || {
++        if is_shape_glyph {
++            context.shape_paints = Some((paint.clone(), glyph.stroke_paint.clone()));
++            let mut device = Type3ShapeGlyphDevice(device);
++            interpret(iter, resources, &mut context, &mut device);
++        } else {
++            interpret(iter, resources, &mut context, device);
++        }
++    });
+ 
+     Some(())
+ }
 diff --git a/src/interpret/mod.rs b/src/interpret/mod.rs
-index 6fa25cd..3f08597 100644
+index 6fa25cd..20eca6f 100644
 --- a/src/interpret/mod.rs
 +++ b/src/interpret/mod.rs
-@@ -166,6 +166,41 @@ fn interpret_annotation<'a>(
+@@ -48,8 +48,14 @@ pub struct InterpreterSettings {
+     pub warning_sink: WarningSinkFn,
+     /// Which parts of a page should be rendered.
+     pub render_content: RenderContent,
++    /// The optional content groups that are off, for a host that decides that
++    /// itself. `None` goes by the document's default configuration.
++    pub hidden_layers: Option<Arc<HiddenLayers>>,
+ }
+ 
++/// Optional content groups that are off.
++pub type HiddenLayers = std::collections::HashSet<hayro_syntax::object::ObjectIdentifier>;
++
+ impl Default for InterpreterSettings {
+     fn default() -> Self {
+         Self {
+@@ -66,6 +72,7 @@ impl Default for InterpreterSettings {
+             cmap_resolver: Arc::new(|_| None),
+             warning_sink: Arc::new(|_| {}),
+             render_content: RenderContent::all(),
++            hidden_layers: None,
+         }
+     }
+ }
+@@ -166,6 +173,41 @@ fn interpret_annotation<'a>(
      }
  }
  
@@ -376,8 +573,68 @@ index 6fa25cd..3f08597 100644
  fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
      match annot.get::<Dict<'_>>(AP)?.get::<Object<'_>>(N)? {
          Object::Stream(stream) => Some(stream),
+@@ -450,7 +492,7 @@ pub fn interpret<'a>(
+                     });
+ 
+                 if let Some((dict, oc_ref)) = oc {
+-                    context.ocg_state.begin_ocg(&dict, oc_ref.into());
++                    context.ocg_state.begin_ocg(&dict, oc_ref.into(), context.xref);
+                 } else {
+                     context.ocg_state.begin_marked_content();
+                 }
+@@ -497,10 +539,13 @@ pub fn interpret<'a>(
+             TypedInstruction::TextFont(t) => {
+                 let name = t.0;
+ 
++                let mut selected = None;
+                 let font = if let Some(font_dict) = font_dict_cache.get(name).cloned() {
++                    selected = Some(font_dict.clone());
+                     context.resolve_font(&font_dict)
+                 } else if let Some(font_dict) = resources.get_font(name) {
+                     font_dict_cache.insert(name.clone(), font_dict.clone());
++                    selected = Some(font_dict.clone());
+                     context.resolve_font(&font_dict)
+                 } else {
+                     context.fallback_font()
+@@ -508,6 +553,7 @@ pub fn interpret<'a>(
+ 
+                 context.text_state_mut().font_size = t.1.as_f32();
+                 context.text_state_mut().font = font;
++                context.text_state_mut().font_dict = selected;
+             }
+             TypedInstruction::ShowText(s) => {
+                 if context.text_state().font.is_none() {
+diff --git a/src/interpret/state.rs b/src/interpret/state.rs
+index e1bd58b..f8502d8 100644
+--- a/src/interpret/state.rs
++++ b/src/interpret/state.rs
+@@ -121,6 +121,8 @@ pub(crate) struct TextState<'a> {
+     pub(crate) horizontal_scaling: f32,
+     pub(crate) leading: f32,
+     pub(crate) font: Option<TextStateFont<'a>>,
++    /// What the page selected, for devices.
++    pub(crate) font_dict: Option<Dict<'a>>,
+     pub(crate) font_size: f32,
+     pub(crate) rise: f32,
+     pub(crate) render_mode: TextRenderingMode,
+@@ -218,6 +220,7 @@ impl Default for TextState<'_> {
+             horizontal_scaling: 100.0,
+             leading: 0.0,
+             font: None,
++            font_dict: None,
+             // Unspecified; defaulted to avoid an `Option`.
+             font_size: 1.0,
+             render_mode: TextRenderingMode::default(),
+@@ -357,6 +360,7 @@ pub(crate) fn handle_gs_single<'a>(
+             let font = context.resolve_font(&font_dict);
+             context.text_state_mut().font_size = size;
+             context.text_state_mut().font = font;
++            context.text_state_mut().font_dict = Some(font_dict);
+         }
+         "D" => {
+             let arr = dict.get::<Array<'_>>(key)?;
 diff --git a/src/interpret/text.rs b/src/interpret/text.rs
-index 893118f..f1713eb 100644
+index 893118f..8502814 100644
 --- a/src/interpret/text.rs
 +++ b/src/interpret/text.rs
 @@ -45,13 +45,19 @@ pub(crate) fn append_text_string<'a>(
@@ -402,6 +659,149 @@ index 893118f..f1713eb 100644
          }
  
          ctx.text_state_mut().apply_code_advance(code);
+@@ -88,6 +94,7 @@ pub(crate) fn show_glyph_run<'a>(ctx: &mut Context<'a>, device: &mut impl Device
+         let run = GlyphRun {
+             glyphs: &ctx.glyph_scratch,
+             writing_mode,
++            font_dict: ctx.text_state().font_dict.as_ref(),
+         };
+ 
+         let clip_path = if matches!(
+diff --git a/src/ocg.rs b/src/ocg.rs
+index 344c964..ca183d7 100644
+--- a/src/ocg.rs
++++ b/src/ocg.rs
+@@ -1,20 +1,57 @@
+ use hayro_syntax::object::dict::keys::{BASE_STATE, D, OCGS, OCMD, OCPROPERTIES, OFF, ON, P, TYPE};
+-use hayro_syntax::object::{Array, Dict, Name, ObjectIdentifier};
++use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier};
++use hayro_syntax::xref::XRef;
+ use std::collections::HashSet;
++use std::sync::Arc;
++
++const MAX_RULE_DEPTH: u32 = 16;
+ 
+ pub(crate) struct OcgState {
+-    inactive_ocgs: HashSet<ObjectIdentifier>,
++    inactive_ocgs: Arc<HashSet<ObjectIdentifier>>,
+     visibility_stack: Vec<bool>,
+ }
+ 
+ impl OcgState {
+     fn dummy() -> Self {
+         Self {
+-            inactive_ocgs: HashSet::default(),
++            inactive_ocgs: Arc::default(),
+             visibility_stack: vec![],
+         }
+     }
+ 
++    pub(crate) fn with_hidden(hidden: Arc<HashSet<ObjectIdentifier>>) -> Self {
++        Self {
++            inactive_ocgs: hidden,
++            visibility_stack: vec![],
++        }
++    }
++
++    /// A visibility expression: a group, or an array of `And`, `Or` or `Not` and
++    /// what it applies to.
++    fn rule_shows(&self, rule: &MaybeRef<Object<'_>>, xref: &XRef, depth: u32) -> bool {
++        let list = match rule {
++            MaybeRef::Ref(r) => match xref.get::<Array<'_>>((*r).into()) {
++                Some(list) => list,
++                None => return !self.inactive_ocgs.contains(&(*r).into()),
++            },
++            MaybeRef::NotRef(Object::Array(list)) => list.clone(),
++            _ => return true,
++        };
++        let mut parts = list.raw_iter();
++        let Some(MaybeRef::NotRef(Object::Name(op))) = parts.next() else {
++            return true;
++        };
++        if depth > MAX_RULE_DEPTH {
++            return true;
++        }
++        let mut shows = parts.map(|p| self.rule_shows(&p, xref, depth + 1));
++        match &op[..] {
++            b"Not" => !shows.next().unwrap_or(false),
++            b"Or" => shows.any(|on| on),
++            _ => shows.all(|on| on),
++        }
++    }
++
+     pub(crate) fn from_catalog(catalog: &Dict<'_>) -> Self {
+         let Some(oc_properties) = catalog.get::<Dict<'_>>(OCPROPERTIES) else {
+             return Self::dummy();
+@@ -60,7 +97,7 @@ impl OcgState {
+         read_ocg_array(OFF, false);
+ 
+         Self {
+-            inactive_ocgs: inactive,
++            inactive_ocgs: Arc::new(inactive),
+             visibility_stack: Vec::new(),
+         }
+     }
+@@ -71,7 +108,13 @@ impl OcgState {
+         self.visibility_stack.push(visible);
+     }
+ 
+-    pub(crate) fn begin_ocmd(&mut self, ocmd: &Dict<'_>) {
++    pub(crate) fn begin_ocmd(&mut self, ocmd: &Dict<'_>, xref: &XRef) {
++        if let Some(rule) = ocmd.get_raw::<Object<'_>>(b"VE") {
++            let visible = self.is_visible() && self.rule_shows(&rule, xref, 0);
++            self.visibility_stack.push(visible);
++            return;
++        }
++
+         let policy = ocmd
+             .get::<Name<'_>>(P)
+             .and_then(|n| OcmdPolicy::from_name(n.as_ref()))
+@@ -104,9 +147,14 @@ impl OcgState {
+         self.visibility_stack.push(visible);
+     }
+ 
+-    pub(crate) fn begin_ocg(&mut self, props: &Dict<'_>, ref_id: ObjectIdentifier) {
++    pub(crate) fn begin_ocg(
++        &mut self,
++        props: &Dict<'_>,
++        ref_id: ObjectIdentifier,
++        xref: &XRef,
++    ) {
+         match props.get::<Name<'_>>(TYPE).as_deref() {
+-            Some(OCMD) => self.begin_ocmd(props),
++            Some(OCMD) => self.begin_ocmd(props, xref),
+             _ => self.begin_single_oc(ref_id),
+         }
+     }
+diff --git a/src/pattern.rs b/src/pattern.rs
+index 9441513..1eebc34 100644
+--- a/src/pattern.rs
++++ b/src/pattern.rs
+@@ -210,7 +210,7 @@ impl<'a> TilingPattern<'a> {
+ 
+     /// Interpret the contents of the pattern into the given device.
+     pub fn interpret(&self, device: &mut impl Device<'a>, initial_transform: Affine) -> Option<()> {
+-        if self.nesting_depth > crate::context::MAX_NESTED_INTERPRETATION_DEPTH {
++        if !self.cache.may_nest(self.nesting_depth) {
+             return None;
+         }
+ 
+diff --git a/src/types.rs b/src/types.rs
+index 5e68758..9cb7b65 100644
+--- a/src/types.rs
++++ b/src/types.rs
+@@ -84,6 +84,11 @@ impl RasterImage<'_> {
+         self.0.stream()
+     }
+ 
++    /// Whether the graphics state changes the colors, besides what the image itself says.
++    pub fn is_adjusted(&self) -> bool {
++        self.0.transfer_function.is_some()
++    }
++
+     // Hidden: clients should use the dimensions of the decoded data.
+     #[doc(hidden)]
+     pub fn width(&self) -> u32 {
 diff --git a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
 index 8ecb38a..133d468 100644
 --- a/src/x_object/decode/image.rs
@@ -506,7 +906,7 @@ index 581bac6..66dd1fe 100644
      Some(DecodedMask {
          luma: LumaData {
 diff --git a/src/x_object/decode/mod.rs b/src/x_object/decode/mod.rs
-index e7614da..7c98a33 100644
+index e7614da..3fa5931 100644
 --- a/src/x_object/decode/mod.rs
 +++ b/src/x_object/decode/mod.rs
 @@ -36,8 +36,13 @@ fn decode_context<'a>(
@@ -524,13 +924,14 @@ index e7614da..7c98a33 100644
          bpc: dict_bpc,
          num_components: color_space.as_ref().map(|c| c.num_components()),
          target_dimension,
-@@ -384,3 +389,74 @@ fn for_each_sample(
+@@ -384,3 +389,88 @@ fn for_each_sample(
  
      Some(())
  }
 +
 +fn shrink_side(width: u32, height: u32, target: (u32, u32)) -> Option<usize> {
 +    match (width / target.0.max(1)).min(height / target.1.max(1)) {
++        24.. => Some(8),
 +        12.. => Some(4),
 +        6.. => Some(2),
 +        _ => None,
@@ -542,9 +943,12 @@ index e7614da..7c98a33 100644
 +fn shrink_bits(ctx: &mut DecodeContext<'_>, target: Option<(u32, u32)>) -> Option<Vec<u8>> {
 +    let side = shrink_side(ctx.width, ctx.height, target?)?;
 +    let row_bytes = ctx.width.div_ceil(8) as usize;
-+    if ctx.bits_per_component != 1 || ctx.decoded.data.len() < row_bytes * ctx.height as usize {
++    // Of a damaged one as many lines as there are.
++    let lines = ctx.height.min((ctx.decoded.data.len() / row_bytes.max(1)) as u32);
++    if ctx.bits_per_component != 1 || lines == 0 {
 +        return None;
 +    }
++    ctx.height = lines;
 +
 +    // How many bits of each group of a byte are set.
 +    let mut counts = [[0_u8; 4]; 256];
@@ -559,10 +963,10 @@ index e7614da..7c98a33 100644
 +    let lines = ctx.decoded.data.chunks(row_bytes * side).take(height as usize);
 +    for (rows, out) in lines.zip(out.chunks_exact_mut(width as usize)) {
 +        for row in rows.chunks_exact(row_bytes) {
-+            if side == 2 {
-+                add_counts::<4>(row, out, &counts);
-+            } else {
-+                add_counts::<2>(row, out, &counts);
++            match side {
++                2 => add_counts::<4>(row, out, &counts),
++                4 => add_counts::<2>(row, out, &counts),
++                _ => add_counts::<1>(row, out, &counts),
 +            }
 +        }
 +        let bits = (rows.len() / row_bytes * side) as u32;
@@ -588,9 +992,19 @@ index e7614da..7c98a33 100644
 +
 +fn add_counts<const N: usize>(row: &[u8], out: &mut [u8], counts: &[[u8; 4]; 256]) {
 +    let (groups, rest) = out.as_chunks_mut::<N>();
-+    for (group, byte) in groups.iter_mut().zip(row) {
-+        for (value, count) in group.iter_mut().zip(&counts[*byte as usize]) {
-+            *value += count;
++    // Scans are mostly paper, so many bytes in a row have no bit set, or all of them.
++    for (groups, bytes) in groups.chunks_mut(16).zip(row.chunks(16)) {
++        let same = bytes.try_into().ok().map(u128::from_ne_bytes);
++        match same {
++            Some(0) => {}
++            Some(u128::MAX) => groups.as_flattened_mut().iter_mut().for_each(|value| *value += counts[255][0]),
++            _ => {
++                for (group, byte) in groups.iter_mut().zip(bytes) {
++                    for (value, count) in group.iter_mut().zip(&counts[*byte as usize]) {
++                        *value += count;
++                    }
++                }
++            }
 +        }
 +    }
 +    if let Some(byte) = row.get(groups.len()) {
@@ -599,11 +1013,31 @@ index e7614da..7c98a33 100644
 +        }
 +    }
 +}
+diff --git a/src/x_object/form.rs b/src/x_object/form.rs
+index 37775ca..7a2f72d 100644
+--- a/src/x_object/form.rs
++++ b/src/x_object/form.rs
+@@ -108,6 +108,7 @@ impl<'a> FormXObject<'a> {
+             fill: FillRule::NonZero,
+         });
+ 
++        device.begin_form(self.dict.obj_id());
+         interpret(
+             iter,
+             self.resources.as_ref().unwrap_or(resources),
+@@ -115,6 +116,7 @@ impl<'a> FormXObject<'a> {
+             device,
+         );
+ 
++        device.end_form();
+         device.pop_clip();
+ 
+         if self.is_transparency_group {
 diff --git a/src/x_object/mod.rs b/src/x_object/mod.rs
-index 8fcc59b..10fec97 100644
+index 8fcc59b..ce8eb66 100644
 --- a/src/x_object/mod.rs
 +++ b/src/x_object/mod.rs
-@@ -59,7 +59,7 @@ impl<'a> XObject<'a> {
+@@ -59,15 +59,15 @@ impl<'a> XObject<'a> {
      }
  }
  
@@ -612,3 +1046,13 @@ index 8fcc59b..10fec97 100644
      let Some(oc_dict) = dict.get::<Dict<'_>>(OC) else {
          return false;
      };
+ 
+     if let Some(oc_ref) = dict.get_ref(OC) {
+-        context.ocg_state.begin_ocg(&oc_dict, oc_ref.into());
++        context.ocg_state.begin_ocg(&oc_dict, oc_ref.into(), context.xref);
+     } else {
+-        context.ocg_state.begin_ocmd(&oc_dict);
++        context.ocg_state.begin_ocmd(&oc_dict, context.xref);
+     }
+ 
+     true

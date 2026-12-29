@@ -101,3 +101,21 @@ fn a_file_without_changes_is_saved_as_it_is() {
     let pdf = open(sample(""));
     assert_eq!(Edits::new(&pdf, &InterpreterSettings::default()).unwrap().save().unwrap(), sample(""));
 }
+
+#[test]
+fn a_file_with_a_damaged_end_can_change() {
+    let file = sample("");
+    let cut = file.windows(4).rposition(|w| w == b"xref").unwrap() - 6;
+    for (before, data) in [("", &file[..cut]), ("junk\n", &file[..cut]), ("junk\n", &file[..])] {
+        let pdf = open([before.as_bytes(), data].concat());
+        assert!(pdf.xref().is_repaired());
+        let mut e = Edits::new(&pdf, &InterpreterSettings::default()).unwrap();
+        e.set_field(field(&pdf, 0).id.unwrap(), &FieldValue::Text("Ada".into())).unwrap();
+        let saved = e.save().unwrap();
+        assert!(saved.starts_with(data));
+        assert_eq!(saved, e.save().unwrap());
+        let pdf = open(saved);
+        assert!(!pdf.xref().is_repaired());
+        assert_eq!(field(&pdf, 0).value, "Ada");
+    }
+}

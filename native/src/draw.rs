@@ -41,13 +41,44 @@ impl Rect {
 }
 
 /// Premultiplied pixels of a part of the page.
-pub struct Canvas {
+pub struct Canvas<'p> {
     at: Rect,
-    px: Vec<u32>,
+    px: Pixels<'p>,
 }
 
-impl Canvas {
-    pub fn new(at: Rect, color: u32) -> Canvas { Canvas { at, px: vec![color; at.w() * at.h()] } }
+/// Those of the page itself may be the caller's.
+pub enum Pixels<'p> {
+    Own(Vec<u32>),
+    Lent(&'p mut [u32]),
+}
+
+impl std::ops::Deref for Pixels<'_> {
+    type Target = [u32];
+    fn deref(&self) -> &[u32] {
+        match self {
+            Self::Own(v) => v,
+            Self::Lent(s) => s,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Pixels<'_> {
+    fn deref_mut(&mut self) -> &mut [u32] {
+        match self {
+            Self::Own(v) => v,
+            Self::Lent(s) => s,
+        }
+    }
+}
+
+impl<'p> Canvas<'p> {
+    pub fn new(at: Rect, color: u32) -> Self { Self::of(at, vec![color; at.w() * at.h()]) }
+    fn of(at: Rect, px: Vec<u32>) -> Self { Self { at, px: Pixels::Own(px) } }
+    /// Draws in `px`, which has a pixel for each of `at` and is overwritten.
+    pub fn lent(at: Rect, color: u32, px: &'p mut [u32]) -> Self {
+        px.fill(color);
+        Self { at, px: Pixels::Lent(px) }
+    }
     fn row(&mut self, y: i32, x0: i32, x1: i32) -> &mut [u32] {
         let start = self.at.row(y);
         &mut self.px[start + (x0 - self.at.x0) as usize..start + (x1 - self.at.x0) as usize]
@@ -87,7 +118,7 @@ enum Src {
     /// Pixels of their own, found from those of the page by `inv`.
     Tile { px: Vec<u32>, w: usize, h: usize, inv: Affine, repeat: bool, smooth: bool },
     /// Pixels that lie on those of the page.
-    Flat(Rc<Canvas>),
+    Flat(Rc<Canvas<'static>>),
 }
 
 impl Src {
@@ -185,12 +216,20 @@ pub struct Shared {
     letters: FxHashMap<(u128, u32), Kept>,
     letter_cov: Vec<u8>,
     outlines: FxHashMap<u128, Rc<BezPath>>,
-    pictures: FxHashMap<(u128, [u64; 6]), Rc<Canvas>>,
+    pictures: FxHashMap<(u128, [u64; 6]), Rc<Canvas<'static>>>,
     picture_bytes: usize,
+    /// The last pictures decoded, by the size they were wanted in. One that is asked for again keeps what came out.
+    decoded: Vec<((u128, (u32, u32)), Option<Decoded>)>,
 }
 
+type Decoded = Rc<(ImageData, Option<LumaData>)>;
+
+/// How many decoded pictures to remember, and how large they may be together.
+const MAX_DECODED: usize = 4;
+const MAX_DECODED_BYTES: usize = 32 << 20;
+
 impl Shared {
-    fn keep(&mut self, key: (u128, [u64; 6]), made: Rc<Canvas>) {
+    fn keep(&mut self, key: (u128, [u64; 6]), made: Rc<Canvas<'static>>) {
         let bytes = made.px.len() * 4;
         if self.picture_bytes + bytes > MAX_PICTURES {
             self.pictures.clear();
@@ -199,11 +238,45 @@ impl Shared {
         self.picture_bytes += bytes;
         self.pictures.insert(key, made);
     }
+
+    fn decoded(&mut self, r: &hayro_interpret::RasterImage<'_>, target: (u32, u32)) -> Option<Decoded> {
+        let key = (r.cache_key(), target);
+        let at = self.decoded.iter().position(|(k, _)| *k == key);
+        if let Some(Some(d)) = at.map(|i| &self.decoded[i].1) {
+            return Some(d.clone());
+        }
+        let mut made = None;
+        r.with_rgba(|image, alpha| made = Some(Rc::new((image, alpha))), Some(target));
+        let made = made?;
+        if r.is_adjusted() {
+            return Some(made);
+        }
+        let bytes = |d: &Decoded| {
+            let colors = match &d.0 {
+                ImageData::Rgb(d) => d.data.len(),
+                ImageData::Luma(d) => d.data.len(),
+            };
+            colors + d.1.as_ref().map_or(0, |a| a.data.len())
+        };
+        match at {
+            None => {
+                if self.decoded.len() == MAX_DECODED {
+                    self.decoded.remove(0);
+                }
+                self.decoded.push((key, None));
+            }
+            Some(i) if self.decoded.iter().filter_map(|(_, d)| d.as_ref()).chain([&made]).map(bytes).sum::<usize>() <= MAX_DECODED_BYTES => {
+                self.decoded[i].1 = Some(made.clone());
+            }
+            Some(_) => {}
+        }
+        Some(made)
+    }
 }
 
 pub struct Draw<'s, 'a> {
     s: &'s mut Shared,
-    canvases: Vec<Canvas>,
+    canvases: Vec<Canvas<'s>>,
     clips: Vec<Clip>,
     groups: Vec<Group<'a>>,
     masks: FxHashMap<u128, Rc<Cover>>,
@@ -218,16 +291,22 @@ struct Look<'m, 'a> {
 }
 
 impl<'s, 'a> Draw<'s, 'a> {
-    pub fn new(s: &'s mut Shared, canvas: Canvas, area: Rect) -> Self {
+    pub fn new(s: &'s mut Shared, canvas: Canvas<'s>, area: Rect) -> Self {
         let at = canvas.at.meet(area);
         Draw { s, canvases: vec![canvas], clips: vec![Clip { at, mask: None }], groups: vec![], masks: FxHashMap::default(), small: false }
     }
 
-    pub fn finish(mut self) -> Vec<u32> { self.canvases.swap_remove(0).px }
+    pub fn finish(mut self) -> Vec<u32> {
+        match self.canvases.swap_remove(0).px {
+            Pixels::Own(px) => px,
+            // It has them already.
+            Pixels::Lent(_) => vec![],
+        }
+    }
 
     fn clip(&self) -> &Clip { &self.clips[self.clips.len() - 1] }
 
-    fn canvas(&mut self) -> &mut Canvas {
+    fn canvas(&mut self) -> &mut Canvas<'s> {
         let last = self.canvases.len() - 1;
         &mut self.canvases[last]
     }
@@ -315,7 +394,7 @@ impl<'s, 'a> Draw<'s, 'a> {
         if at.is_empty() {
             return;
         }
-        let Some((look, inner)) = self.look(props, at) else { return };
+        let Some((look, inner, at)) = self.look(props, at) else { return };
         // Drawing a pattern uses the rasterizer too, so the shape comes after it.
         if let Some(mask) = look.mask {
             self.soft_mask(mask);
@@ -338,7 +417,7 @@ impl<'s, 'a> Draw<'s, 'a> {
         if at.is_empty() || most <= 0.0 || !most.is_finite() {
             return;
         }
-        let Some((look, inner)) = self.look(props, at) else { return };
+        let Some((look, inner, at)) = self.look(props, at) else { return };
         if let Some(mask) = look.mask {
             self.soft_mask(mask);
         }
@@ -375,8 +454,8 @@ impl<'s, 'a> Draw<'s, 'a> {
         }
     }
 
-    /// How to paint what lies in `at`. The flag says that a clip was added, to be taken off again.
-    fn look<'m>(&mut self, props: &'m DrawProps<'a>, at: Rect) -> Option<(Look<'m, 'a>, bool)> {
+    /// How to paint what lies in `at`, and how much of that is painted. The flag says that a clip was added, to be taken off again.
+    fn look<'m>(&mut self, props: &'m DrawProps<'a>, mut at: Rect) -> Option<(Look<'m, 'a>, bool, Rect)> {
         let mut inner = false;
         let src = match &props.paint {
             Paint::Color(c) => {
@@ -388,6 +467,15 @@ impl<'s, 'a> Draw<'s, 'a> {
             }
             Paint::Pattern(p) => match &**p {
                 Pattern::Shading(s) => {
+                    if let Some(path) = &s.shading.clip_path {
+                        self.push_clip(path, FillRule::NonZero);
+                        at = at.meet(self.clip().at);
+                        if at.is_empty() {
+                            self.clips.pop();
+                            return None;
+                        }
+                        inner = true;
+                    }
                     // The clip decides where it shows, so the same gradient comes back with the same place.
                     let key = (s.cache_key(), [at.x0, at.y0, at.x1, at.y1, 0, 0].map(|v| v as u64));
                     let found = if s.transfer_function.is_none() { self.s.pictures.get(&key).cloned() } else { None };
@@ -395,25 +483,21 @@ impl<'s, 'a> Draw<'s, 'a> {
                         let area = kurbo::Rect::new(at.x0.into(), at.y0.into(), at.x1.into(), at.y1.into());
                         let mut px = Vec::with_capacity(at.w() * at.h());
                         s.encode().sample_texture(area, 1.0, |c| px.push(premultiply(c.map(|v| (v * 255.0 + 0.5) as u8))));
-                        let made = Rc::new(Canvas { at, px });
+                        let made = Rc::new(Canvas::of(at, px));
                         if s.transfer_function.is_none() {
                             self.s.keep(key, made.clone());
                         }
                         made
                     });
-                    if let Some(path) = &s.shading.clip_path {
-                        self.push_clip(path, FillRule::NonZero);
-                        inner = true;
-                    }
                     Src::Flat(made)
                 }
                 Pattern::Tiling(t) => self.tiling(t, at)?,
             },
         };
-        Some((Look { src, mode: props.blend_mode, mask: props.soft_mask.as_ref() }, inner))
+        Some((Look { src, mode: props.blend_mode, mask: props.soft_mask.as_ref() }, inner, at))
     }
 
-    fn sub<'t>(&'t mut self, canvas: Canvas) -> Draw<'t, 'a> {
+    fn sub<'t>(&'t mut self, canvas: Canvas<'t>) -> Draw<'t, 'a> {
         let area = canvas.at;
         let mut d = Draw::new(&mut *self.s, canvas, area);
         d.small = true;
@@ -444,7 +528,7 @@ impl<'s, 'a> Draw<'s, 'a> {
             }
             let mut px = sub.finish();
             fade(&mut px);
-            return Some(Src::Flat(Rc::new(Canvas { at, px })));
+            return Some(Src::Flat(Rc::new(Canvas::of(at, px))));
         }
         // One period, stretched to whole pixels, and repeated.
         let side = |step: f64, s: f64| (step * s).round().clamp(1.0, 4096.0);
@@ -611,7 +695,7 @@ impl<'s, 'a> Draw<'s, 'a> {
         if at.is_empty() {
             return;
         }
-        let Some((look, inner)) = self.look(props, at) else { return };
+        let Some((look, inner, at)) = self.look(props, at) else { return };
         let plain = matches!(look.src, Src::Color(_)) && look.mode == BlendMode::Normal && look.mask.is_none() && self.clip().mask.is_none();
         let start = |y: i32| l.start as usize + full.row(y) + (at.x0 - full.x0) as usize;
         if let (true, Src::Color(color)) = (plain, &look.src) {
@@ -686,7 +770,10 @@ impl<'s, 'a> Draw<'s, 'a> {
 
     fn image(&mut self, image: Image<'a, '_>, props: &ImageDrawProps<'a>) {
         let whole = kurbo::Rect::new(0.0, 0.0, image.width().into(), image.height().into());
-        let place = props.transform.transform_rect_bbox(whole);
+        let b = props.transform.transform_rect_bbox(whole);
+        // An edge that rounding put just past a whole pixel would make the picture one larger.
+        let even = |v: f64| if (v - v.round()).abs() < 1e-4 { v.round() } else { v };
+        let place = kurbo::Rect::new(even(b.x0), even(b.y0), even(b.x1), even(b.y1));
         // A picture grows to whole pixels, so that strips of one leave no gaps between them.
         let full = Rect::around(place);
         let at = full.meet(self.clip().at);
@@ -695,13 +782,13 @@ impl<'s, 'a> Draw<'s, 'a> {
         }
         let [a, b, c, d, ..] = props.transform.as_coeffs();
         let straight = b.abs() < 1e-6 * a.abs() && c.abs() < 1e-6 * d.abs();
-        let target = Some(((a.hypot(b) * whole.x1).ceil() as u32, (c.hypot(d) * whole.y1).ceil() as u32));
+        let target = ((a.hypot(b) * whole.x1).ceil() as u32, (c.hypot(d) * whole.y1).ceil() as u32);
         let mask = props.soft_mask.as_ref();
         match image {
             Image::Stencil(s) => s.with_stencil(
                 |cov, paint| {
                     let props = DrawProps { transform: props.transform, paint: paint.clone(), soft_mask: props.soft_mask.clone(), blend_mode: props.blend_mode };
-                    let Some((look, inner)) = self.look(&props, at) else { return };
+                    let Some((look, inner, at)) = self.look(&props, at) else { return };
                     let sf = cov.scale_factors;
                     let cover = if straight {
                         let (x, y) = spans(at, place, a < 0.0, d < 0.0);
@@ -723,30 +810,27 @@ impl<'s, 'a> Draw<'s, 'a> {
                         self.clips.pop();
                     }
                 },
-                target,
+                Some(target),
             ),
             Image::Raster(r) => {
                 let key = (r.cache_key(), props.transform.as_coeffs().map(f64::to_bits));
                 let mut found = self.s.pictures.get(&key).filter(|c| at.within(c.at)).cloned();
                 if found.is_none() {
-                    r.with_rgba(
-                        |image, alpha| {
-                            let made = Rc::new(if straight {
-                                let (x, y) = spans(at, place, a < 0.0, d < 0.0);
-                                Canvas { at, px: sized(image, alpha, &x, &y) }
-                            } else {
-                                let sf = image.scale_factors();
-                                let (w, h) = (image.width() as usize, image.height() as usize);
-                                let tf = props.transform * Affine::scale_non_uniform(sf.0.into(), sf.1.into());
-                                let (nw, nh) = shrunk(w, h, tf);
-                                let px = sized(image, alpha, &Span::all(nw), &Span::all(nh));
-                                self.turned(px, nw, nh, tf * Affine::scale_non_uniform(w as f64 / nw as f64, h as f64 / nh as f64), at)
-                            });
-                            self.s.keep(key, made.clone());
-                            found = Some(made);
-                        },
-                        target,
-                    );
+                    let Some(decoded) = self.s.decoded(&r, target) else { return };
+                    let (image, alpha) = &*decoded;
+                    let made = Rc::new(if straight {
+                        let (x, y) = spans(at, place, a < 0.0, d < 0.0);
+                        Canvas::of(at, sized(image, alpha.as_ref(), &x, &y))
+                    } else {
+                        let sf = image.scale_factors();
+                        let (w, h) = (image.width() as usize, image.height() as usize);
+                        let tf = props.transform * Affine::scale_non_uniform(sf.0.into(), sf.1.into());
+                        let (nw, nh) = shrunk(w, h, tf);
+                        let px = sized(image, alpha.as_ref(), &Span::all(nw), &Span::all(nh));
+                        self.turned(px, nw, nh, tf * Affine::scale_non_uniform(w as f64 / nw as f64, h as f64 / nh as f64), at)
+                    });
+                    self.s.keep(key, made.clone());
+                    found = Some(made);
                 }
                 let Some(from) = found else { return };
                 let mask = mask.map(|m| self.soft_mask(m));
@@ -771,7 +855,7 @@ impl<'s, 'a> Draw<'s, 'a> {
     }
 
     /// A picture that is not upright, looked up pixel by pixel. `shrunk` says what size it should have by then.
-    fn turned(&mut self, px: Vec<u32>, w: usize, h: usize, tf: Affine, at: Rect) -> Canvas {
+    fn turned(&mut self, px: Vec<u32>, w: usize, h: usize, tf: Affine, at: Rect) -> Canvas<'static> {
         let [a, b, c, d, ..] = tf.as_coeffs();
         let smooth = a.hypot(b).max(c.hypot(d)) < 4.0;
         let src = Src::Tile { px, w, h, inv: tf.inverse(), repeat: false, smooth };
@@ -812,20 +896,20 @@ fn spans(at: Rect, place: kurbo::Rect, flip_x: bool, flip_y: bool) -> (Span, Spa
 fn pixels(bytes: &[u8]) -> Vec<u32> { bytes.as_chunks::<4>().0.iter().map(|p| u32::from_le_bytes(*p)).collect() }
 
 /// The picture at the size that `x` and `y` say, premultiplied.
-fn sized(image: ImageData, alpha: Option<LumaData>, x: &Span, y: &Span) -> Vec<u32> {
+fn sized(image: &ImageData, alpha: Option<&LumaData>, x: &Span, y: &Span) -> Vec<u32> {
     let (w, h) = (image.width() as usize, image.height() as usize);
     let smooth = x.long / (w as f64) < 4.0 || image.interpolate();
-    let same = alpha.as_ref().is_some_and(|a| (a.width as usize, a.height as usize) == (w, h));
-    if let (true, Some(a)) = (same, &alpha) {
+    let same = alpha.is_some_and(|a| (a.width as usize, a.height as usize) == (w, h));
+    if let (true, Some(a)) = (same, alpha) {
         // Colors where nothing shows must not count, so they are multiplied first.
-        let px = match &image {
+        let px = match image {
             ImageData::Rgb(d) => d.data.as_chunks::<3>().0.iter().zip(&a.data).map(|(c, a)| premultiply([c[0], c[1], c[2], *a]).to_le_bytes()).collect::<Vec<_>>().into_flattened(),
             ImageData::Luma(d) => d.data.iter().zip(&a.data).map(|(c, a)| premultiply([*c, *c, *c, *a]).to_le_bytes()).collect::<Vec<_>>().into_flattened(),
         };
         return pixels(&scale::<4>(&px, w, h, x, y, smooth));
     }
     let grown = y.long >= h as f64;
-    let mut px: Vec<u32> = match &image {
+    let mut px: Vec<u32> = match image {
         ImageData::Rgb(d) if grown => {
             let rows = d.data.as_chunks::<3>().0;
             grow(w, h, x, y, smooth, |k, from, to| to.iter_mut().zip(&rows[k * w + from..]).for_each(|(p, c)| *p = u32::from_le_bytes([c[0], c[1], c[2], 255])))
