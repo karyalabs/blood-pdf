@@ -515,7 +515,11 @@ impl<'s, 'a> Draw<'s, 'a> {
             }
         };
         let few = (area.width() / xs + 1.0) * (area.height() / ys + 1.0) <= 4.0;
-        if few || !(area.width().is_finite() && area.height().is_finite()) {
+        // Tiles without a width or a height fill nothing.
+        if !area.is_finite() || !(t.matrix.determinant().abs() > 1e-12) {
+            return None;
+        }
+        if few {
             // Drawn where it shows, which keeps it sharp.
             let mut sub = self.sub(Canvas::new(at, 0));
             for j in ((area.y0 - t.bbox.y1) / ys).floor() as i32..=((area.y1 - t.bbox.y0) / ys).ceil().min(1e6) as i32 {

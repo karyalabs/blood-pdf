@@ -58,9 +58,9 @@ fn joined(a: Rect, b: Rect) -> Rect {
 }
 
 pub fn is_blank(c: char) -> bool { matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{3000}') }
-fn is_hyphen(c: char) -> bool { matches!(c, '-' | '\u{ad}' | '\u{2010}') }
-fn is_letter(c: char) -> bool { c.is_alphanumeric() && !c.is_ascii_digit() }
-fn is_small(c: char) -> bool { is_letter(c) && (c >= '\u{250}' || c.to_lowercase().eq([c])) }
+pub fn is_hyphen(c: char) -> bool { matches!(c, '-' | '\u{ad}' | '\u{2010}') }
+pub fn is_letter(c: char) -> bool { c.is_alphanumeric() && !c.is_ascii_digit() }
+pub fn is_small(c: char) -> bool { is_letter(c) && (c >= '\u{250}' || c.to_lowercase().eq([c])) }
 
 impl Flow {
     fn new(room: usize) -> Self {

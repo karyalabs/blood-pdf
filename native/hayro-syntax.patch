@@ -25,43 +25,54 @@ index 0c62cc5..b236767 100644
  version = "0.8"
  features = ["with-alloc"]
 diff --git a/src/content/mod.rs b/src/content/mod.rs
-index b22f177..d28a0f0 100644
+index b22f177..577cd51 100644
 --- a/src/content/mod.rs
 +++ b/src/content/mod.rs
-@@ -82,6 +82,7 @@ pub struct UntypedIter<'a> {
+@@ -82,6 +82,8 @@ pub struct UntypedIter<'a> {
      reader: Reader<'a>,
      stack: Stack<'a>,
      operator: Option<Operator<'a>>,
 +    ahead: bool,
++    from: usize,
  }
  
  impl<'a> UntypedIter<'a> {
-@@ -91,6 +92,7 @@ impl<'a> UntypedIter<'a> {
+@@ -91,6 +93,8 @@ impl<'a> UntypedIter<'a> {
              reader: Reader::new(data),
              stack: Stack::new(),
              operator: None,
 +            ahead: false,
++            from: 0,
          }
      }
  
-@@ -100,6 +102,7 @@ impl<'a> UntypedIter<'a> {
+@@ -100,15 +104,24 @@ impl<'a> UntypedIter<'a> {
              reader: Reader::new(&[]),
              stack: Stack::new(),
              operator: None,
 +            ahead: false,
++            from: 0,
          }
      }
  
-@@ -108,7 +111,7 @@ impl<'a> UntypedIter<'a> {
++    /// Where the last instruction is in the data, with its operands.
++    pub fn place(&self) -> core::ops::Range<usize> {
++        self.from..self.reader.offset()
++    }
++
+     /// Return the next instruction.
+     #[allow(clippy::should_implement_trait)]
      pub fn next(&mut self) -> Option<Instruction<'_, 'a>> {
          self.stack.clear();
++        self.reader.skip_white_spaces_and_comments();
++        self.from = self.reader.offset();
  
 -        let operator = read_instruction(&mut self.reader, &mut self.stack)?;
 +        let operator = read_instruction(&mut self.reader, &mut self.stack, self.ahead)?;
          self.operator = Some(operator);
          Some(Instruction {
              operands: &self.stack,
-@@ -117,7 +120,7 @@ impl<'a> UntypedIter<'a> {
+@@ -117,7 +130,7 @@ impl<'a> UntypedIter<'a> {
      }
  }
  
@@ -70,7 +81,7 @@ index b22f177..d28a0f0 100644
      // Keeps the read position in a register; must be written back before calling out.
      let mut cur = r.clone();
  
-@@ -162,7 +165,7 @@ fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Ope
+@@ -162,7 +175,7 @@ fn read_instruction<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<Ope
                  };
  
                  if operator.as_ref() == b"BI" {
@@ -79,7 +90,7 @@ index b22f177..d28a0f0 100644
                  }
  
                  return Some(operator);
-@@ -183,7 +186,7 @@ fn read_operand<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()> {
+@@ -183,7 +196,7 @@ fn read_operand<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()> {
      }
  }
  
@@ -88,7 +99,7 @@ index b22f177..d28a0f0 100644
      let inline_dict = r.read_without_context::<InlineImageDict<'_>>()?;
      let dict = inline_dict.get_dict().clone();
  
-@@ -216,7 +219,8 @@ fn read_inline_image<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()
+@@ -216,7 +229,8 @@ fn read_inline_image<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()
              let mut is_content = None;
              let mut next_bi = find_needle(tail, b"BI");
  
@@ -98,7 +109,7 @@ index b22f177..d28a0f0 100644
                  let offset = find_reader.offset();
  
                  if next_bi.is_some_and(|bi| bi < offset) {
-@@ -274,6 +278,7 @@ fn read_inline_image<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()
+@@ -274,6 +288,7 @@ fn read_inline_image<'a>(r: &mut Reader<'a>, stack: &mut Stack<'a>) -> Option<()
  
  fn starts_with_content(data: &[u8]) -> bool {
      let mut iter = TypedIter::new(data);
@@ -106,6 +117,19 @@ index b22f177..d28a0f0 100644
      let mut counter = 0;
  
      while let Some(op) = iter.next() {
+@@ -356,6 +371,12 @@ impl<'a> TypedIter<'a> {
+         Self { untyped }
+     }
+ 
++    /// Where the next instruction starts in the data, with its operands.
++    pub fn next_place(&mut self) -> usize {
++        self.untyped.reader.skip_white_spaces_and_comments();
++        self.untyped.reader.offset()
++    }
++
+     /// Return the next typed instruction.
+     #[allow(clippy::should_implement_trait)]
+     pub fn next(&mut self) -> Option<TypedInstruction<'_, 'a>> {
 diff --git a/src/crypto/aes.rs b/src/crypto/aes.rs
 index 17555f4..86228b5 100644
 --- a/src/crypto/aes.rs

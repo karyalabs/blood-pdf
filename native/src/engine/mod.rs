@@ -6,6 +6,10 @@ mod making;
 mod records;
 
 use crate::annotate::{Annotation, AnnotationId};
+pub use crate::edits::NewPicture;
+use crate::lines::{self, Changed};
+pub use crate::lines::{EditLine, LineBar};
+use crate::edits::Pixels;
 use crate::facts::{self, FontInfo, Layer, Opening, Scale, hidden, layers};
 use crate::fields::{FieldId, FieldValue, Request, Submit, SubmitFormat};
 use crate::file::EditError;
@@ -91,8 +95,12 @@ enum Change {
     Press(FieldId),
     Reset,
     Add(usize, Annotation),
+    /// A stamp that is a picture of this width and height, on a page turned by so many quarters more.
+    Picture(usize, Annotation, u32, u32, Arc<[u8]>, u8),
     Alter(Annotation),
     Delete(AnnotationId),
+    /// Another content for a page, and a picture that it shows by this name.
+    Content(usize, Arc<[u8]>, Option<(String, Arc<NewPicture>)>),
 }
 
 /// The page of a change that can be taken back.
@@ -214,13 +222,57 @@ impl Engine {
         Ok(&self.text)
     }
 
-    pub fn pictures(&mut self, page: usize) -> Answer<Vec<PagePicture>> {
-        let turn = self.turn(page)?;
-        let settings = self.settings.clone();
+    fn pictures_shown(&mut self, page: usize) -> Answer<Vec<crate::shown::Found>> {
+        let (settings, turns) = (self.settings.clone(), self.turns);
         let now = self.page(page)?;
-        let mut all = crate::pictures(now.pdf(), page, &now.cache, &settings).ok_or(Fault::Unreadable)?;
-        all.iter_mut().for_each(|p| p.area = through(turn, p.area));
-        Ok(all)
+        crate::pictures_shown(now.pdf(), page, &now.cache, &settings, turns).ok_or(Fault::Unreadable)
+    }
+
+    pub fn pictures(&mut self, page: usize) -> Answer<Vec<PagePicture>> { Ok(self.pictures_shown(page)?.iter().map(crate::shown::Found::picture).collect()) }
+
+    /// Has picture `number` of `pictures`, which fills `was` now, fill `to`, or go without that. `new` is shown in its place.
+    pub fn change_picture(&mut self, page: usize, number: usize, was: kurbo::Rect, to: Option<kurbo::Rect>, new: Option<NewPicture>) -> Answer<()> {
+        if new.as_ref().is_some_and(|n| !n.is_sound()) {
+            return Err(Fault::Unsupported);
+        }
+        let all = self.pictures_shown(page)?;
+        let mut added = self.made.iter().filter(|s| matches!(&s.0, Change::Content(p, _, Some(_)) if *p == page)).count();
+        let on = &self.page(page)?.pdf.pages()[page];
+        let named = |name: &str| on.resources().x_objects.contains_key(name);
+        let new = new.map(|n| {
+            let name = loop {
+                added += 1;
+                let name = format!("Added{added}");
+                if !named(&name) {
+                    break name;
+                }
+            };
+            (name, Arc::new(n))
+        });
+        let body = on.page_stream().unwrap_or_default();
+        let body = crate::shown::change(body, &all, number, was, to, new.as_ref().map(|n| &n.0[..])).ok_or(Fault::Unsupported)?;
+        self.change(Change::Content(page, body.into(), new), Some(page)).map(drop)
+    }
+
+    fn typed(&mut self, page: usize) -> Answer<lines::Typist<'_>> {
+        let (settings, turns) = (self.settings.clone(), self.turns);
+        let now = self.page(page)?;
+        crate::typed(now.pdf(), page, &now.cache, &settings, turns).ok_or(Fault::Unreadable)
+    }
+
+    pub fn lines(&mut self, page: usize) -> Answer<Vec<EditLine>> { Ok(lines::lines(self.typed(page)?)) }
+
+    /// Has line `line` of `lines` say `text` where it says `was` now. When it `flows`, words go on to the next line. Answers the letters that
+    /// its font does not have, and then nothing has changed. `None` says that there is no room for another line.
+    pub fn change_line(&mut self, page: usize, line: usize, was: &str, text: &str, flows: bool) -> Answer<Option<String>> {
+        let size = self.page_size(page)?;
+        let body = self.page(page)?.pdf.pages()[page].page_stream().unwrap_or_default().to_vec();
+        match lines::change(self.typed(page)?, &body, line, was, text, flows.then_some(size)).ok_or(Fault::Unsupported)? {
+            Changed::Same => Ok(Some(String::new())),
+            Changed::Lacks(all) => Ok(Some(all)),
+            Changed::NoRoom => Ok(None),
+            Changed::Body(body) => self.change(Change::Content(page, body.into(), None), Some(page)).map(|_| Some(String::new())),
+        }
     }
 
     /// A page's text with its parts, in reading order.
@@ -328,8 +380,12 @@ impl Engine {
             Change::Press(id) => e.press(*id)?,
             Change::Reset => e.reset(),
             Change::Add(page, a) => return Ok(Some(e.add_annotation(*page, a)?)),
+            Change::Picture(page, a, width, height, rgba, turns) => {
+                return Ok(Some(e.add_picture(*page, a, &Pixels { width: *width, height: *height, rgba }, *turns)?));
+            }
             Change::Alter(a) => e.change_annotation(a)?,
             Change::Delete(id) => e.delete_annotation(*id)?,
+            Change::Content(page, body, picture) => e.set_content(*page, body.clone(), picture.clone())?,
         }
         Ok(None)
     }
@@ -363,6 +419,13 @@ impl Engine {
         let back = self.turn(page)?.inverse();
         turn_mark(back, &mut a);
         Ok(self.change(Change::Add(page, a), Some(page))?.expect("an annotation that is added has a number"))
+    }
+
+    pub fn add_picture(&mut self, page: usize, mut a: Annotation, width: u32, height: u32, rgba: &[u8]) -> Answer<AnnotationId> {
+        let back = self.turn(page)?.inverse();
+        turn_mark(back, &mut a);
+        let change = Change::Picture(page, a, width, height, rgba.into(), self.turns);
+        Ok(self.change(change, Some(page))?.expect("a stamp that is added has a number"))
     }
 
     /// The page an annotation is on.

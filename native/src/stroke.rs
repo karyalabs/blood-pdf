@@ -264,13 +264,21 @@ pub fn dashed(path: &BezPath, offset: f64, dashes: &[f64]) -> BezPath {
     // kurbo measures curves to a millionth of a unit, however large they are, and never gets there with huge ones.
     let b = path.control_box();
     let far = b.x0.abs().max(b.y0.abs()).max(b.x1.abs()).max(b.y1.abs());
+    // Nor can so many dashes be told apart.
+    let count = path.perimeter(far.max(1.0) * 1e-3) / dashes.iter().sum::<f64>();
+    if !(count < 1e6 / dashes.len() as f64) {
+        return path.clone();
+    }
+    // Finding the place of a dash on a curve takes long, on a line it doesn't.
+    let mut flat = BezPath::new();
+    let path = if count > 200.0 {
+        hayro_interpret::kurbo::flatten(path.iter(), far.max(1e4) * 1e-6, |e| flat.push(e));
+        &flat
+    } else {
+        path
+    };
     if !(far > 1e4) {
         return dash(path.iter(), offset, dashes).collect();
-    }
-    // Nor can so many dashes be told apart.
-    let period: f64 = dashes.iter().sum();
-    if !(path.perimeter(far * 1e-3) / period < 1e6 / dashes.len() as f64) {
-        return path.clone();
     }
     let small = 1e4 / far;
     let dashes: Vec<f64> = dashes.iter().map(|d| d * small).collect();

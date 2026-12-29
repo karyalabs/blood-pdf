@@ -79,7 +79,7 @@ start with an empty `.blood` folder and point `BLOOD_OBJ_CACHE` at a new one.
 
 The same archive has the engine in Rust (`native/`), with the changed hayro crates in place. The feature `rust-engine` of `blood-pdf` and
 `blood-pdf-gpui` takes it instead of the libraries in `lib`; the calls stay the same. In a checkout, run `python3 native/prepare.py` once before
-building with it. It does not yet change the words and pictures of a page or put pictures on it as stamps, and answers `Unsupported` for that.
+building with it.
 
 It is compiled along with your app, so your app's profile decides how fast it is: at `opt-level = "s"` it takes about twice as long as at 3. To
 keep the app small and the pages fast, set the level for these crates alone:

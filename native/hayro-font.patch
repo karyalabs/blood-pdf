@@ -399,17 +399,17 @@ index 80ed5de..d68d7c5 100644
  
 diff --git a/src/likely.rs b/src/likely.rs
 new file mode 100644
-index 0000000..d8a3cf0
+index 0000000..f2d4e73
 --- /dev/null
 +++ b/src/likely.rs
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,121 @@
 +//! Which glyphs of a font program a character code may stand for, and a look at programs on their own. Used to cut fonts down.
 +
 +use crate::generated::{mac_expert, mac_os_roman, mac_roman, standard, win_ansi};
 +use crate::program::FontProgram;
 +use crate::true_type::read_encoding;
 +use crate::{
-+    CharCode, Font, FontData, FontType, GlyphId, glyph_name_to_unicode, normalized_glyph_name,
++    CharCode, Font, FontData, FontType, GlyphId, OutlineGlyph, glyph_name_to_unicode, normalized_glyph_name,
 +    unicode_from_name,
 +};
 +use hayro_cmap::BfString;
@@ -515,6 +515,13 @@ index 0000000..d8a3cf0
 +    /// How far a glyph moves the pen, when the program is a TrueType or OpenType file.
 +    pub fn advance(&self, glyph: u32) -> Option<f32> {
 +        self.0.advance_width(GlyphId::new(glyph))
++    }
++}
++
++impl OutlineGlyph {
++    /// How far the program of the glyph itself moves the pen, 1000 to the em, when it says.
++    pub fn own_advance(&self) -> Option<f32> {
++        self.program.advance_width(self.id)
 +    }
 +}
 diff --git a/src/outline.rs b/src/outline.rs

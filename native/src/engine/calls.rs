@@ -18,6 +18,8 @@ use crate::structure::Format;
 use crate::sign::{self, Signer, Trust, Wish};
 #[cfg(feature = "signatures")]
 use crate::Rect;
+use crate::edits::NewPicture;
+use hayro_interpret::kurbo;
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -25,6 +27,8 @@ use std::sync::Arc;
 const BAD_HANDLE: i64 = -7;
 /// What a call answers when a page needs a font from the system, which never happens here.
 const FONT_WANTED: i64 = -8;
+/// The page has no room for another line.
+const NO_ROOM: i64 = -10;
 const NOT_YET: i64 = Fault::Unsupported as i64;
 
 thread_local!(static TRAP: Cell<i32> = const { Cell::new(0) });
@@ -313,9 +317,14 @@ pub unsafe extern "C" fn pdfr_add_annotation(handle: u64, _: *const u8, _: usize
 }
 
 pub unsafe extern "C" fn pdfr_add_picture(
-    _: u64, _: *const u8, _: usize, _: u64, _: *const u8, _: usize, _: u64, _: u64, _: *const u8, _: usize,
+    handle: u64, _: *const u8, _: usize, index: u64, record: *const u8, record_len: usize, width: u64, height: u64, pixels: *const u8, len: usize,
 ) -> i64 {
-    NOT_YET
+    let put = |e: &mut Engine| {
+        let size = |v: u64| u32::try_from(v).map_err(|_| Fault::Unsupported);
+        let (a, pixels) = unsafe { (annotation(record, record_len)?, slice(pixels, len)) };
+        Ok(e.add_picture(index as usize, a, size(width)?, size(height)?, pixels)?.0 as i64)
+    };
+    unsafe { with(handle, put) }
 }
 
 pub unsafe extern "C" fn pdfr_change_annotation(handle: u64, _: *const u8, _: usize, record: *const u8, record_len: usize) -> i64 {
@@ -339,20 +348,45 @@ pub unsafe extern "C" fn pdfr_can_undo(handle: u64, _: *const u8, _: usize) -> i
     }
 }
 
-pub unsafe extern "C" fn pdfr_lines(_: u64, _: *const u8, _: usize, _: u64) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_lines(handle: u64, _: *const u8, _: usize, index: u64) -> i64 {
+    unsafe { held(handle, |e| Ok(list(&e.lines(index as usize)?, Record::line))) }
+}
 
-pub unsafe extern "C" fn pdfr_change_line(_: u64, _: *const u8, _: usize, _: u64, _: u64, _: *const u8, _: usize, _: *const u8, _: usize) -> i64 { NOT_YET }
+/// Shared by the two calls below.
+unsafe fn line_says(handle: u64, index: u64, line: u64, was: &[u8], text: &[u8], flows: bool) -> i64 {
+    let (Ok(was), Ok(text)) = (std::str::from_utf8(was), std::str::from_utf8(text)) else { return NOT_YET };
+    unsafe { with(handle, |e| Ok(e.change_line(index as usize, line as usize, was, text, flows)?.map_or(NO_ROOM, |lacks| e.hold(lacks.into_bytes())))) }
+}
 
-pub unsafe extern "C" fn pdfr_flow_line(_: u64, _: *const u8, _: usize, _: u64, _: u64, _: *const u8, _: usize, _: *const u8, _: usize) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_change_line(handle: u64, _: *const u8, _: usize, index: u64, line: u64, was: *const u8, n: usize, text: *const u8, len: usize) -> i64 {
+    unsafe { line_says(handle, index, line, slice(was, n), slice(text, len), false) }
+}
+
+pub unsafe extern "C" fn pdfr_flow_line(handle: u64, _: *const u8, _: usize, index: u64, line: u64, was: *const u8, n: usize, text: *const u8, len: usize) -> i64 {
+    unsafe { line_says(handle, index, line, slice(was, n), slice(text, len), true) }
+}
 
 pub unsafe extern "C" fn pdfr_pictures(handle: u64, _: *const u8, _: usize, index: u64) -> i64 {
     unsafe { held(handle, |e| Ok(list(&e.pictures(index as usize)?, Record::picture))) }
 }
 
 pub unsafe extern "C" fn pdfr_change_picture(
-    _: u64, _: *const u8, _: usize, _: u64, _: u64, _: *const f64, _: usize, _: u64, _: u64, _: *const u8, _: usize,
+    handle: u64, _: *const u8, _: usize, index: u64, number: u64, areas: *const f64, count: usize, w: u64, h: u64, bytes: *const u8, len: usize,
 ) -> i64 {
-    NOT_YET
+    let (areas, bytes) = unsafe { (slice(areas, count), slice(bytes, len)) };
+    let area = |v: &[f64]| kurbo::Rect::new(v[0], v[1], v[2], v[3]);
+    let (was, to) = match areas.len() {
+        4 => (area(areas), None),
+        8 => (area(areas), Some(area(&areas[4..]))),
+        _ => return NOT_YET,
+    };
+    let size = |v: u64| u32::try_from(v).unwrap_or(0);
+    let new = match (w, h) {
+        _ if bytes.is_empty() => None,
+        (0, 0) => Some(NewPicture::Jpeg(bytes.to_vec())),
+        _ => Some(NewPicture::Pixels { width: size(w), height: size(h), rgba: bytes.to_vec() }),
+    };
+    unsafe { with(handle, |e| e.change_picture(index as usize, number as usize, was, to, new).map(|()| 0)) }
 }
 
 pub unsafe extern "C" fn pdfr_attachments(handle: u64, _: *const u8, _: usize) -> i64 {
