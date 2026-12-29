@@ -35,9 +35,9 @@ pub fn name(d: &Dict<'_>, key: &str) -> Vec<u8> { d.get::<Name<'_>>(key).map_or(
 pub fn text(d: &Dict<'_>, key: &str) -> Option<String> { d.get::<PdfString<'_>>(key).map(|s| words(s.as_bytes())) }
 
 /// Text on one line.
-pub fn line(d: &Dict<'_>, key: &str) -> String {
-    text(d, key).unwrap_or_default().replace(|c| c < ' ', " ").trim().to_owned()
-}
+pub fn line(d: &Dict<'_>, key: &str) -> String { one_line(&text(d, key).unwrap_or_default()) }
+
+pub fn one_line(s: &str) -> String { s.replace(|c| c < ' ', " ").trim().to_owned() }
 
 /// The box between two opposite corners, unless it is empty.
 pub fn sound_box(d: &Dict<'_>, key: &str) -> Option<Rect> {
@@ -328,6 +328,9 @@ fn last_table(data: &[u8]) -> Option<(usize, bool, Dict<'_>)> {
     let trailer = Dict::from_bytes(&rest[dict_at + skip..])?;
     trailer.contains_key("Root").then_some((before, streams, trailer))
 }
+
+/// The document's properties, unless the end of the file is damaged.
+pub fn info_dict(pdf: &Pdf) -> Option<Dict<'_>> { follow(pdf, last_table(pdf.data().as_ref())?.2.get_ref("Info")?) }
 
 /// The dictionary `r` refers to.
 pub fn follow<'a>(pdf: &'a Pdf, r: ObjRef) -> Option<Dict<'a>> { pdf.xref().get::<Dict<'a>>(r.into()) }
