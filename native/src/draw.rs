@@ -41,13 +41,44 @@ impl Rect {
 }
 
 /// Premultiplied pixels of a part of the page.
-pub struct Canvas {
+pub struct Canvas<'p> {
     at: Rect,
-    px: Vec<u32>,
+    px: Pixels<'p>,
 }
 
-impl Canvas {
-    pub fn new(at: Rect, color: u32) -> Canvas { Canvas { at, px: vec![color; at.w() * at.h()] } }
+/// Those of the page itself may be the caller's.
+pub enum Pixels<'p> {
+    Own(Vec<u32>),
+    Lent(&'p mut [u32]),
+}
+
+impl std::ops::Deref for Pixels<'_> {
+    type Target = [u32];
+    fn deref(&self) -> &[u32] {
+        match self {
+            Self::Own(v) => v,
+            Self::Lent(s) => s,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Pixels<'_> {
+    fn deref_mut(&mut self) -> &mut [u32] {
+        match self {
+            Self::Own(v) => v,
+            Self::Lent(s) => s,
+        }
+    }
+}
+
+impl<'p> Canvas<'p> {
+    pub fn new(at: Rect, color: u32) -> Self { Self::of(at, vec![color; at.w() * at.h()]) }
+    fn of(at: Rect, px: Vec<u32>) -> Self { Self { at, px: Pixels::Own(px) } }
+    /// Draws in `px`, which has a pixel for each of `at` and is overwritten.
+    pub fn lent(at: Rect, color: u32, px: &'p mut [u32]) -> Self {
+        px.fill(color);
+        Self { at, px: Pixels::Lent(px) }
+    }
     fn row(&mut self, y: i32, x0: i32, x1: i32) -> &mut [u32] {
         let start = self.at.row(y);
         &mut self.px[start + (x0 - self.at.x0) as usize..start + (x1 - self.at.x0) as usize]
@@ -87,7 +118,7 @@ enum Src {
     /// Pixels of their own, found from those of the page by `inv`.
     Tile { px: Vec<u32>, w: usize, h: usize, inv: Affine, repeat: bool, smooth: bool },
     /// Pixels that lie on those of the page.
-    Flat(Rc<Canvas>),
+    Flat(Rc<Canvas<'static>>),
 }
 
 impl Src {
@@ -185,12 +216,12 @@ pub struct Shared {
     letters: FxHashMap<(u128, u32), Kept>,
     letter_cov: Vec<u8>,
     outlines: FxHashMap<u128, Rc<BezPath>>,
-    pictures: FxHashMap<(u128, [u64; 6]), Rc<Canvas>>,
+    pictures: FxHashMap<(u128, [u64; 6]), Rc<Canvas<'static>>>,
     picture_bytes: usize,
 }
 
 impl Shared {
-    fn keep(&mut self, key: (u128, [u64; 6]), made: Rc<Canvas>) {
+    fn keep(&mut self, key: (u128, [u64; 6]), made: Rc<Canvas<'static>>) {
         let bytes = made.px.len() * 4;
         if self.picture_bytes + bytes > MAX_PICTURES {
             self.pictures.clear();
@@ -203,7 +234,7 @@ impl Shared {
 
 pub struct Draw<'s, 'a> {
     s: &'s mut Shared,
-    canvases: Vec<Canvas>,
+    canvases: Vec<Canvas<'s>>,
     clips: Vec<Clip>,
     groups: Vec<Group<'a>>,
     masks: FxHashMap<u128, Rc<Cover>>,
@@ -218,16 +249,22 @@ struct Look<'m, 'a> {
 }
 
 impl<'s, 'a> Draw<'s, 'a> {
-    pub fn new(s: &'s mut Shared, canvas: Canvas, area: Rect) -> Self {
+    pub fn new(s: &'s mut Shared, canvas: Canvas<'s>, area: Rect) -> Self {
         let at = canvas.at.meet(area);
         Draw { s, canvases: vec![canvas], clips: vec![Clip { at, mask: None }], groups: vec![], masks: FxHashMap::default(), small: false }
     }
 
-    pub fn finish(mut self) -> Vec<u32> { self.canvases.swap_remove(0).px }
+    pub fn finish(mut self) -> Vec<u32> {
+        match self.canvases.swap_remove(0).px {
+            Pixels::Own(px) => px,
+            // It has them already.
+            Pixels::Lent(_) => vec![],
+        }
+    }
 
     fn clip(&self) -> &Clip { &self.clips[self.clips.len() - 1] }
 
-    fn canvas(&mut self) -> &mut Canvas {
+    fn canvas(&mut self) -> &mut Canvas<'s> {
         let last = self.canvases.len() - 1;
         &mut self.canvases[last]
     }
@@ -404,7 +441,7 @@ impl<'s, 'a> Draw<'s, 'a> {
                         let area = kurbo::Rect::new(at.x0.into(), at.y0.into(), at.x1.into(), at.y1.into());
                         let mut px = Vec::with_capacity(at.w() * at.h());
                         s.encode().sample_texture(area, 1.0, |c| px.push(premultiply(c.map(|v| (v * 255.0 + 0.5) as u8))));
-                        let made = Rc::new(Canvas { at, px });
+                        let made = Rc::new(Canvas::of(at, px));
                         if s.transfer_function.is_none() {
                             self.s.keep(key, made.clone());
                         }
@@ -418,7 +455,7 @@ impl<'s, 'a> Draw<'s, 'a> {
         Some((Look { src, mode: props.blend_mode, mask: props.soft_mask.as_ref() }, inner, at))
     }
 
-    fn sub<'t>(&'t mut self, canvas: Canvas) -> Draw<'t, 'a> {
+    fn sub<'t>(&'t mut self, canvas: Canvas<'t>) -> Draw<'t, 'a> {
         let area = canvas.at;
         let mut d = Draw::new(&mut *self.s, canvas, area);
         d.small = true;
@@ -449,7 +486,7 @@ impl<'s, 'a> Draw<'s, 'a> {
             }
             let mut px = sub.finish();
             fade(&mut px);
-            return Some(Src::Flat(Rc::new(Canvas { at, px })));
+            return Some(Src::Flat(Rc::new(Canvas::of(at, px))));
         }
         // One period, stretched to whole pixels, and repeated.
         let side = |step: f64, s: f64| (step * s).round().clamp(1.0, 4096.0);
@@ -741,7 +778,7 @@ impl<'s, 'a> Draw<'s, 'a> {
                         |image, alpha| {
                             let made = Rc::new(if straight {
                                 let (x, y) = spans(at, place, a < 0.0, d < 0.0);
-                                Canvas { at, px: sized(image, alpha, &x, &y) }
+                                Canvas::of(at, sized(image, alpha, &x, &y))
                             } else {
                                 let sf = image.scale_factors();
                                 let (w, h) = (image.width() as usize, image.height() as usize);
@@ -779,7 +816,7 @@ impl<'s, 'a> Draw<'s, 'a> {
     }
 
     /// A picture that is not upright, looked up pixel by pixel. `shrunk` says what size it should have by then.
-    fn turned(&mut self, px: Vec<u32>, w: usize, h: usize, tf: Affine, at: Rect) -> Canvas {
+    fn turned(&mut self, px: Vec<u32>, w: usize, h: usize, tf: Affine, at: Rect) -> Canvas<'static> {
         let [a, b, c, d, ..] = tf.as_coeffs();
         let smooth = a.hypot(b).max(c.hypot(d)) < 4.0;
         let src = Src::Tile { px, w, h, inv: tf.inverse(), repeat: false, smooth };

@@ -106,6 +106,13 @@ pub struct Part {
     pub area: [i32; 4],
 }
 
+impl Part {
+    fn size(&self) -> (u32, u32) {
+        let [x0, y0, x1, y1] = self.area;
+        ((x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32)
+    }
+}
+
 /// Takes what is on a page of `w` by `h` points to where it is when the page is turned clockwise by `turns` quarters.
 pub fn turned(turns: u8, w: f64, h: f64) -> Affine {
     match turns % 4 {
@@ -125,6 +132,18 @@ pub fn render<'a>(pdf: &'a Pdf, page: usize, scale: f64, cache: &mut Cache<'a>, 
 
 /// Draws a part of page `page`.
 pub fn render_part<'a>(pdf: &'a Pdf, page: usize, part: Part, cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<Bitmap> {
+    let (width, height) = part.size();
+    let mut pixels = vec![0; width as usize * height as usize];
+    render_onto(pdf, page, part, &mut pixels, cache, settings)?;
+    Some(Bitmap { pixels, width, height })
+}
+
+/// The same in `out`, as [`Bitmap`] has them. `None` without such a page, or when `out` has not the size of the part.
+pub fn render_onto<'a>(pdf: &'a Pdf, page: usize, part: Part, out: &mut [u32], cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<()> {
+    let (width, height) = part.size();
+    if out.len() != width as usize * height as usize {
+        return None;
+    }
     let page = pdf.pages().get(page)?;
     let (w, h) = page.render_dimensions();
     let tf = Affine::scale(part.scale) * turned(part.turns, w.into(), h.into()) * page.initial_transform(true).to_kurbo();
@@ -135,13 +154,13 @@ pub fn render_part<'a>(pdf: &'a Pdf, page: usize, part: Part, cache: &mut Cache<
     let mut content = settings.clone();
     content.render_content.remove(RenderContent::ANNOTATIONS);
     let mut context = Context::new(tf, whole, &cache.read, page.xref(), content);
-    let mut draw = Draw::new(&mut cache.shared, Canvas::new(area, u32::MAX), area);
+    let mut draw = Draw::new(&mut cache.shared, Canvas::lent(area, u32::MAX, out), area);
     interpret_page(page, &mut context, &mut draw);
     if settings.render_content.contains(RenderContent::ANNOTATIONS) && page.raw().contains_key("Annots") {
         let form = form::Form::new(pdf, cache.fonts.clone(), settings.clone());
         look::draw(pdf, page, &form, &mut context, &mut draw);
     }
-    Some(Bitmap { pixels: draw.finish(), width: (x1 - x0) as u32, height: (y1 - y0) as u32 })
+    Some(())
 }
 
 /// The pictures on page `page`, counted from 0, in drawing order, so the last one at a place is on top.

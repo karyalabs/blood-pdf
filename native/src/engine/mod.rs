@@ -196,6 +196,12 @@ impl Engine {
         let part = Part { scale, turns: self.turns, area: [x as i32, y as i32, (x + w) as i32, (y + h) as i32] };
         let settings = self.settings.clone();
         let now = self.page(page)?;
+        // SAFETY: any bytes are numbers.
+        let (before, px, _) = unsafe { out.align_to_mut::<u32>() };
+        let size = w as usize * h as usize;
+        if before.is_empty() && px.len() >= size && cfg!(target_endian = "little") {
+            return crate::render_onto(now.pdf(), page, part, &mut px[..size], &mut now.cache, &settings).ok_or(Fault::Unreadable);
+        }
         let drawn = crate::render_part(now.pdf(), page, part, &mut now.cache, &settings).ok_or(Fault::Unreadable)?;
         for (o, p) in out.chunks_exact_mut(4).zip(&drawn.pixels) {
             o.copy_from_slice(&p.to_le_bytes());
