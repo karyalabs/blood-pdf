@@ -253,7 +253,7 @@ pub fn spread(said: &str, whole: Rect, mut put: impl FnMut(char, Rect)) {
 }
 
 /// `said` with ligatures and ready-made shapes as their letters.
-fn plain(said: &str) -> Cow<'_, str> {
+pub fn plain(said: &str) -> Cow<'_, str> {
     if said.chars().all(|c| shapes::plain(c).is_none()) {
         return Cow::Borrowed(said);
     }

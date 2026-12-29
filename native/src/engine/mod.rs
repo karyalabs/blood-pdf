@@ -7,6 +7,8 @@ mod records;
 
 use crate::annotate::{Annotation, AnnotationId};
 pub use crate::edits::NewPicture;
+use crate::lines::{self, Changed};
+pub use crate::lines::{EditLine, LineBar};
 use crate::edits::Pixels;
 use crate::facts::{self, FontInfo, Layer, Opening, Scale, hidden, layers};
 use crate::fields::{FieldId, FieldValue, Request, Submit, SubmitFormat};
@@ -250,6 +252,27 @@ impl Engine {
         let body = on.page_stream().unwrap_or_default();
         let body = crate::shown::change(body, &all, number, was, to, new.as_ref().map(|n| &n.0[..])).ok_or(Fault::Unsupported)?;
         self.change(Change::Content(page, body.into(), new), Some(page)).map(drop)
+    }
+
+    fn typed(&mut self, page: usize) -> Answer<lines::Typist<'_>> {
+        let (settings, turns) = (self.settings.clone(), self.turns);
+        let now = self.page(page)?;
+        crate::typed(now.pdf(), page, &now.cache, &settings, turns).ok_or(Fault::Unreadable)
+    }
+
+    pub fn lines(&mut self, page: usize) -> Answer<Vec<EditLine>> { Ok(lines::lines(self.typed(page)?)) }
+
+    /// Has line `line` of `lines` say `text` where it says `was` now. When it `flows`, words go on to the next line. Answers the letters that
+    /// its font does not have, and then nothing has changed. `None` says that there is no room for another line.
+    pub fn change_line(&mut self, page: usize, line: usize, was: &str, text: &str, flows: bool) -> Answer<Option<String>> {
+        let size = self.page_size(page)?;
+        let body = self.page(page)?.pdf.pages()[page].page_stream().unwrap_or_default().to_vec();
+        match lines::change(self.typed(page)?, &body, line, was, text, flows.then_some(size)).ok_or(Fault::Unsupported)? {
+            Changed::Same => Ok(Some(String::new())),
+            Changed::Lacks(all) => Ok(Some(all)),
+            Changed::NoRoom => Ok(None),
+            Changed::Body(body) => self.change(Change::Content(page, body.into(), None), Some(page)).map(|_| Some(String::new())),
+        }
     }
 
     /// A page's text with its parts, in reading order.

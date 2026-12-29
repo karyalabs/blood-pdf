@@ -27,6 +27,8 @@ use std::sync::Arc;
 const BAD_HANDLE: i64 = -7;
 /// What a call answers when a page needs a font from the system, which never happens here.
 const FONT_WANTED: i64 = -8;
+/// The page has no room for another line.
+const NO_ROOM: i64 = -10;
 const NOT_YET: i64 = Fault::Unsupported as i64;
 
 thread_local!(static TRAP: Cell<i32> = const { Cell::new(0) });
@@ -346,11 +348,23 @@ pub unsafe extern "C" fn pdfr_can_undo(handle: u64, _: *const u8, _: usize) -> i
     }
 }
 
-pub unsafe extern "C" fn pdfr_lines(_: u64, _: *const u8, _: usize, _: u64) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_lines(handle: u64, _: *const u8, _: usize, index: u64) -> i64 {
+    unsafe { held(handle, |e| Ok(list(&e.lines(index as usize)?, Record::line))) }
+}
 
-pub unsafe extern "C" fn pdfr_change_line(_: u64, _: *const u8, _: usize, _: u64, _: u64, _: *const u8, _: usize, _: *const u8, _: usize) -> i64 { NOT_YET }
+/// Shared by the two calls below.
+unsafe fn line_says(handle: u64, index: u64, line: u64, was: &[u8], text: &[u8], flows: bool) -> i64 {
+    let (Ok(was), Ok(text)) = (std::str::from_utf8(was), std::str::from_utf8(text)) else { return NOT_YET };
+    unsafe { with(handle, |e| Ok(e.change_line(index as usize, line as usize, was, text, flows)?.map_or(NO_ROOM, |lacks| e.hold(lacks.into_bytes())))) }
+}
 
-pub unsafe extern "C" fn pdfr_flow_line(_: u64, _: *const u8, _: usize, _: u64, _: u64, _: *const u8, _: usize, _: *const u8, _: usize) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_change_line(handle: u64, _: *const u8, _: usize, index: u64, line: u64, was: *const u8, n: usize, text: *const u8, len: usize) -> i64 {
+    unsafe { line_says(handle, index, line, slice(was, n), slice(text, len), false) }
+}
+
+pub unsafe extern "C" fn pdfr_flow_line(handle: u64, _: *const u8, _: usize, index: u64, line: u64, was: *const u8, n: usize, text: *const u8, len: usize) -> i64 {
+    unsafe { line_says(handle, index, line, slice(was, n), slice(text, len), true) }
+}
 
 pub unsafe extern "C" fn pdfr_pictures(handle: u64, _: *const u8, _: usize, index: u64) -> i64 {
     unsafe { held(handle, |e| Ok(list(&e.pictures(index as usize)?, Record::picture))) }

@@ -3,6 +3,7 @@
 use crate::annotate::Annotation;
 use crate::facts::{FontInfo, Layer, Opening, Scale};
 use crate::fields::{Field, FieldKind, Request, SubmitFormat};
+use crate::lines::EditLine;
 use crate::navigate::{Fit, Info, Link, OutlineItem, Target};
 use crate::reading::Flow;
 use crate::said::Letter;
@@ -49,6 +50,14 @@ impl Record {
     }
 
     fn strings(&mut self, all: &[String]) { self.each(all, |r, s| r.string(s)); }
+
+    pub fn line(&mut self, l: &EditLine) {
+        self.string(&l.text);
+        self.f32s(&l.corners);
+        self.f32s(&[l.size]);
+        self.color(l.color);
+        self.0.extend([l.slot, l.bar as u8]);
+    }
 
     fn target(&mut self, t: &Target) {
         match t {

@@ -97,6 +97,24 @@ fn comments_are_added_changed_and_deleted() {
 }
 
 #[test]
+fn a_drawing_that_was_just_added_grows_with_its_area() {
+    let pdf = open(sample(""));
+    let mut e = Edits::new(&pdf, &InterpreterSettings::default()).unwrap();
+    let place = Rect { x0: 100.0, y0: 10.0, x1: 140.0, y1: 30.0 };
+    let mark = Annotation { points: vec![vec![(100.0, 10.0), (140.0, 30.0)]], width: 2.0, ..Annotation::new(AnnotationKind::Ink, place) };
+    let id = e.add_annotation(0, &mark).unwrap();
+    let now = |e: &Edits<'_>| annotations(&open(e.save().unwrap()), 0).unwrap().remove(0);
+    let was = now(&e).area;
+    assert_eq!((was.x0, was.x1), (97.0, 143.0));
+    e.change_annotation(&Annotation { id: Some(id), area: Rect { x1: 189.0, ..was }, ..now(&e) }).unwrap();
+    let to = now(&e);
+    assert_eq!((to.area.x0, to.area.x1, to.points[0][0], to.points[0][1]), (97.0, 189.0, (103.0, 10.0), (183.0, 30.0)));
+    // Another color moves nothing.
+    e.change_annotation(&Annotation { id: Some(id), color: Some(0xff0000), ..to.clone() }).unwrap();
+    assert_eq!((now(&e).points, now(&e).color), (to.points, Some(0xff0000)));
+}
+
+#[test]
 fn a_file_without_changes_is_saved_as_it_is() {
     let pdf = open(sample(""));
     assert_eq!(Edits::new(&pdf, &InterpreterSettings::default()).unwrap().save().unwrap(), sample(""));

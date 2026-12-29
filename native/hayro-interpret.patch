@@ -373,24 +373,34 @@ index 401b017..9d2dca1 100644
          }
  
 diff --git a/src/device.rs b/src/device.rs
-index 0a87938..d4cc5d8 100644
+index 0a87938..3486576 100644
 --- a/src/device.rs
 +++ b/src/device.rs
-@@ -2,7 +2,7 @@ use crate::font::GlyphRun;
+@@ -1,9 +1,9 @@
+ use crate::font::GlyphRun;
  use crate::x_object::soft_mask::SoftMask;
  use crate::{BlendMode, ClipPath, FillRule, Image};
- use crate::{DrawMode, DrawProps, ImageDrawProps};
+-use crate::{DrawMode, DrawProps, ImageDrawProps};
 -use hayro_syntax::object::Dict;
-+use hayro_syntax::object::{Dict, ObjectIdentifier};
- use kurbo::{BezPath, Rect, Shape};
+-use kurbo::{BezPath, Rect, Shape};
++use crate::{DrawMode, DrawProps, ImageDrawProps, Paint};
++use hayro_syntax::object::{Dict, Object, ObjectIdentifier};
++use kurbo::{Affine, BezPath, Rect, Shape};
  
  /// A trait for a device that can be used to process PDF drawing instructions.
-@@ -46,6 +46,12 @@ pub trait Device<'a> {
+ pub trait Device<'a> {
+@@ -46,10 +46,50 @@ pub trait Device<'a> {
      }
      /// Called at the start of a marked-content sequence with its tag and property list.
      fn begin_marked_content(&mut self, _tag: &[u8], _properties: Option<&Dict<'_>>) {}
 +    /// Called before each instruction with where it starts in its content, which is the page's outside of forms.
 +    fn at_instruction(&mut self, _from: usize) {}
++    /// Whether to call `text_shown`.
++    fn wants_text(&self) -> bool {
++        false
++    }
++    /// Called before an operator shows text.
++    fn text_shown(&mut self, _text: &TextShown<'_, 'a>) {}
 +    /// Called before the content of a form is drawn, with its number.
 +    fn begin_form(&mut self, _id: Option<ObjectIdentifier>) {}
 +    /// Called after it.
@@ -398,6 +408,38 @@ index 0a87938..d4cc5d8 100644
      /// Called at the end of a marked content sequence (EMC).
      fn end_marked_content(&mut self) {}
  }
+ 
++/// What an operator shows as text.
++pub struct TextShown<'run, 'a> {
++    /// The font.
++    pub font: &'run hayro_font::Font<'a>,
++    /// Its dictionary.
++    pub font_dict: &'run Dict<'a>,
++    /// Takes ems from where the pen is to the page.
++    pub place: Affine,
++    /// The size of the font.
++    pub size: f64,
++    /// How far it is stretched along the line, 1 for not at all.
++    pub stretch: f64,
++    /// How far the letters are lifted.
++    pub rise: f64,
++    /// The gap after each letter.
++    pub char_gap: f64,
++    /// The gap after each blank.
++    pub word_gap: f64,
++    /// How the letters are painted, as `Tr` numbers it.
++    pub mode: u8,
++    /// Whether the layer they are on shows.
++    pub visible: bool,
++    /// What fills them.
++    pub paint: Paint<'a>,
++    /// The strings, and the numbers between them.
++    pub items: Vec<Object<'run>>,
++}
++
+ /// A device that discards all drawing operations.
+ pub struct DummyDevice;
+ 
 diff --git a/src/font/mod.rs b/src/font/mod.rs
 index 52a8468..5d41387 100644
 --- a/src/font/mod.rs
@@ -507,7 +549,7 @@ index 506dfe9..42dbcb9 100644
      Some(())
  }
 diff --git a/src/interpret/mod.rs b/src/interpret/mod.rs
-index 6fa25cd..650ec50 100644
+index 6fa25cd..8a96f6b 100644
 --- a/src/interpret/mod.rs
 +++ b/src/interpret/mod.rs
 @@ -48,8 +48,14 @@ pub struct InterpreterSettings {
@@ -609,7 +651,7 @@ index 6fa25cd..650ec50 100644
                      context.resolve_font(&font_dict)
                  } else {
                      context.fallback_font()
-@@ -508,6 +555,7 @@ pub fn interpret<'a>(
+@@ -508,12 +555,14 @@ pub fn interpret<'a>(
  
                  context.text_state_mut().font_size = t.1.as_f32();
                  context.text_state_mut().font = font;
@@ -617,6 +659,37 @@ index 6fa25cd..650ec50 100644
              }
              TypedInstruction::ShowText(s) => {
                  if context.text_state().font.is_none() {
+                     context.text_state_mut().font = context.fallback_font();
+                 }
+ 
++                text::tell(context, device, || vec![Object::String(s.0.clone())]);
+                 text::show_text_string(context, device, resources, s.0);
+             }
+             TypedInstruction::ShowTexts(s) => {
+@@ -521,6 +570,7 @@ pub fn interpret<'a>(
+                     context.text_state_mut().font = context.fallback_font();
+                 }
+ 
++                text::tell(context, device, || s.0.iter::<Object<'_>>().collect());
+                 text::begin_glyph_run(context);
+                 for obj in s.0.iter::<Object<'_>>() {
+                     match obj {
+@@ -556,6 +606,7 @@ pub fn interpret<'a>(
+             }
+             TypedInstruction::NextLineAndShowText(n) => {
+                 text::next_line(context, 0.0, -context.text_state().leading as f64);
++                text::tell(context, device, || vec![Object::String(n.0.clone())]);
+                 text::show_text_string(context, device, resources, n.0);
+             }
+             TypedInstruction::TextRenderingMode(r) => {
+@@ -658,6 +709,7 @@ pub fn interpret<'a>(
+                 context.text_state_mut().word_space = t.0.as_f32();
+                 context.text_state_mut().char_space = t.1.as_f32();
+                 text::next_line(context, 0.0, -context.text_state().leading as f64);
++                text::tell(context, device, || vec![Object::String(t.2.clone())]);
+                 text::show_text_string(context, device, resources, t.2);
+             }
+             _ => {}
 diff --git a/src/interpret/state.rs b/src/interpret/state.rs
 index e1bd58b..f8502d8 100644
 --- a/src/interpret/state.rs
@@ -647,10 +720,61 @@ index e1bd58b..f8502d8 100644
          "D" => {
              let arr = dict.get::<Array<'_>>(key)?;
 diff --git a/src/interpret/text.rs b/src/interpret/text.rs
-index 893118f..8502814 100644
+index 893118f..ffe8147 100644
 --- a/src/interpret/text.rs
 +++ b/src/interpret/text.rs
-@@ -45,13 +45,19 @@ pub(crate) fn append_text_string<'a>(
+@@ -1,10 +1,10 @@
+ use crate::context::Context;
+-use crate::device::Device;
++use crate::device::{Device, TextShown};
+ use crate::font::{Glyph, GlyphRun, PositionedGlyph, UNITS_PER_EM, get_glyph};
+ use crate::interpret::state::TextStateFont;
+ use crate::{DrawMode, FillRule};
+ use hayro_cmap::WritingMode;
+-use hayro_syntax::object;
++use hayro_syntax::object::{self, Object};
+ use hayro_syntax::page::Resources;
+ use kurbo::{Affine, BezPath};
+ 
+@@ -19,6 +19,37 @@ pub(crate) fn show_text_string<'a>(
+     show_glyph_run(ctx, device);
+ }
+ 
++/// Tells a device that asks for it what is about to be shown.
++pub(crate) fn tell<'a, 'b>(
++    ctx: &mut Context<'a>,
++    device: &mut impl Device<'a>,
++    items: impl FnOnce() -> Vec<Object<'b>>,
++) {
++    if !device.wants_text() {
++        return;
++    }
++    let visible = ctx.ocg_state.is_visible();
++    let props = ctx.draw_props(false);
++    let t = ctx.text_state();
++    let (Some(TextStateFont::Font(font)), Some(font_dict)) = (&t.font, &t.font_dict) else {
++        return;
++    };
++    device.text_shown(&TextShown {
++        font,
++        font_dict,
++        place: props.transform * t.full_transform(),
++        size: t.font_size.into(),
++        stretch: f64::from(t.horizontal_scaling) / 100.0,
++        rise: t.rise.into(),
++        char_gap: t.char_space.into(),
++        word_gap: t.word_space.into(),
++        mode: t.render_mode as u8,
++        visible,
++        paint: props.paint,
++        items: items(),
++    });
++}
++
+ pub(crate) fn begin_glyph_run(ctx: &mut Context<'_>) {
+     ctx.glyph_scratch.clear();
+ }
+@@ -45,13 +76,19 @@ pub(crate) fn append_text_string<'a>(
          if show_glyphs && ctx.ocg_state.is_visible() {
              let origin_displacement = font.origin_displacement(code);
              let glyph_id = font.map_code(code);
@@ -672,7 +796,7 @@ index 893118f..8502814 100644
          }
  
          ctx.text_state_mut().apply_code_advance(code);
-@@ -88,6 +94,7 @@ pub(crate) fn show_glyph_run<'a>(ctx: &mut Context<'a>, device: &mut impl Device
+@@ -88,6 +125,7 @@ pub(crate) fn show_glyph_run<'a>(ctx: &mut Context<'a>, device: &mut impl Device
          let run = GlyphRun {
              glyphs: &ctx.glyph_scratch,
              writing_mode,

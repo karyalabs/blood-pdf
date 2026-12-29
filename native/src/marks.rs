@@ -368,6 +368,27 @@ pub fn new_mark(out: &mut Entries, a: &Annotation, page: &Page<'_>, num: u32) ->
     Ok(())
 }
 
+/// `a`, which was added as `was` with the entries `had`, with its points where its new area takes them, and that area in its own space.
+/// `None` when the area stays, or the points themselves are new.
+pub fn dragged(was: &Annotation, a: &Annotation, had: &Entries, page: &Page<'_>) -> Option<(Annotation, Vec<u8>)> {
+    let same = |a: crate::Rect, b: crate::Rect| near(a.x0, b.x0) && near(a.y0, b.y0) && near(a.x1, b.x1) && near(a.y1, b.y1);
+    let onto = onto(page);
+    let rect = had.iter().find(|e| e.0 == "Rect")?.1.as_deref()?;
+    let rect: Vec<f64> = std::str::from_utf8(rect).ok()?.split(|c: char| "[] ".contains(c)).filter_map(|n| n.parse().ok()).collect();
+    let now = onto.inverse().transform_rect_bbox(Rect::new(*rect.first()?, *rect.get(1)?, *rect.get(2)?, *rect.get(3)?));
+    let shown = crate::Rect { x0: now.x0 as f32, y0: now.y0 as f32, x1: now.x1 as f32, y1: now.y1 as f32 };
+    let to = sound(kurbo_box(a.area)).ok()?;
+    if a.points.is_empty() || !same_points(&was.points, &a.points) || same(a.area, was.area) || same(a.area, shown) {
+        return None;
+    }
+    let scale = |to: f64, from: f64| if (to - from).abs() < 0.01 || from <= 0.0 { 1.0 } else { to / from };
+    let (sx, sy) = (scale(to.width(), now.width()), scale(to.height(), now.height()));
+    let through = |&(x, y): &(f32, f32)| ((to.x0 + (f64::from(x) - now.x0) * sx) as f32, (to.y0 + (f64::from(y) - now.y0) * sy) as f32);
+    let points = a.points.iter().map(|v| v.iter().map(through).collect()).collect();
+    let r = onto.transform_rect_bbox(to);
+    Some((Annotation { points, ..a.clone() }, numbers_text(&[r.x0, r.y0, r.x1, r.y1])))
+}
+
 /// Makes `e`, which is `now`, say and look what `to` does. What stays the same is left as the file has it, and so is a drawing of its own
 /// as long as nothing it shows changes.
 pub fn change_mark(out: &mut Entries, e: &Entry<'_>, now: &Annotation, to: &Annotation, page: &Page<'_>) -> Result<(), EditError> {

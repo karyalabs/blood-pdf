@@ -5,7 +5,7 @@ use crate::fields::{FieldId, FieldValue, Request, Submit};
 use crate::file::{EditError, Update, deflated, follow, put_dict, put_name, put_value, set};
 use crate::form::{Form, note_changes};
 use crate::look::{Look, written};
-use crate::marks::{Entry, annotation, change_mark, list, new_mark};
+use crate::marks::{Entry, annotation, change_mark, dragged, list, new_mark};
 use crate::ops::Ops;
 use crate::typeset::FormFonts;
 use crate::work::Work;
@@ -23,6 +23,8 @@ pub struct Edits<'a> {
     work: Option<Work<'a>>,
     /// Annotations that may need a new drawing.
     marks: BTreeSet<u32>,
+    /// Those that were added, as they are now.
+    added: BTreeMap<u32, Annotation>,
     /// The lists of the pages where one was added or deleted, or moved out of its page's object.
     pages: BTreeMap<usize, Vec<Entry<'a>>>,
     /// The content of the pages whose words or pictures changed.
@@ -102,7 +104,7 @@ fn jpeg_head(s: &[u8]) -> Option<Vec<u8>> {
 
 impl<'a> Edits<'a> {
     pub fn new(pdf: &'a Pdf, settings: &InterpreterSettings) -> Result<Self, EditError> {
-        Ok(Self { pdf, settings: settings.clone(), update: Update::new(pdf), work: None, marks: BTreeSet::new(), pages: BTreeMap::new(), contents: BTreeMap::new() })
+        Ok(Self { pdf, settings: settings.clone(), update: Update::new(pdf), work: None, marks: BTreeSet::new(), added: BTreeMap::new(), pages: BTreeMap::new(), contents: BTreeMap::new() })
     }
 
     /// Like [`Edits::new`], with the form's scripts at work: those for the moment a document is opened run here, and then those that go
@@ -187,6 +189,7 @@ impl<'a> Edits<'a> {
         }
         *self.update.entries(num, 0, None) = entries;
         self.marks.insert(num);
+        self.added.insert(num, a.clone());
         let id = AnnotationId(num.into());
         all.push(Entry { id, at: Some(ObjRef::new(num, 0)), dict: Dict::default(), answers: a.reply_to });
         self.pages.insert(page, all);
@@ -275,8 +278,14 @@ impl<'a> Edits<'a> {
         if e.dict.is_empty() {
             // One that was added is written anew.
             let r = e.at.ok_or(EditError::Refused)?;
-            new_mark(&mut made, a, on, r.obj_number)?;
             let entries = self.update.entries(r.obj_number, 0, None);
+            let dragged = self.added.get(&r.obj_number).and_then(|was| dragged(was, a, entries, on));
+            let (a, area) = dragged.map_or_else(|| (a.clone(), None), |(a, area)| (a, Some(area)));
+            new_mark(&mut made, &a, on, r.obj_number)?;
+            if area.is_some() {
+                set(&mut made, "Rect", area);
+            }
+            self.added.insert(r.obj_number, a);
             made.extend(entries.drain(..).filter(|e| matches!(e.0, "IRT" | "RT" | "P" | "AP")));
             *entries = made;
             return Ok(());

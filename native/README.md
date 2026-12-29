@@ -61,6 +61,9 @@ with a 95% interval; below 1 is faster:
   can't be compared, since the viewers don't open the original or count its pages differently. What differs is not a fault: MuPDF marks signed fields
   whose value is dropped, two files are mended by the copy, PDFium draws one differently once encrypted, a fuzzed stream is salvaged differently,
   and Poppler counts a complaint twice for a page that is there twice.
+- **Changing words and pictures** (`src/lines/`, `src/shown.rs`) gives what the Blood engine gives. On the first two pages of 1,484 files we took a word out
+  of one line and put two into another, which then flows: of 1,332 changes each, 1,291 were made, against 1,292. Those left were refused for the same reasons, a
+  font without the letters or no room on the page. Every saved copy said the same as the open document, and taking the change back restored each page.
 - **Smaller copies** cut fonts down to the letters used (`src/cut.rs`, `src/letters.rs`) and bring pictures down to a resolution
   (`src/pictures.rs`). On the 1,274 pdf.js and PDFBox files, a copy with cut fonts is 0.75 to 0.80 of the original in the middle file. A font whose
   outlines don't all stay the same is kept whole.
@@ -80,9 +83,9 @@ These are numbers from a virtual machine, for a decision and not for quoting.
 
 ## What is missing
 
-Changing the words and pictures of a page, and pictures as stamps, which the crate answers with `Unsupported`; letters of fields and
-comments that neither their font nor Helvetica has, which stay blank; knockout groups; transfer functions in some places. In the text, boxes
-have the same height in every font.
+Letters of fields and comments that neither their font nor Helvetica has, which stay blank; knockout groups; transfer functions in some
+places. In the text, boxes have the same height in every font. Signs of ZapfDingbats that the file does not carry come from PDFium's font, which
+draws some of them another way, such as scissors that point left.
 
 ## Try it
 
