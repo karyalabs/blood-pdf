@@ -14,6 +14,10 @@ use crate::fields::{FieldId, FieldValue, Submit, SubmitFormat};
 use crate::Detail;
 use crate::navigate::Reader;
 use crate::structure::Format;
+#[cfg(feature = "signatures")]
+use crate::sign::{self, Signer, Trust, Wish};
+#[cfg(feature = "signatures")]
+use crate::Rect;
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -259,7 +263,10 @@ pub unsafe extern "C" fn pdfr_show_layer(handle: u64, _: *const u8, _: usize, i:
     }
 }
 
-pub unsafe extern "C" fn pdfr_redact(_: u64, _: *const u8, _: usize, _: u64, _: *const f64, _: usize, _: i64) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_redact(handle: u64, _: *const u8, _: usize, page: u64, areas: *const f64, areas_len: usize, color: i64) -> i64 {
+    let areas = unsafe { slice(areas, areas_len) };
+    unsafe { with(handle, |e| e.redact(page as usize, areas, u32::try_from(color).ok()).map(|()| 0)) }
+}
 
 pub unsafe extern "C" fn pdfr_turn_view(handle: u64, _: *const u8, _: usize, quarters: i32) -> i64 {
     unsafe {
@@ -354,16 +361,47 @@ pub unsafe extern "C" fn pdfr_attachment(handle: u64, _: *const u8, _: usize, in
     unsafe { held(handle, |e| crate::attachment(&e.current()?.pdf, index as usize).ok_or(Fault::Unsupported)) }
 }
 
-pub unsafe extern "C" fn pdfr_signatures(_: u64, _: *const u8, _: usize, _: *const u8, _: usize, _: i64) -> i64 { NOT_YET }
-
-pub unsafe extern "C" fn pdfr_sign(
-    _: u64, _: *const u8, _: usize, _: *const u8, _: usize, _: *const u8, _: usize, _: *const u8, _: usize, _: *const u8, _: usize, _: u64,
-    _: *const f64, _: usize, _: u64, _: i64,
-) -> i64 {
-    NOT_YET
+#[cfg(feature = "signatures")]
+pub unsafe extern "C" fn pdfr_signatures(handle: u64, _: *const u8, _: usize, trusted: *const u8, trusted_len: usize, now: i64) -> i64 {
+    unsafe {
+        held(handle, |e| {
+            let mut trust = Trust::new(now);
+            trust.add(slice(trusted, trusted_len));
+            Ok(sign::record(&sign::check(&e.file.pdf, &trust)))
+        })
+    }
 }
 
-pub unsafe extern "C" fn pdfr_refusal(_: u64, _: *const u8, _: usize) -> i64 { NOT_YET }
+/// `texts` are the name of the field, the reason and the place, with a 0 between them.
+#[cfg(feature = "signatures")]
+pub unsafe extern "C" fn pdfr_sign(
+    handle: u64, _: *const u8, _: usize, key: *const u8, key_len: usize, password: *const u8, password_len: usize, certs: *const u8, certs_len: usize,
+    texts: *const u8, texts_len: usize, page: u64, area: *const f64, area_len: usize, permits: u64, now: i64,
+) -> i64 {
+    unsafe {
+        held(handle, |e| {
+            let mut texts = words(texts, texts_len)?.split('\0').map(str::to_owned);
+            let mut next = || texts.next().unwrap_or_default();
+            let area = <[f64; 4]>::try_from(slice(area, area_len)).ok().map(|a| a.map(|v| v as f32));
+            let wish = Wish {
+                field: next(),
+                reason: next(),
+                place: next(),
+                page: page as usize,
+                area: area.map(|[x0, y0, x1, y1]| Rect { x0, y0, x1, y1 }),
+                permits: permits.min(3) as _,
+            };
+            let signer = Signer::open(slice(key, key_len), slice(certs, certs_len), words(password, password_len)?);
+            signer.and_then(|who| sign::sign(&e.file.pdf, &who, &wish, now)).map_err(|why| {
+                e.refusal = why.refusal().to_owned();
+                Fault::Refused
+            })
+        })
+    }
+}
+
+#[cfg(feature = "signatures")]
+pub unsafe extern "C" fn pdfr_refusal(handle: u64, _: *const u8, _: usize) -> i64 { unsafe { held(handle, |e| Ok(e.refusal.clone().into_bytes())) } }
 
 unsafe fn making(handle: u64, f: impl FnOnce(&mut Making) -> Answer<i64>) -> i64 {
     let at = handle as usize as *mut Making;
@@ -435,11 +473,11 @@ pub unsafe extern "C" fn pdfr_edit_take(handle: u64, doc: u64, _: *const u8, _: 
     unsafe {
         let mut taken = None;
         let code = with(doc, |e| {
-            taken = Some(e.current()?.pdf.clone());
+            taken = Some((e.current()?.pdf.clone(), e.redacted.clone(), e.settings.clone()));
             Ok(0)
         });
-        let Some(doc) = taken else { return code };
-        making(handle, |m| m.take(doc, slice(picks, picks_len)))
+        let Some((doc, redacted, settings)) = taken else { return code };
+        making(handle, |m| m.take(doc, slice(picks, picks_len), &redacted, &settings))
     }
 }
 

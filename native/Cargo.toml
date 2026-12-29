@@ -10,16 +10,42 @@ description = "An experiment: this project's way of drawing pages, in Rust, behi
 # `prepare.py` puts these there, with our changes.
 hayro-interpret = { path = "vendor/hayro-interpret", default-features = false }
 # What text in fields and comments is set with: the codes and widths of their fonts.
+hayro-syntax = { path = "vendor/hayro-syntax", default-features = false }
 hayro-font = { path = "vendor/hayro-font", default-features = false }
 rustc-hash = "2"
 # Compresses what new files are made of; hayro brings it along for reading.
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+# The arithmetic behind signatures.
+aes = { version = "0.9", optional = true }
+cbc = { version = "0.2", optional = true, features = ["alloc"] }
+des = { version = "0.9", optional = true }
+ed25519-dalek = { version = "3", optional = true, default-features = false, features = ["alloc", "zeroize"] }
+getrandom = { version = "0.4", optional = true, features = ["sys_rng"] }
+p256 = { version = "0.14", optional = true, default-features = false, features = ["alloc", "ecdsa"] }
+p384 = { version = "0.14", optional = true, default-features = false, features = ["alloc", "ecdsa"] }
+p521 = { version = "0.14", optional = true, default-features = false, features = ["alloc", "ecdsa"] }
+pbkdf2 = { version = "0.13", optional = true, features = ["hmac"] }
+rc2 = { version = "0.9", optional = true }
+rsa = { version = "0.10", optional = true, default-features = false, features = ["hazmat"] }
+sha1 = { version = "0.11", optional = true, default-features = false }
+sha2 = { version = "0.11", optional = true, default-features = false }
 
 [features]
-default = ["data", "scripts"]
+default = ["data", "scripts", "brotli"]
 # The fonts and character maps that hayro carries.
 data = ["hayro-interpret/embed-fonts", "hayro-interpret/embed-cmaps"]
 # The interpreter for form scripts that do more than call the standard functions.
 scripts = []
+# Streams packed with Brotli, which PDF 2.0 is about to get.
+brotli = ["hayro-syntax/brotli"]
+# Checking digital signatures, and signing. Not there by default.
+signatures = [
+    "dep:aes", "dep:cbc", "dep:des", "dep:ed25519-dalek", "dep:getrandom", "dep:p256", "dep:p384", "dep:p521", "dep:pbkdf2", "dep:rc2", "dep:rsa", "dep:sha1",
+    "dep:sha2",
+]
 
 [workspace]
+
+[[example]]
+name = "signatures"
+required-features = ["signatures"]

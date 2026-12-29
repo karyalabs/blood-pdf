@@ -12,16 +12,16 @@ links = "pdfrender"
 default = ["jpeg2000", "jbig2", "brotli", "east-asian", "scripts"]
 jpeg2000 = []
 jbig2 = []
-brotli = []
+brotli = ["blood-pdf-native?/brotli"]
 east-asian = []
 scripts = ["blood-pdf-native?/scripts"]
 # Checking signatures, and signing. Not there by default.
-signatures = ["dep:rustls-native-certs"]
+signatures = ["dep:rustls-native-certs", "blood-pdf-native?/signatures"]
 # Names for drawn signatures typed in scripts such as Arabic and Devanagari. Not there by default.
 shaping = ["dep:harfrust"]
 # `SystemReader`, which has the system read text in scans. Not there by default.
 scans = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-vision", "dep:windows"]
-# The engine in `native/`, which is Rust, in place of the one in Blood. `jpeg2000`, `jbig2`, `brotli` and `east-asian` then change nothing.
+# The engine in `native/`, which is Rust, in place of the one in Blood. `jpeg2000`, `jbig2` and `east-asian` then change nothing.
 rust-engine = ["dep:blood-pdf-native"]
 
 [[example]]

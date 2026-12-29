@@ -28,6 +28,9 @@ pub enum Fault {
     Unsupported = -4,
     Limit = -5,
     PasswordNeeded = -9,
+    /// A signature; the reason is kept.
+    #[cfg(feature = "signatures")]
+    Refused = -10,
 }
 
 impl From<EditError> for Fault {
@@ -35,6 +38,7 @@ impl From<EditError> for Fault {
         match e {
             EditError::Damaged => Fault::Unreadable,
             EditError::NoSuchPage => Fault::NoSuchPage,
+            EditError::TooLarge => Fault::Limit,
             EditError::Refused | EditError::NoRandom => Fault::Unsupported,
         }
     }
@@ -109,6 +113,11 @@ pub struct Engine {
     layers: Vec<Layer>,
     turns: u8,
     held: Vec<u8>,
+    /// What a new file made of this one leaves out: areas of pages, in points on the page as shown, and the color they get.
+    pub redacted: Vec<(usize, Vec<Rect>, Option<u32>)>,
+    /// Why the last signature was refused.
+    #[cfg(feature = "signatures")]
+    pub refusal: String,
     text: PageText,
 }
 
@@ -123,7 +132,10 @@ impl Engine {
         let layers = layers(&file.pdf);
         let mut e = Self {
             edits: None, now: None, file, password: password.to_owned(), settings: InterpreterSettings::default(), stale: false,
-            made: vec![], undone: vec![], layers, turns: 0, held: vec![], text: PageText::default(),
+            made: vec![], undone: vec![], layers, turns: 0, held: vec![], redacted: vec![],
+            #[cfg(feature = "signatures")]
+            refusal: String::new(),
+            text: PageText::default(),
         };
         e.show_layers();
         Ok(e)
@@ -250,6 +262,17 @@ impl Engine {
         if let Fit::Area(a) = &mut to.fit {
             *a = through(turn, *a);
             (to.x, to.y) = (Some(a.x0), Some(a.y0));
+        }
+        Ok(())
+    }
+
+    /// Marks what is in `areas` of a page to be left out of new files, or nothing any more.
+    pub fn redact(&mut self, page: usize, areas: &[f64], color: Option<u32>) -> Answer<()> {
+        let back = self.turn(page)?.inverse();
+        self.redacted.retain(|r| r.0 != page);
+        let area = |a: &[f64]| through(back, Rect { x0: a[0] as f32, y0: a[1] as f32, x1: a[2] as f32, y1: a[3] as f32 });
+        if !areas.is_empty() {
+            self.redacted.push((page, areas.chunks_exact(4).map(area).collect(), color));
         }
         Ok(())
     }

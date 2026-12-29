@@ -277,6 +277,7 @@ impl<'a> Device<'a> for Said {
             let said = match &said {
                 Some(BfString::Char(c)) => c.encode_utf8(&mut one),
                 Some(BfString::String(s)) => s.as_str(),
+                // What the file does not tell still takes its place.
                 None => "\u{fffd}",
             };
             self.add(&plain(said), props.transform * g.pen(), g.advance(), vertical, style);

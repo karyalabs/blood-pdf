@@ -516,7 +516,10 @@ Ed25519, and pyHanko calls a note added later a forbidden change where we say "u
 valid. Those still valid had changes only after the signed part, or in parts of the signature that nobody signs; pyHanko accepts these too
 where it can read the file.
 
-Left out: other curves such as P-521 and Brainpool, limits on names in certificates, changes to encrypted files after signing (reported
+`native/src/sign/` is the same in Rust, with the arithmetic from the RustCrypto project's crates. It knows P-521 too, and tells what was changed in
+encrypted files after signing.
+
+Left out in Blood: other curves such as P-521 and Brainpool, limits on names in certificates, changes to encrypted files after signing (reported
 as not known), and several signers in one signature.
 
 ## Viewer

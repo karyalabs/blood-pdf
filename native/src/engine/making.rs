@@ -1,6 +1,7 @@
 //! A new file in the making, as the crate in `rust/` asks for it: call by call, each document once, and the order of the pages last.
 use super::{Answer, Fault};
-use crate::{NewFile, Pick};
+use crate::{NewFile, Pick, Rect};
+use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::Pdf;
 use std::sync::Arc;
 
@@ -30,7 +31,7 @@ impl Making {
     }
 
     /// Takes pages of `doc`: for each its number and how many quarters it is turned. Answers the place of the first among all.
-    pub fn take(&mut self, doc: Arc<Pdf>, picks: &[u32]) -> Answer<i64> {
+    pub fn take(&mut self, doc: Arc<Pdf>, picks: &[u32], redacted: &[(usize, Vec<Rect>, Option<u32>)], settings: &InterpreterSettings) -> Answer<i64> {
         // SAFETY: `docs` keeps the file where it is, and what borrows from it goes first.
         let pdf: &'static Pdf = unsafe { &*Arc::as_ptr(&doc) };
         self.docs.push(doc);
@@ -42,6 +43,9 @@ impl Making {
                 return Err(Fault::NoSuchPage);
             }
             self.parts.push(Part::Page(pdf, Pick { page, turns }));
+        }
+        for (page, areas, color) in redacted {
+            self.set(|new| new.redact(pdf, *page, areas, *color, settings))?;
         }
         for index in std::mem::take(&mut self.left_out) {
             self.set(|new| new.without_attachment(pdf, index))?;

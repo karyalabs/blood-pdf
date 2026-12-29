@@ -686,7 +686,10 @@ impl<'s, 'a> Draw<'s, 'a> {
 
     fn image(&mut self, image: Image<'a, '_>, props: &ImageDrawProps<'a>) {
         let whole = kurbo::Rect::new(0.0, 0.0, image.width().into(), image.height().into());
-        let place = props.transform.transform_rect_bbox(whole);
+        let b = props.transform.transform_rect_bbox(whole);
+        // An edge that rounding put just past a whole pixel would make the picture one larger.
+        let even = |v: f64| if (v - v.round()).abs() < 1e-4 { v.round() } else { v };
+        let place = kurbo::Rect::new(even(b.x0), even(b.y0), even(b.x1), even(b.y1));
         // A picture grows to whole pixels, so that strips of one leave no gaps between them.
         let full = Rect::around(place);
         let at = full.meet(self.clip().at);

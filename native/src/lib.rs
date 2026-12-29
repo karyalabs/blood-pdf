@@ -14,6 +14,7 @@ pub mod facts;
 mod field;
 mod file;
 mod form;
+mod jpeg;
 mod look;
 mod marks;
 mod markup;
@@ -23,10 +24,16 @@ mod places;
 mod px;
 mod raster;
 mod reading;
+mod redact;
+mod redact_file;
+mod redact_image;
+mod redact_shapes;
 mod said;
 mod rights;
 mod scale;
 mod script;
+#[cfg(feature = "signatures")]
+pub mod sign;
 mod seal;
 mod shapes;
 mod shrink;
@@ -144,7 +151,7 @@ fn said<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &Interpr
     let mut context = Context::new(page.initial_transform(true).to_kurbo(), whole, &cache.read, page.xref(), content);
     let mut said = said::Said::new(whole);
     interpret_page(page, &mut context, &mut said);
-    if settings.render_content.contains(RenderContent::ANNOTATIONS) && page.raw().contains_key("Annots") {
+    if page.raw().contains_key("Annots") {
         let form = form::Form::new(pdf, cache.fonts.clone(), settings.clone());
         look::draw(pdf, page, &form, &mut context, &mut said);
     }
@@ -169,4 +176,10 @@ fn page_flow<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &In
 pub fn annotations(pdf: &Pdf, page: usize) -> Option<Vec<Annotation>> {
     let on = pdf.pages().get(page)?;
     Some(marks::list(pdf, on, page).iter().filter_map(|e| marks::annotation(e, on)).collect())
+}
+
+/// Takes everything within `areas` out of page `page`, counted from 0, and returns a new file with nothing left of it. The file keeps its
+/// password. See [`NewFile::redact`], which can do more at once.
+pub fn redact(pdf: &Pdf, page: usize, areas: &[Rect], color: Option<u32>, settings: &InterpreterSettings) -> Result<Vec<u8>, EditError> {
+    NewFile::new().all(pdf).redact(pdf, page, areas, color, settings).save()
 }
