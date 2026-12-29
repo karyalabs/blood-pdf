@@ -218,7 +218,15 @@ pub struct Shared {
     outlines: FxHashMap<u128, Rc<BezPath>>,
     pictures: FxHashMap<(u128, [u64; 6]), Rc<Canvas<'static>>>,
     picture_bytes: usize,
+    /// The last pictures decoded, by the size they were wanted in. One that is asked for again keeps what came out.
+    decoded: Vec<((u128, (u32, u32)), Option<Decoded>)>,
 }
+
+type Decoded = Rc<(ImageData, Option<LumaData>)>;
+
+/// How many decoded pictures to remember, and how large they may be together.
+const MAX_DECODED: usize = 4;
+const MAX_DECODED_BYTES: usize = 32 << 20;
 
 impl Shared {
     fn keep(&mut self, key: (u128, [u64; 6]), made: Rc<Canvas<'static>>) {
@@ -229,6 +237,40 @@ impl Shared {
         }
         self.picture_bytes += bytes;
         self.pictures.insert(key, made);
+    }
+
+    fn decoded(&mut self, r: &hayro_interpret::RasterImage<'_>, target: (u32, u32)) -> Option<Decoded> {
+        let key = (r.cache_key(), target);
+        let at = self.decoded.iter().position(|(k, _)| *k == key);
+        if let Some(Some(d)) = at.map(|i| &self.decoded[i].1) {
+            return Some(d.clone());
+        }
+        let mut made = None;
+        r.with_rgba(|image, alpha| made = Some(Rc::new((image, alpha))), Some(target));
+        let made = made?;
+        if r.is_adjusted() {
+            return Some(made);
+        }
+        let bytes = |d: &Decoded| {
+            let colors = match &d.0 {
+                ImageData::Rgb(d) => d.data.len(),
+                ImageData::Luma(d) => d.data.len(),
+            };
+            colors + d.1.as_ref().map_or(0, |a| a.data.len())
+        };
+        match at {
+            None => {
+                if self.decoded.len() == MAX_DECODED {
+                    self.decoded.remove(0);
+                }
+                self.decoded.push((key, None));
+            }
+            Some(i) if self.decoded.iter().filter_map(|(_, d)| d.as_ref()).chain([&made]).map(bytes).sum::<usize>() <= MAX_DECODED_BYTES => {
+                self.decoded[i].1 = Some(made.clone());
+            }
+            Some(_) => {}
+        }
+        Some(made)
     }
 }
 
@@ -740,7 +782,7 @@ impl<'s, 'a> Draw<'s, 'a> {
         }
         let [a, b, c, d, ..] = props.transform.as_coeffs();
         let straight = b.abs() < 1e-6 * a.abs() && c.abs() < 1e-6 * d.abs();
-        let target = Some(((a.hypot(b) * whole.x1).ceil() as u32, (c.hypot(d) * whole.y1).ceil() as u32));
+        let target = ((a.hypot(b) * whole.x1).ceil() as u32, (c.hypot(d) * whole.y1).ceil() as u32);
         let mask = props.soft_mask.as_ref();
         match image {
             Image::Stencil(s) => s.with_stencil(
@@ -768,30 +810,27 @@ impl<'s, 'a> Draw<'s, 'a> {
                         self.clips.pop();
                     }
                 },
-                target,
+                Some(target),
             ),
             Image::Raster(r) => {
                 let key = (r.cache_key(), props.transform.as_coeffs().map(f64::to_bits));
                 let mut found = self.s.pictures.get(&key).filter(|c| at.within(c.at)).cloned();
                 if found.is_none() {
-                    r.with_rgba(
-                        |image, alpha| {
-                            let made = Rc::new(if straight {
-                                let (x, y) = spans(at, place, a < 0.0, d < 0.0);
-                                Canvas::of(at, sized(image, alpha, &x, &y))
-                            } else {
-                                let sf = image.scale_factors();
-                                let (w, h) = (image.width() as usize, image.height() as usize);
-                                let tf = props.transform * Affine::scale_non_uniform(sf.0.into(), sf.1.into());
-                                let (nw, nh) = shrunk(w, h, tf);
-                                let px = sized(image, alpha, &Span::all(nw), &Span::all(nh));
-                                self.turned(px, nw, nh, tf * Affine::scale_non_uniform(w as f64 / nw as f64, h as f64 / nh as f64), at)
-                            });
-                            self.s.keep(key, made.clone());
-                            found = Some(made);
-                        },
-                        target,
-                    );
+                    let Some(decoded) = self.s.decoded(&r, target) else { return };
+                    let (image, alpha) = &*decoded;
+                    let made = Rc::new(if straight {
+                        let (x, y) = spans(at, place, a < 0.0, d < 0.0);
+                        Canvas::of(at, sized(image, alpha.as_ref(), &x, &y))
+                    } else {
+                        let sf = image.scale_factors();
+                        let (w, h) = (image.width() as usize, image.height() as usize);
+                        let tf = props.transform * Affine::scale_non_uniform(sf.0.into(), sf.1.into());
+                        let (nw, nh) = shrunk(w, h, tf);
+                        let px = sized(image, alpha.as_ref(), &Span::all(nw), &Span::all(nh));
+                        self.turned(px, nw, nh, tf * Affine::scale_non_uniform(w as f64 / nw as f64, h as f64 / nh as f64), at)
+                    });
+                    self.s.keep(key, made.clone());
+                    found = Some(made);
                 }
                 let Some(from) = found else { return };
                 let mask = mask.map(|m| self.soft_mask(m));
@@ -857,20 +896,20 @@ fn spans(at: Rect, place: kurbo::Rect, flip_x: bool, flip_y: bool) -> (Span, Spa
 fn pixels(bytes: &[u8]) -> Vec<u32> { bytes.as_chunks::<4>().0.iter().map(|p| u32::from_le_bytes(*p)).collect() }
 
 /// The picture at the size that `x` and `y` say, premultiplied.
-fn sized(image: ImageData, alpha: Option<LumaData>, x: &Span, y: &Span) -> Vec<u32> {
+fn sized(image: &ImageData, alpha: Option<&LumaData>, x: &Span, y: &Span) -> Vec<u32> {
     let (w, h) = (image.width() as usize, image.height() as usize);
     let smooth = x.long / (w as f64) < 4.0 || image.interpolate();
-    let same = alpha.as_ref().is_some_and(|a| (a.width as usize, a.height as usize) == (w, h));
-    if let (true, Some(a)) = (same, &alpha) {
+    let same = alpha.is_some_and(|a| (a.width as usize, a.height as usize) == (w, h));
+    if let (true, Some(a)) = (same, alpha) {
         // Colors where nothing shows must not count, so they are multiplied first.
-        let px = match &image {
+        let px = match image {
             ImageData::Rgb(d) => d.data.as_chunks::<3>().0.iter().zip(&a.data).map(|(c, a)| premultiply([c[0], c[1], c[2], *a]).to_le_bytes()).collect::<Vec<_>>().into_flattened(),
             ImageData::Luma(d) => d.data.iter().zip(&a.data).map(|(c, a)| premultiply([*c, *c, *c, *a]).to_le_bytes()).collect::<Vec<_>>().into_flattened(),
         };
         return pixels(&scale::<4>(&px, w, h, x, y, smooth));
     }
     let grown = y.long >= h as f64;
-    let mut px: Vec<u32> = match &image {
+    let mut px: Vec<u32> = match image {
         ImageData::Rgb(d) if grown => {
             let rows = d.data.as_chunks::<3>().0;
             grow(w, h, x, y, smooth, |k, from, to| to.iter_mut().zip(&rows[k * w + from..]).for_each(|(p, c)| *p = u32::from_le_bytes([c[0], c[1], c[2], 255])))

@@ -1,11 +1,11 @@
-# The engine in Rust, an experiment
+# The engine in Rust
 
-Can this engine be as fast in Rust as in Blood? This crate is a first answer. [hayro](https://github.com/LaurenzV/hayro)'s crates read the
-file, its fonts and its images. Everything from "draw this shape" to the pixels is this project's way of drawing (`render/raster.blood`,
-`stroke.blood`, `letters.blood`, clips, groups, blend modes, patterns and scaling), written again in Rust. Nothing uses it: the Rust crate and the
-viewers still run the Blood engine.
+The engine of this project once more, in Rust. [hayro](https://github.com/LaurenzV/hayro)'s crates read the file, its fonts and its images,
+with the patches here; everything from "draw this shape" to the pixels, the page's text, forms, saving, signatures and redaction is this
+project's own code. The Rust crate and the GPUI view run on it instead of the Blood engine with their feature `rust-engine`
+([docs/platforms.md](../docs/platforms.md#the-engine-in-rust)). They call the same functions in both engines; `src/engine/` has them.
 
-## What it showed
+## How it compares
 
 A cloud VM with 4 cores, 2026-12-28, page 1 at 2 pixels per point, one thread, 3 rounds with the engines in random order, 206 files from ten test
 suites we never tuned the Blood engine on. We did tune `native/` on these files, which favors it. The time of each over the time of the Blood engine, as a geometric mean
@@ -46,8 +46,8 @@ with a 95% interval; below 1 is faster:
 
 - **Links, the outline, page labels and the document's details** of 1,245 files, links on the first 20 pages of each, are those of the Blood
   engine to a hundredth of a point, but for one file where this finds the name of the producer.
-- **Words**: the first five pages of 1,274 files have 171,334 words with the Blood engine, and 170,169 of them are here. The others
-  are mostly codes that neither can name, and Chinese under an old encoding. Of 881 files that say something, 823 read the same word for word.
+- **Words**: the first five pages of 1,274 files have 171,334 words with the Blood engine, and 170,526 of them are here. The others
+  are mostly codes that neither can name, and Chinese under an old encoding. Of 881 files that say something, 828 read the same word for word.
 
 - **Taking content out for good** (`redact`, or `NewFile::redact` for several areas) works as `docs/plan.md` describes, and passes the tests of
   `render/redact_tests.blood`. `tools/check_redaction.py` got nothing back from the 1,133 pdf.js files with MuPDF and PDFium: we looked at each of the 63 lines it
@@ -69,14 +69,20 @@ with a 95% interval; below 1 is faster:
   PDFium, MuPDF and qpdf in all but the files that these already found damaged, 24 encrypted ones among them.
 - 3,423 damaged copies, put through copying, locking, turning and shrinking, crashed nothing and took at most 0.2 s each; all 8,199 new files open again.
 
+- **Through the Rust crate**, on 51 files, first draws take as long as with the Blood engine built for any x86-64 processor (1.00), and draws after
+  that 0.91 of its time. The Blood engine built for processors with AVX2 takes a quarter less time than either; this one has no such build. All
+  that the crate tells about 1,484 files was compared too. Of 1,453 first pages, 1,054 have at most 0.1% of their pixels drawn differently, 1,413
+  at most 5%. Most of the rest have rare graphics: knockout groups, transfer functions, odd tilings. Text differs on 83 of 1,791 pages, mostly because this names more
+  letters. Four files, three of them made by fuzzing, open only with the Blood engine, and one only with this.
+- 58,037 files damaged at random were opened, drawn, read, filled in and saved through the crate: none crashed it or ran on, and the slowest page took 4 s.
+
 These are numbers from a virtual machine, for a decision and not for quoting.
 
 ## What is missing
 
-Pictures as stamps; undo; the rest of what `render/` does; letters of fields and comments that neither their font nor Helvetica has,
-which stay blank; drawing on
-several threads; system fonts for text without one (hayro brings its own); overprint; knockout groups. In the text, boxes have the
-same height in every font.
+Changing the words and pictures of a page, and pictures as stamps, which the crate answers with `Unsupported`; letters of fields and
+comments that neither their font nor Helvetica has, which stay blank; knockout groups; transfer functions in some places. In the text, boxes
+have the same height in every font.
 
 ## Try it
 

@@ -271,14 +271,14 @@ index cebadd2..f327806 100644
          matches!(
              self.0.as_ref(),
 diff --git a/src/context.rs b/src/context.rs
-index 401b017..862ac19 100644
+index 401b017..9d2dca1 100644
 --- a/src/context.rs
 +++ b/src/context.rs
 @@ -19,8 +19,12 @@ use hayro_syntax::page::Resources;
  use hayro_syntax::xref::XRef;
  use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
  use smallvec::smallvec;
-+use std::sync::Arc;
++use std::sync::{Arc, Mutex};
 +use std::sync::atomic::{AtomicU32, Ordering};
  
 -pub(crate) const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
@@ -288,19 +288,22 @@ index 401b017..862ac19 100644
  
  /// A cache shared by interpreter invocations on the same document.
  // TODO: Cache keys are only unique within a document (streams, for example, are keyed by
-@@ -29,6 +33,7 @@ pub(crate) const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
+@@ -29,6 +33,9 @@ pub(crate) const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
  pub struct InterpreterCache<'a> {
      pub(crate) font_cache: FontCache<'a>,
      pub(crate) object_cache: Cache,
 +    nested: Arc<AtomicU32>,
++    /// The Type 3 glyphs being drawn, one within the other.
++    open: Arc<Mutex<Vec<u128>>>,
  }
  
  impl<'a> Default for InterpreterCache<'a> {
-@@ -43,8 +48,15 @@ impl<'a> InterpreterCache<'a> {
+@@ -43,8 +50,27 @@ impl<'a> InterpreterCache<'a> {
          Self {
              font_cache: FontCache::new(),
              object_cache: Cache::new(),
 +            nested: Arc::default(),
++            open: Arc::default(),
          }
      }
 +
@@ -309,18 +312,30 @@ index 401b017..862ac19 100644
 +        depth <= MAX_NESTED_INTERPRETATION_DEPTH
 +            && (depth <= 2 || self.nested.fetch_add(1, Ordering::Relaxed) < MAX_NESTED)
 +    }
++
++    /// Runs `draw`, unless the Type 3 glyph `key` is being drawn already: one that shows itself would show a whole page of itself in each.
++    pub(crate) fn within_glyph(&self, key: u128, draw: impl FnOnce()) {
++        let open = || self.open.lock().unwrap_or_else(|e| e.into_inner());
++        if open().contains(&key) {
++            return;
++        }
++        open().push(key);
++        draw();
++        open().pop();
++    }
  }
  
  /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
-@@ -75,6 +87,7 @@ impl<'a> Context<'a> {
+@@ -75,6 +101,8 @@ impl<'a> Context<'a> {
          settings: InterpreterSettings,
      ) -> Self {
          let state = State::new(initial_transform);
 +        cache.nested.store(0, Ordering::Relaxed);
++        cache.open.lock().unwrap_or_else(|e| e.into_inner()).clear();
  
          Self::new_with(initial_transform, bbox, cache, xref, settings, state, 0)
      }
-@@ -88,7 +101,9 @@ impl<'a> Context<'a> {
+@@ -88,7 +116,9 @@ impl<'a> Context<'a> {
          state: State<'a>,
          nesting_depth: u32,
      ) -> Self {
@@ -331,7 +346,7 @@ index 401b017..862ac19 100644
              let root_ref = xref.root_id();
              xref.get::<Dict<'_>>(root_ref)
                  .map(|catalog| OcgState::from_catalog(&catalog))
-@@ -357,6 +372,16 @@ impl<'a> Context<'a> {
+@@ -357,6 +387,16 @@ impl<'a> Context<'a> {
              })
      }
  
@@ -348,7 +363,7 @@ index 401b017..862ac19 100644
      pub(crate) fn num_states(&self) -> usize {
          self.stack.len()
      }
-@@ -366,7 +391,7 @@ impl<'a> Context<'a> {
+@@ -366,7 +406,7 @@ impl<'a> Context<'a> {
      }
  
      pub(crate) fn begin_nested_interpretation(&mut self) -> bool {
@@ -449,10 +464,15 @@ index 52a8468..5d41387 100644
      pub fn glyphs(&self) -> &'run [PositionedGlyph<'a>] {
          self.glyphs
 diff --git a/src/font/type3.rs b/src/font/type3.rs
-index 506dfe9..9c481db 100644
+index 506dfe9..42dbcb9 100644
 --- a/src/font/type3.rs
 +++ b/src/font/type3.rs
-@@ -19,7 +19,7 @@ pub(crate) fn render_glyph<'a>(
+@@ -1,3 +1,4 @@
++use crate::cache::CacheKey;
+ use crate::context::Context;
+ use crate::device::Device;
+ use crate::font::{GlyphRun, Type3Glyph, UNITS_PER_EM};
+@@ -19,7 +20,7 @@ pub(crate) fn render_glyph<'a>(
      paint: &Paint<'a>,
      device: &mut impl Device<'a>,
  ) -> Option<()> {
@@ -461,6 +481,29 @@ index 506dfe9..9c481db 100644
          return None;
      }
  
+@@ -74,13 +75,15 @@ pub(crate) fn render_glyph<'a>(
+         .map(Resources::new);
+     let resources = resources.as_ref().unwrap_or(&glyph.parent_resources);
+ 
+-    if is_shape_glyph {
+-        context.shape_paints = Some((paint.clone(), glyph.stroke_paint.clone()));
+-        let mut device = Type3ShapeGlyphDevice(device);
+-        interpret(iter, resources, &mut context, &mut device);
+-    } else {
+-        interpret(iter, resources, &mut context, device);
+-    }
++    glyph.cache.within_glyph(program.cache_key(), || {
++        if is_shape_glyph {
++            context.shape_paints = Some((paint.clone(), glyph.stroke_paint.clone()));
++            let mut device = Type3ShapeGlyphDevice(device);
++            interpret(iter, resources, &mut context, &mut device);
++        } else {
++            interpret(iter, resources, &mut context, device);
++        }
++    });
+ 
+     Some(())
+ }
 diff --git a/src/interpret/mod.rs b/src/interpret/mod.rs
 index 6fa25cd..20eca6f 100644
 --- a/src/interpret/mod.rs
@@ -863,7 +906,7 @@ index 581bac6..66dd1fe 100644
      Some(DecodedMask {
          luma: LumaData {
 diff --git a/src/x_object/decode/mod.rs b/src/x_object/decode/mod.rs
-index e7614da..7c98a33 100644
+index e7614da..3fa5931 100644
 --- a/src/x_object/decode/mod.rs
 +++ b/src/x_object/decode/mod.rs
 @@ -36,8 +36,13 @@ fn decode_context<'a>(
@@ -881,13 +924,14 @@ index e7614da..7c98a33 100644
          bpc: dict_bpc,
          num_components: color_space.as_ref().map(|c| c.num_components()),
          target_dimension,
-@@ -384,3 +389,74 @@ fn for_each_sample(
+@@ -384,3 +389,88 @@ fn for_each_sample(
  
      Some(())
  }
 +
 +fn shrink_side(width: u32, height: u32, target: (u32, u32)) -> Option<usize> {
 +    match (width / target.0.max(1)).min(height / target.1.max(1)) {
++        24.. => Some(8),
 +        12.. => Some(4),
 +        6.. => Some(2),
 +        _ => None,
@@ -899,9 +943,12 @@ index e7614da..7c98a33 100644
 +fn shrink_bits(ctx: &mut DecodeContext<'_>, target: Option<(u32, u32)>) -> Option<Vec<u8>> {
 +    let side = shrink_side(ctx.width, ctx.height, target?)?;
 +    let row_bytes = ctx.width.div_ceil(8) as usize;
-+    if ctx.bits_per_component != 1 || ctx.decoded.data.len() < row_bytes * ctx.height as usize {
++    // Of a damaged one as many lines as there are.
++    let lines = ctx.height.min((ctx.decoded.data.len() / row_bytes.max(1)) as u32);
++    if ctx.bits_per_component != 1 || lines == 0 {
 +        return None;
 +    }
++    ctx.height = lines;
 +
 +    // How many bits of each group of a byte are set.
 +    let mut counts = [[0_u8; 4]; 256];
@@ -916,10 +963,10 @@ index e7614da..7c98a33 100644
 +    let lines = ctx.decoded.data.chunks(row_bytes * side).take(height as usize);
 +    for (rows, out) in lines.zip(out.chunks_exact_mut(width as usize)) {
 +        for row in rows.chunks_exact(row_bytes) {
-+            if side == 2 {
-+                add_counts::<4>(row, out, &counts);
-+            } else {
-+                add_counts::<2>(row, out, &counts);
++            match side {
++                2 => add_counts::<4>(row, out, &counts),
++                4 => add_counts::<2>(row, out, &counts),
++                _ => add_counts::<1>(row, out, &counts),
 +            }
 +        }
 +        let bits = (rows.len() / row_bytes * side) as u32;
@@ -945,9 +992,19 @@ index e7614da..7c98a33 100644
 +
 +fn add_counts<const N: usize>(row: &[u8], out: &mut [u8], counts: &[[u8; 4]; 256]) {
 +    let (groups, rest) = out.as_chunks_mut::<N>();
-+    for (group, byte) in groups.iter_mut().zip(row) {
-+        for (value, count) in group.iter_mut().zip(&counts[*byte as usize]) {
-+            *value += count;
++    // Scans are mostly paper, so many bytes in a row have no bit set, or all of them.
++    for (groups, bytes) in groups.chunks_mut(16).zip(row.chunks(16)) {
++        let same = bytes.try_into().ok().map(u128::from_ne_bytes);
++        match same {
++            Some(0) => {}
++            Some(u128::MAX) => groups.as_flattened_mut().iter_mut().for_each(|value| *value += counts[255][0]),
++            _ => {
++                for (group, byte) in groups.iter_mut().zip(bytes) {
++                    for (value, count) in group.iter_mut().zip(&counts[*byte as usize]) {
++                        *value += count;
++                    }
++                }
++            }
 +        }
 +    }
 +    if let Some(byte) = row.get(groups.len()) {

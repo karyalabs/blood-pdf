@@ -692,9 +692,9 @@ times every native engine with the same code, in a new process for each sample, 
 documents apart. No engine is the reference for pictures: a page counts as right when two unrelated engines agree with it. Files are
 drawn from pinned test suites by the hash of their path. Numbers from it, and from nowhere else, may be used in public, and only from a real machine.
 
-## The engine in Rust, an experiment
+## The engine in Rust
 
-`native/` draws with this engine's methods written in Rust, on top of hayro's reader. Nothing uses it. What it measured and what it lacks is in
+`native/` draws with this engine's methods written in Rust, on top of hayro's reader. The Rust crate and the GPUI view take it with the feature `rust-engine`. What it measured and what it lacks is in
 [`native/README.md`](../native/README.md).
 
 ## Ways to look at a document

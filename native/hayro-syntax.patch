@@ -666,7 +666,7 @@ index 19ffcde..d667cc6 100644
      pub fn len(&self) -> usize {
          self.xref.len()
 diff --git a/src/xref.rs b/src/xref.rs
-index 13be4d8..ff4c92c 100644
+index 13be4d8..776ea93 100644
 --- a/src/xref.rs
 +++ b/src/xref.rs
 @@ -53,14 +53,11 @@ pub(crate) fn root_xref(data: PdfData, password: &[u8]) -> Result<XRef, XRefErro
@@ -696,7 +696,7 @@ index 13be4d8..ff4c92c 100644
      for dict in trailer_dicts {
          if let Some(root_id) = dict.get_raw::<Dict<'_>>(ROOT) {
              let check = |dict: &Dict<'_>| -> bool { dict.contains_key(PAGES) };
-@@ -236,6 +235,39 @@ fn fallback_xref_map_inner<'a>(
+@@ -236,6 +235,45 @@ fn fallback_xref_map_inner<'a>(
          }
      }
  
@@ -720,7 +720,13 @@ index 13be4d8..ff4c92c 100644
 +        })));
 +        let decryptor = Reader::new(locked.data())
 +            .read_with_context::<Dict<'_>>(&ReaderContext::new(&xref, false))
-+            .and_then(|trailer| get_decryptor(&trailer, password).ok()?);
++            .map(|trailer| get_decryptor(&trailer, password));
++        let decryptor = match decryptor {
++            // The password is wrong, which opening with this trailer tells.
++            Some(Err(_)) => return (xref_map, Some(XRefInput::TrailerDictData(locked.data()))),
++            Some(Ok(decryptor)) => decryptor,
++            None => None,
++        };
 +        if let (Inner::Some(r), Some(decryptor)) = (&mut xref.0, decryptor) {
 +            Arc::make_mut(r).decryptor = Some(Arc::new(decryptor));
 +        }
@@ -736,7 +742,7 @@ index 13be4d8..ff4c92c 100644
      if let Some(trailer_dict_data) = trailer_dict.map(|d| d.data()) {
          (
              xref_map,
-@@ -262,6 +294,14 @@ impl XRef {
+@@ -262,6 +300,14 @@ impl XRef {
          repaired: bool,
          password: &[u8],
      ) -> Result<Self, XRefError> {
@@ -751,7 +757,7 @@ index 13be4d8..ff4c92c 100644
          // The trailer can only be resolved once the xref exists.
          let trailer_data = TrailerData::dummy();
  
-@@ -273,6 +313,7 @@ impl XRef {
+@@ -273,6 +319,7 @@ impl XRef {
              metadata: Arc::new(Metadata::default()),
              trailer_data,
              password: password.to_vec(),
@@ -759,7 +765,7 @@ index 13be4d8..ff4c92c 100644
          })));
  
          // Read the trailer twice so the catalog can be in an encrypted object stream.
-@@ -395,6 +436,43 @@ impl XRef {
+@@ -395,6 +442,43 @@ impl XRef {
          self.trailer_data().root_ref
      }
  
@@ -803,7 +809,7 @@ index 13be4d8..ff4c92c 100644
      /// Whether the PDF has optional content groups.
      pub fn has_optional_content_groups(&self) -> bool {
          match &self.0 {
-@@ -643,6 +721,7 @@ struct SomeRepr {
+@@ -643,6 +727,7 @@ struct SomeRepr {
      decryptor: Option<Arc<Decryptor>>,
      has_ocgs: bool,
      password: Vec<u8>,

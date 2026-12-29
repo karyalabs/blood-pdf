@@ -93,6 +93,9 @@ hayro-font.opt-level = 3
 hayro-jpeg2000.opt-level = 3
 ```
 
+With link-time optimization, `lto = "thin"` or `"fat"`, the last steps run at the level of the program itself. Set that for your own binary crate too
+(`your-app.opt-level = 3` in the same place), or drawing stays 1.3 to 1.7 times slower.
+
 ## Testing a target
 
 `tools/platforms/smoke.c` draws files through the C interface and prints a hash and a time for each page; `smoke.mjs` does the same for

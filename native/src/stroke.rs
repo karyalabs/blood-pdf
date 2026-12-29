@@ -260,5 +260,19 @@ pub fn control(el: PathEl, p0: P, at: impl Fn(Point) -> P) -> [f64; 8] {
 }
 
 pub fn dashed(path: &BezPath, offset: f64, dashes: &[f64]) -> BezPath {
-    hayro_interpret::kurbo::dash(path.iter(), offset, dashes).collect()
+    use hayro_interpret::kurbo::{Affine, Shape, dash};
+    // kurbo measures curves to a millionth of a unit, however large they are, and never gets there with huge ones.
+    let b = path.control_box();
+    let far = b.x0.abs().max(b.y0.abs()).max(b.x1.abs()).max(b.y1.abs());
+    if !(far > 1e4) {
+        return dash(path.iter(), offset, dashes).collect();
+    }
+    // Nor can so many dashes be told apart.
+    let period: f64 = dashes.iter().sum();
+    if !(path.perimeter(far * 1e-3) / period < 1e6 / dashes.len() as f64) {
+        return path.clone();
+    }
+    let small = 1e4 / far;
+    let dashes: Vec<f64> = dashes.iter().map(|d| d * small).collect();
+    Affine::scale(1.0 / small) * dash((Affine::scale(small) * path).iter(), offset * small, &dashes).collect::<BezPath>()
 }
