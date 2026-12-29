@@ -212,6 +212,9 @@ impl Engine {
             self.edits = Some(Edits::new(self.file.pdf(), &self.settings)?);
         }
         let e = self.edits.as_mut().unwrap();
+        if matches!(change, Change::Fill(..) | Change::Press(_) | Change::Reset) && !e.has_begun() {
+            e.begin(0.0, false);
+        }
         match change {
             Change::Start(now) => e.begin(*now, true),
             Change::Fill(id, value) => e.set_field(*id, value)?,

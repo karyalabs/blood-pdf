@@ -7,10 +7,13 @@ license = "MIT"
 description = "An experiment: this project's way of drawing pages, in Rust, behind hayro's PDF reader"
 
 [dependencies]
+# `prepare.py` puts these there, with our changes.
 hayro-interpret = { path = "vendor/hayro-interpret", default-features = false }
 # What text in fields and comments is set with: the codes and widths of their fonts.
-hayro-font = { version = "=0.6.0", default-features = false }
+hayro-font = { path = "vendor/hayro-font", default-features = false }
 rustc-hash = "2"
+# Compresses what new files are made of; hayro brings it along for reading.
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 
 [features]
 default = ["data", "scripts"]
