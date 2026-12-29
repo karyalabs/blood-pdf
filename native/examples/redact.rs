@@ -1,6 +1,6 @@
 //! Takes what is in areas out of page 1 and saves a new file. The arguments are those of `blood-pdf edit`, so that
 //! `tools/check_redaction.py --binary` runs with it: `redact edit OUT unlock cover=none redact=1:L,T,R,B FILE`.
-use blood_pdf_native::{Rect, redact};
+use blood_pdf_native::{NewFile, Rect};
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::Pdf;
 
@@ -14,6 +14,6 @@ fn main() {
         std::process::exit(1)
     };
     let pdf = Pdf::new(std::fs::read(file).expect("a file to read")).unwrap_or_else(|e| fail(format!("{e:?}")));
-    let new = redact(&pdf, 0, &areas, None, &InterpreterSettings::default()).unwrap_or_else(|e| fail(format!("{e:?}")));
+    let new = NewFile::new().all(&pdf).unlock().redact(&pdf, 0, &areas, None, &InterpreterSettings::default()).save().unwrap_or_else(|e| fail(format!("{e:?}")));
     std::fs::write(out, new).expect("a place to write to");
 }

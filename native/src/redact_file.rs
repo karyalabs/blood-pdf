@@ -3,33 +3,39 @@
 //! content are left out: attachments, scripts of the whole document, the structure tree with its spoken texts, details in XML, thumbnails,
 //! and what programs left for themselves. A title or a detail that has the removed words in it goes too.
 use crate::copier::{Clean, Copier, Writer};
-use crate::file::{EditError, deflated, dicts_in, name, put_name, sound_box, text};
+use crate::file::{EditError, dicts_in, name, put_name, sound_box, text};
+use crate::look::annotations;
 use crate::redact::{Cut, Erased, New, erase_page};
 use crate::redact_image::NewImage;
 use hayro_interpret::hayro_syntax::Pdf;
-use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, Stream};
+use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, ObjRef, Object, Stream};
 use hayro_interpret::hayro_syntax::page::{Page, Resources};
 use hayro_interpret::kurbo::{Affine, Rect};
 use hayro_interpret::{InterpreterSettings, TransformExt};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeSet;
 
 /// Entries of any dictionary that may repeat what a page shows, or lead to the structure tree that is gone.
 const TELLTALES: [&str; 12] = [
     "PieceInfo", "Thumb", "Metadata", "Alternates", "OPI", "StructParent", "StructParents", "LastModified", "Measure", "PtData", "SeparationInfo", "Tabs",
 ];
 
-/// What stays of a page, beside what is written anew. Programs keep notes of their own there, such as who signed, under any name they
-/// like.
-const KEPT_IN_PAGE: [&str; 9] = ["TrimBox", "BleedBox", "ArtBox", "MediaBox", "CropBox", "Group", "Dur", "Trans", "UserUnit"];
-
 /// The least letters of a word, or of all that was taken out in one go, that are looked for elsewhere.
 const LEAST_TELLING: usize = 4;
 const MOST_NESTED: usize = 16;
 
+/// An area to clear of a page, in points from the top left corner of the page as shown, and the color it gets.
+#[derive(Clone, Copy)]
+pub struct Mark {
+    pub page: usize,
+    pub area: Rect,
+    pub color: Option<u32>,
+}
+
 /// What a page loses.
 struct Removal<'a> {
     areas: Vec<Rect>,
-    color: Option<u32>,
+    colors: Vec<Option<u32>>,
     erased: Erased<'a>,
 }
 
@@ -40,29 +46,42 @@ pub struct Removals<'a> {
     pages: FxHashMap<usize, Removal<'a>>,
     /// The words that were taken out, in small letters.
     gone: Vec<String>,
+    /// Annotations and fields that go.
+    left: FxHashSet<ObjRef>,
 }
 
 type Names = FxHashSet<Vec<u8>>;
 
 impl<'a> Removals<'a> {
-    /// Goes through the page that is marked, and through the others for what must not stay there either.
-    pub fn find(pdf: &'a Pdf, settings: &InterpreterSettings, page: usize, areas: &[Rect], color: Option<u32>) -> Result<Self, EditError> {
-        let erased = erase_page(pdf, page, settings, areas, None)?;
-        let mut all = Removals { pdf, pages: FxHashMap::default(), gone: vec![] };
-        all.note(&erased.words);
-        let known: FxHashSet<_> = erased.wiped.iter().copied().collect();
-        all.pages.insert(page, Removal { areas: areas.to_vec(), color, erased });
-        for other in (0..pdf.pages().len()).filter(|p| *p != page) {
-            // One that cannot be gone through might show what was taken out here.
-            let erased = erase_page(pdf, other, settings, &[], Some(&known))?;
+    /// Goes through the pages that are marked, and through the others of `taken` for what must not stay there either.
+    pub fn find(pdf: &'a Pdf, settings: &InterpreterSettings, marks: &[Mark], taken: impl Iterator<Item = usize>) -> Result<Self, EditError> {
+        if marks.iter().any(|m| m.page >= pdf.pages().len()) {
+            return Err(EditError::NoSuchPage);
+        }
+        if marks.iter().any(|m| !m.area.is_finite() || m.area.x1 < m.area.x0 || m.area.y1 < m.area.y0) {
+            return Err(EditError::Refused);
+        }
+        let mut all = Removals { pdf, pages: FxHashMap::default(), gone: vec![], left: FxHashSet::default() };
+        let taken: BTreeSet<usize> = taken.collect();
+        let (marked, others): (Vec<usize>, Vec<usize>) = taken.iter().partition(|p| marks.iter().any(|m| m.page == **p));
+        let mut known = FxHashSet::default();
+        for page in marked {
+            let (areas, colors): (Vec<_>, _) = marks.iter().filter(|m| m.page == page).map(|m| (m.area, m.color)).unzip();
+            let erased = erase_page(pdf, page, settings, &areas, None)?;
+            all.note(&erased.words);
+            known.extend(erased.wiped.iter().copied());
+            all.pages.insert(page, Removal { areas, colors, erased });
+        }
+        for page in others {
+            // One that cannot be gone through might show what was taken out elsewhere.
+            let erased = erase_page(pdf, page, settings, &[], Some(&known))?;
             if erased.cuts[0].hits > 0 {
-                all.pages.insert(other, Removal { areas: vec![], color: None, erased });
+                all.pages.insert(page, Removal { areas: vec![], colors: vec![], erased });
             }
         }
+        all.find_left();
         Ok(all)
     }
-
-    pub fn none(pdf: &'a Pdf) -> Self { Removals { pdf, pages: FxHashMap::default(), gone: vec![] } }
 
     /// Adds the words in `s` to those that must not stay.
     fn note(&mut self, s: &str) {
@@ -74,8 +93,8 @@ impl<'a> Removals<'a> {
         }
     }
 
-    /// Leaves out the annotations that reach into an area, with their notes and answers, and the fields that show nowhere else.
-    pub fn drop_marked(&mut self, c: &mut Copier<'a>) {
+    /// Finds the annotations that reach into an area, with their notes and answers, and the fields that show nowhere else.
+    fn find_left(&mut self) {
         let mut gone = FxHashSet::default();
         for (index, page) in self.pdf.pages().iter().enumerate() {
             let Some(r) = self.pages.get(&index) else { continue };
@@ -84,17 +103,17 @@ impl<'a> Removals<'a> {
             let mut said = vec![];
             for (id, a) in &all {
                 let Some(id) = id.filter(|_| is_under(page, &r.areas, a)) else { continue };
-                gone.insert(id.obj_number);
+                gone.insert(id);
                 said.extend(["Contents", "RC", "V", "Subj"].iter().filter_map(|k| text(a, k)));
-                gone.extend(a.get_ref("Popup").map(|p| p.obj_number));
+                gone.extend(a.get_ref("Popup"));
             }
             // Answers to one that went, and answers to those.
             for _ in 0..8 {
                 let had = gone.len();
                 for (id, a) in &all {
-                    let leads = |key: &str| a.get_ref(key).is_some_and(|to| gone.contains(&to.obj_number));
+                    let leads = |key: &str| a.get_ref(key).is_some_and(|to| gone.contains(&to));
                     if let Some(id) = id.filter(|_| leads("IRT") || (name(a, "Subtype") == b"Popup" && leads("Parent"))) {
-                        gone.insert(id.obj_number);
+                        gone.insert(id);
                     }
                 }
                 if gone.len() == had {
@@ -107,15 +126,15 @@ impl<'a> Removals<'a> {
         if let Some(list) = form.and_then(|f| f.get::<Array<'_>>("Fields")) {
             let mut seen = FxHashSet::default();
             for (id, f) in dicts_in(self.pdf, &list) {
-                field_stays(self.pdf, id.map(|i| i.obj_number), &f, &mut gone, &mut seen, 0);
+                field_stays(self.pdf, id, &f, &mut gone, &mut seen, 0);
             }
         }
-        gone.into_iter().for_each(|num| c.leave(num));
+        self.left = gone;
     }
 }
 
 /// Whether anything of field `f` still shows. What does not is added to `gone`.
-fn field_stays<'a>(pdf: &'a Pdf, num: Option<u32>, f: &Dict<'a>, gone: &mut FxHashSet<u32>, seen: &mut FxHashSet<u32>, depth: usize) -> bool {
+fn field_stays<'a>(pdf: &'a Pdf, num: Option<ObjRef>, f: &Dict<'a>, gone: &mut FxHashSet<ObjRef>, seen: &mut FxHashSet<ObjRef>, depth: usize) -> bool {
     if num.is_some_and(|n| gone.contains(&n)) {
         return false;
     }
@@ -127,7 +146,7 @@ fn field_stays<'a>(pdf: &'a Pdf, num: Option<u32>, f: &Dict<'a>, gone: &mut FxHa
     // One without any parts never showed.
     let mut any = kids.is_empty();
     for (id, kid) in &kids {
-        any |= field_stays(pdf, id.map(|i| i.obj_number), kid, gone, seen, depth + 1);
+        any |= field_stays(pdf, *id, kid, gone, seen, depth + 1);
     }
     if !any {
         gone.extend(num);
@@ -234,10 +253,10 @@ fn put_resources<'a>(w: &mut Writer, c: &mut Copier<'a>, out: &mut Vec<u8>, res:
                 let num = put_cut(w, c, erased, &erased.cuts[*i]);
                 put_name(&mut states, m.name.as_bytes());
                 states.extend(b"<<");
-                c.entries(w, &mut states, state, &["SMask"]);
+                c.entries(w, &mut states, state, &[b"SMask"]);
                 states.extend(b"/SMask<<");
                 if let Some(mask) = state.get::<Dict<'_>>("SMask") {
-                    c.entries(w, &mut states, &mask, &["G"]);
+                    c.entries(w, &mut states, &mask, &[b"G"]);
                 }
                 put_ref(&mut states, b"G", num);
                 states.extend(b">>>>");
@@ -262,7 +281,7 @@ fn put_resources<'a>(w: &mut Writer, c: &mut Copier<'a>, out: &mut Vec<u8>, res:
         for (key, v) in group.entries().filter(|e| names.contains(&e.0[..])) {
             if kind == "Pattern" && cut.is_some_and(|c| c.1.dropped.contains(&key[..])) {
                 // An empty one in its place, since readers paint black where there is none.
-                let blank = w.stream(b"/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>".to_vec(), b" ".to_vec());
+                let blank = w.stream(b"/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>", b" ");
                 put_ref(&mut text, &key, blank);
                 continue;
             }
@@ -293,17 +312,12 @@ fn put_cut<'a>(w: &mut Writer, c: &mut Copier<'a>, erased: &Erased<'a>, cut: &Cu
                 c.value(w, &mut out, &b);
             }
         } else {
-            c.entries(w, &mut out, d, &["Length", "Filter", "DecodeParms", "Resources", "F", "FFilter", "FDecodeParms", "DL"]);
+            c.entries(w, &mut out, d, &[b"Length", b"Filter", b"DecodeParms", b"Resources", b"F", b"FFilter", b"FDecodeParms", b"DL"]);
         }
     }
     out.extend(b"/Resources");
     put_resources(w, c, &mut out, &cut.resources, &cut.body, Some((erased, cut)));
-    packed(w, out, &cut.body)
-}
-
-fn packed(w: &mut Writer, mut entries: Vec<u8>, data: &[u8]) -> u32 {
-    entries.extend(b"/Filter/FlateDecode");
-    w.stream(entries, deflated(data, 6))
+    w.stream(&out, &cut.body)
 }
 
 fn put_image<'a>(w: &mut Writer, c: &mut Copier<'a>, i: &NewImage, layer: Option<&MaybeRef<Object<'a>>>) -> u32 {
@@ -317,82 +331,87 @@ fn put_image<'a>(w: &mut Writer, c: &mut Copier<'a>, i: &NewImage, layer: Option
     }
     if let Some((mw, mh, px)) = &i.mask {
         let about = format!("/Type/XObject/Subtype/Image/Width {mw}/Height {mh}/ColorSpace/DeviceGray/BitsPerComponent 8");
-        put_ref(&mut out, b"SMask", packed(w, about.into_bytes(), px));
+        put_ref(&mut out, b"SMask", w.stream(about.as_bytes(), px));
     }
     if i.jpeg {
         out.extend(b"/Filter/DCTDecode");
-        return w.stream(out, i.body.clone());
+        let num = w.number();
+        return w.put_stream(num, &out, i.body.clone());
     }
-    packed(w, out, &i.body)
+    w.stream(&out, &i.body)
 }
 
 /// Paints the areas over, in the page's own space.
 fn put_covers(body: &mut Vec<u8>, r: &Removal<'_>, view: Affine) {
-    let Some(color) = r.color else { return };
-    let part = |shift: u32| f64::from(color >> shift & 255) / 255.0;
-    body.extend(format!("q {:.4} {:.4} {:.4} rg\n", part(16), part(8), part(0)).as_bytes());
-    for a in &r.areas {
+    for (a, color) in r.areas.iter().zip(&r.colors) {
+        let Some(color) = color else { continue };
+        let part = |shift: u32| f64::from(color >> shift & 255) / 255.0;
         let b = view.inverse().transform_rect_bbox(*a);
-        body.extend(format!("{:.4} {:.4} {:.4} {:.4} re\n", b.x0, b.y0, b.width(), b.height()).as_bytes());
+        let [r, g, b0] = [part(16), part(8), part(0)];
+        body.extend(format!("q {r:.4} {g:.4} {b0:.4} rg {:.4} {:.4} {:.4} {:.4} re f Q\n", b.x0, b.y0, b.width(), b.height()).as_bytes());
     }
-    body.extend(b"f Q\n");
 }
 
 impl<'a> Clean<'a> for Removals<'a> {
+    fn begin(&self, c: &mut Copier<'a>) { self.left.iter().for_each(|r| c.leave(*r)); }
+
     fn keeps(&self, _: &Dict<'a>, key: &[u8]) -> bool { !TELLTALES.iter().any(|t| t.as_bytes() == key) }
 
-    /// Writes the resources of a form, a pattern or a font of drawings, cut down to what it names. False when it is none of these.
-    fn resources(&self, w: &mut Writer, c: &mut Copier<'a>, out: &mut Vec<u8>, owner: &Dict<'a>, content: Option<&Stream<'a>>) -> bool {
-        let body = match content {
+    fn resources(&self, w: &mut Writer, c: &mut Copier<'a>, owner: &Dict<'a>, stream: Option<&Stream<'a>>) -> Option<Vec<u8>> {
+        let body = match stream {
             Some(s) => s.decoded_data().map(|d| d.into_owned()).unwrap_or_default(),
             None => letters_of(owner),
         };
-        let Some(res) = owner.get::<Dict<'_>>("Resources").filter(|_| content.is_some() || !body.is_empty()) else { return false };
-        put_resources(w, c, out, &Resources::new(res), &body, None);
-        true
+        let res = owner.get::<Dict<'_>>("Resources").filter(|_| stream.is_some() || !body.is_empty())?;
+        let mut out = vec![];
+        put_resources(w, c, &mut out, &Resources::new(res), &body, None);
+        Some(out)
     }
 
-    /// Writes the entries of a page that its content decides: `Contents`, `Resources` and `Annots`.
-    fn page(&self, w: &mut Writer, c: &mut Copier<'a>, out: &mut Vec<u8>, index: usize) -> &'static [&'static str] {
-        let Some(page) = self.pdf.pages().get(index) else { return &[] };
+    fn page(&self, w: &mut Writer, c: &mut Copier<'a>, index: usize, num: u32, again: bool) -> Result<Vec<u8>, EditError> {
+        let page = &self.pdf.pages()[index];
         let removal = self.pages.get(&index);
+        let mut out = vec![];
         if let Some(r) = removal {
             let cut = &r.erased.cuts[0];
             let mut body = [b"q\n", &cut.body[..], b"\nQ\n"].concat();
             put_covers(&mut body, r, page.initial_transform(true).to_kurbo());
-            put_ref(out, b"Contents", packed(w, vec![], &body));
+            put_ref(&mut out, b"Contents", w.stream(b"", &body));
             out.extend(b"/Resources");
-            put_resources(w, c, out, &cut.resources, &body, Some((&r.erased, cut)));
+            put_resources(w, c, &mut out, &cut.resources, &body, Some((&r.erased, cut)));
         } else {
             if let Some(v) = page.raw().get_raw::<Object<'_>>("Contents") {
-                out.extend(b"/Contents ");
-                c.value(w, out, &v);
+                out.extend(b"/Contents");
+                c.value(w, &mut out, &v);
             }
             out.extend(b"/Resources");
-            put_resources(w, c, out, page.resources(), page.page_stream().unwrap_or_default(), None);
+            put_resources(w, c, &mut out, page.resources(), page.page_stream().unwrap_or_default(), None);
         }
-        if let Some(list) = page.raw().get::<Array<'_>>("Annots") {
-            out.extend(b"/Annots[");
-            for v in list.raw_iter() {
-                if let MaybeRef::NotRef(Object::Dict(a)) = &v
-                    && removal.is_some_and(|r| is_under(page, &r.areas, a))
-                {
-                    continue;
+        out.extend(b"/Annots[");
+        for (r, a) in annotations(self.pdf, page) {
+            match r {
+                Some(r) if c.is_left(r) => {}
+                Some(r) if !again => match c.refer(w, r) {
+                    0 => {}
+                    to => out.extend(format!("{to} 0 R ").as_bytes()),
+                },
+                None if removal.is_some_and(|r| is_under(page, &r.areas, &a)) => {}
+                _ => {
+                    // An annotation belongs to one page.
+                    let mut one = b"<<".to_vec();
+                    c.entries(w, &mut one, &a, &[b"P", b"Popup", b"StructParent", b"IRT"]);
+                    one.extend(format!("/P {num} 0 R>>").as_bytes());
+                    let to = w.number();
+                    w.put(to, one);
+                    out.extend(format!("{to} 0 R ").as_bytes());
                 }
-                if let MaybeRef::Ref(r) = &v
-                    && c.refer(w, r.obj_number) == 0
-                {
-                    continue;
-                }
-                c.value(w, out, &v);
-                out.push(b' ');
             }
-            out.push(b']');
         }
-        &KEPT_IN_PAGE
+        out.push(b']');
+        Ok(out)
     }
 
-    /// Whether text `s` has a word in it that was taken out, also as a part of a longer word.
+    /// Also when the word is a part of a longer one.
     fn tells(&self, s: &str) -> bool {
         let all = plain_words(s);
         self.gone.iter().any(|w| all.contains(w))

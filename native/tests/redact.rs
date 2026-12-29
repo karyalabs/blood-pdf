@@ -2,7 +2,7 @@
 use blood_pdf_native::*;
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::Pdf;
-use hayro_interpret::hayro_syntax::object::{Dict, MaybeRef, Name, Number, Object, Stream};
+use hayro_interpret::hayro_syntax::object::{Dict, MaybeRef, Number, Object};
 
 /// A file of pages of 100 by 200 points. The pages are objects 3 and up, and `objects` follow them.
 fn file_of(root: &str, pages: &[&str], objects: &[String]) -> Vec<u8> {
@@ -221,7 +221,7 @@ fn a_page_turned_on_its_side_is_cleared_where_it_shows() {
 #[test]
 fn areas_must_be_sound() {
     let pdf = Pdf::new(file_of("", &["/Contents 4 0 R"], &[stream("", "0 0 9 9 re f")])).unwrap();
-    assert_eq!(redact(&pdf, 7, &[MIDDLE], None, &InterpreterSettings::default()).err(), Some(EditError::Refused));
+    assert_eq!(redact(&pdf, 7, &[MIDDLE], None, &InterpreterSettings::default()).err(), Some(EditError::NoSuchPage));
     assert_eq!(redact(&pdf, 0, &[area(0.0, 0.0, f32::INFINITY, 9.0)], None, &InterpreterSettings::default()).err(), Some(EditError::Refused));
 }
 

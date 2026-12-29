@@ -7,7 +7,9 @@ use crate::look::annotations;
 use crate::marks::pdf_date;
 use crate::navigate::{Destination, Fit, OutlineItem, Target};
 use crate::ops::Ops;
+use crate::redact_file::{Mark, Removals};
 use crate::rights;
+use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, ObjRef, Object};
 use hayro_interpret::hayro_syntax::page::Rotation;
@@ -116,8 +118,9 @@ pub struct NewFile<'a> {
     /// Objects for `additions`: their numbers, texts and data.
     objects: Vec<(u32, String, Vec<u8>)>,
     additions: Vec<Addition>,
-    /// What was taken out of a document, by its place in `docs`.
-    clean: HashMap<usize, Rc<dyn Clean<'a> + 'a>>,
+    /// What to take out: the place of the document in `docs`, the page, the area and its new color.
+    marks: Vec<(usize, Mark)>,
+    settings: InterpreterSettings,
 }
 
 /// Content for a page of a document.
@@ -147,7 +150,8 @@ impl<'a> NewFile<'a> {
             smaller: false,
             objects: vec![],
             additions: vec![],
-            clean: HashMap::new(),
+            marks: vec![],
+            settings: InterpreterSettings::default(),
         }
     }
 
@@ -241,11 +245,17 @@ impl<'a> NewFile<'a> {
         self.additions.push(Addition { doc, page, under, artifact, body: body.into(), resources: resources.into() });
     }
 
-    /// Has `clean` say what of `doc` stays. One for each document.
-    #[allow(dead_code)]
-    pub(crate) fn clean(&mut self, doc: &'a Pdf, clean: Rc<dyn Clean<'a> + 'a>) {
-        let at = self.doc(doc);
-        self.clean.insert(at, clean);
+    /// Takes everything within `areas` out of `page` of `doc`: text, pixels, drawings, comments and fields, whether they show or not. The
+    /// areas are in points from the top left corner of the page as shown, and are painted over with `color` (0xRRGGBB) if there is one.
+    ///
+    /// What could repeat it stays behind too: attachments, scripts of the whole document, tags, and titles with the same words. `settings`
+    /// are those the page is drawn with. Saving fails with [`EditError::TooLarge`] when a page cannot be gone through.
+    pub fn redact(mut self, doc: &'a Pdf, page: usize, areas: &[crate::Rect], color: Option<u32>, settings: &InterpreterSettings) -> Self {
+        let doc = self.doc(doc);
+        let mark = |a: &crate::Rect| (doc, Mark { page, area: Rect::new(a.x0.into(), a.y0.into(), a.x1.into(), a.y1.into()), color });
+        self.marks.extend(areas.iter().map(mark));
+        self.settings = settings.clone();
+        self
     }
 
     /// The bytes of the new file.
@@ -335,7 +345,6 @@ impl<'a> NewFile<'a> {
     fn take(&self, d: usize, w: &mut Writer, all: &mut Gathered, order: &mut [Option<NewPage>]) -> Result<(), EditError> {
         let pdf = self.docs[d];
         let root = root(pdf).ok_or(EditError::Damaged)?;
-        let mut c = Copier::new(pdf, d == 0, self.clean.get(&d).cloned(), self.smaller);
         let wanted = |(i, part): (usize, &Part)| match part {
             Part::Page(from, pick) if *from == d => Some((i, *pick)),
             _ => None,
@@ -344,6 +353,13 @@ impl<'a> NewFile<'a> {
         if picks.iter().any(|p| p.1.page >= pdf.pages().len()) {
             return Err(EditError::NoSuchPage);
         }
+        let marks: Vec<Mark> = self.marks.iter().filter(|m| m.0 == d).map(|m| m.1).collect();
+        let clean: Option<Rc<dyn Clean<'a> + 'a>> = if marks.is_empty() {
+            None
+        } else {
+            Some(Rc::new(Removals::find(pdf, &self.settings, &marks, picks.iter().map(|p| p.1.page))?))
+        };
+        let mut c = Copier::new(pdf, d == 0, clean, self.smaller);
         let mut first: HashMap<usize, u32> = HashMap::new();
         let nums: Vec<u32> = picks.iter().map(|_| w.number()).collect();
         for ((_, pick), num) in picks.iter().zip(&nums) {
@@ -355,6 +371,9 @@ impl<'a> NewFile<'a> {
         }
         if first.len() != pdf.pages().len() {
             leave_pages(&mut c, &root, &first);
+        }
+        if let Some(clean) = c.clean.clone() {
+            clean.begin(&mut c);
         }
         let mut files = enclosed(pdf);
         for (_, index) in self.left_out.iter().filter(|l| l.0 == d) {
