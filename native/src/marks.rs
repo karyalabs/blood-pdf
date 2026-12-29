@@ -186,7 +186,7 @@ pub fn iso_date(s: &str) -> String {
 }
 
 /// The other way around.
-fn pdf_date(s: &str) -> Option<String> {
+pub fn pdf_date(s: &str) -> Option<String> {
     let shape: String = s.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
     let rest = ["0000-00-00T00:00:00", "0000-00-00 00:00:00", "0000-00-00"].iter().find_map(|head| shape.strip_prefix(head))?;
     let (head, zone) = s.split_at(s.len() - rest.len());

@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 pub enum EditError {
     /// The field or annotation takes no such change, or is not there.
     Refused,
+    /// The document has no page with that number.
+    NoSuchPage,
     /// The file is too damaged to change.
     Damaged,
     /// The system gave no random numbers, which encryption needs.
@@ -110,6 +112,19 @@ pub fn put_text(out: &mut Vec<u8>, s: &str) {
         s.encode_utf16().for_each(|u| put_hex(out, &u.to_be_bytes()));
     }
     out.push(b'>');
+}
+
+/// Writes a string as it is, for what gets compressed.
+pub fn put_literal(out: &mut Vec<u8>, s: &[u8]) {
+    out.push(b'(');
+    for &b in s {
+        match b {
+            b'\r' => out.extend(b"\\r"),
+            b'(' | b')' | b'\\' => out.extend([b'\\', b]),
+            _ => out.push(b),
+        }
+    }
+    out.push(b')');
 }
 
 pub fn put_name(out: &mut Vec<u8>, name: &[u8]) {

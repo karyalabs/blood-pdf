@@ -1,13 +1,17 @@
 //! An open document as the crate in `rust/` uses it: with what was filled in, added and switched so far. [`calls`] has the functions that
 //! the crate calls, which have the names and meanings of the Blood engine's.
 pub mod calls;
+mod making;
 mod records;
 
 use crate::annotate::{Annotation, AnnotationId};
 use crate::facts::{self, FontInfo, Layer, Opening, Scale, hidden, layers};
 use crate::fields::{FieldId, FieldValue, Request, Submit, SubmitFormat};
 use crate::file::EditError;
-use crate::{Cache, Edits, PageText, Part, Rect};
+use crate::reading::{Flow, export::Writer};
+use crate::navigate::{Fit, Link, OutlineItem, Target};
+use crate::structure::Format;
+use crate::{Cache, Edits, PageText, Part, Places, Rect};
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::page::Rotation;
 use hayro_interpret::hayro_syntax::{DecryptionError, LoadPdfError, Pdf, PdfData};
@@ -27,7 +31,13 @@ pub enum Fault {
 }
 
 impl From<EditError> for Fault {
-    fn from(e: EditError) -> Self { if e == EditError::Damaged { Fault::Unreadable } else { Fault::Unsupported } }
+    fn from(e: EditError) -> Self {
+        match e {
+            EditError::Damaged => Fault::Unreadable,
+            EditError::NoSuchPage => Fault::NoSuchPage,
+            EditError::Refused | EditError::NoRandom => Fault::Unsupported,
+        }
+    }
 }
 
 impl From<LoadPdfError> for Fault {
@@ -44,20 +54,26 @@ impl From<LoadPdfError> for Fault {
 struct Loaded {
     /// What was made from `pdf`, so it goes first.
     cache: Cache<'static>,
+    places: Option<Places<'static>>,
     pdf: Arc<Pdf>,
 }
 
 impl Loaded {
     fn new(data: impl Into<PdfData>, password: &str) -> Result<Self, Fault> {
         let pdf = Pdf::new_with_password(data, password)?;
-        if pdf.pages().is_empty() { Err(Fault::Unreadable) } else { Ok(Self { cache: Cache::default(), pdf: Arc::new(pdf) }) }
+        if pdf.pages().is_empty() { Err(Fault::Unreadable) } else { Ok(Self { cache: Cache::default(), places: None, pdf: Arc::new(pdf) }) }
     }
 
     /// The parsed file for as long as `self.pdf` is there. Only what is in this struct, or in [`Engine::edits`], may keep it.
     fn pdf(&self) -> &'static Pdf {
         // SAFETY: the file is behind an `Arc` that neither moves nor drops it, and everything borrowed from it is dropped first: `cache`
-        // here, and `edits` in `Engine`. Nothing that borrows from it is handed out.
+        // and `places` here, and `edits` in `Engine`. Nothing that borrows from it is handed out.
         unsafe { &*Arc::as_ptr(&self.pdf) }
+    }
+
+    fn places(&mut self) -> &Places<'static> {
+        let pdf = self.pdf();
+        self.places.get_or_insert_with(|| Places::new(pdf))
     }
 }
 
@@ -175,15 +191,67 @@ impl Engine {
     }
 
     pub fn text(&mut self, page: usize) -> Answer<&PageText> {
+        self.text = self.flow(page)?.text();
+        Ok(&self.text)
+    }
+
+    /// A page's text with its parts, in reading order.
+    pub fn flow(&mut self, page: usize) -> Answer<Flow> {
         let turn = self.turn(page)?;
         let settings = self.settings.clone();
         let now = self.page(page)?;
-        let mut text = crate::page_text(now.pdf(), page, &mut now.cache, &settings).ok_or(Fault::Unreadable)?;
+        let mut flow = crate::page_flow(now.pdf(), page, &mut now.cache, &settings).ok_or(Fault::Unreadable)?;
         if turn != Affine::IDENTITY {
-            text.chars.iter_mut().for_each(|c| c.1 = through(turn, c.1));
+            flow.letters.iter_mut().for_each(|l| l.at = through(turn, l.at));
+            flow.nodes.iter_mut().filter(|n| n.area.x1 > n.area.x0).for_each(|n| n.area = through(turn, n.area));
         }
-        self.text = text;
-        Ok(&self.text)
+        Ok(flow)
+    }
+
+    /// Pages `from..to` as a file in `format`.
+    pub fn export(&mut self, from: usize, to: usize, format: Format) -> Answer<String> {
+        let mut w = Writer::new(format);
+        for page in from..to.min(self.page_count()) {
+            let flow = self.flow(page)?;
+            let links = if format == Format::Plain { vec![] } else { self.links(page)? };
+            w.page(page, &flow, &links);
+        }
+        let now = self.current()?;
+        let lang = now.cache.tags.as_ref().map_or("", |t| &t.lang);
+        Ok(w.finish(&if format == Format::Html { crate::info(&now.pdf).title } else { String::new() }, lang))
+    }
+
+    pub fn links(&mut self, page: usize) -> Answer<Vec<Link>> {
+        let turn = self.turn(page)?;
+        let mut all = self.page(page)?.places().links(page).ok_or(Fault::NoSuchPage)?;
+        for l in &mut all {
+            l.areas.iter_mut().for_each(|a| *a = through(turn, *a));
+            self.turn_target(&mut l.target)?;
+        }
+        Ok(all)
+    }
+
+    pub fn outline(&mut self) -> Answer<Vec<OutlineItem>> {
+        let mut all = self.current()?.places().outline();
+        all.iter_mut().try_for_each(|i| self.turn_target(&mut i.target))?;
+        Ok(all)
+    }
+
+    /// Turns the place that a link leads to along with its page.
+    fn turn_target(&mut self, target: &mut Target) -> Answer<()> {
+        let Target::Page(to) = target else { return Ok(()) };
+        if self.turns == 0 {
+            return Ok(());
+        }
+        let turn = self.turn(to.page)?;
+        let at = turn * Point::new(to.x.unwrap_or(0.0).into(), to.y.unwrap_or(0.0).into());
+        let (has_x, has_y) = if self.turns % 2 == 0 { (to.x.is_some(), to.y.is_some()) } else { (to.y.is_some(), to.x.is_some()) };
+        (to.x, to.y) = (has_x.then_some(at.x as f32), has_y.then_some(at.y as f32));
+        if let Fit::Area(a) = &mut to.fit {
+            *a = through(turn, *a);
+            (to.x, to.y) = (Some(a.x0), Some(a.y0));
+        }
+        Ok(())
     }
 
     fn hold(&mut self, bytes: Vec<u8>) -> i64 {
@@ -327,7 +395,11 @@ impl Engine {
         self.edits.as_mut().unwrap().submission(submit).ok_or(Fault::Unsupported)
     }
 
-    pub fn opening(&self) -> Opening { facts::opening(&self.file.pdf) }
+    pub fn opening(&mut self) -> Answer<Opening> {
+        let mut opening = facts::opening(&self.file.pdf);
+        self.turn_target(&mut opening.start)?;
+        Ok(opening)
+    }
 
     pub fn fonts(&mut self, page: usize) -> Answer<Vec<FontInfo>> {
         let pdf = &self.page(page)?.pdf;

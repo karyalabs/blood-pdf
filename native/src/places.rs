@@ -6,7 +6,7 @@ use crate::navigate::{Destination, Fit, Link, OutlineItem, Target};
 use crate::text::Rect;
 use hayro_interpret::TransformExt;
 use hayro_interpret::hayro_syntax::Pdf;
-use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, String as PdfString};
+use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Null, Object, ObjectIdentifier, String as PdfString};
 use hayro_interpret::hayro_syntax::page::{Page, Rotation};
 use hayro_interpret::kurbo::{self, Point};
 use std::cell::OnceCell;
@@ -138,7 +138,8 @@ impl<'a> Places<'a> {
             MaybeRef::NotRef(_) => return None,
         };
         let page = self.pdf.pages().get(index)?;
-        let mut rest = list.iter::<Object<'a>>().skip(1);
+        // hayro does not follow the page's number from inside the page, so go past it unread.
+        let mut rest = list.raw_iter().skip(1).map(|v| found(self.pdf, &v).unwrap_or(Object::Null(Null)));
         let kind = rest.next().and_then(Object::into_name).map_or(vec![], |n: Name<'_>| n.to_vec());
         let mut n = [None; 4];
         for (to, v) in n.iter_mut().zip(rest) {

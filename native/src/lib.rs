@@ -3,7 +3,9 @@
 //! and so are the fields of forms and the comments, also changing them, what a form does by itself, and links and the
 //! outline. See README.md for what it showed.
 mod about;
+mod attached;
 mod blend;
+mod copier;
 mod draw;
 mod edits;
 pub mod engine;
@@ -14,15 +16,18 @@ mod form;
 mod look;
 mod marks;
 mod markup;
+mod newfile;
 mod ops;
 mod places;
 mod px;
 mod raster;
 mod reading;
 mod said;
+mod rights;
 mod scale;
 mod script;
 mod seal;
+mod shrink;
 mod stroke;
 mod typeset;
 mod work;
@@ -45,11 +50,14 @@ mod navigate;
 
 pub use about::{info, page_labels};
 pub use annotate::{Annotation, AnnotationId, AnnotationKind, LineEnd};
+pub use attached::{Attachment, attachment, attachments};
 use draw::{Canvas, Draw, Shared};
 pub use edits::Edits;
 pub use fields::{Field, FieldId, FieldKind, FieldValue, Request, Submit, SubmitFormat};
 pub use file::EditError;
 pub use form::fields;
+pub use newfile::{Detail, NewFile, Pick};
+pub use rights::{permissions, print_copy};
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::kurbo::{self, Affine};
 use hayro_interpret::{Context, InterpreterCache, InterpreterSettings, RenderContent, TransformExt, interpret_page};
@@ -136,9 +144,14 @@ fn said<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &Interpr
 
 /// What page `page`, counted from 0, says, in reading order, for selecting, copying and searching.
 pub fn page_text<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<PageText> {
+    Some(page_flow(pdf, page, cache, settings)?.text())
+}
+
+/// The same with the parts of the page.
+fn page_flow<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<reading::Flow> {
     let said = said(pdf, page, cache, settings)?;
     let tags = cache.tags.get_or_insert_with(|| reading::tags::Tags::read(pdf));
-    Some(reading::arrange(&said, tags, page).text())
+    Some(reading::arrange(&said, tags, page))
 }
 
 /// The annotations of page `page`, counted from 0, in drawing order, with the answers to others among them. Links and form fields are

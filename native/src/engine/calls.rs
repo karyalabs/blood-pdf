@@ -6,11 +6,14 @@
 //! exception is the document of [`pdfr_open`], which must stay as it is until [`pdfr_close`]. A handle must come from [`pdfr_open`], must not
 //! be closed yet, and is used by one thread at a time.
 #![allow(clippy::missing_safety_doc, clippy::too_many_arguments)]
-use super::records::{Record, list};
+use super::making::Making;
+use super::records::{Record, list, record};
 use super::{Answer, Engine, Fault};
 use crate::annotate::{Annotation, AnnotationId};
 use crate::fields::{FieldId, FieldValue, Submit, SubmitFormat};
+use crate::Detail;
 use crate::navigate::Reader;
+use crate::structure::Format;
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -167,17 +170,30 @@ pub unsafe extern "C" fn pdfr_copy(handle: u64, _: *const u8, _: usize, out: *mu
     unsafe { with(handle, put) }
 }
 
-pub unsafe extern "C" fn pdfr_links(_: u64, _: *const u8, _: usize, _: u64) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_links(handle: u64, _: *const u8, _: usize, index: u64) -> i64 {
+    unsafe { held(handle, |e| Ok(list(&e.links(index as usize)?, Record::link))) }
+}
 
-pub unsafe extern "C" fn pdfr_structure(_: u64, _: *const u8, _: usize, _: u64) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_structure(handle: u64, _: *const u8, _: usize, index: u64) -> i64 {
+    unsafe { held(handle, |e| e.flow(index as usize).map(|f| record(|r| r.structure(&f)))) }
+}
 
-pub unsafe extern "C" fn pdfr_export(_: u64, _: *const u8, _: usize, _: u64, _: u64, _: u32) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_export(handle: u64, _: *const u8, _: usize, from: u64, to: u64, format: u32) -> i64 {
+    let format = [Format::Plain, Format::Markdown, Format::Html].get(format as usize).copied();
+    unsafe { held(handle, |e| Ok(e.export(from as usize, to as usize, format.ok_or(Fault::Unsupported)?)?.into_bytes())) }
+}
 
-pub unsafe extern "C" fn pdfr_outline(_: u64, _: *const u8, _: usize) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_outline(handle: u64, _: *const u8, _: usize) -> i64 {
+    unsafe { held(handle, |e| Ok(list(&e.outline()?, Record::outline_item))) }
+}
 
-pub unsafe extern "C" fn pdfr_page_labels(_: u64, _: *const u8, _: usize) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_page_labels(handle: u64, _: *const u8, _: usize) -> i64 {
+    unsafe { held(handle, |e| Ok(list(&crate::page_labels(&e.current()?.pdf), |r, s| r.string(s)))) }
+}
 
-pub unsafe extern "C" fn pdfr_info(_: u64, _: *const u8, _: usize) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_info(handle: u64, _: *const u8, _: usize) -> i64 {
+    unsafe { held(handle, |e| Ok(record(|r| r.info(&crate::info(&e.file.pdf))))) }
+}
 
 pub unsafe extern "C" fn pdfr_fields(handle: u64, _: *const u8, _: usize, index: u64) -> i64 {
     unsafe { held(handle, |e| Ok(list(&e.fields(index as usize)?, Record::field))) }
@@ -224,9 +240,13 @@ pub unsafe extern "C" fn pdfr_submission(handle: u64, _: *const u8, _: usize, fo
 
 pub unsafe extern "C" fn pdfr_save(handle: u64, _: *const u8, _: usize) -> i64 { unsafe { held(handle, Engine::save) } }
 
-pub unsafe extern "C" fn pdfr_permissions(_: u64, _: *const u8, _: usize) -> i64 { u32::MAX.into() }
+pub unsafe extern "C" fn pdfr_permissions(handle: u64, _: *const u8, _: usize) -> i64 {
+    unsafe { with(handle, |e| Ok(crate::permissions(&e.file.pdf).into())) }
+}
 
-pub unsafe extern "C" fn pdfr_print_copy(handle: u64, _: *const u8, _: usize) -> i64 { unsafe { held(handle, Engine::save) } }
+pub unsafe extern "C" fn pdfr_print_copy(handle: u64, _: *const u8, _: usize) -> i64 {
+    unsafe { held(handle, |e| Ok(crate::print_copy(&e.current()?.pdf)?)) }
+}
 
 pub unsafe extern "C" fn pdfr_layers(handle: u64, _: *const u8, _: usize) -> i64 { unsafe { held(handle, |e| Ok(list(&e.layers, Record::layer))) } }
 
@@ -263,12 +283,7 @@ pub unsafe extern "C" fn pdfr_page_time(handle: u64, _: *const u8, _: usize, ind
 }
 
 pub unsafe extern "C" fn pdfr_opening(handle: u64, _: *const u8, _: usize) -> i64 {
-    let make = |e: &mut Engine| {
-        let mut out = Record::default();
-        out.opening(&e.opening());
-        Ok(out.0)
-    };
-    unsafe { held(handle, make) }
+    unsafe { held(handle, |e| e.opening().map(|o| record(|r| r.opening(&o)))) }
 }
 
 pub unsafe extern "C" fn pdfr_recolor(pixels: *mut u8, len: usize, paper: u32, ink: u32) -> i64 {
@@ -331,9 +346,13 @@ pub unsafe extern "C" fn pdfr_change_picture(
     NOT_YET
 }
 
-pub unsafe extern "C" fn pdfr_attachments(_: u64, _: *const u8, _: usize) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_attachments(handle: u64, _: *const u8, _: usize) -> i64 {
+    unsafe { held(handle, |e| Ok(list(&crate::attachments(&e.current()?.pdf), Record::attachment))) }
+}
 
-pub unsafe extern "C" fn pdfr_attachment(_: u64, _: *const u8, _: usize, _: u64) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_attachment(handle: u64, _: *const u8, _: usize, index: u64) -> i64 {
+    unsafe { held(handle, |e| crate::attachment(&e.current()?.pdf, index as usize).ok_or(Fault::Unsupported)) }
+}
 
 pub unsafe extern "C" fn pdfr_signatures(_: u64, _: *const u8, _: usize, _: *const u8, _: usize, _: i64) -> i64 { NOT_YET }
 
@@ -346,34 +365,139 @@ pub unsafe extern "C" fn pdfr_sign(
 
 pub unsafe extern "C" fn pdfr_refusal(_: u64, _: *const u8, _: usize) -> i64 { NOT_YET }
 
-pub unsafe extern "C" fn pdfr_edit_new(_: *mut u64) -> i64 { NOT_YET }
+unsafe fn making(handle: u64, f: impl FnOnce(&mut Making) -> Answer<i64>) -> i64 {
+    let at = handle as usize as *mut Making;
+    if at.is_null() {
+        return BAD_HANDLE;
+    }
+    // SAFETY: the handle comes from `pdfr_edit_new`, is open, and nobody else uses it now.
+    let new = unsafe { &mut *at };
+    guarded(|| f(new).unwrap_or_else(|e| e as i64))
+}
 
-pub unsafe extern "C" fn pdfr_edit_close(_: u64) -> i64 { NOT_YET }
+unsafe fn words<'a>(p: *const u8, n: usize) -> Answer<&'a str> { std::str::from_utf8(unsafe { slice(p, n) }).map_err(|_| Fault::Unsupported) }
 
-pub unsafe extern "C" fn pdfr_edit_unlock(_: u64) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_edit_new(handle: *mut u64) -> i64 {
+    unsafe { *handle = Box::into_raw(Box::new(Making::default())) as usize as u64 };
+    guarded(|| 0)
+}
 
-pub unsafe extern "C" fn pdfr_edit_lock(_: u64, _: *const u8, _: usize, _: *const u8, _: usize, _: u32, _: *const u8, _: usize) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_edit_close(handle: u64) -> i64 {
+    if handle == 0 {
+        return BAD_HANDLE;
+    }
+    // SAFETY: it was made by `Box::into_raw` and is closed once.
+    let new = unsafe { Box::from_raw(handle as usize as *mut Making) };
+    guarded(|| {
+        drop(new);
+        0
+    })
+}
 
-pub unsafe extern "C" fn pdfr_edit_smaller(_: u64, _: f64, _: u32) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_edit_unlock(handle: u64) -> i64 { unsafe { making(handle, |m| m.set(|new| new.unlock())) } }
 
-pub unsafe extern "C" fn pdfr_edit_detail(_: u64, _: u32, _: *const u8, _: usize) -> i64 { NOT_YET }
+/// The random bytes are not needed: this engine asks the system itself.
+pub unsafe extern "C" fn pdfr_edit_lock(
+    handle: u64, user: *const u8, user_len: usize, owner: *const u8, owner_len: usize, rights: u32, _: *const u8, _: usize,
+) -> i64 {
+    unsafe {
+        making(handle, |m| {
+            let (user, owner) = (words(user, user_len)?, words(owner, owner_len)?);
+            m.set(|new| new.lock(user, owner, rights))
+        })
+    }
+}
 
-pub unsafe extern "C" fn pdfr_edit_leave_out(_: u64, _: u64) -> i64 { NOT_YET }
+/// Pictures keep their size for now.
+pub unsafe extern "C" fn pdfr_edit_smaller(handle: u64, _: f64, _: u32) -> i64 { unsafe { making(handle, |m| m.set(|new| new.smaller())) } }
 
-pub unsafe extern "C" fn pdfr_edit_take(_: u64, _: u64, _: *const u8, _: usize, _: *const u32, _: usize) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_edit_detail(handle: u64, which: u32, text: *const u8, len: usize) -> i64 {
+    use Detail::*;
+    let which = [Title, Author, Subject, Keywords, Creator, Producer, Created, Modified].get(which as usize).copied();
+    unsafe {
+        making(handle, |m| {
+            let (which, text) = (which.ok_or(Fault::Unsupported)?, words(text, len)?);
+            m.set(|new| new.detail(which, text))
+        })
+    }
+}
 
-pub unsafe extern "C" fn pdfr_edit_object(_: u64, _: *const u8, _: usize, _: *const u8, _: usize, _: *const u32, _: usize) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_edit_leave_out(handle: u64, index: u64) -> i64 {
+    unsafe {
+        making(handle, |m| {
+            m.left_out.push(index as usize);
+            Ok(0)
+        })
+    }
+}
 
-pub unsafe extern "C" fn pdfr_edit_put_on(_: u64, _: u64, _: u32, _: *const u8, _: usize, _: *const u8, _: usize) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_edit_take(handle: u64, doc: u64, _: *const u8, _: usize, picks: *const u32, picks_len: usize) -> i64 {
+    unsafe {
+        let mut taken = None;
+        let code = with(doc, |e| {
+            taken = Some(e.current()?.pdf.clone());
+            Ok(0)
+        });
+        let Some(doc) = taken else { return code };
+        making(handle, |m| m.take(doc, slice(picks, picks_len)))
+    }
+}
 
-pub unsafe extern "C" fn pdfr_edit_blank(_: u64, _: f64, _: f64) -> i64 { NOT_YET }
+/// A font comes in whole for now, whatever `keep` says.
+pub unsafe extern "C" fn pdfr_edit_object(handle: u64, text: *const u8, len: usize, body: *const u8, body_len: usize, _: *const u32, _: usize) -> i64 {
+    unsafe { making(handle, |m| Ok(m.new.object(words(text, len)?, slice(body, body_len)).into())) }
+}
 
-pub unsafe extern "C" fn pdfr_edit_attach(_: u64, _: *const u8, _: usize, _: *const u8, _: usize, _: *const u8, _: usize, _: *const u8, _: usize) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_edit_put_on(
+    handle: u64, index: u64, flags: u32, body: *const u8, body_len: usize, resources: *const u8, resources_len: usize,
+) -> i64 {
+    unsafe {
+        making(handle, |m| {
+            m.additions.push((index as usize, flags, slice(body, body_len).to_vec(), words(resources, resources_len)?.to_owned()));
+            Ok(0)
+        })
+    }
+}
 
-pub unsafe extern "C" fn pdfr_edit_order(_: u64, _: *const u32, _: usize) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_edit_blank(handle: u64, width: f64, height: f64) -> i64 { unsafe { making(handle, |m| Ok(m.blank(width, height))) } }
 
-pub unsafe extern "C" fn pdfr_edit_outline(_: u64, _: *const u8, _: usize) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_edit_attach(
+    handle: u64, name: *const u8, name_len: usize, mime: *const u8, mime_len: usize, description: *const u8, description_len: usize, body: *const u8,
+    body_len: usize,
+) -> i64 {
+    unsafe {
+        making(handle, |m| {
+            let (name, mime, description) = (words(name, name_len)?, words(mime, mime_len)?, words(description, description_len)?);
+            m.set(|new| new.attach(name, mime, description, slice(body, body_len)))
+        })
+    }
+}
 
-pub unsafe extern "C" fn pdfr_edit_finish(_: u64) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_edit_order(handle: u64, order: *const u32, len: usize) -> i64 {
+    unsafe {
+        making(handle, |m| {
+            m.order = Some(slice(order, len).to_vec());
+            Ok(0)
+        })
+    }
+}
 
-pub unsafe extern "C" fn pdfr_edit_copy(_: u64, _: *mut u8, _: usize) -> i64 { NOT_YET }
+pub unsafe extern "C" fn pdfr_edit_outline(handle: u64, record: *const u8, len: usize) -> i64 {
+    unsafe {
+        making(handle, |m| {
+            let items = Reader(slice(record, len)).outline().ok_or(Fault::Unsupported)?;
+            m.set(|new| new.outline(items))
+        })
+    }
+}
+
+pub unsafe extern "C" fn pdfr_edit_finish(handle: u64) -> i64 { unsafe { making(handle, Making::finish) } }
+
+pub unsafe extern "C" fn pdfr_edit_copy(handle: u64, out: *mut u8, out_len: usize) -> i64 {
+    unsafe {
+        making(handle, |m| {
+            slice_mut(out, out_len).get_mut(..m.made.len()).ok_or(Fault::OutTooSmall)?.copy_from_slice(&m.made);
+            Ok(0)
+        })
+    }
+}
