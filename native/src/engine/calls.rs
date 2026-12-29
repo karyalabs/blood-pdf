@@ -313,9 +313,14 @@ pub unsafe extern "C" fn pdfr_add_annotation(handle: u64, _: *const u8, _: usize
 }
 
 pub unsafe extern "C" fn pdfr_add_picture(
-    _: u64, _: *const u8, _: usize, _: u64, _: *const u8, _: usize, _: u64, _: u64, _: *const u8, _: usize,
+    handle: u64, _: *const u8, _: usize, index: u64, record: *const u8, record_len: usize, width: u64, height: u64, pixels: *const u8, len: usize,
 ) -> i64 {
-    NOT_YET
+    let put = |e: &mut Engine| {
+        let size = |v: u64| u32::try_from(v).map_err(|_| Fault::Unsupported);
+        let (a, pixels) = unsafe { (annotation(record, record_len)?, slice(pixels, len)) };
+        Ok(e.add_picture(index as usize, a, size(width)?, size(height)?, pixels)?.0 as i64)
+    };
+    unsafe { with(handle, put) }
 }
 
 pub unsafe extern "C" fn pdfr_change_annotation(handle: u64, _: *const u8, _: usize, record: *const u8, record_len: usize) -> i64 {

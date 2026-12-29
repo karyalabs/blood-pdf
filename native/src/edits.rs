@@ -1,15 +1,15 @@
 //! Filling in a form and commenting on a file. Changes are kept apart from the file until [`Edits::save`] writes a copy with them at its
 //! end; open that to see them drawn.
-use crate::annotate::{Annotation, AnnotationId};
+use crate::annotate::{Annotation, AnnotationId, AnnotationKind};
 use crate::fields::{FieldId, FieldValue, Request, Submit};
-use crate::file::{EditError, Update, follow, put_dict, put_name, put_value, set};
+use crate::file::{EditError, Update, deflated, follow, put_dict, put_name, put_value, set};
 use crate::form::{Form, note_changes};
 use crate::look::{Look, written};
 use crate::marks::{Entry, annotation, change_mark, list, new_mark};
 use crate::ops::Ops;
 use crate::typeset::FormFonts;
 use crate::work::Work;
-use hayro_interpret::InterpreterSettings;
+use hayro_interpret::{InterpreterSettings, TransformExt};
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::hayro_syntax::object::{Dict, ObjRef};
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,6 +119,27 @@ impl<'a> Edits<'a> {
         Ok(id)
     }
 
+    /// Puts `picture` on `page` as a stamp that fills the area of `a`, upright when the page is turned by `turns` quarters more than the file
+    /// says. The opacity of `a` goes into the picture. Kind, name, color and points of `a` do not count.
+    pub fn add_picture(&mut self, page: usize, a: &Annotation, picture: &Pixels, turns: u8) -> Result<AnnotationId, EditError> {
+        let on = self.pdf.pages().get(page).ok_or(EditError::Refused)?;
+        let (w, h) = on.render_dimensions();
+        let view = crate::turned(turns, w.into(), h.into()) * on.initial_transform(true).to_kurbo();
+        let [ma, mb, mc, md, ..] = view.inverse().as_coeffs();
+        let own = Annotation { kind: AnnotationKind::Stamp, name: String::new(), color: None, points: vec![], opacity: 1.0, ..a.clone() };
+        // Refused before anything is written.
+        new_mark(&mut vec![], &own, on, 0)?;
+        let image = add_image(&mut self.update, picture, a.opacity).ok_or(EditError::Refused)?;
+        let mut head = Ops::default();
+        head.say(&format!("/Type/XObject/Subtype/Form/BBox[0 0 {} {}]/Matrix", picture.width, picture.height));
+        head.list(&[ma, mb, -mc, -md, 0.0, 0.0]);
+        head.say(&format!("/Resources<</XObject<</Im {image} 0 R>>>>"));
+        let form = self.update.add_stream(head.0, format!("{} 0 0 {} 0 0 cm /Im Do\n", picture.width, picture.height).into_bytes());
+        let id = self.add_annotation(page, &own)?;
+        set(self.update.entries(id.0 as u32, 0, None), "AP", Some(format!("<</N {form} 0 R>>").into_bytes()));
+        Ok(id)
+    }
+
     fn find(&self, id: AnnotationId) -> Result<(usize, Vec<Entry<'a>>, usize), EditError> {
         let on = |page| {
             let all = self.list(page)?;
@@ -140,7 +161,7 @@ impl<'a> Edits<'a> {
             let r = e.at.ok_or(EditError::Refused)?;
             new_mark(&mut made, a, on, r.obj_number)?;
             let entries = self.update.entries(r.obj_number, 0, None);
-            made.extend(entries.drain(..).filter(|e| matches!(e.0, "IRT" | "RT" | "P")));
+            made.extend(entries.drain(..).filter(|e| matches!(e.0, "IRT" | "RT" | "P" | "AP")));
             *entries = made;
             return Ok(());
         }
@@ -251,6 +272,37 @@ impl<'a> Edits<'a> {
         note_changes(&mut update, self.pdf, undrawn);
         update.file()
     }
+}
+
+/// A picture: red, green, blue and how much it covers for each pixel, a byte each, from the top left corner row by row.
+#[derive(Debug, Clone, Copy)]
+pub struct Pixels<'p> {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: &'p [u8],
+}
+
+/// Pixels that a picture may have.
+const MAX_PIXELS: u64 = 1 << 24;
+
+/// Adds the image `p`, of which `opacity` covers, and answers its number.
+pub fn add_image(update: &mut Update<'_>, p: &Pixels<'_>, opacity: f32) -> Option<u32> {
+    let size = u64::from(p.width) * u64::from(p.height);
+    if size == 0 || size > MAX_PIXELS || p.rgba.len() as u64 != size * 4 {
+        return None;
+    }
+    let part = (opacity.clamp(0.0, 1.0) * 256.0 + 0.5) as u32;
+    let px = p.rgba.as_chunks::<4>().0;
+    let cover: Vec<u8> = px.iter().map(|p| ((u32::from(p[3]) * part) >> 8) as u8).collect();
+    // What does not show takes no room.
+    let colors: Vec<u8> = px.iter().zip(&cover).flat_map(|(p, c)| if *c == 0 { [255; 3] } else { [p[0], p[1], p[2]] }).collect();
+    let about = format!("/Type/XObject/Subtype/Image/Width {}/Height {}/BitsPerComponent 8/Filter/FlateDecode", p.width, p.height);
+    let mask = if cover.iter().all(|c| *c == 255) {
+        String::new()
+    } else {
+        format!("/SMask {} 0 R", update.add_stream(format!("{about}/ColorSpace/DeviceGray").into_bytes(), deflated(&cover, 6)))
+    };
+    Some(update.add_stream(format!("{about}/ColorSpace/DeviceRGB{mask}").into_bytes(), deflated(&colors, 6)))
 }
 
 /// Writes a new page tree, for a file whose own does not lead to the pages that were found in it.

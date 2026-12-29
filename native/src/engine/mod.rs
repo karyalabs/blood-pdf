@@ -6,6 +6,7 @@ mod making;
 mod records;
 
 use crate::annotate::{Annotation, AnnotationId};
+use crate::edits::Pixels;
 use crate::facts::{self, FontInfo, Layer, Opening, Scale, hidden, layers};
 use crate::fields::{FieldId, FieldValue, Request, Submit, SubmitFormat};
 use crate::file::EditError;
@@ -91,6 +92,8 @@ enum Change {
     Press(FieldId),
     Reset,
     Add(usize, Annotation),
+    /// A stamp that is a picture of this width and height, on a page turned by so many quarters more.
+    Picture(usize, Annotation, u32, u32, Arc<[u8]>, u8),
     Alter(Annotation),
     Delete(AnnotationId),
 }
@@ -328,6 +331,9 @@ impl Engine {
             Change::Press(id) => e.press(*id)?,
             Change::Reset => e.reset(),
             Change::Add(page, a) => return Ok(Some(e.add_annotation(*page, a)?)),
+            Change::Picture(page, a, width, height, rgba, turns) => {
+                return Ok(Some(e.add_picture(*page, a, &Pixels { width: *width, height: *height, rgba }, *turns)?));
+            }
             Change::Alter(a) => e.change_annotation(a)?,
             Change::Delete(id) => e.delete_annotation(*id)?,
         }
@@ -363,6 +369,13 @@ impl Engine {
         let back = self.turn(page)?.inverse();
         turn_mark(back, &mut a);
         Ok(self.change(Change::Add(page, a), Some(page))?.expect("an annotation that is added has a number"))
+    }
+
+    pub fn add_picture(&mut self, page: usize, mut a: Annotation, width: u32, height: u32, rgba: &[u8]) -> Answer<AnnotationId> {
+        let back = self.turn(page)?.inverse();
+        turn_mark(back, &mut a);
+        let change = Change::Picture(page, a, width, height, rgba.into(), self.turns);
+        Ok(self.change(change, Some(page))?.expect("a stamp that is added has a number"))
     }
 
     /// The page an annotation is on.
