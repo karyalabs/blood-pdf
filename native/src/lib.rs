@@ -1,7 +1,8 @@
 //! An experiment: this project's way of drawing pages (`render/`), in Rust, behind hayro's PDF reader. hayro reads the file, its
 //! fonts and its images and says what to draw; everything from there to the pixels, or to the page's text, is here,
-//! and so are the fields of forms and the comments, also changing them, and what a form does by itself. See README.md for what it
-//! showed.
+//! and so are the fields of forms and the comments, also changing them, what a form does by itself, and links and the
+//! outline. See README.md for what it showed.
+mod about;
 mod blend;
 mod draw;
 mod edits;
@@ -14,6 +15,7 @@ mod look;
 mod marks;
 mod markup;
 mod ops;
+mod places;
 mod px;
 mod raster;
 mod said;
@@ -37,6 +39,7 @@ mod fields;
 #[path = "../../rust/src/navigate.rs"]
 mod navigate;
 
+pub use about::{info, page_labels};
 pub use annotate::{Annotation, AnnotationId, AnnotationKind, LineEnd};
 use draw::{Canvas, Draw, Shared};
 pub use edits::Edits;
@@ -46,6 +49,8 @@ pub use form::fields;
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::kurbo::{self, Affine};
 use hayro_interpret::{Context, InterpreterCache, InterpreterSettings, RenderContent, TransformExt, interpret_page};
+pub use navigate::{Destination, Fit, Info, Link, OutlineItem, Target};
+pub use places::Places;
 pub use text::{FindOptions, PageText, Rect, find, find_with};
 
 /// What is kept from page to page of a document: fonts, letters, scaled pictures.

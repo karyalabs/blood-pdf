@@ -163,7 +163,7 @@ pub fn annotation(e: &Entry<'_>, page: &Page<'_>) -> Option<Annotation> {
 }
 
 /// `D:20240531093000+02'00'` as `2024-05-31T09:30:00+02:00`; empty for what is no date.
-fn iso_date(s: &str) -> String {
+pub fn iso_date(s: &str) -> String {
     let s = s.strip_prefix("D:").unwrap_or(s);
     let digits = s.bytes().take(14).take_while(u8::is_ascii_digit).count();
     if digits < 4 {

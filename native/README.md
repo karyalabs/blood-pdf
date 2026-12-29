@@ -37,6 +37,9 @@ with a 95% interval; below 1 is faster:
   expressions with the answers of Node 22 among them. It adds 0.28 MB to a program that fills in forms (feature `scripts`, on by default).
   Drawing takes the same time as without it (first draw 1.00, in a pass of its own); opening takes 6% longer, a few microseconds in most files.
 
+- **Links and the outline** of 1,240 files, on the first 20 pages of each, are those of the Blood engine to a hundredth of a point, and so are the
+  page labels. Titles, authors and dates differ in 4 files with a damaged end or header, where hayro reads only whole dates or finds one entry more.
+
 These are numbers from a virtual machine, for a decision and not for quoting.
 
 ## What is missing
