@@ -39,7 +39,7 @@ with a 95% interval; below 1 is faster:
 
 - **Taking content out for good** (`redact`, or `NewFile::redact` for several areas) works as `docs/plan.md` describes, and passes the tests of
   `render/redact_tests.blood`. `tools/check_redaction.py` got nothing back from the 1,133 pdf.js files with MuPDF and PDFium: we looked at each of the 63 lines it
-  reports, and they are names of fonts, words of the file format and small changes around the area. It took 0.64 s for the slowest of 1,246 files. Pictures that
+  reports, and they are names of fonts, words of the file format, comments outside the area with the same word, and small changes around it. It took 0.64 s for the slowest of 1,246 files. Pictures that
   hayro reads wrongly are saved the way it read them when an area touches them. It adds 0.33 MB to a program that uses it. About 60,000 files damaged at random led
   to one crash, in hayro's JPEG 2000 reader, which `hayro-syntax.patch` now prevents; some took up to 7 s.
 
