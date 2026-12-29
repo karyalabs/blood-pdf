@@ -382,7 +382,7 @@ index 0a87938..396502c 100644
      fn end_marked_content(&mut self) {}
  }
 diff --git a/src/font/mod.rs b/src/font/mod.rs
-index 52a8468..874860c 100644
+index 52a8468..5d41387 100644
 --- a/src/font/mod.rs
 +++ b/src/font/mod.rs
 @@ -7,9 +7,10 @@ use crate::interpret::state::State;
@@ -397,6 +397,15 @@ index 52a8468..874860c 100644
  use std::ops::Deref;
  
  mod type3;
+@@ -17,7 +18,7 @@ mod type3;
+ pub(crate) use hayro_font::{CharCode, Font, FontCache, FontGlyph, UNITS_PER_EM};
+ pub use hayro_font::{
+     FallbackFontQuery, FontData, FontQuery, FontStretch, GlyphId, GlyphIdentifier, HintingCache,
+-    OutlineFontData, OutlineGlyph, StandardFont,
++    OutlineFontData, OutlineGlyph, Script, StandardFont,
+ };
+ 
+ /// A glyph that can be drawn.
 @@ -50,6 +51,8 @@ impl Glyph<'_> {
  pub struct PositionedGlyph<'a> {
      pub(crate) glyph: Glyph<'a>,

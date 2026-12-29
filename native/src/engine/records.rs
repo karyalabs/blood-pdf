@@ -7,7 +7,7 @@ use crate::navigate::{Fit, Info, Link, OutlineItem, Target};
 use crate::reading::Flow;
 use crate::said::Letter;
 use crate::structure::Role;
-use crate::{Attachment, Rect};
+use crate::{Attachment, PagePicture, Rect};
 
 /// Stands for "none" where a page number goes.
 const NO_PAGE: u32 = u32::MAX;
@@ -83,6 +83,11 @@ impl Record {
     pub fn link(&mut self, l: &Link) {
         self.each(&l.areas, |r, a| r.rect(*a));
         self.target(&l.target);
+    }
+
+    pub fn picture(&mut self, p: &PagePicture) {
+        self.rect(p.area);
+        self.0.push(p.shared.into());
     }
 
     pub fn outline_item(&mut self, it: &OutlineItem) {

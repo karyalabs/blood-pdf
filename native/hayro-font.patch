@@ -1,48 +1,279 @@
---- a/src/cid.rs	2026-12-29 21:47:08.416331192 +0000
-+++ b/src/cid.rs	2026-12-29 21:48:31.816202653 +0000
-@@ -162,6 +162,10 @@
-             return glyph;
+diff --git a/src/cid.rs b/src/cid.rs
+index 256dccc..6c0cb60 100644
+--- a/src/cid.rs
++++ b/src/cid.rs
+@@ -4,6 +4,7 @@ use crate::FontLoader;
+ use crate::GlyphId;
+ use crate::generated::glyph_names;
+ use crate::program::{FontProgram, ProgramKind};
++use crate::standin::{Standins, is_gbk_name, script_of, windows_glyph_char};
+ use crate::standard_font::{StandardMatch, select_standard_font};
+ use crate::{
+     FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_factor, strip_subset_prefix,
+@@ -33,7 +34,8 @@ pub(crate) struct Type0Font {
+     cid_to_gid_map: CidToGIdMap,
+     postscript_name: Option<String>,
+     font_flags: Option<FontFlags>,
+-    fallback: bool,
++    /// Set when the file does not have the font.
++    standins: Option<Standins>,
+     to_unicode_is_cid_indexed: bool,
+ }
+ 
+@@ -59,9 +61,9 @@ impl Type0Font {
+             .filter(|cc| cc.family != CidFamily::AdobeIdentity)
+             .or_else(|| read_cid_system_info(&descendant_font));
+ 
+-        let (program, fallback, _is_standard_fallback) =
++        let (program, standins) =
+             match load_program(&font_descriptor, loader) {
+-                Some(program) => (program, false, false),
++                Some(program) => (program, None),
+                 None => {
+                     let is_cjk = character_collection.as_ref().is_some_and(|cc| {
+                         matches!(
+@@ -76,16 +78,19 @@ impl Type0Font {
+                     let standard = select_standard_font(dict, &font_descriptor)
+                         .filter(|(_, kind)| !is_cjk || *kind != StandardMatch::Generic);
+ 
+-                    let (query, is_standard) = if let Some((standard, _)) = standard {
+-                        (FontQuery::Standard(standard), true)
++                    let mut query = FallbackFontQuery::new(dict, &font_descriptor);
++                    query.character_collection = character_collection.clone();
++                    let main = if let Some((standard, _)) = standard {
++                        loader.programs.resolve(&FontQuery::Standard(standard))
+                     } else {
+-                        let mut query = FallbackFontQuery::new(dict, &font_descriptor);
+-                        query.character_collection = character_collection.clone();
+-
+-                        (FontQuery::Fallback(query), false)
++                        let script = character_collection.as_ref().and_then(|cc| script_of(&cc.family));
++                        let of_script = FallbackFontQuery { script, ..query.clone() };
++                        loader.programs.resolve(&FontQuery::Fallback(of_script)).or_else(|| {
++                            loader.programs.resolve(&FontQuery::Fallback(query.clone()))
++                        })
+                     };
+ 
+-                    (loader.programs.resolve(&query)?, true, is_standard)
++                    (main?, Some(Standins::new(query, loader.programs.font_resolver.clone())))
+                 }
+             };
+ 
+@@ -140,11 +145,80 @@ impl Type0Font {
+             cid_to_gid_map,
+             postscript_name,
+             font_flags,
+-            fallback,
++            standins,
+             to_unicode_is_cid_indexed,
+         })
+     }
+ 
++    /// A simple font that is not in the file and named in Chinese; see [`is_gbk_name`].
++    pub(crate) fn named_in_chinese(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
++        let name = dict.get::<Name<'_>>(BASE_FONT)?;
++        let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
++        if !is_gbk_name(name.deref())
++            || !matches!(dict.get::<Name<'_>>(SUBTYPE)?.deref(), TYPE1 | MM_TYPE1 | TRUE_TYPE)
++            || [FONT_FILE, FONT_FILE2, FONT_FILE3].iter().any(|k| descriptor.contains_key(*k))
++        {
++            return None;
++        }
++        let parse = |name| {
++            let resolver = loader.cmap_resolver.clone();
++            CMap::parse((loader.cmap_resolver)(name)?, move |n| (resolver)(n))
++        };
++        let family = CidFamily::AdobeGB1;
++        let mut query = FallbackFontQuery::new(dict, &descriptor);
++        query.script = Some(crate::Script::Simplified);
++        query.character_collection = Some(CharacterCollection { family: family.clone(), supplement: 0 });
++        let program = loader.programs.resolve(&FontQuery::Fallback(query.clone())).or_else(|| {
++            loader.programs.resolve(&FontQuery::Standard(query.pick_standard_font()))
++        })?;
++        // `Widths` count bytes, so a character of two is as wide as both.
++        let mut widths = vec![(814, 908, 500.0)];
++        let first = dict.get::<u32>(FIRST_CHAR).unwrap_or(0);
++        for (code, w) in (first..).zip(dict.get::<Array<'_>>(WIDTHS).iter().flat_map(|a| a.iter::<f32>().take(256))) {
++            if (32..=126).contains(&code) {
++                widths.push((code - 32 + 814, code - 32 + 814, w));
++            }
++        }
++        Some(Self {
++            horizontal: true,
++            encoding: parse(hayro_cmap::CMapName::from_bytes(b"GBK-EUC-H"))?,
++            to_unicode: family.ucs2_cmap().and_then(parse),
++            program,
++            dw: 1000.0,
++            dw2: (880.0, -1000.0),
++            widths: Widths::new(widths),
++            widths2: Widths::default(),
++            cid_to_gid_map: CidToGIdMap::default(),
++            postscript_name: None,
++            font_flags: None,
++            standins: Some(Standins::new(query, loader.programs.font_resolver.clone())),
++            to_unicode_is_cid_indexed: true,
++        })
++    }
++
++    pub(crate) fn standins(&self) -> Option<&Standins> {
++        self.standins.as_ref()
++    }
++
++    /// What a code of a font that is not in the file stands for.
++    fn known_char(&self, code: CharCode) -> Option<char> {
++        match self.char_code_to_unicode(code) {
++            Some(BfString::Char(c)) => Some(c),
++            Some(BfString::String(s)) => s.chars().next(),
++            None => None,
++        }
++        .filter(|c| *c != '\0')
++    }
++
++    /// The numbers of the glyphs of a font that nobody has are only worth something if the font is known.
++    fn glyph_number_char(&self, code: CharCode) -> Option<BfString> {
++        if self.standins.is_none() || self.to_unicode_is_cid_indexed {
++            return None;
++        }
++        let name = self.postscript_name.as_deref().unwrap_or("");
++        windows_glyph_char(name, self.code_to_cid(code)?).map(BfString::Char)
++    }
++
+     pub(crate) fn map_code(&self, code: CharCode) -> GlyphId {
+         let Some(cid) = self.code_to_cid(code) else {
+             return GlyphId::NOTDEF;
+@@ -156,10 +230,15 @@ impl Type0Font {
+             code.value
+         };
+ 
+-        if self.fallback
+-            && let Some(glyph) = self.map_via_unicode(to_unicode_key)
+-        {
+-            return glyph;
++        if let Some(standins) = &self.standins {
++            if let Some(glyph) = self.map_via_unicode(to_unicode_key) && glyph != GlyphId::NOTDEF && self.horizontal {
++                return glyph;
++            }
++            let own = |c| self.char_glyph(c);
++            return self
++                .known_char(code)
++                .and_then(|c| standins.glyph(&own, c, !self.horizontal))
++                .unwrap_or(GlyphId::NOTDEF);
          }
  
-+        if let Some(glyph) = self.known_char(code).and_then(|c| self.char_glyph(c)) {
-+            return glyph;
+         match self.program.kind() {
+@@ -229,14 +308,29 @@ impl Type0Font {
+         self.encoding.lookup_cid_code(code.value, code.len)
+     }
+ 
++    /// `None` when the program is not the one in the document.
++    pub(crate) fn likely_glyphs(&self, code: CharCode, out: &mut Vec<GlyphId>) -> Option<()> {
++        if self.standins.is_some() {
++            return None;
++        }
++        if let Some(cid) = self.code_to_cid(code) {
++            out.push(GlyphId::new(cid));
++            out.push(self.cid_to_gid_map.map(cid as u16));
++            out.extend(self.program.glyph_by_cid(cid));
++            out.extend(self.program.inner_glyph_by_cid(cid));
++        }
++        Some(())
++    }
++
+     pub(crate) fn program(&self) -> FontProgram {
+         self.program.clone()
+     }
+ 
+     pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: CharCode) -> f64 {
+-        if self.fallback
++        if let Some(standins) = &self.standins
++            && let (program, glyph, false) = standins.place(glyph)
+             && let Some(cid) = self.code_to_cid(code)
+-            && let Some(actual_width) = self.program.advance_width(glyph)
++            && let Some(actual_width) = program.as_ref().unwrap_or(&self.program).advance_width(glyph)
+             // Stretching to `DW` gives bad results, so only explicit `W` entries count.
+             && let Some(expected_width) = self.widths.get(cid)
+         {
+@@ -331,6 +425,10 @@ impl Type0Font {
+     }
+ 
+     pub(crate) fn char_code_to_unicode(&self, code: CharCode) -> Option<BfString> {
++        self.unicode_in_map(code).or_else(|| self.glyph_number_char(code))
++    }
++
++    fn unicode_in_map(&self, code: CharCode) -> Option<BfString> {
+         let to_unicode = self.to_unicode.as_ref()?;
+ 
+         if self.to_unicode_is_cid_indexed {
+diff --git a/src/lib.rs b/src/lib.rs
+index 80ed5de..1e80229 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -42,11 +42,13 @@ use std::ops::Deref;
+ use std::rc::Rc;
+ use std::sync::Arc;
+ 
++mod likely;
+ mod cid;
+ mod generated;
+ mod outline;
+ mod program;
+ mod standard_font;
++mod standin;
+ mod true_type;
+ mod type1;
+ mod type3;
+@@ -57,6 +59,7 @@ pub use hayro_syntax;
+ pub use kurbo;
+ pub use outline::OutlineFontData;
+ pub use standard_font::StandardFont;
++pub use likely::{Program, standard_name};
+ pub use type3::{Type3Font, Type3Glyph};
+ 
+ /// A callback that resolves a font query to font data and its index in a collection.
+@@ -201,6 +204,10 @@ impl<'a> Font<'a> {
+     }
+ 
+     fn new(dict: &Dict<'a>, loader: &FontLoader<'_>) -> Option<Self> {
++        if let Some(font) = Type0Font::named_in_chinese(dict, loader) {
++            return Some(Self(FontType::Type0(Rc::new(font))));
 +        }
 +
-         match self.program.kind() {
-             ProgramKind::Sfnt => self.cid_to_gid_map.map(cid as u16),
-             ProgramKind::Cff => {
-@@ -330,6 +334,20 @@
+         let f_type = match dict.get::<Name<'_>>(SUBTYPE)?.deref() {
+             TYPE1 | MM_TYPE1 => FontType::Type1(Rc::new(Type1Font::new(dict, loader)?)),
+             // PDFBOX-5463: PDF viewers seem to accept OpenType as well.
+@@ -314,6 +321,7 @@ pub struct OutlineGlyph {
+     id: GlyphId,
+     program: FontProgram,
+     hidden: bool,
++    turned: bool,
+     font: OutlineFont,
+     char_code: CharCode,
+ }
+@@ -324,7 +332,7 @@ impl OutlineGlyph {
+         if self.hidden {
+             BezPath::new()
+         } else {
+-            self.program.outline(self.id)
++            self.turn(self.program.outline(self.id))
          }
      }
  
-+    /// Whether another font stands in for one that the PDF does not carry.
-+    pub(crate) fn is_fallback(&self) -> bool {
-+        self.fallback
-+    }
-+
-+    /// What a code stands for that is a glyph number of a font nobody has here.
-+    pub(crate) fn known_char(&self, code: CharCode) -> Option<char> {
-+        if !self.fallback || self.to_unicode.is_some() {
-+            return None;
-+        }
-+        let name = self.postscript_name.as_deref().unwrap_or_default();
-+        crate::windows::glyph_char(name, self.code_to_cid(code)?)
-+    }
-+
-     pub(crate) fn char_code_to_unicode(&self, code: CharCode) -> Option<BfString> {
-         let to_unicode = self.to_unicode.as_ref()?;
+@@ -334,7 +342,7 @@ impl OutlineGlyph {
+             return Some(BezPath::new());
+         }
  
---- a/src/lib.rs	2026-12-29 21:47:08.417701520 +0000
-+++ b/src/lib.rs	2026-12-29 21:48:31.815589570 +0000
-@@ -51,6 +51,7 @@
- mod type1;
- mod type3;
- mod util;
-+mod windows;
+-        self.program.hinted_outline(self.id, ppem, cache)
++        Some(self.turn(self.program.hinted_outline(self.id, ppem, cache)?))
+     }
  
- pub use hayro_cmap;
- pub use hayro_syntax;
-@@ -347,7 +348,9 @@
+     /// Return the identifier of the glyph.
+@@ -342,12 +350,15 @@ impl OutlineGlyph {
+         GlyphIdentifier {
+             program: self.program.clone(),
+             glyph: (!self.hidden).then_some(self.id),
++            turned: self.turned,
+         }
+     }
  
      /// Returns the Unicode code point for this glyph, if available.
      pub fn as_unicode(&self) -> Option<BfString> {
@@ -53,7 +284,103 @@
      }
  
      /// Return the raw font bytes and metadata, if available.
-@@ -738,6 +741,12 @@
+@@ -370,10 +381,19 @@ impl OutlineGlyph {
+         self.font.glyph_advance_width(self.char_code)
+     }
+ 
++    fn turn(&self, mut path: BezPath) -> BezPath {
++        if self.turned {
++            path.apply_affine(standin::TURN);
++        }
++        path
++    }
++
+     fn new(font: OutlineFont, id: GlyphId, char_code: CharCode) -> Self {
++        let (program, id, turned) = font.place(id);
+         Self {
+             id,
+-            program: font.program(),
++            program: program.unwrap_or_else(|| font.program()),
++            turned,
+             hidden: id == GlyphId::NOTDEF && font.hides_notdef(),
+             font,
+             char_code,
+@@ -386,6 +406,7 @@ impl OutlineGlyph {
+ pub struct GlyphIdentifier {
+     program: FontProgram,
+     glyph: Option<GlyphId>,
++    turned: bool,
+ }
+ 
+ impl GlyphIdentifier {
+@@ -409,6 +430,21 @@ pub enum FontQuery {
+     Fallback(FallbackFontQuery),
+ }
+ 
++/// The letters that a font must have.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++pub enum Script {
++    /// Latin, Greek and Cyrillic letters, also those with accents.
++    Latin,
++    /// Japanese.
++    Japanese,
++    /// Simplified Chinese.
++    Simplified,
++    /// Traditional Chinese.
++    Traditional,
++    /// Korean.
++    Korean,
++}
++
+ /// A query for a font with specific properties.
+ #[derive(Debug, Clone, Hash)]
+ pub struct FallbackFontQuery {
+@@ -434,6 +470,8 @@ pub struct FallbackFontQuery {
+     pub is_small_cap: bool,
+     /// The character collection of a CID font.
+     pub character_collection: Option<CharacterCollection>,
++    /// Set when one of the 14 standard fonts won't do, as they have Western letters alone. It may stay without an answer.
++    pub script: Option<Script>,
+ }
+ 
+ impl FallbackFontQuery {
+@@ -460,6 +498,7 @@ impl FallbackFontQuery {
+                 .map(|n| FontStretch::from_string(n.as_str()))
+                 .unwrap_or(FontStretch::Normal),
+             font_weight: descriptor.get::<u32>(FONT_WEIGHT).unwrap_or(400),
++            is_fixed_pitch: flags.contains(FontFlags::FIXED_PITCH),
+             is_serif: flags.contains(FontFlags::SERIF),
+             is_italic: is_italic || flags.contains(FontFlags::ITALIC),
+             is_bold,
+@@ -510,6 +549,7 @@ impl Default for FallbackFontQuery {
+             is_bold: false,
+             is_small_cap: false,
+             character_collection: None,
++            script: None,
+         }
+     }
+ }
+@@ -585,8 +625,7 @@ impl ProgramLoader<'_> {
+         let key = hash128(&("resolved font program", query));
+ 
+         self.get_or_insert_with(key, || {
+-            let (data, index) = (self.font_resolver)(query)?;
+-            FontProgram::new(data, index)
++            program::resolved(self.font_resolver, query)
+         })
+     }
+ 
+@@ -654,7 +693,8 @@ bitflags! {
+ }
+ 
+ pub(crate) fn stretch_factor(expected_width: f32, actual_width: f32) -> f64 {
+-    if actual_width != 0.0 && actual_width != expected_width {
++    // A wider one would run into the next letter. A narrower one looks better with more room than when it is drawn out.
++    if expected_width > 0.0 && actual_width > expected_width * 1.02 {
+         f64::from(expected_width / actual_width)
+     } else {
+         1.0
+@@ -738,6 +778,12 @@ fn bf_string_from_str(s: &str) -> Option<BfString> {
      }
  }
  
@@ -66,11 +393,133 @@
  pub(crate) fn unicode_from_name(name: &str) -> Option<char> {
      let convert = |input: &str| u32::from_str_radix(input, 16).ok().and_then(char::from_u32);
  
---- a/src/outline.rs	2026-12-29 21:47:08.417755274 +0000
-+++ b/src/outline.rs	2026-12-29 21:48:31.816415915 +0000
+diff --git a/src/likely.rs b/src/likely.rs
+new file mode 100644
+index 0000000..d8a3cf0
+--- /dev/null
++++ b/src/likely.rs
+@@ -0,0 +1,114 @@
++//! Which glyphs of a font program a character code may stand for, and a look at programs on their own. Used to cut fonts down.
++
++use crate::generated::{mac_expert, mac_os_roman, mac_roman, standard, win_ansi};
++use crate::program::FontProgram;
++use crate::true_type::read_encoding;
++use crate::{
++    CharCode, Font, FontData, FontType, GlyphId, glyph_name_to_unicode, normalized_glyph_name,
++    unicode_from_name,
++};
++use hayro_cmap::BfString;
++use hayro_syntax::object::Dict;
++use kurbo::BezPath;
++
++impl Font<'_> {
++    /// All glyphs that some program may take for `code`, as not all look in the same places. `dict` is the font's dictionary. `None` when
++    /// the font is drawn with another program than the one in the document.
++    pub fn likely_glyphs(&self, dict: &Dict<'_>, code: CharCode) -> Option<Vec<GlyphId>> {
++        let mut out = vec![self.map_code(code)];
++        let program = match &self.0 {
++            FontType::Type3(_) => return None,
++            FontType::Type0(f) => {
++                f.likely_glyphs(code, &mut out)?;
++                return Some(out);
++            }
++            FontType::Type1(f) if !f.is_standard() => f.program(),
++            FontType::TrueType(f) if !f.is_standard() => f.program(),
++            _ => return None,
++        };
++        let byte = code.as_u8();
++        out.extend(program.builtin_encoding_glyph(byte));
++        let subtables = program.cmap_subtables();
++        for offset in [0, 0xF000, 0xF100, 0xF200] {
++            out.extend(subtables.iter().filter_map(|s| s.map(code.value + offset)));
++        }
++        let (encoding, differences) = read_encoding(dict);
++        let mut names: Vec<String> = differences.get(&byte).cloned().into_iter().collect();
++        names.extend(program.builtin_encoding_glyph_name(byte).map(str::to_string));
++        let tables = [
++            encoding.map_code(byte),
++            standard::get(byte),
++            win_ansi::get(byte),
++            mac_roman::get(byte),
++            mac_os_roman::get(byte),
++            mac_expert::get(byte),
++        ];
++        names.extend(tables.into_iter().flatten().map(str::to_string));
++        let mut text = String::new();
++        let mut say = |s: Option<BfString>| match s {
++            Some(BfString::Char(c)) => text.push(c),
++            Some(BfString::String(s)) => text.push_str(&s),
++            None => {}
++        };
++        say(match &self.0 {
++            FontType::Type1(f) => f.char_code_to_unicode(code.value),
++            FontType::TrueType(f) => f.char_code_to_unicode(code.value),
++            _ => None,
++        });
++        for name in &names {
++            out.extend(program.glyph_by_name(name));
++            out.extend(program.glyph_by_name(normalized_glyph_name(name)));
++            // `g12`, `glyph12`, `cid12` and the like.
++            let digits = name.trim_start_matches(|c: char| !c.is_ascii_digit());
++            out.extend(digits.parse().ok().map(GlyphId::new));
++            for zapf in [false, true] {
++                say(glyph_name_to_unicode(name, zapf));
++            }
++            say(unicode_from_name(name).map(BfString::Char));
++            let mac = [mac_os_roman::get_inverse(name), mac_roman::get_inverse(name)];
++            for c in mac.into_iter().flatten() {
++                out.extend(subtables.iter().filter_map(|s| s.map(u32::from(c))));
++            }
++        }
++        for c in text.chars() {
++            out.extend(program.cmap_glyph(c));
++            out.extend(subtables.iter().filter_map(|s| s.map(u32::from(c))));
++        }
++        Some(out)
++    }
++}
++
++/// The name of `code` in the standard encoding, by which accented letters name their parts.
++pub fn standard_name(code: u8) -> Option<&'static str> {
++    standard::get(code)
++}
++
++/// A font program by itself.
++pub struct Program(FontProgram);
++
++impl Program {
++    /// Reads a program.
++    pub fn new(data: FontData) -> Option<Self> {
++        FontProgram::new(data, 0).map(Self)
++    }
++
++    /// The name of a glyph.
++    pub fn name(&self, glyph: u32) -> Option<String> {
++        self.0.glyph_name(GlyphId::new(glyph))
++    }
++
++    /// The glyph called `name`.
++    pub fn named(&self, name: &str) -> Option<u32> {
++        self.0.glyph_by_name(name).map(GlyphId::to_u32)
++    }
++
++    /// The outline of a glyph, 1000 units to the em.
++    pub fn outline(&self, glyph: u32) -> BezPath {
++        self.0.outline(GlyphId::new(glyph))
++    }
++
++    /// How far a glyph moves the pen, when the program is a TrueType or OpenType file.
++    pub fn advance(&self, glyph: u32) -> Option<f32> {
++        self.0.advance_width(GlyphId::new(glyph))
++    }
++}
+diff --git a/src/outline.rs b/src/outline.rs
+index 622c5e4..dd522a5 100644
+--- a/src/outline.rs
++++ b/src/outline.rs
 @@ -1,8 +1,10 @@
-+use crate::GlyphId;
  use crate::CharCode;
++use crate::GlyphId;
  use crate::cid::Type0Font;
  use crate::program::FontProgram;
  use crate::true_type::TrueTypeFont;
@@ -79,7 +528,31 @@
  use hayro_cmap::BfString;
  use std::rc::Rc;
  
-@@ -58,6 +60,18 @@
+@@ -41,12 +43,22 @@ impl OutlineFont {
+         }
+     }
+ 
++    /// The program that a glyph is in if it isn't the font's own, its ID there, and whether it lies on its side.
++    pub(crate) fn place(&self, glyph: GlyphId) -> (Option<FontProgram>, GlyphId, bool) {
++        let standins = match self {
++            Self::Type1(t) => t.standins(),
++            Self::TrueType(t) => t.standins(),
++            Self::Type0(t) => t.standins(),
++        };
++        standins.map_or((None, glyph, false), |s| s.place(glyph))
++    }
++
+     // Standard fonts have an empty `.notdef`, but their substitutes might not.
+     pub(crate) fn hides_notdef(&self) -> bool {
+         match self {
+             Self::Type1(t) => t.is_standard(),
+             Self::TrueType(t) => t.is_standard(),
+-            Self::Type0(_) => false,
++            Self::Type0(t) => t.standins().is_some(),
+         }
+     }
+ 
+@@ -58,6 +70,18 @@ impl OutlineFont {
          }
      }
  
@@ -90,7 +563,7 @@
 +            Self::Type1(_) => likely_unicode(char_code.value),
 +            Self::TrueType(t) if t.is_standard() => likely_unicode(char_code.value),
 +            Self::TrueType(_) => own().or_else(|| likely_unicode(char_code.value)),
-+            Self::Type0(t) if t.is_fallback() => t.known_char(char_code).map(BfString::Char),
++            Self::Type0(t) if t.standins().is_some() => None,
 +            Self::Type0(_) => own(),
 +        }
 +    }
@@ -98,17 +571,27 @@
      pub(crate) fn glyph_advance_width(&self, char_code: CharCode) -> Option<f32> {
          match self {
              Self::Type1(t) => t.glyph_width(char_code.value as u8),
---- a/src/program/mod.rs	2026-12-29 21:47:08.417841048 +0000
-+++ b/src/program/mod.rs	2026-12-29 21:47:36.235805028 +0000
-@@ -2,6 +2,7 @@
+diff --git a/src/program/mod.rs b/src/program/mod.rs
+index cf93c79..9ad18c3 100644
+--- a/src/program/mod.rs
++++ b/src/program/mod.rs
+@@ -1,12 +1,14 @@
+ use crate::FontData;
  use crate::GlyphId;
- use crate::{HintingCache, UNITS_PER_EM};
+-use crate::{HintingCache, UNITS_PER_EM};
++use crate::{FontQuery, FontResolverFn, HintingCache, UNITS_PER_EM};
  use kurbo::{Affine, BezPath};
 +use rustc_hash::FxHashMap;
  use siphasher::sip128::{Hasher128, SipHasher13};
  use skrifa::font::Kind;
  use skrifa::raw::model::attribute::Style;
-@@ -15,7 +16,7 @@
+ use skrifa::raw::model::charmap::Encoding;
+ use skrifa::raw::ps::cff::CffFontRef;
++use skrifa::raw::ps::Sid;
+ use skrifa::raw::{FontRef, TableProvider};
+ use skrifa::{
+     DrawMemory, Font, GlyphSource, GlyphSourceOrder, HintOptions, OutlineSource, RasterTarget,
+@@ -15,7 +17,7 @@ use skrifa::{
  use std::fmt::{Debug, Formatter};
  use std::hash::{Hash, Hasher};
  use std::ops::Range;
@@ -117,7 +600,24 @@
  
  mod pen;
  
-@@ -55,6 +56,7 @@
+@@ -26,6 +28,11 @@ pub(crate) struct FontProgram(Arc<Inner>);
+ 
+ impl FontProgram {
+     pub(crate) fn new(data: FontData, index: u32) -> Option<Self> {
++        let hash = content_hash(data.as_ref().as_ref(), index);
++        Self::hashed(data, index, hash)
++    }
++
++    fn hashed(data: FontData, index: u32, hash: u128) -> Option<Self> {
+         let mut font = Font::new(data.clone(), index)?;
+ 
+         // Some embedded OpenType fonts lack `maxp`, so skrifa finds no glyphs.
+@@ -51,10 +58,11 @@ impl FontProgram {
+         let scaler = ScalerFont::unhinted(font.clone(), Some(UNITS_PER_EM));
+ 
+         Some(Self(Arc::new(Inner {
+-            hash: content_hash(data.as_ref().as_ref(), index),
++            hash,
              data,
              font,
              scaler,
@@ -125,7 +625,21 @@
          })))
      }
  
-@@ -129,6 +131,24 @@
+@@ -99,6 +107,13 @@ impl FontProgram {
+         self.font().glyph_by_cid(cid).map(GlyphId::from_skrifa)
+     }
+ 
++    /// The glyph for `cid` when a TrueType or OpenType file holds a CID-keyed CFF font.
++    pub(crate) fn inner_glyph_by_cid(&self, cid: u32) -> Option<GlyphId> {
++        let cff = self.cff().filter(|c| c.is_cid())?;
++        let glyph = cff.charset()?.glyph_id(Sid::new(u16::try_from(cid).ok()?))?;
++        Some(GlyphId::from_skrifa(glyph))
++    }
++
+     pub(crate) fn builtin_encoding_glyph(&self, code: u8) -> Option<GlyphId> {
+         let font = self.font();
+         let glyph = match font.kind() {
+@@ -129,6 +144,24 @@ impl FontProgram {
              .map(GlyphId::from_skrifa)
      }
  
@@ -150,7 +664,7 @@
      pub(crate) fn cmap_variant_glyph(&self, c: char, selector: char) -> Option<GlyphId> {
          self.font()
              .charmap()
-@@ -303,6 +323,7 @@
+@@ -303,6 +336,7 @@ struct Inner {
      data: FontData,
      font: Font,
      scaler: ScalerFont,
@@ -158,40 +672,326 @@
  }
  
  fn cff_table_font(data: &FontData, index: u32) -> Option<Font> {
---- a/src/type3.rs	2026-12-29 21:47:08.418206600 +0000
-+++ b/src/type3.rs	2026-12-29 21:47:08.454622154 +0000
-@@ -1,7 +1,7 @@
- use crate::GlyphId;
- use crate::true_type::{Width, read_encoding, read_widths};
- use crate::util::{CacheKey, hash128};
--use crate::{CMapResolverFn, Encoding, UNITS_PER_EM, glyph_name_to_unicode, read_to_unicode};
-+use crate::{CMapResolverFn, Encoding, UNITS_PER_EM, glyph_name_to_unicode, likely_unicode, read_to_unicode};
- use hayro_cmap::{BfString, CMap};
- use hayro_syntax::object::Dict;
- use hayro_syntax::object::Stream;
-@@ -31,7 +31,9 @@
+@@ -324,6 +358,15 @@ fn cff_table_font(data: &FontData, index: u32) -> Option<Font> {
+     Font::new(table, 0)
+ }
  
-     /// Returns the Unicode code point for this glyph, if available.
-     pub fn as_unicode(&self) -> Option<BfString> {
--        self.font.char_code_to_unicode(self.char_code)
-+        self.font
-+            .char_code_to_unicode(self.char_code)
-+            .or_else(|| likely_unicode(self.char_code))
++/// The font that `resolver` has for `query`. Such a font stays in memory while it is used, so where it is tells it apart; reading all of a
++/// large one takes longer than drawing a page.
++pub(crate) fn resolved(resolver: &FontResolverFn, query: &FontQuery) -> Option<FontProgram> {
++    let (data, index) = resolver(query)?;
++    let bytes = data.as_ref().as_ref();
++    let hash = crate::util::hash128(&("place", bytes.as_ptr() as usize, bytes.len(), index));
++    FontProgram::hashed(data, index, hash)
++}
++
+ struct TableData {
+     font: FontData,
+     range: Range<usize>,
+diff --git a/src/standard_font.rs b/src/standard_font.rs
+index 59bf5cb..3b2cde5 100644
+--- a/src/standard_font.rs
++++ b/src/standard_font.rs
+@@ -2,12 +2,13 @@ use crate::GlyphId;
+ use crate::ProgramLoader;
+ use crate::generated::{glyph_names, metrics, standard, symbol, zapf_dings};
+ use crate::program::FontProgram;
++use crate::standin::Standins;
+ use crate::true_type::{Width, read_encoding, read_widths};
+ use crate::{
+-    Encoding, FontQuery, glyph_name_to_unicode, normalized_glyph_name, stretch_factor,
++    Encoding, FallbackFontQuery, FontQuery, glyph_name_to_unicode, normalized_glyph_name, stretch_factor,
+     strip_subset_prefix,
+ };
+-use hayro_cmap::BfString;
++use hayro_cmap::{BfString, CMap};
+ use hayro_syntax::object::Dict;
+ use hayro_syntax::object::Name;
+ use hayro_syntax::object::dict::keys::{BASE_FONT, FONT_DESC, FONT_WEIGHT, ITALIC_ANGLE};
+@@ -177,8 +178,12 @@ pub(crate) struct StandardKind {
+     fallback: bool,
+     code_to_glyph: Box<[GlyphId; 256]>,
+     encodings: FxHashMap<u8, String>,
++    pub(crate) standins: Standins,
+ }
+ 
++/// Stands for a letter that the font doesn't have, for which another is only looked at when it is drawn.
++const LACKING: GlyphId = GlyphId::new(u32::MAX);
++
+ impl StandardKind {
+     pub(crate) fn new(dict: &Dict<'_>, loader: &ProgramLoader<'_>) -> Option<Self> {
+         let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
+@@ -204,12 +209,22 @@ impl StandardKind {
+ 
+         let program = loader.resolve(&FontQuery::Standard(base_font))?;
+ 
++        // The other fonts are to look like this one.
++        let query = FallbackFontQuery {
++            is_bold: base_font.is_bold(),
++            is_italic: base_font.is_italic(),
++            is_serif: base_font.is_serif(),
++            is_fixed_pitch: base_font.is_monospace(),
++            ..FallbackFontQuery::new(dict, &descriptor)
++        };
++
+         let mut kind = Self {
+             base_font,
+             program,
+             widths,
+             missing_width,
+             encodings: encoding_map,
++            standins: Standins::new(query, loader.font_resolver.clone()),
+             code_to_glyph: Box::new([GlyphId::NOTDEF; 256]),
+             fallback,
+             encoding,
+@@ -231,13 +246,44 @@ impl StandardKind {
+             })
      }
  
-     /// Get the glyph ID within the font.
---- a/src/windows.rs	1970-01-01 00:00:00.000000000 +0000
-+++ b/src/windows.rs	2026-12-29 21:48:31.815188286 +0000
-@@ -0,0 +1,105 @@
-+//! What the glyphs of well-known Windows fonts stand for. Some producers write glyph numbers of a font
-+//! they neither embed nor map to text, so only knowing the font tells what the text says.
+-    pub(crate) fn map_code(&self, code: u8) -> GlyphId {
+-        self.code_to_glyph[code as usize]
++    /// `to_unicode` says what codes stand for that have no name.
++    pub(crate) fn map_code(&self, code: u8, to_unicode: Option<&CMap>) -> GlyphId {
++        let own = self.code_to_glyph[code as usize];
++        if own != LACKING {
++            return own;
++        }
++        if self.is_symbols() {
++            return GlyphId::NOTDEF;
++        }
++        let char = |s: BfString| match s {
++            BfString::Char(c) => Some(c),
++            BfString::String(s) => s.chars().next(),
++        };
++        let own = |c| self.char_glyph(c);
++        let find = |c| self.standins.glyph(&own, c, false);
++        self.char_code_to_unicode(code)
++            .and_then(char)
++            .and_then(find)
++            .or_else(|| to_unicode?.lookup_bf_string(code.into()).and_then(char).and_then(find))
++            .unwrap_or(GlyphId::NOTDEF)
++    }
 +
++    fn is_symbols(&self) -> bool {
++        matches!(self.base_font, StandardFont::Symbol | StandardFont::ZapfDingBats)
++    }
++
++    fn char_glyph(&self, c: char) -> Option<GlyphId> {
++        self.program.cmap_glyph(c).or_else(|| {
++            glyph_names::get_reverse(c).and_then(|name| self.program.glyph_by_name(name))
++        })
+     }
+ 
+     fn lookup_glyph(&self, code: u8) -> GlyphId {
+-        self.code_to_ps_name(code)
+-            .and_then(|c| {
++        let name = self.code_to_ps_name(code);
++        if name == Some(".notdef") {
++            return GlyphId::NOTDEF;
++        }
++        name.and_then(|c| {
+                 self.program
+                     .glyph_by_name(c)
+                     .or_else(|| {
+@@ -247,11 +293,12 @@ impl StandardKind {
+                     })
+                     .or_else(|| self.program.glyph_by_name(normalized_glyph_name(c)))
+             })
+-            .unwrap_or(GlyphId::NOTDEF)
++            .unwrap_or(LACKING)
+     }
+ 
+     pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
+-        let Some(actual_width) = self.program.advance_width(glyph).or_else(|| {
++        let (other, glyph, _) = self.standins.place(glyph);
++        let Some(actual_width) = other.as_ref().unwrap_or(&self.program).advance_width(glyph).or_else(|| {
+             self.code_to_ps_name(code)
+                 .and_then(|name| self.base_font.get_width(name))
+         }) else {
+diff --git a/src/standin.rs b/src/standin.rs
+new file mode 100644
+index 0000000..ba5e3d7
+--- /dev/null
++++ b/src/standin.rs
+@@ -0,0 +1,237 @@
++//! Letters that a font which is not in the file lacks a glyph for in the font drawn instead, taken from another one, such as Chinese
++//! and Cyrillic ones. This is what `render/pdffont.blood`, `cjk.blood` and `winglyphs.blood` do.
++use crate::program::{FontProgram, resolved};
++use crate::{FallbackFontQuery, FontQuery, FontResolverFn, GlyphId, Script, glyph_name_to_unicode};
++use hayro_cmap::{BfString, CidFamily};
++use kurbo::Affine;
 +use skrifa::raw::tables::post::DEFAULT_GLYPH_NAMES;
++use std::cell::OnceCell;
++use std::fmt::{Debug, Formatter};
 +
-+/// Glyphs 98 to 747 of Arial, Times New Roman and Courier New; 0 where the glyph has no character of its own.
-+/// Glyphs 3 to 97 are ASCII from the space on.
-+#[rustfmt::skip]
-+const GLYPHS: [u16; 650] = [
++/// Where the number of the font starts in a glyph ID that is not of the font's own program; 0 stands for that one.
++const FONT: u32 = 27;
++/// The glyph lies on its side.
++const TURNED: u32 = 1 << 26;
++/// A quarter turn about the middle of an ideograph.
++pub(crate) const TURN: Affine = Affine::new([0.0, -1.0, 1.0, 0.0, 120.0, 880.0]);
++
++pub(crate) struct Standins {
++    query: FallbackFontQuery,
++    resolver: FontResolverFn,
++    fonts: [OnceCell<Option<FontProgram>>; 5],
++}
++
++impl Debug for Standins {
++    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result { write!(f, "Standins {{ .. }}") }
++}
++
++impl Standins {
++    pub(crate) fn new(query: FallbackFontQuery, resolver: FontResolverFn) -> Self { Self { query, resolver, fonts: Default::default() } }
++
++    fn font(&self, i: usize) -> Option<&FontProgram> {
++        self.fonts.get(i)?.get_or_init(|| {
++            let query = FallbackFontQuery { script: Some(SCRIPTS[i]), ..self.query.clone() };
++            resolved(&self.resolver, &FontQuery::Fallback(query))
++        }).as_ref()
++    }
++
++    /// The glyph for a letter; in text written `down` the form for that. `own` is the font to look in first.
++    pub(crate) fn glyph(&self, own: &dyn Fn(char) -> Option<GlyphId>, c: char, down: bool) -> Option<GlyphId> {
++        let of = self.query.character_collection.as_ref().and_then(|c| script_of(&c.family));
++        let script = of.or_else(|| script_of_char(c.into())).unwrap_or(Script::Latin);
++        let first = SCRIPTS.iter().position(|s| *s == script)?;
++        let find = |c: char| {
++            let known = |g: &GlyphId| *g != GlyphId::NOTDEF;
++            own(c).filter(known).or_else(|| {
++                // A font for another script may have it too.
++                [first, 0].into_iter().find_map(|i| {
++                    let g = self.font(i)?.cmap_glyph(c).filter(known)?.to_u32();
++                    (g < TURNED).then(|| GlyphId::new(g | (i as u32 + 1) << FONT))
++                })
++            })
++        };
++        if !down {
++            return find(c);
++        }
++        let upright = upright_form(c.into());
++        if upright != u32::from(c) && let Some(g) = char::from_u32(upright).and_then(find) {
++            return Some(g);
++        }
++        let g = find(c)?;
++        Some(if lies_down(c.into()) { GlyphId::new(g.to_u32() | TURNED) } else { g })
++    }
++
++    /// The program that a glyph is in if it isn't the font's own, its ID there, and whether it lies on its side.
++    pub(crate) fn place(&self, glyph: GlyphId) -> (Option<FontProgram>, GlyphId, bool) {
++        let id = glyph.to_u32();
++        let other = (id >> FONT) as usize;
++        let program = other.checked_sub(1).and_then(|i| self.font(i)).cloned();
++        if other > 0 && program.is_none() {
++            return (None, glyph, false);
++        }
++        (program, GlyphId::new(id & (TURNED - 1)), id & TURNED != 0)
++    }
++}
++
++const SCRIPTS: [Script; 5] = [Script::Latin, Script::Japanese, Script::Simplified, Script::Traditional, Script::Korean];
++
++pub(crate) fn script_of(family: &CidFamily) -> Option<Script> {
++    match family {
++        CidFamily::AdobeJapan1 => Some(Script::Japanese),
++        CidFamily::AdobeGB1 => Some(Script::Simplified),
++        CidFamily::AdobeCNS1 => Some(Script::Traditional),
++        CidFamily::AdobeKorea1 => Some(Script::Korean),
++        _ => None,
++    }
++}
++
++/// Whose font to look `c` up in when the file does not say.
++fn script_of_char(c: u32) -> Option<Script> {
++    match c {
++        0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F => Some(Script::Korean),
++        0x3040..=0x30FF | 0xFF61..=0xFF9F => Some(Script::Japanese),
++        0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF => Some(Script::Simplified),
++        _ => None,
++    }
++}
++
++/// The form that brackets, commas and dashes take in text written downwards.
++fn upright_form(c: u32) -> u32 {
++    match c {
++        0x3001 => 0xFE11,
++        0x3002 => 0xFE12,
++        0x2026 => 0xFE19,
++        0x2014 | 0x2015 => 0xFE31,
++        0xFF08 => 0xFE35,
++        0xFF09 => 0xFE36,
++        0xFF5B => 0xFE37,
++        0xFF5D => 0xFE38,
++        0x3014 => 0xFE39,
++        0x3015 => 0xFE3A,
++        0x3010 => 0xFE3B,
++        0x3011 => 0xFE3C,
++        0x300A => 0xFE3D,
++        0x300B => 0xFE3E,
++        0x3008 => 0xFE3F,
++        0x3009 => 0xFE40,
++        0x300C => 0xFE41,
++        0x300D => 0xFE42,
++        0x300E => 0xFE43,
++        0x300F => 0xFE44,
++        _ => c,
++    }
++}
++
++/// Whether `c` lies on its side in text written downwards: long vowel marks, dashes, waves and brackets.
++fn lies_down(c: u32) -> bool {
++    upright_form(c) != c && c > 0x3002
++        || matches!(c, 0x2010..=0x2015 | 0xFF3B..=0xFF3D | 0xFF3F | 0xFF5B..=0xFF5E)
++        || matches!(c, 0x2025 | 0x2026 | 0x30FC | 0x301C | 0xFF0D | 0xFF1D | 0x2500 | 0x226A | 0x226B)
++}
++
++/// The character that glyph `gid` of the Windows font called `name` shows, as far as the font is known. Some programs write such numbers
++/// and neither embed the font nor say what they mean. Fonts that are not known are taken to follow Arial, as most do for ASCII.
++pub(crate) fn windows_glyph_char(name: &str, gid: u32) -> Option<char> {
++    let name = name.to_ascii_lowercase();
++    if name.contains("calibri") {
++        let g = u16::try_from(gid).ok()?;
++        let run = CALIBRI_GLYPHS.iter().find(|r| (r.0..=r.1).contains(&g))?;
++        return char::from_u32(u32::from(run.2 + (g - run.0)));
++    }
++    if gid < 3 {
++        return None;
++    }
++    if gid <= 97 {
++        return char::from_u32(gid + 29);
++    }
++    if ["black", "verdana", "tahoma", "trebuchet", "georgia"].iter().any(|n| name.contains(n)) {
++        // These keep to the order of the Macintosh character set.
++        return match gid {
++            264 => Some('\u{105}'),
++            291 => Some('\u{15b}'),
++            _ => match glyph_name_to_unicode(DEFAULT_GLYPH_NAMES.get(gid as usize)?, false)? {
++                BfString::Char(c) => Some(c),
++                BfString::String(_) => None,
++            },
++        };
++    }
++    let c = *WINDOWS_GLYPHS.get(gid as usize - 98)?;
++    (c != 0).then(|| char::from_u32(c.into())).flatten()
++}
++
++/// Whether a font is named in Chinese, in GBK. Old Windows programs called the Chinese system fonts so, and wrote their text in GBK too,
++/// whatever the PDF says of its encoding. These start the names of `SimSun`, `SimHei`, `KaiTi`, `FangSong`, `LiShu` and `YouYuan`.
++pub(crate) fn is_gbk_name(name: &[u8]) -> bool {
++    const STARTS: [[u8; 4]; 6] = [
++        [0xCB, 0xCE, 0xCC, 0xE5],
++        [0xBA, 0xDA, 0xCC, 0xE5],
++        [0xBF, 0xAC, 0xCC, 0xE5],
++        [0xB7, 0xC2, 0xCB, 0xCE],
++        [0xC1, 0xA5, 0xCA, 0xE9],
++        [0xD3, 0xD7, 0xD4, 0xB2],
++    ];
++    STARTS.iter().any(|s| name.starts_with(s))
++}
++
++/// Glyphs 98 to 747 of Arial, Times New Roman and Courier New; 0 where the glyph has no character of its own. Glyphs 3 to 97 are ASCII
++/// from the space on.
++const WINDOWS_GLYPHS: [u16; 650] = [
 +    196, 197, 199, 201, 209, 214, 220, 225, 224, 226, 228, 227, 229, 231, 233, 232,
 +    234, 235, 237, 236, 238, 239, 241, 243, 242, 244, 246, 245, 250, 249, 251, 252,
 +    8224, 176, 162, 163, 167, 8226, 182, 223, 174, 169, 8482, 180, 168, 8800, 198, 216,
@@ -235,10 +1035,9 @@
 +    64330, 64331, 64332, 64333, 64334, 64335, 8204, 8205, 8206, 8207,
 +];
 +
-+/// Runs of glyphs in Calibri that follow the character set: first, last, character of the first.
-+/// The numbers are those Mozilla's pdf.js lists.
-+#[rustfmt::skip]
-+const CALIBRI: [(u16, u16, u16); 89] = [
++/// Runs of glyphs in Calibri that follow the character set: first, last, character of the first. The numbers are those Mozilla's pdf.js
++/// lists.
++const CALIBRI_GLYPHS: [(u16, u16, u16); 89] = [
 +    (1, 1, 32), (4, 4, 65), (5, 6, 192), (9, 9, 196), (17, 18, 66), (21, 21, 268), (24, 24, 68), (28, 28, 69),
 +    (29, 30, 200), (32, 32, 282), (38, 39, 70), (44, 44, 72), (47, 47, 73), (48, 49, 204), (58, 58, 74), (60, 60, 75),
 +    (62, 62, 76), (68, 69, 77), (75, 75, 79), (76, 76, 210), (80, 80, 214), (87, 87, 80), (89, 90, 81), (92, 92, 344),
@@ -252,39 +1051,81 @@
 +    (894, 895, 40), (896, 896, 91), (897, 897, 93), (923, 923, 64), (940, 940, 163), (1004, 1013, 48), (1081, 1081, 37), (1085, 1085, 43),
 +    (1086, 1086, 45),
 +];
+diff --git a/src/true_type.rs b/src/true_type.rs
+index 867d3e6..59c56e4 100644
+--- a/src/true_type.rs
++++ b/src/true_type.rs
+@@ -67,6 +67,13 @@ impl TrueTypeFont {
+         }
+     }
+ 
++    pub(crate) fn standins(&self) -> Option<&crate::standin::Standins> {
++        match &self.kind {
++            Kind::Standard(s) => Some(&s.standins),
++            Kind::Embedded(_) => None,
++        }
++    }
 +
-+/// The character that glyph `glyph` of the font called `name` shows, as far as the font is known. Fonts that
-+/// are not known are taken to follow Arial, as most do for ASCII.
-+pub(crate) fn glyph_char(name: &str, glyph: u32) -> Option<char> {
-+    let glyph = u16::try_from(glyph).ok()?;
-+    let name = name.to_ascii_lowercase();
-+    if name.contains("calibri") {
-+        let run = CALIBRI.iter().find(|r| (r.0..=r.1).contains(&glyph))?;
-+        return char::from_u32(u32::from(run.2 + (glyph - run.0)));
+     pub(crate) fn is_standard(&self) -> bool {
+         matches!(self.kind, Kind::Standard(_))
+     }
+@@ -140,7 +147,7 @@ impl TrueTypeFont {
+     pub(crate) fn map_code(&self, code: u8) -> GlyphId {
+         match &self.kind {
+             Kind::Embedded(e) => e.map_code(code),
+-            Kind::Standard(s) => s.map_code(code),
++            Kind::Standard(s) => s.map_code(code, self.to_unicode.as_ref()),
+         }
+     }
+ 
+diff --git a/src/type1.rs b/src/type1.rs
+index 1e4fdaf..e028347 100644
+--- a/src/type1.rs
++++ b/src/type1.rs
+@@ -58,7 +58,7 @@ impl Type1Font {
+ 
+     pub(crate) fn map_code(&self, code: u8) -> GlyphId {
+         match &self.0 {
+-            Kind::Standard(s) => s.map_code(code),
++            Kind::Standard(s) => s.map_code(code, self.1.as_ref()),
+             Kind::Embedded(e) => e.map_code(code),
+         }
+     }
+@@ -70,6 +70,13 @@ impl Type1Font {
+         }
+     }
+ 
++    pub(crate) fn standins(&self) -> Option<&crate::standin::Standins> {
++        match &self.0 {
++            Kind::Standard(s) => Some(&s.standins),
++            Kind::Embedded(_) => None,
++        }
 +    }
-+    match glyph {
-+        0..3 => return None,
-+        3..98 => return char::from_u32(u32::from(glyph) + 29),
-+        _ => {}
-+    }
-+    // These keep to the order of the Macintosh character set.
-+    if ["black", "verdana", "tahoma", "trebuchet", "georgia"]
-+        .iter()
-+        .any(|n| name.contains(n))
-+    {
-+        return match glyph {
-+            264 => Some('\u{105}'),
-+            291 => Some('\u{15b}'),
-+            _ => {
-+                let name = DEFAULT_GLYPH_NAMES.get(usize::from(glyph))?;
-+                let mut chars = crate::glyph_names::get(name)?.chars();
-+                chars.next().filter(|_| chars.next().is_none())
-+            }
-+        };
-+    }
-+    let c = GLYPHS
-+        .get(usize::from(glyph) - 98)
-+        .copied()
-+        .filter(|&c| c != 0)?;
-+    char::from_u32(u32::from(c))
-+}
++
+     pub(crate) fn is_standard(&self) -> bool {
+         matches!(self.0, Kind::Standard(_))
+     }
+diff --git a/src/type3.rs b/src/type3.rs
+index 13a797b..f8e1b68 100644
+--- a/src/type3.rs
++++ b/src/type3.rs
+@@ -1,7 +1,7 @@
+ use crate::GlyphId;
+ use crate::true_type::{Width, read_encoding, read_widths};
+ use crate::util::{CacheKey, hash128};
+-use crate::{CMapResolverFn, Encoding, UNITS_PER_EM, glyph_name_to_unicode, read_to_unicode};
++use crate::{CMapResolverFn, Encoding, UNITS_PER_EM, glyph_name_to_unicode, likely_unicode, read_to_unicode};
+ use hayro_cmap::{BfString, CMap};
+ use hayro_syntax::object::Dict;
+ use hayro_syntax::object::Stream;
+@@ -31,7 +31,9 @@ impl<'a> Type3Glyph<'a> {
+ 
+     /// Returns the Unicode code point for this glyph, if available.
+     pub fn as_unicode(&self) -> Option<BfString> {
+-        self.font.char_code_to_unicode(self.char_code)
++        self.font
++            .char_code_to_unicode(self.char_code)
++            .or_else(|| likely_unicode(self.char_code))
+     }
+ 
+     /// Get the glyph ID within the font.

@@ -1,5 +1,6 @@
 //! What a document's author allows, and passwords for new files.
-use crate::copier::{lock_of, lock_text};
+use crate::attached::attachments;
+use crate::copier::{is_locked, lock_of, lock_text};
 use crate::file::{EditError, file_id, name, number, put_hex};
 use crate::newfile::NewFile;
 use crate::seal::{Seal, random};
@@ -40,7 +41,10 @@ pub fn print_copy(pdf: &Pdf) -> Result<Vec<u8>, EditError> {
     if pdf.xref().decryptor().is_none() {
         return Ok(pdf.data().as_ref().to_vec());
     }
-    NewFile::new().all(pdf).unlock().save()
+    let new = NewFile::new().all(pdf).unlock();
+    // Attachments that stay locked are not for the printer.
+    let locked = if is_locked(pdf) { attachments(pdf).len() } else { 0 };
+    (0..locked).fold(new, |n, i| n.without_attachment(pdf, i)).save()
 }
 
 /// Encryption, its dictionary, and the first half of the file's identifier when it goes into the key.
@@ -53,7 +57,7 @@ pub fn same(pdf: &Pdf) -> Result<Option<Lock>, EditError> {
         return Err(EditError::Damaged);
     }
     let id = pdf.xref().trailer().and_then(|t| file_id(&t));
-    Ok(Some((Seal::new(with.clone()).ok_or(EditError::NoRandom)?, lock_text(&lock), id)))
+    Ok(Some((Seal::new(with.clone()).ok_or(EditError::NoRandom)?, lock_text(pdf, &lock), id)))
 }
 
 /// New encryption: AES with a key of 256 bits, as PDF 2.0 has it (revision 6).

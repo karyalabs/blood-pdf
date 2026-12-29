@@ -44,17 +44,23 @@ with a 95% interval; below 1 is faster:
   110,000 altered copies of signed files and key files crashed nothing, and none whose signed part had changed came out as sound. Checking adds 0.50 MB
   to a program that draws, against 0.17 with the Blood engine; checking and signing add 0.49 MB to one that fills in forms.
 
-- **Links, the outline, page labels and the document's details** of 1,245 files, links on the first 20 pages of each, are those of the Blood
+- **Links, the outline, page labels and the document's details** of 1,247 files, links on the first 20 pages of each, are those of the Blood
   engine to a hundredth of a point, but for one file where this finds the name of the producer.
-- **Words**: the first five pages of 1,274 files have 171,334 words with the Blood engine, and 170,169 of them are here. The others
-  are mostly codes that neither can name, and Chinese under an old encoding. Of 881 files that say something, 823 read the same word for word.
+- **Words**: the first five pages of 1,274 files have 171,334 words with the Blood engine, and 170,526 of them are here. The others
+  are mostly codes that neither can name. Of 881 files that say something, 828 read the same word for word.
+
+- **Taking content out for good** (`redact`, or `NewFile::redact` for several areas) works as `docs/plan.md` describes, and passes the tests of
+  `render/redact_tests.blood`. `tools/check_redaction.py` got nothing back from the 1,133 pdf.js files with MuPDF and PDFium: we looked at each of the 63 lines it
+  reports, and they are names of fonts, words of the file format, comments outside the area with the same word, and small changes around it. It took 0.64 s for the slowest of 1,246 files. Pictures that
+  hayro reads wrongly are saved the way it read them when an area touches them. It adds 0.33 MB to a program that uses it. About 60,000 files damaged at random led
+  to one crash, in hayro's JPEG 2000 reader, which `hayro-syntax.patch` now prevents; some took up to 7 s.
 
 These are numbers from a virtual machine, for a decision and not for quoting.
 
 ## What is missing
 
 Pictures as stamps; undo; saving changes to files that are encrypted or whose end is damaged;
-editing pages, redaction and the rest of what `render/` does; letters of fields and comments that neither their font nor Helvetica has,
+the rest of what `render/` does; letters of fields and comments that neither their font nor Helvetica has,
 which stay blank; drawing on
 several threads; system fonts for text without one (hayro brings its own); overprint; knockout groups. In the text, boxes have the
 same height in every font.
@@ -70,6 +76,8 @@ python3 bench/run.py --engines blood,hayro,pdfium,native --per-source 5 --rounds
 In `native/`, `cargo run --release --example said -- 1 FILE` prints the text of a page, and `--example form -- FILE` lists fields and comments,
 and fills in a field, with the form's scripts, when a name, a value and a file for the copy follow.
 `cargo run --release --features signatures --example signatures -- FILE 0 signatures` checks signatures, and `FILE 1 sign OUT KEY` signs.
+and fills in a field, with the form's scripts, when a name, a value and a file for the copy follow. For redaction, build the example `redact` and run
+`python3 tools/check_redaction.py --binary native/target/release/examples/redact FOLDER`.
 
 The patch of hayro-interpret blends CMYK from the 16 full mixes of ink, as `render/color.blood` does, works out a few colors of a CMYK profile without preparing a table for all,
 leaves sRGB pictures as they are, makes very large scans smaller while they are still single bits, passes on how far each letter
@@ -77,6 +85,6 @@ moves the pen, and draws content that is not in the file, for fields and comment
 
 It also stops content that draws itself over and over.
 
-That of hayro-font tells what a letter is when the PDF does not: from the font's own table, from the usual character of the code, or, for glyph
-numbers of a Windows font that the file does not carry, from what is known of that font, which also draws the right letters. That of
+That of hayro-font picks other fonts for letters that a font does not have, and tells what a letter is when the PDF does not: from the
+font's own table, from the usual character of the code, or from what is known of the glyph numbers of Windows fonts. That of
 hayro-syntax keeps a page with many broken pictures in its text from taking forever, and opens up what saving encrypted files needs.

@@ -11,6 +11,17 @@ pub(crate) fn first_of(names: &str) -> Source {
     names.split('|').filter_map(|n| files.get(&n.to_lowercase())).find_map(|p| Source::file(p).ok()).unwrap_or_default()
 }
 
+/// The same for the engine in Rust, which keeps the file open.
+#[cfg(feature = "rust-engine")]
+pub(crate) fn to_keep(names: &str) -> Option<std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>> {
+    struct Bytes(Source);
+    impl AsRef<[u8]> for Bytes {
+        fn as_ref(&self) -> &[u8] { &self.0 }
+    }
+    let font = first_of(names);
+    (!font.is_empty()).then(|| std::sync::Arc::new(Bytes(font)) as _)
+}
+
 /// The font called `name` where macOS and Windows keep theirs. Only the best name is worth this look: a later one must not win over
 /// an earlier one that the user has put elsewhere. Listing every font folder takes about as long as drawing a page of text.
 fn from_system_folder(name: &str) -> Option<Source> {
