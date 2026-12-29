@@ -16,7 +16,7 @@ brotli = ["blood-pdf-native?/brotli"]
 east-asian = []
 scripts = ["blood-pdf-native?/scripts"]
 # Checking signatures, and signing. Not there by default.
-signatures = ["dep:rustls-native-certs"]
+signatures = ["dep:rustls-native-certs", "blood-pdf-native?/signatures"]
 # Names for drawn signatures typed in scripts such as Arabic and Devanagari. Not there by default.
 shaping = ["dep:harfrust"]
 # `SystemReader`, which has the system read text in scans. Not there by default.

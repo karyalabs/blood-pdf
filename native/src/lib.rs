@@ -13,6 +13,7 @@ pub mod facts;
 mod field;
 mod file;
 mod form;
+mod jpeg;
 mod look;
 mod marks;
 mod markup;
@@ -22,6 +23,10 @@ mod places;
 mod px;
 mod raster;
 mod reading;
+mod redact;
+mod redact_file;
+mod redact_image;
+mod redact_shapes;
 mod said;
 mod rights;
 mod scale;
@@ -167,4 +172,10 @@ fn page_flow<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &In
 pub fn annotations(pdf: &Pdf, page: usize) -> Option<Vec<Annotation>> {
     let on = pdf.pages().get(page)?;
     Some(marks::list(pdf, on, page).iter().filter_map(|e| marks::annotation(e, on)).collect())
+}
+
+/// Takes everything within `areas` out of page `page`, counted from 0, and returns a new file with nothing left of it. The file keeps its
+/// password. See [`NewFile::redact`], which can do more at once.
+pub fn redact(pdf: &Pdf, page: usize, areas: &[Rect], color: Option<u32>, settings: &InterpreterSettings) -> Result<Vec<u8>, EditError> {
+    NewFile::new().all(pdf).redact(pdf, page, areas, color, settings).save()
 }
