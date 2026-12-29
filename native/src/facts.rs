@@ -1,5 +1,6 @@
 //! What a document says about itself besides its content: its layers, how it asks to be opened, a page's fonts, scales and time in a
 //! presentation. This is `render/layers.blood`, `look.blood`, `page_facts.blood` and `measure.blood` in Rust.
+use crate::Places;
 use crate::file::{line, name, number, plain, text};
 use crate::form::shown;
 use crate::navigate::Target;
@@ -105,7 +106,7 @@ pub fn opening(pdf: &Pdf) -> Opening {
         full_screen,
         show_title: wish.get::<bool>("DisplayDocTitle").unwrap_or(false),
         right_to_left: name(&wish, "Direction") == b"R2L",
-        start: Target::Nothing,
+        start: root.get::<Object<'_>>("OpenAction").map_or(Target::Nothing, |o| Places::new(pdf).target(o)),
     }
 }
 

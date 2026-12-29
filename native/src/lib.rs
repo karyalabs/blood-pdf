@@ -3,8 +3,10 @@
 //! and so are the fields of forms and the comments, also changing them, what a form does by itself, and links and the
 //! outline. See README.md for what it showed.
 mod about;
+mod attached;
 mod bidi;
 mod blend;
+mod copier;
 mod draw;
 mod edits;
 pub mod engine;
@@ -15,21 +17,28 @@ mod form;
 mod look;
 mod marks;
 mod markup;
+mod newfile;
 mod ops;
 mod places;
 mod px;
 mod raster;
+mod reading;
 mod said;
+mod rights;
 mod scale;
 mod script;
 mod seal;
 mod shapes;
+mod shrink;
 mod stroke;
 mod typeset;
 mod work;
 /// Search, highlights and finding letters by their place are those of the Rust crate.
 #[path = "../../rust/src/text.rs"]
 mod text;
+#[allow(dead_code)]
+#[path = "../../rust/src/structure.rs"]
+mod structure;
 /// So are the types that say what a field or an annotation is. What reads them from the Blood engine's records is not used here.
 #[allow(dead_code)]
 #[path = "../../rust/src/annotate.rs"]
@@ -43,11 +52,14 @@ mod navigate;
 
 pub use about::{info, page_labels};
 pub use annotate::{Annotation, AnnotationId, AnnotationKind, LineEnd};
+pub use attached::{Attachment, attachment, attachments};
 use draw::{Canvas, Draw, Shared};
 pub use edits::Edits;
 pub use fields::{Field, FieldId, FieldKind, FieldValue, Request, Submit, SubmitFormat};
 pub use file::EditError;
 pub use form::fields;
+pub use newfile::{Detail, NewFile, Pick};
+pub use rights::{permissions, print_copy};
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::kurbo::{self, Affine};
 use hayro_interpret::{Context, InterpreterCache, InterpreterSettings, RenderContent, TransformExt, interpret_page};
@@ -62,6 +74,8 @@ pub struct Cache<'a> {
     shared: Shared,
     /// The fonts of fields and comments whose drawing is written here.
     fonts: typeset::FormFonts<'a>,
+    /// The structure of the document, once a page's text was asked for.
+    tags: Option<reading::tags::Tags>,
 }
 
 pub struct Bitmap {
@@ -119,8 +133,8 @@ pub fn render_part<'a>(pdf: &'a Pdf, page: usize, part: Part, cache: &mut Cache<
     Some(Bitmap { pixels: draw.finish(), width: (x1 - x0) as u32, height: (y1 - y0) as u32 })
 }
 
-/// What page `page`, counted from 0, says, for selecting, copying and searching.
-pub fn page_text<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<PageText> {
+/// What page `page`, counted from 0, says, in the order it is drawn, but with text from right to left as it is read.
+fn said<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<said::Said> {
     let page = pdf.pages().get(page)?;
     let (w, h) = page.render_dimensions();
     let whole = kurbo::Rect::new(0.0, 0.0, w.into(), h.into());
@@ -134,7 +148,20 @@ pub fn page_text<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings:
         let form = form::Form::new(pdf, cache.fonts.clone(), settings.clone());
         look::draw(pdf, page, &form, &mut context, &mut said);
     }
-    Some(said.finish())
+    said.finish();
+    Some(said)
+}
+
+/// What page `page`, counted from 0, says, in reading order, for selecting, copying and searching.
+pub fn page_text<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<PageText> {
+    Some(page_flow(pdf, page, cache, settings)?.text())
+}
+
+/// The same with the parts of the page.
+fn page_flow<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<reading::Flow> {
+    let said = said(pdf, page, cache, settings)?;
+    let tags = cache.tags.get_or_insert_with(|| reading::tags::Tags::read(pdf));
+    Some(reading::arrange(&said, tags, page))
 }
 
 /// The annotations of page `page`, counted from 0, in drawing order, with the answers to others among them. Links and form fields are

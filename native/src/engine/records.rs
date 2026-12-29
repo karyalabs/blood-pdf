@@ -4,7 +4,10 @@ use crate::annotate::Annotation;
 use crate::facts::{FontInfo, Layer, Opening, Scale};
 use crate::fields::{Field, FieldKind, Request, SubmitFormat};
 use crate::navigate::{Fit, Info, Link, OutlineItem, Target};
-use crate::Rect;
+use crate::reading::Flow;
+use crate::said::Letter;
+use crate::structure::Role;
+use crate::{Attachment, Rect};
 
 /// Stands for "none" where a page number goes.
 const NO_PAGE: u32 = u32::MAX;
@@ -16,6 +19,13 @@ pub struct Record(pub Vec<u8>);
 pub fn list<T>(all: &[T], put: impl Fn(&mut Record, &T)) -> Vec<u8> {
     let mut out = Record::default();
     out.each(all, put);
+    out.0
+}
+
+/// What `put` lays out.
+pub fn record(put: impl FnOnce(&mut Record)) -> Vec<u8> {
+    let mut out = Record::default();
+    put(&mut out);
     out.0
 }
 
@@ -159,5 +169,63 @@ impl Record {
         self.strings(names);
     }
 
+    pub fn attachment(&mut self, a: &Attachment) {
+        [&a.name, &a.description, &a.mime, &a.created, &a.modified].iter().for_each(|s| self.string(s));
+        self.0.extend(a.size.to_le_bytes());
+        self.page(a.page);
+    }
+
+    pub fn structure(&mut self, f: &Flow) {
+        let text = f.text();
+        let at = |i: usize| text.chars.get(i).map_or(text.text.len(), |c| c.0 as usize);
+        self.string(&text.text);
+        self.u32(f.breaks.len());
+        self.0.extend(f.breaks.iter().map(|b| *b as u8));
+        self.each(&f.nodes, |r, n| {
+            let level = if let Role::Heading(level) = n.role { level } else { 0 };
+            r.0.extend([role_number(n.role), level]);
+            [n.depth, at(n.from), at(n.to), n.columns as usize, n.rows as usize].iter().for_each(|v| r.u32(*v));
+            r.rect(n.area);
+            r.string(&n.alt);
+            r.string(&n.lang);
+        });
+        let mut runs = vec![];
+        let mut from = 0;
+        for run in f.letters.chunk_by(|a: &Letter, b: &Letter| a.look.style == b.look.style) {
+            if run[0].look.style != 0 {
+                runs.push((at(from), at(from + run.len()), run[0].look.style));
+            }
+            from += run.len();
+        }
+        self.each(&runs, |r, run| {
+            r.u32(run.0);
+            r.u32(run.1);
+            r.0.push(run.2);
+        });
+    }
+
     pub fn annotation(&mut self, a: &Annotation) { self.0.extend(a.record()); }
+}
+
+fn role_number(role: Role) -> u8 {
+    match role {
+        Role::Heading(_) => 1,
+        Role::Paragraph => 2,
+        Role::List => 3,
+        Role::ListItem => 4,
+        Role::Label => 5,
+        Role::Table => 6,
+        Role::Row => 7,
+        Role::HeaderCell => 8,
+        Role::Cell => 9,
+        Role::Caption => 10,
+        Role::Figure => 11,
+        Role::Formula => 12,
+        Role::Quote => 13,
+        Role::Code => 14,
+        Role::Note => 15,
+        Role::Contents => 16,
+        Role::ContentsItem => 17,
+        Role::Artifact => 18,
+    }
 }
