@@ -5,6 +5,8 @@
 mod blend;
 mod draw;
 mod edits;
+pub mod engine;
+pub mod facts;
 mod field;
 mod file;
 mod form;
@@ -61,15 +63,41 @@ pub struct Bitmap {
     pub height: u32,
 }
 
+/// A part of a page: the pixels of the whole page, drawn at `scale` pixels for each point, that `area` has, with the page turned clockwise
+/// by `turns` more quarters.
+#[derive(Debug, Clone, Copy)]
+pub struct Part {
+    pub scale: f64,
+    pub turns: u8,
+    /// Left, top, right and bottom.
+    pub area: [i32; 4],
+}
+
+/// Takes what is on a page of `w` by `h` points to where it is when the page is turned clockwise by `turns` quarters.
+pub fn turned(turns: u8, w: f64, h: f64) -> Affine {
+    match turns % 4 {
+        1 => Affine::new([0.0, 1.0, -1.0, 0.0, h, 0.0]),
+        2 => Affine::new([-1.0, 0.0, 0.0, -1.0, w, h]),
+        3 => Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, w]),
+        _ => Affine::IDENTITY,
+    }
+}
+
 /// Draws page `page`, counted from 0, on white, at `scale` pixels for each point.
 pub fn render<'a>(pdf: &'a Pdf, page: usize, scale: f64, cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<Bitmap> {
+    let (w, h) = pdf.pages().get(page)?.render_dimensions();
+    let size = |points: f32| (f64::from(points) * scale - 1e-3).ceil().clamp(1.0, 32768.0) as i32;
+    render_part(pdf, page, Part { scale, turns: 0, area: [0, 0, size(w), size(h)] }, cache, settings)
+}
+
+/// Draws a part of page `page`.
+pub fn render_part<'a>(pdf: &'a Pdf, page: usize, part: Part, cache: &mut Cache<'a>, settings: &InterpreterSettings) -> Option<Bitmap> {
     let page = pdf.pages().get(page)?;
     let (w, h) = page.render_dimensions();
-    let size = |points: f32| (f64::from(points) * scale - 1e-3).ceil().clamp(1.0, 32768.0) as i32;
-    let (w, h) = (size(w), size(h));
-    let tf = Affine::scale(scale) * page.initial_transform(true).to_kurbo();
-    let area = draw::Rect { x0: 0, y0: 0, x1: w, y1: h };
-    let whole = kurbo::Rect::new(0.0, 0.0, f64::from(w), f64::from(h));
+    let tf = Affine::scale(part.scale) * turned(part.turns, w.into(), h.into()) * page.initial_transform(true).to_kurbo();
+    let [x0, y0, x1, y1] = part.area;
+    let area = draw::Rect { x0, y0, x1, y1 };
+    let whole = kurbo::Rect::new(x0.into(), y0.into(), x1.into(), y1.into());
     // hayro draws only annotations that bring a drawing.
     let mut content = settings.clone();
     content.render_content.remove(RenderContent::ANNOTATIONS);
@@ -80,7 +108,7 @@ pub fn render<'a>(pdf: &'a Pdf, page: usize, scale: f64, cache: &mut Cache<'a>, 
         let form = form::Form::new(pdf, cache.fonts.clone(), settings.clone());
         look::draw(pdf, page, &form, &mut context, &mut draw);
     }
-    Some(Bitmap { pixels: draw.finish(), width: w as u32, height: h as u32 })
+    Some(Bitmap { pixels: draw.finish(), width: (x1 - x0) as u32, height: (y1 - y0) as u32 })
 }
 
 /// What page `page`, counted from 0, says, for selecting, copying and searching.

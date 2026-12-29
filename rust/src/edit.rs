@@ -6,6 +6,9 @@ use std::sync::Arc;
 use crate::navigate::{Reader, Writer};
 use crate::{check, Edit, enter_thread, Document, Error, OutlineItem, Permissions, Rect, Source};
 
+#[cfg(feature = "rust-engine")]
+use blood_pdf_native::engine::calls as ffi;
+#[cfg(not(feature = "rust-engine"))]
 mod ffi {
     extern "C" {
         pub fn pdfr_edit_new(handle: *mut u64) -> i64;

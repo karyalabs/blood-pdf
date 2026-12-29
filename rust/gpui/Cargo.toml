@@ -20,6 +20,8 @@ east-asian = ["blood-pdf/east-asian"]
 scans = ["blood-pdf/scans"]
 # `PdfSignatures`, and with it checking and signing. Not there by default.
 signatures = ["blood-pdf/signatures"]
+# The engine in Rust, in place of the one in Blood.
+rust-engine = ["blood-pdf/rust-engine"]
 
 [dependencies]
 blood-pdf = { path = "..", default-features = false }

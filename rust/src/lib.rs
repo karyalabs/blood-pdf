@@ -51,6 +51,9 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[cfg(feature = "rust-engine")]
+use blood_pdf_native::engine::calls as ffi;
+#[cfg(not(feature = "rust-engine"))]
 mod ffi {
     extern "C" {
         pub fn pdfr_open(p: *const u8, n: usize, password: *const u8, password_len: usize, handle: *mut u64) -> i64;

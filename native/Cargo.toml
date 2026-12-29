@@ -7,7 +7,7 @@ license = "MIT"
 description = "An experiment: this project's way of drawing pages, in Rust, behind hayro's PDF reader"
 
 [dependencies]
-hayro-interpret = { version = "=0.10.0", default-features = false }
+hayro-interpret = { path = "vendor/hayro-interpret", default-features = false }
 # What text in fields and comments is set with: the codes and widths of their fonts.
 hayro-font = { version = "=0.6.0", default-features = false }
 rustc-hash = "2"
@@ -20,6 +20,3 @@ data = ["hayro-interpret/embed-fonts", "hayro-interpret/embed-cmaps"]
 scripts = []
 
 [workspace]
-
-[patch.crates-io]
-hayro-interpret = { path = "vendor/hayro-interpret" }
