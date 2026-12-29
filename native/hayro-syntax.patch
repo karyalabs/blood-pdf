@@ -381,3 +381,16 @@ index 13be4d8..349a9fc 100644
      trailer_data: TrailerData,
  }
  
+--- a/src/filter/jpx.rs
++++ b/src/filter/jpx.rs
+@@ -35,6 +35,10 @@
+ 
+     let width = image.width();
+     let height = image.height();
++    // A damaged size would ask for more memory than there is, which ends the program.
++    if u64::from(width) * u64::from(height) > 1 << 28 {
++        return None;
++    }
+     let bpc = if params.is_indexed {
+         image.original_bit_depth()
+     } else {
