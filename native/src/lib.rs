@@ -3,6 +3,7 @@
 //! and so are the fields of forms and the comments, also changing them, and what a form does by itself. See README.md for what it
 //! showed.
 mod blend;
+mod copier;
 mod draw;
 mod edits;
 mod field;
@@ -16,6 +17,7 @@ mod ops;
 mod px;
 mod raster;
 mod redact;
+mod redact_file;
 mod redact_image;
 mod redact_shapes;
 mod said;
@@ -104,4 +106,19 @@ pub fn page_text<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings:
 pub fn annotations(pdf: &Pdf, page: usize) -> Option<Vec<Annotation>> {
     let on = pdf.pages().get(page)?;
     Some(marks::list(pdf, on, page).iter().filter_map(|e| marks::annotation(e, on)).collect())
+}
+
+/// Takes everything within `areas` out of page `page`, counted from 0: text, pixels, drawings, comments and fields, whether they show or
+/// not. The areas are in points from the top left corner of the page as shown, and are painted over with `color` (0xRRGGBB) if there is
+/// one. Returns a new file that has nothing of the old one but what still shows: no earlier versions, attachments, scripts of the whole
+/// document or tags. It has no password.
+///
+/// [`EditError::Refused`] means that there is no such page or an area is not sound, and [`EditError::TooLarge`] that something on a page
+/// cannot be gone through.
+pub fn redact(pdf: &Pdf, page: usize, areas: &[Rect], color: Option<u32>, settings: &InterpreterSettings) -> Result<Vec<u8>, EditError> {
+    let areas: Vec<_> = areas.iter().map(|a| kurbo::Rect::new(a.x0.into(), a.y0.into(), a.x1.into(), a.y1.into())).collect();
+    if page >= pdf.pages().len() || areas.iter().any(|a| !a.is_finite() || a.x1 < a.x0 || a.y1 < a.y0) {
+        return Err(EditError::Refused);
+    }
+    copier::cleaned(pdf, redact_file::Removals::find(pdf, settings, page, &areas, color)?)
 }
