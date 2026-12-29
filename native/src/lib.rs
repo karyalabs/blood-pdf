@@ -17,6 +17,8 @@ mod raster;
 mod said;
 mod scale;
 mod script;
+#[cfg(feature = "signatures")]
+pub mod sign;
 mod seal;
 mod stroke;
 mod typeset;

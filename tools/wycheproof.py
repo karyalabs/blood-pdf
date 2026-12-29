@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Runs the RSA of sign/rsa.blood against the Wycheproof test vectors.
+"""Runs the RSA of sign/rsa.blood, or that of native/src/sign/crypto.rs, against the Wycheproof test vectors.
 
-    python3 tools/wycheproof.py
+    python3 tools/wycheproof.py [native]
 
-Fetches them, writes them into a test that git ignores, and runs that.
+Fetches them, writes them into a test that git ignores, and runs that. For native/ it hands them to a test of its own.
 """
-import json, pathlib, subprocess, urllib.request
+import json, os, pathlib, subprocess, sys, tempfile, urllib.request
 
 COMMIT = "cb2308fa39a7451e03405ef4796d62dc9924d82d"
 SOURCE = "https://raw.githubusercontent.com/C2SP/wycheproof/{}/testvectors_v1/{}_test.json"
@@ -48,7 +48,7 @@ priv fn wy_run(all: str) {
 
 
 def main():
-    out, total = [TEST], 0
+    out, plain, total = [TEST], [], 0
     for name in FILES:
         with urllib.request.urlopen(SOURCE.format(COMMIT, name)) as r:
             data = json.load(r)
@@ -64,10 +64,17 @@ def main():
                 # "acceptable" is a digest without the NULL that belongs there. It is refused.
                 lines.append(",".join([t["msg"], t["sig"], "1" if t["result"] == "valid" else "0", f"{name} {t['tcId']}"]))
                 count += 1
+        plain += lines
         out.append(f'test "wycheproof {name}" {{ wy_run("{";".join(lines)}") }}\n')
         total += count
+    print(total, "vectors", flush=True)
+    if sys.argv[1:] == ["native"]:
+        with tempfile.NamedTemporaryFile("w", suffix=".txt") as f:
+            f.write("\n".join(plain))
+            f.flush()
+            command = ["cargo", "test", "--release", "--features", "signatures", "--lib", "wycheproof", "--", "--ignored"]
+            raise SystemExit(subprocess.run(command, cwd=OUT.parent.parent / "native", env=os.environ | {"WYCHEPROOF": f.name}).returncode)
     OUT.write_text("\n".join(out))
-    print(total, "vectors")
     raise SystemExit(subprocess.run(["blood", "test", "-k", "wycheproof"], cwd=OUT.parent.parent).returncode)
 
 
