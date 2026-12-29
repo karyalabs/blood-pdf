@@ -136,9 +136,15 @@ fn said<'a>(pdf: &'a Pdf, page: usize, cache: &mut Cache<'a>, settings: &Interpr
     let page = pdf.pages().get(page)?;
     let (w, h) = page.render_dimensions();
     let whole = kurbo::Rect::new(0.0, 0.0, w.into(), h.into());
-    let mut context = Context::new(page.initial_transform(true).to_kurbo(), whole, &cache.read, page.xref(), settings.clone());
+    let mut content = settings.clone();
+    content.render_content.remove(RenderContent::ANNOTATIONS);
+    let mut context = Context::new(page.initial_transform(true).to_kurbo(), whole, &cache.read, page.xref(), content);
     let mut said = said::Said::new(whole);
     interpret_page(page, &mut context, &mut said);
+    if page.raw().contains_key("Annots") {
+        let form = form::Form::new(pdf, cache.fonts.clone(), settings.clone());
+        look::draw(pdf, page, &form, &mut context, &mut said);
+    }
     Some(said)
 }
 

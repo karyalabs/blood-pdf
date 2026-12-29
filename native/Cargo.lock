@@ -82,6 +82,7 @@ version = "0.0.0"
 dependencies = [
  "hayro-font",
  "hayro-interpret",
+ "hayro-syntax",
  "miniz_oxide 0.8.9",
  "rustc-hash",
 ]
@@ -340,6 +341,7 @@ name = "hayro-syntax"
 version = "0.10.0"
 dependencies = [
  "aes",
+ "brotli-decompressor",
  "cbc",
  "hayro-ccitt",
  "hayro-jbig2",

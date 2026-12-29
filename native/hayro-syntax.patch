@@ -1,3 +1,29 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 0c62cc5..b236767 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -28,6 +28,10 @@ license = "Apache-2.0 OR MIT"
+ repository = "https://github.com/LaurenzV/hayro"
+ 
+ [features]
++brotli = [
++    "std",
++    "dep:brotli-decompressor",
++]
+ default = [
+     "std",
+     "images",
+@@ -84,6 +88,10 @@ features = ["alloc"]
+ optional = true
+ default-features = false
+ 
++[dependencies.brotli-decompressor]
++version = "5"
++optional = true
++
+ [dependencies.miniz_oxide]
+ version = "0.8"
+ features = ["with-alloc"]
 diff --git a/src/crypto/aes.rs b/src/crypto/aes.rs
 index 17555f4..86228b5 100644
 --- a/src/crypto/aes.rs
@@ -259,6 +285,69 @@ index 74130f7..db84f11 100644
      let mut h = [
          0x6a09e667f3bcc908_u64,
          0xbb67ae8584caa73b,
+diff --git a/src/filter/brotli.rs b/src/filter/brotli.rs
+new file mode 100644
+index 0000000..751aeda
+--- /dev/null
++++ b/src/filter/brotli.rs
+@@ -0,0 +1,16 @@
++use crate::filter::predictor;
++use crate::object::Dict;
++use alloc::vec::Vec;
++use std::io::Read;
++
++/// A small stream can hold a lot of nothing. No page needs more than this.
++const LIMIT: u64 = 1 << 28;
++
++pub(crate) fn decode(data: &[u8], params: &Dict<'_>) -> Option<Vec<u8>> {
++    let mut out = Vec::new();
++    // What came before damage is kept.
++    let _ = brotli_decompressor::Decompressor::new(data, 1 << 15)
++        .take(LIMIT)
++        .read_to_end(&mut out);
++    predictor::apply(out, params)
++}
+diff --git a/src/filter/mod.rs b/src/filter/mod.rs
+index 3cea0ee..411e513 100644
+--- a/src/filter/mod.rs
++++ b/src/filter/mod.rs
+@@ -8,6 +8,8 @@ mod dct;
+ mod jbig2;
+ #[cfg(feature = "images")]
+ mod jpx;
++#[cfg(feature = "brotli")]
++mod brotli;
+ mod lzw_flate;
+ mod png;
+ mod predictor;
+@@ -30,6 +32,8 @@ pub enum Filter {
+     LzwDecode,
+     /// DEFLATE compression (zlib/gzip).
+     FlateDecode,
++    /// Brotli compression, an extension to PDF 2.0.
++    BrotliDecode,
+     /// Run-length encoding compression.
+     RunLengthDecode,
+     /// CCITT Group 3 or Group 4 fax compression.
+@@ -51,6 +55,7 @@ impl Filter {
+             ASCII85_DECODE | ASCII85_DECODE_ABBREVIATION => Some(Self::Ascii85Decode),
+             LZW_DECODE | LZW_DECODE_ABBREVIATION => Some(Self::LzwDecode),
+             FLATE_DECODE | FLATE_DECODE_ABBREVIATION => Some(Self::FlateDecode),
++            BROTLI_DECODE => Some(Self::BrotliDecode),
+             RUN_LENGTH_DECODE | RUN_LENGTH_DECODE_ABBREVIATION => Some(Self::RunLengthDecode),
+             CCITTFAX_DECODE | CCITTFAX_DECODE_ABBREVIATION => Some(Self::CcittFaxDecode),
+             JBIG2_DECODE => Some(Self::Jbig2Decode),
+@@ -83,6 +88,10 @@ impl Filter {
+             Self::FlateDecode => lzw_flate::flate::decode(data, params)
+                 .map(FilterResult::from_data)
+                 .ok_or(DecodeFailure::StreamDecode),
++            #[cfg(feature = "brotli")]
++            Self::BrotliDecode => brotli::decode(data, params)
++                .map(FilterResult::from_data)
++                .ok_or(DecodeFailure::StreamDecode),
+             #[cfg(feature = "images")]
+             Self::DctDecode => {
+                 dct::decode(data, params, image_params).ok_or(DecodeFailure::ImageDecode)
 diff --git a/src/lib.rs b/src/lib.rs
 index c3b7f65..04cbf21 100644
 --- a/src/lib.rs
@@ -273,6 +362,50 @@ index c3b7f65..04cbf21 100644
  pub mod metadata;
  pub mod object;
  pub mod page;
+diff --git a/src/object/dict.rs b/src/object/dict.rs
+index 982a16c..f30a1ff 100644
+--- a/src/object/dict.rs
++++ b/src/object/dict.rs
+@@ -606,6 +606,7 @@ pub mod keys {
+     key!(FIT_WINDOW, b"FitWindow");
+     key!(FL, b"FL");
+     key!(FLAGS, b"Flags");
++    key!(BROTLI_DECODE, b"BrotliDecode");
+     key!(FLATE_DECODE, b"FlateDecode");
+     key!(FLATE_DECODE_ABBREVIATION, b"Fl");
+     key!(FO, b"Fo");
+diff --git a/src/page.rs b/src/page.rs
+index 24fb60b..e54adee 100644
+--- a/src/page.rs
++++ b/src/page.rs
+@@ -201,7 +201,7 @@ impl<'a> Page<'a> {
+             return None;
+         }
+ 
+-        let media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box).unwrap_or(A4);
++        let media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box).unwrap_or(LETTER);
+ 
+         let crop_box = dict
+             .get::<Rect>(CROP_BOX)
+@@ -306,7 +306,7 @@ impl<'a> Page<'a> {
+ 
+         if (crop_box.width() as f32).is_nearly_zero() || (crop_box.height() as f32).is_nearly_zero()
+         {
+-            (A4.width() as f32, A4.height() as f32)
++            (LETTER.width() as f32, LETTER.height() as f32)
+         } else {
+             (
+                 crop_box.width().max(1.0) as f32,
+@@ -467,6 +467,9 @@ impl<'a> Resources<'a> {
+ const POINTS_PER_INCH: f64 = 72.0;
+ const POINTS_PER_MM: f64 = 1.0 / (10.0 * 2.54) * POINTS_PER_INCH;
+ 
++/// The dimension of a page in the US Letter size, which other programs give pages without one.
++const LETTER: Rect = Rect { x0: 0.0, y0: 0.0, x1: 612.0, y1: 792.0 };
++
+ /// The dimension of an A4 page.
+ pub const A4: Rect = Rect {
+     x0: 0.0,
 diff --git a/src/pdf.rs b/src/pdf.rs
 index 19ffcde..e1dd80e 100644
 --- a/src/pdf.rs

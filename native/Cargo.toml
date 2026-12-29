@@ -10,16 +10,19 @@ description = "An experiment: this project's way of drawing pages, in Rust, behi
 # `prepare.py` puts these there, with our changes.
 hayro-interpret = { path = "vendor/hayro-interpret", default-features = false }
 # What text in fields and comments is set with: the codes and widths of their fonts.
+hayro-syntax = { path = "vendor/hayro-syntax", default-features = false }
 hayro-font = { path = "vendor/hayro-font", default-features = false }
 rustc-hash = "2"
 # Compresses what new files are made of; hayro brings it along for reading.
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 
 [features]
-default = ["data", "scripts"]
+default = ["data", "scripts", "brotli"]
 # The fonts and character maps that hayro carries.
 data = ["hayro-interpret/embed-fonts", "hayro-interpret/embed-cmaps"]
 # The interpreter for form scripts that do more than call the standard functions.
 scripts = []
+# Streams packed with Brotli, which PDF 2.0 is about to get.
+brotli = ["hayro-syntax/brotli"]
 
 [workspace]
