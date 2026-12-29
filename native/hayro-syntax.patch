@@ -110,10 +110,14 @@ index cf92b84..982657d 100644
          0x67452301_u32,
          0xefcdab89_u32,
 diff --git a/src/crypto/mod.rs b/src/crypto/mod.rs
-index 573f48f..3b9d765 100644
+index 573f48f..c07db17 100644
 --- a/src/crypto/mod.rs
 +++ b/src/crypto/mod.rs
-@@ -12,12 +12,12 @@ use crate::sync::HashMap;
+@@ -9,15 +9,16 @@ use crate::object::dict::keys::{
+ };
+ use crate::object::{Dict, Name, ObjectIdentifier};
+ use crate::sync::HashMap;
++use alloc::vec;
  use alloc::vec::Vec;
  use core::ops::{Deref, RangeInclusive};
  
@@ -131,7 +135,7 @@ index 573f48f..3b9d765 100644
  
  /// An error that occurred during decryption.
  #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-@@ -43,7 +43,7 @@ impl core::fmt::Display for DecryptionError {
+@@ -43,7 +44,7 @@ impl core::fmt::Display for DecryptionError {
  impl core::error::Error for DecryptionError {}
  
  #[derive(Debug, Clone)]
@@ -140,7 +144,7 @@ index 573f48f..3b9d765 100644
      key: Vec<u8>,
      strings: Cipher,
      streams: Cipher,
-@@ -60,6 +60,45 @@ pub(crate) enum DecryptionTarget<'a> {
+@@ -60,15 +61,75 @@ pub(crate) enum DecryptionTarget<'a> {
  }
  
  impl Decryptor {
@@ -154,6 +158,11 @@ index 573f48f..3b9d765 100644
 +            plain_metadata: false,
 +            metadata_id: None,
 +        }
++    }
++
++    /// Whether the file was opened without its password, which only its attachments need.
++    pub fn is_locked(&self) -> bool {
++        self.key.is_empty()
 +    }
 +
 +    /// Whether the document's metadata stays in the clear.
@@ -186,7 +195,33 @@ index 573f48f..3b9d765 100644
      pub(crate) fn new(
          dict: &Dict<'_>,
          id: &[u8],
-@@ -105,6 +144,37 @@ impl Decryptor {
+         password: &[u8],
+     ) -> Result<Self, DecryptionError> {
+-        match Self::with_password(dict, id, password) {
++        let result = match Self::with_password(dict, id, password) {
+             Err(PasswordProtected) if !password.is_empty() => Self::with_password(dict, id, b""),
+             result => result,
++        };
++        // Only attachments are encrypted, so that the rest reads without the password.
++        if let Err(PasswordProtected) = result
++            && let Ok(filters) = CryptFilters::from_dict(dict)
++            && dict.get::<u8>(V).is_some_and(|v| v >= 4)
++            && (filters.strings, filters.streams) == (Cipher::Identity, Cipher::Identity)
++        {
++            return Ok(Self {
++                key: vec![],
++                strings: Cipher::Identity,
++                streams: Cipher::Identity,
++                crypt_filters: filters.named.into_keys().map(|name| (name, None)).collect(),
++                plain_metadata: false,
++                metadata_id: None,
++            });
+         }
++        result
+     }
+ 
+     pub(crate) fn set_metadata_id(&mut self, id: ObjectIdentifier) {
+@@ -105,6 +166,37 @@ impl Decryptor {
          }
      }
  
@@ -224,7 +259,7 @@ index 573f48f..3b9d765 100644
      fn with_password(dict: &Dict<'_>, id: &[u8], password: &[u8]) -> Result<Self, DecryptionError> {
          let filter = dict.get::<Name<'_>>(FILTER).ok_or(InvalidEncryption)?;
  
-@@ -358,7 +428,8 @@ fn file_key_rev56(
+@@ -358,7 +450,8 @@ fn file_key_rev56(
      Ok(cipher.decrypt_cbc(&encrypted_key, &[0; 16], false))
  }
  
@@ -389,6 +424,22 @@ index 982a16c..f30a1ff 100644
      key!(FLATE_DECODE, b"FlateDecode");
      key!(FLATE_DECODE_ABBREVIATION, b"Fl");
      key!(FO, b"Fo");
+diff --git a/src/object/stream.rs b/src/object/stream.rs
+index 76d2a0c..4037f6f 100644
+--- a/src/object/stream.rs
++++ b/src/object/stream.rs
+@@ -133,6 +133,11 @@ impl<'a> Stream<'a> {
+         }
+     }
+ 
++    /// The data as it is in the file, still encrypted.
++    pub fn sealed_data(&self) -> &'a [u8] {
++        self.data
++    }
++
+     /// Return the raw, underlying dictionary of the stream.
+     pub fn dict(&self) -> &Dict<'a> {
+         &self.dict
 diff --git a/src/page.rs b/src/page.rs
 index 24fb60b..e54adee 100644
 --- a/src/page.rs
@@ -422,10 +473,10 @@ index 24fb60b..e54adee 100644
  pub const A4: Rect = Rect {
      x0: 0.0,
 diff --git a/src/pdf.rs b/src/pdf.rs
-index 19ffcde..e1dd80e 100644
+index 19ffcde..d667cc6 100644
 --- a/src/pdf.rs
 +++ b/src/pdf.rs
-@@ -56,8 +56,10 @@ impl Pdf {
+@@ -56,14 +56,19 @@ impl Pdf {
          data: impl Into<PdfData>,
          password: &str,
      ) -> Result<Self, LoadPdfError> {
@@ -438,7 +489,17 @@ index 19ffcde..e1dd80e 100644
          let version = find_version(data.as_ref()).unwrap_or(PdfVersion::Pdf10);
          let xref = match root_xref(data.clone(), password) {
              Ok(x) => x,
-@@ -80,6 +82,11 @@ impl Pdf {
+             Err(e) => match e {
+                 XRefError::Unknown => {
+-                    fallback(data.clone(), password).ok_or(LoadPdfError::Invalid)?
++                    fallback(data.clone(), password).map_err(|e| match e {
++                        XRefError::Unknown => LoadPdfError::Invalid,
++                        XRefError::Encryption(e) => LoadPdfError::Decryption(e),
++                    })?
+                 }
+                 XRefError::Encryption(e) => return Err(LoadPdfError::Decryption(e)),
+             },
+@@ -80,6 +85,11 @@ impl Pdf {
          })
      }
  
@@ -451,10 +512,28 @@ index 19ffcde..e1dd80e 100644
      pub fn len(&self) -> usize {
          self.xref.len()
 diff --git a/src/xref.rs b/src/xref.rs
-index 13be4d8..4e0546b 100644
+index 13be4d8..ff4c92c 100644
 --- a/src/xref.rs
 +++ b/src/xref.rs
-@@ -164,6 +164,8 @@ fn fallback_xref_map_inner<'a>(
+@@ -53,14 +53,11 @@ pub(crate) fn root_xref(data: PdfData, password: &[u8]) -> Result<XRef, XRefErro
+     )
+ }
+ 
+-pub(crate) fn fallback(data: PdfData, password: &[u8]) -> Option<XRef> {
++pub(crate) fn fallback(data: PdfData, password: &[u8]) -> Result<XRef, XRefError> {
+     let (xref_map, xref_input) = fallback_xref_map(&data, password);
++    let xref_input = xref_input.ok_or(XRefError::Unknown)?;
+ 
+-    if let Some(xref_input) = xref_input {
+-        XRef::new(data.clone(), xref_map, xref_input, true, password).ok()
+-    } else {
+-        None
+-    }
++    XRef::new(data.clone(), xref_map, xref_input, true, password)
+ }
+ 
+ fn fallback_xref_map<'a>(data: &'a PdfData, password: &[u8]) -> (XrefMap, Option<XRefInput<'a>>) {
+@@ -164,6 +161,8 @@ fn fallback_xref_map_inner<'a>(
  
      let mut trailer_dict = None;
  
@@ -463,7 +542,7 @@ index 13be4d8..4e0546b 100644
      for dict in trailer_dicts {
          if let Some(root_id) = dict.get_raw::<Dict<'_>>(ROOT) {
              let check = |dict: &Dict<'_>| -> bool { dict.contains_key(PAGES) };
-@@ -236,6 +238,39 @@ fn fallback_xref_map_inner<'a>(
+@@ -236,6 +235,39 @@ fn fallback_xref_map_inner<'a>(
          }
      }
  
@@ -503,7 +582,7 @@ index 13be4d8..4e0546b 100644
      if let Some(trailer_dict_data) = trailer_dict.map(|d| d.data()) {
          (
              xref_map,
-@@ -262,6 +297,14 @@ impl XRef {
+@@ -262,6 +294,14 @@ impl XRef {
          repaired: bool,
          password: &[u8],
      ) -> Result<Self, XRefError> {
@@ -518,7 +597,7 @@ index 13be4d8..4e0546b 100644
          // The trailer can only be resolved once the xref exists.
          let trailer_data = TrailerData::dummy();
  
-@@ -273,6 +316,7 @@ impl XRef {
+@@ -273,6 +313,7 @@ impl XRef {
              metadata: Arc::new(Metadata::default()),
              trailer_data,
              password: password.to_vec(),
@@ -526,7 +605,7 @@ index 13be4d8..4e0546b 100644
          })));
  
          // Read the trailer twice so the catalog can be in an encrypted object stream.
-@@ -395,6 +439,43 @@ impl XRef {
+@@ -395,6 +436,43 @@ impl XRef {
          self.trailer_data().root_ref
      }
  
@@ -570,7 +649,7 @@ index 13be4d8..4e0546b 100644
      /// Whether the PDF has optional content groups.
      pub fn has_optional_content_groups(&self) -> bool {
          match &self.0 {
-@@ -643,6 +724,7 @@ struct SomeRepr {
+@@ -643,6 +721,7 @@ struct SomeRepr {
      decryptor: Option<Arc<Decryptor>>,
      has_ocgs: bool,
      password: Vec<u8>,
