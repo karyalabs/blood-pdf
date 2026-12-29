@@ -2,7 +2,9 @@
 //! fonts and its images and says what to draw; everything from there to the pixels, or to the page's text, is here,
 //! and so are the fields of forms and the comments, also changing them, and what a form does by itself. See README.md for what it
 //! showed.
+mod attached;
 mod blend;
+mod copier;
 mod draw;
 mod edits;
 mod field;
@@ -11,15 +13,18 @@ mod form;
 mod look;
 mod marks;
 mod markup;
+mod newfile;
 mod ops;
 mod px;
 mod raster;
 mod said;
 mod scale;
+mod rights;
 mod script;
 #[cfg(feature = "signatures")]
 pub mod sign;
 mod seal;
+mod shrink;
 mod stroke;
 mod typeset;
 mod work;
@@ -38,11 +43,14 @@ mod fields;
 mod navigate;
 
 pub use annotate::{Annotation, AnnotationId, AnnotationKind, LineEnd};
+pub use attached::{Attachment, attachment, attachments};
 use draw::{Canvas, Draw, Shared};
 pub use edits::Edits;
 pub use fields::{Field, FieldId, FieldKind, FieldValue, Request, Submit, SubmitFormat};
 pub use file::EditError;
 pub use form::fields;
+pub use newfile::{Detail, NewFile, Pick};
+pub use rights::{permissions, print_copy};
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::kurbo::{self, Affine};
 use hayro_interpret::{Context, InterpreterCache, InterpreterSettings, RenderContent, TransformExt, interpret_page};
