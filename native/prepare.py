@@ -29,7 +29,7 @@ for full, sha in CRATES.items():
             subprocess.run(["patch", "-p1", "-s", "-i", patch], cwd=source, check=True)
         manifest = source / "Cargo.toml"
         # Only the package that is built has a say in this.
-        text = manifest.read_text().replace('resolver = "2"\n', "")
+        text = manifest.read_text().replace('resolver = "2"\n', "").replace("[package]\n", "[package]\npublish = false\n", 1)
         for other in CRATES:
             other = other.rsplit("-", 1)[0]
             text = text.replace(f"[dependencies.{other}]\n", f'[dependencies.{other}]\npath = "../{other}"\n')

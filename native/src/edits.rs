@@ -36,11 +36,23 @@ impl<'a> Edits<'a> {
     /// and nothing else, and are stopped when they take too long.
     pub fn with_scripts(pdf: &'a Pdf, settings: &InterpreterSettings, now: f64) -> Result<Self, EditError> {
         let mut e = Self::new(pdf, settings)?;
-        let mut work = Work::new(pdf, Some(now), e.update.title());
-        work.open(&mut e.update);
-        e.work = Some(work);
+        e.begin(now, true);
         Ok(e)
     }
+
+    /// Puts the form's scripts to work, and with `open` those for the moment a document is opened.
+    pub fn begin(&mut self, now: f64, open: bool) {
+        let mut work = Work::new(self.pdf, Some(now), self.update.title());
+        if open {
+            work.open(&mut self.update);
+        }
+        self.work = Some(work);
+    }
+
+    pub fn has_begun(&self) -> bool { self.work.is_some() }
+
+    /// Whether a copy would differ from the file.
+    pub fn is_changed(&self) -> bool { !(self.update.is_empty() && self.pages.is_empty()) }
 
     fn work(&mut self) -> (&mut Work<'a>, &mut Update<'a>) {
         let pdf = self.pdf;
@@ -184,7 +196,7 @@ impl<'a> Edits<'a> {
     /// A copy of the file with the changes: the original byte for byte, and what changed after it.
     /// Encrypted like the original, if that is.
     pub fn save(&self) -> Result<Vec<u8>, EditError> {
-        if self.update.is_empty() && self.pages.is_empty() {
+        if !self.is_changed() {
             return Ok(self.pdf.data().as_ref().to_vec());
         }
         let mut update = self.update.clone();

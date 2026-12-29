@@ -36,13 +36,23 @@ with a 95% interval; below 1 is faster:
   forms ask for the same things, send the same data and end with the same values. The interpreter passes the tables of `script/js_tests.blood`, 298
   expressions with the answers of Node 22 among them. It adds 0.28 MB to a program that fills in forms (feature `scripts`, on by default).
   Drawing takes the same time as without it (first draw 1.00, in a pass of its own); opening takes 6% longer, a few microseconds in most files.
+- **Signatures** (`src/sign/`, feature `signatures`, off by default): checks them and signs, with the checks and the words of `sign/`. On 167
+  files, 55 of them from the tests of pyHanko, pypdf and others, the answers are the Blood engine's to the letter, but for P-521 keys, which only this one knows. It also tells what was added to an encrypted file after
+  signing, which the Blood engine leaves open. `tools/check_signatures.py`, given the example below, finds the same as pyHanko and pdfsig, and
+  `tools/wycheproof.py native` runs 1,349 vectors for RSA. The curves, RSA's arithmetic, digests and ciphers are the RustCrypto project's; the paddings
+  of RSA, certificates and envelopes are read here. Our part has not been audited.
+  110,000 altered copies of signed files and key files crashed nothing, and none whose signed part had changed came out as sound. Checking adds 0.50 MB
+  to a program that draws, against 0.17 with the Blood engine; checking and signing add 0.49 MB to one that fills in forms.
+
+- **Links and the outline** of 1,240 files, on the first 20 pages of each, are those of the Blood engine to a hundredth of a point, and so are the
+  page labels. Titles, authors and dates differ in 4 files with a damaged end or header, where hayro reads only whole dates or finds one entry more.
 
 These are numbers from a virtual machine, for a decision and not for quoting.
 
 ## What is missing
 
 Pictures as stamps; undo; saving changes to files that are encrypted or whose end is damaged;
-editing pages, signatures, redaction and the rest of what `render/` does; letters of fields and comments that neither their font nor Helvetica has,
+editing pages, redaction and the rest of what `render/` does; letters of fields and comments that neither their font nor Helvetica has,
 which stay blank; drawing on
 several threads; system fonts for text without one (hayro brings its own); overprint; knockout groups. In the text, right-to-left lines stay in the
 order they are drawn in, accents drawn apart from their letter stay apart, and boxes have the same height in every font.
@@ -57,6 +67,7 @@ python3 bench/run.py --engines blood,hayro,pdfium,native --per-source 5 --rounds
 
 In `native/`, `cargo run --release --example said -- 1 FILE` prints the text of a page, and `--example form -- FILE` lists fields and comments,
 and fills in a field, with the form's scripts, when a name, a value and a file for the copy follow.
+`cargo run --release --features signatures --example signatures -- FILE 0 signatures` checks signatures, and `FILE 1 sign OUT KEY` signs.
 
 The patch blends CMYK from the 16 full mixes of ink, as `render/color.blood` does, works out a few colors of a CMYK profile without preparing a table for all,
 leaves sRGB pictures as they are, makes very large scans smaller while they are still single bits, passes on how far each letter

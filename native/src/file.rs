@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 /// Why a change was not made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditError {
+    /// Something in it is nested too deep or too large to go through.
+    TooLarge,
     /// The field or annotation takes no such change, or is not there.
     Refused,
     /// The document has no page with that number.
@@ -38,9 +40,9 @@ pub fn name(d: &Dict<'_>, key: &str) -> Vec<u8> { d.get::<Name<'_>>(key).map_or(
 pub fn text(d: &Dict<'_>, key: &str) -> Option<String> { d.get::<PdfString<'_>>(key).map(|s| words(s.as_bytes())) }
 
 /// Text on one line.
-pub fn line(d: &Dict<'_>, key: &str) -> String {
-    text(d, key).unwrap_or_default().replace(|c| c < ' ', " ").trim().to_owned()
-}
+pub fn line(d: &Dict<'_>, key: &str) -> String { one_line(&text(d, key).unwrap_or_default()) }
+
+pub fn one_line(s: &str) -> String { s.replace(|c| c < ' ', " ").trim().to_owned() }
 
 /// The box between two opposite corners, unless it is empty.
 pub fn sound_box(d: &Dict<'_>, key: &str) -> Option<Rect> {
@@ -414,6 +416,9 @@ fn last_table(data: &[u8]) -> Option<(usize, bool)> {
     let rest = data.get(before..)?;
     Some((before, !rest[rest.iter().position(|c| !c.is_ascii_whitespace())?..].starts_with(b"xref")))
 }
+
+/// The document's properties, unless the end of the file is damaged.
+pub fn info_dict(pdf: &Pdf) -> Option<Dict<'_>> { follow(pdf, pdf.xref().trailer()?.get_ref("Info")?) }
 
 /// The dictionary `r` refers to.
 pub fn follow<'a>(pdf: &'a Pdf, r: ObjRef) -> Option<Dict<'a>> { pdf.xref().get::<Dict<'a>>(r.into()) }

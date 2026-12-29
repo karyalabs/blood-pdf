@@ -114,6 +114,8 @@ impl Writer {
 
 /// What goes when content was taken out of a document for good, and no copy of it may stay.
 pub trait Clean<'a> {
+    /// Leaves out what must not be copied at all. Called once, before anything else.
+    fn begin(&self, c: &mut Copier<'a>);
     /// Whether entry `key` of `owner` stays. Asked for each one that is copied.
     fn keeps(&self, owner: &Dict<'a>, key: &[u8]) -> bool;
     /// The resources of `owner`, a form, a pattern or a Type 3 font, cut down to what it uses. `None` to copy them as they are.
