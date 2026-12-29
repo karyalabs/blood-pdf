@@ -75,6 +75,24 @@ your own build with AVX2. GitHub builds them: raise the version in `rust/Cargo.t
 Blood keeps compiled objects and knows a Clang only by the script it was given, so it can reuse objects that another Clang made. Before a release,
 start with an empty `.blood` folder and point `BLOOD_OBJ_CACHE` at a new one.
 
+### The engine in Rust
+
+The same archive has the engine in Rust (`native/`), with the changed hayro crates in place. The feature `rust-engine` of `blood-pdf` and
+`blood-pdf-gpui` takes it instead of the libraries in `lib`; the calls stay the same. In a checkout, run `python3 native/prepare.py` once before
+building with it. It does not yet change the words and pictures of a page or put pictures on it as stamps, and answers `Unsupported` for that.
+
+It is compiled along with your app, so your app's profile decides how fast it is: at `opt-level = "s"` it takes about twice as long as at 3. To
+keep the app small and the pages fast, set the level for these crates alone:
+
+```toml
+[profile.release.package]
+blood-pdf-native.opt-level = 3
+hayro-interpret.opt-level = 3
+hayro-syntax.opt-level = 3
+hayro-font.opt-level = 3
+hayro-jpeg2000.opt-level = 3
+```
+
 ## Testing a target
 
 `tools/platforms/smoke.c` draws files through the C interface and prints a hash and a time for each page; `smoke.mjs` does the same for
