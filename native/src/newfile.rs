@@ -1,7 +1,7 @@
 //! New files made of pages of others: reorder, delete, turn, insert, extract, split and merge, with attachments, details, the
 //! outline and passwords. As `render/assemble.blood` does.
 use crate::attached::{Enclosed, enclosed};
-use crate::copier::{Clean, Copier, MAX_NODES, NEW_ROOT, PAGE_TREE, Writer, number_pairs, page_id, root, stays_in_clean_page, stays_in_clean_root, string_at};
+use crate::copier::{Clean, Copier, MAX_NODES, NEW_ROOT, PAGE_TREE, Writer, number_pairs, page_id, root, stays_in_clean_page, stays_in_clean_root, string_at, is_locked, lock_of};
 use crate::file::{EditError, deflated, follow, name, number, put_hex, put_name, put_text, words};
 use crate::look::annotations;
 use crate::marks::pdf_date;
@@ -219,7 +219,7 @@ impl<'a> NewFile<'a> {
         self
     }
 
-    /// Compresses everything again and leaves out thumbnails. Loses nothing that shows.
+    /// Compresses everything again, cuts fonts down to the letters that show, and leaves out thumbnails. Loses nothing that shows.
     pub fn smaller(mut self) -> Self {
         self.smaller = true;
         self
@@ -258,6 +258,13 @@ impl<'a> NewFile<'a> {
             Lock::Open => None,
             Lock::Fresh { user, owner, rights } => Some(rights::fresh(user, owner, *rights)?),
         };
+        // Attachments that are still encrypted stay so only with the same encryption, and with a key that goes for all objects.
+        let holds = |d: &&'a Pdf| std::ptr::eq(*d, self.docs[0]) && matches!(self.lock, Lock::Same) && lock_of(d).is_some_and(|l| number(&l, "V") == Some(5.0));
+        for (i, d) in self.docs.iter().enumerate().filter(|(_, d)| is_locked(d) && !holds(d)) {
+            if (0..enclosed(d).len()).any(|f| !self.left_out.contains(&(i, f))) {
+                return Err(EditError::Refused);
+            }
+        }
         let (seal, lock, id) = lock.map_or((None, None, None), |(seal, text, id)| (Some(seal), Some(text), id));
         let mut w = Writer::new(NEW_ROOT + 1 + self.objects.len() as u32, seal, if self.smaller { 9 } else { 6 });
         for (num, text, body) in &self.objects {
@@ -355,6 +362,11 @@ impl<'a> NewFile<'a> {
         }
         if first.len() != pdf.pages().len() {
             leave_pages(&mut c, &root, &first);
+        }
+        if self.smaller {
+            let mut pages: Vec<usize> = first.keys().copied().collect();
+            pages.sort_unstable();
+            c.cut_fonts(&pages, w.level);
         }
         let mut files = enclosed(pdf);
         for (_, index) in self.left_out.iter().filter(|l| l.0 == d) {

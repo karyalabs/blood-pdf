@@ -1,9 +1,10 @@
 //! Puts a new file together from parts of others, as `render/assemble.blood` and `render/newfile.blood` do: only what the pages taken still need is copied, so what
 //! was deleted is gone from the file. [`Writer`] is the new file, [`Copier`] one document that is taken from.
-use crate::file::{EditError, Table, deflated, follow, name, put_dict, put_ids, put_literal, put_name, put_stream, put_table};
+use crate::file::{EditError, Table, deflated, follow, name, put_ids, put_literal, put_name, put_stream, put_table, put_value};
+use crate::letters::{Fewer, id, tagged};
 use crate::seal::Seal;
 use crate::shrink::repacked;
-use hayro_interpret::hayro_syntax::Pdf;
+use hayro_interpret::hayro_syntax::{Filter, Pdf};
 use hayro_interpret::hayro_syntax::crypto::{md5, sha256};
 use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, ObjRef, Object, ObjectIdentifier, Stream, String as PdfString};
 use std::cell::OnceCell;
@@ -140,6 +141,8 @@ pub struct Copier<'a> {
     pub clean: Option<Rc<dyn Clean<'a> + 'a>>,
     /// Compress streams again that are compressed already.
     pub smaller: bool,
+    /// Fonts cut down to the letters that show.
+    pub fewer: Fewer,
     /// The new number of each object, and 0 for those that are left out.
     map: HashMap<ObjectIdentifier, u32>,
     /// Objects that something refers to and that are still to be copied.
@@ -155,7 +158,7 @@ impl<'a> Copier<'a> {
     pub fn new(pdf: &'a Pdf, main: bool, clean: Option<Rc<dyn Clean<'a> + 'a>>, smaller: bool) -> Self {
         let pages = (0..pdf.pages().len()).filter_map(|i| Some((page_id(pdf, i)?, i))).collect();
         let (map, renamed) = (HashMap::new(), HashMap::new());
-        Self { pdf, main, clean, smaller, map, queue: vec![], renamed, depth: 0, pages, places: OnceCell::new() }
+        Self { pdf, main, clean, smaller, fewer: Fewer::default(), map, queue: vec![], renamed, depth: 0, pages, places: OnceCell::new() }
     }
 
     /// Never copies object `r`: what refers to it says `null` instead, and lists go without it.
@@ -253,8 +256,20 @@ impl<'a> Copier<'a> {
         // Later documents and cleaned ones bring no names for places, so what leads to one by name has to say where it is.
         let by_name = !self.main || self.clean.is_some();
         let leads = by_name && name(d, "S") == b"GoTo";
+        let tag = self.fewer.tags.get(&id(d)).cloned();
         for (key, v) in d.entries() {
             let key = &key[..];
+            if let Some(tag) = &tag {
+                // These list the letters, and may be left out.
+                if key == b"CharSet" || key == b"CIDSet" {
+                    continue;
+                }
+                if key == b"BaseFont" || key == b"FontName" {
+                    put_name(out, key);
+                    put_name(out, &tagged(&name(d, &String::from_utf8_lossy(key)), tag));
+                    continue;
+                }
+            }
             if drop.contains(&key) {
                 continue;
             }
@@ -292,7 +307,11 @@ impl<'a> Copier<'a> {
     /// Copies a stream as object `num`. Returns the number of one just like it when there is one already.
     fn stream(&mut self, w: &mut Writer, s: &Stream<'a>, num: u32) -> u32 {
         let mut out = vec![];
-        if let Some(made) = repacked(s, self.smaller, w.level) {
+        if is_locked(self.pdf) && s.filters().first() == Some(&Filter::Crypt) {
+            self.entries_at(w, &mut out, s.dict(), Some(s), &[b"Length"], 0);
+            return w.put_stream(num, &out, s.sealed_data().to_vec());
+        }
+        if let Some(made) = self.fewer.programs.remove(&s.obj_id()).or_else(|| repacked(s, self.smaller, w.level)) {
             self.entries_at(w, &mut out, s.dict(), Some(s), made.drop, 0);
             out.extend(made.entries);
             return w.put_stream(num, &out, made.data);
@@ -426,6 +445,9 @@ fn pairs<'a, K>(top: &Dict<'a>, list: &str, key: impl Fn(Object<'a>) -> Option<K
     out
 }
 
+/// Whether the attachments, and nothing else, need a password that was not given.
+pub fn is_locked(pdf: &Pdf) -> bool { pdf.xref().decryptor().is_some_and(|d| d.is_locked()) }
+
 /// The dictionary that says how a file is encrypted, with its strings as they are.
 pub fn lock_of<'a>(pdf: &'a Pdf) -> Option<Dict<'a>> {
     use hayro_interpret::hayro_syntax::object::FromBytes;
@@ -433,9 +455,23 @@ pub fn lock_of<'a>(pdf: &'a Pdf) -> Option<Dict<'a>> {
     Dict::from_bytes(pdf.xref().trailer()?.get::<Dict<'a>>("Encrypt")?.data())
 }
 
-pub fn lock_text(lock: &Dict<'_>) -> Vec<u8> {
+/// Writes the encryption dictionary. What it refers to goes into it, as the new file has nothing with those numbers.
+pub fn lock_text(pdf: &Pdf, lock: &Dict<'_>) -> Vec<u8> {
+    fn put<'a>(pdf: &'a Pdf, out: &mut Vec<u8>, d: &Dict<'a>, depth: usize) {
+        out.extend(b"<<");
+        for (key, v) in d.entries().filter(|_| depth < 8) {
+            put_name(out, &key);
+            out.push(b' ');
+            match Copier::follow(pdf, &v) {
+                Some(Object::Dict(d)) => put(pdf, out, &d, depth + 1),
+                Some(o) if v.as_obj_ref().is_some() => put_value(out, &MaybeRef::NotRef(o), 0),
+                _ => put_value(out, &v, 0),
+            }
+        }
+        out.extend(b">>");
+    }
     let mut out = vec![];
-    put_dict(&mut out, Some(lock), &[], 0);
+    put(pdf, &mut out, lock, 0);
     out
 }
 

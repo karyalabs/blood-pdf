@@ -1,9 +1,9 @@
 //! Files that a document carries: those attached to the whole of it, and those pinned to a page. As in `render/attach.blood`.
-use crate::copier::{Copier, name_pairs, root};
+use crate::copier::{Copier, is_locked, name_pairs, root};
 use crate::file::{line, name, number, plain, text, words};
 use crate::look::annotations;
 use crate::marks::iso_date;
-use hayro_interpret::hayro_syntax::Pdf;
+use hayro_interpret::hayro_syntax::{Filter, Pdf};
 use hayro_interpret::hayro_syntax::object::{Dict, MaybeRef, ObjRef, Object, Stream};
 use std::collections::HashSet;
 
@@ -81,8 +81,9 @@ pub fn attachments(pdf: &Pdf) -> Vec<Attachment> {
     enclosed(pdf).into_iter().map(each).collect()
 }
 
-/// The bytes of file `index` of [`attachments`].
+/// The bytes of file `index` of [`attachments`]. `None` too when only they are encrypted and the password was not given.
 pub fn attachment(pdf: &Pdf, index: usize) -> Option<Vec<u8>> {
     let one = enclosed(pdf).into_iter().nth(index)?;
-    Some(stream_of(&one.spec)?.decoded().ok()?.into_owned())
+    let s = stream_of(&one.spec)?;
+    if is_locked(pdf) && s.filters().first() == Some(&Filter::Crypt) { None } else { Some(s.decoded().ok()?.into_owned()) }
 }

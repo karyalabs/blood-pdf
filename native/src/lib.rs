@@ -5,11 +5,13 @@
 mod attached;
 mod blend;
 mod copier;
+mod cut;
 mod draw;
 mod edits;
 mod field;
 mod file;
 mod form;
+mod letters;
 mod look;
 mod marks;
 mod markup;
