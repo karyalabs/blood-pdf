@@ -75,7 +75,7 @@ impl Seal {
 
     /// The bytes of a stream with these entries.
     pub fn stream(&mut self, id: ObjectIdentifier, entries: &[u8], data: Vec<u8>) -> Vec<u8> {
-        if entries.starts_with(b"/Type/XRef") || (self.with.plain_metadata() && has(entries, b"/Metadata")) {
+        if entries.starts_with(b"/Type/XRef") || (self.with.plain_metadata() && (has(entries, b"/Type/Metadata") || has(entries, b"/Type /Metadata"))) {
             return data;
         }
         self.encrypt(id, &data, false)
