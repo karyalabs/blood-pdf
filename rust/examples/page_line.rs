@@ -1,6 +1,6 @@
 //! Puts a line on every page: `page_line IN.pdf OUT.pdf PLACE TEXT [SIZE] [under]`, with a place of `top`, `top-left`, `bottom-right` and so on, or `watermark`.
 
-use blood_pdf::{Document, LinePlace, NewFile, PageLine};
+use karya_pdf::{Document, LinePlace, NewFile, PageLine};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

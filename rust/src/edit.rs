@@ -51,7 +51,7 @@ enum Lock { Same, Open, Fresh { user: String, owner: String, rights: Permissions
 ///
 /// ```no_run
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use blood_pdf::{Document, NewFile, Pick};
+/// use karya_pdf::{Document, NewFile, Pick};
 /// let doc = Document::open(std::fs::read("in.pdf")?)?;
 /// // The last page first and turned, then an empty page, then the others.
 /// let last = doc.page_count() - 1;

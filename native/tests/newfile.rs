@@ -1,5 +1,5 @@
 //! Puts new files together from pages of made-up ones, and reads them back.
-use blood_pdf_native::*;
+use karya_pdf_native::*;
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::Pdf;
 

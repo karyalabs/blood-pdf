@@ -1,6 +1,6 @@
 // Written by bindings/generate.py from the C header. Do not edit.
 
-package bloodpdf
+package karyapdf
 
 // #include "pdfr.h"
 import "C"

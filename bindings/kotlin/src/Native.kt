@@ -1,5 +1,5 @@
 // Written by bindings/generate.py from the C header. Do not edit.
-package dev.karyalabs.bloodpdf
+package dev.karyalabs.karyapdf
 
 import java.nio.ByteBuffer
 

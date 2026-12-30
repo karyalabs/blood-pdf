@@ -2,7 +2,7 @@
 //!
 //! Prints what is different between two files, one line each, and ends with 1 if anything is. `--text` leaves out how the pages look.
 
-use blood_pdf::{compare, ChangeKind, CompareOptions, Document, Place, Source};
+use karya_pdf::{compare, ChangeKind, CompareOptions, Document, Place, Source};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

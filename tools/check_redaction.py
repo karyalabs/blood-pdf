@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tries to get back what `blood-pdf edit ... redact=` took out, with other programs.
+"""Tries to get back what `karya-pdf edit ... redact=` took out, with other programs.
 
-    blood build cli.main -o blood-pdf
+    blood build cli.main -o karya-pdf
     python3 tools/check_redaction.py [--every N] [--from K] FOLDER...
 
 On page 1 of each PDF a stretch of text, or the middle of a page without any, is taken out and not painted over. Then MuPDF and PDFium
@@ -175,7 +175,7 @@ def check(binary, path):
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("folders", nargs="+")
-    a.add_argument("--binary", default="./blood-pdf")
+    a.add_argument("--binary", default="./karya-pdf")
     a.add_argument("--every", type=int, default=1)
     a.add_argument("--from", type=int, default=0, dest="start")
     a = a.parse_args()

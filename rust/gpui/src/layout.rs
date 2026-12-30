@@ -1,7 +1,7 @@
 //! Where pages sit, in device pixels so that tiles land on the pixel grid. They sit in rows of one or two, and the rows in one
 //! scrolling column. Shown one row at a time, each row has a stretch of the column to itself, at least as high as the view.
 
-use blood_pdf::{Destination, Fit as Shown, Rect};
+use karya_pdf::{Destination, Fit as Shown, Rect};
 
 const GAP: f64 = 12.0;
 /// Between two pages of a row.

@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeSet, path::PathBuf};
 
-use blood_pdf::{NewFile, Pick};
+use karya_pdf::{NewFile, Pick};
 
 use super::*;
 

@@ -1,7 +1,7 @@
 //! Changes words on a page: `edit_lines IN OUT PAGE` lists the lines, and changes a few so that `tools/check_lines.py` can look at the result in other programs.
 //! `edit_lines IN OUT PAGE WAS TEXT` has the line that says WAS say TEXT.
 
-use blood_pdf::{Document, LineChange, TextLine};
+use karya_pdf::{Document, LineChange, TextLine};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

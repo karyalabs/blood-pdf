@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use blood_pdf::{Role as Part, Field, FieldKind, Link, PageText, Rect, Structure, Target};
+use karya_pdf::{Role as Part, Field, FieldKind, Link, PageText, Rect, Structure, Target};
 use gpui::{accesskit, div, prelude::*, px, AccessibleAction, AnyElement, App, Context, Role, Toggled, Window};
 
 use crate::{form::can_fill, view::PdfView};

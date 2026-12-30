@@ -42,9 +42,9 @@ FAMILY = {
     "hayro": "hayro", "pdfboss": "pdfboss", "pdfjs": "pdfjs", "apple-pdfkit": "apple", "apple-cg": "apple", "native": "hayro",
 }
 NAMES = {
-    "blood": "**blood-pdf**", "pdfium": "PDFium", "mupdf": "MuPDF", "poppler": "Poppler (Splash)", "poppler-cairo": "Poppler (Cairo)",
+    "blood": "**Karya PDF** (Blood)", "pdfium": "PDFium", "mupdf": "MuPDF", "poppler": "Poppler (Splash)", "poppler-cairo": "Poppler (Cairo)",
     "hayro": "hayro", "pdfboss": "pdfboss", "pdfjs": "pdf.js", "apple-pdfkit": "Apple PDFKit", "apple-cg": "Apple CoreGraphics",
-    "native": "`native/` (Rust)",
+    "native": "Karya PDF (Rust)",
 }
 ENGINES = [e for e in FAMILY if e != "native" and (MAC or not e.startswith("apple"))]
 # Our experiment in Rust, measured only when `--engines` names it.
@@ -827,7 +827,7 @@ def main():
     p.add_argument("--engines", default=",".join(ENGINES))
     p.add_argument("--files", type=pathlib.Path, help="a folder with PDFs of your own, instead of the pinned sources")
     p.add_argument("--per-source", type=int, default=25, help="0 takes every file")
-    p.add_argument("--seed", default="blood-pdf")
+    p.add_argument("--seed", default="blood-pdf")  # The former name: it decides which files are drawn.
     p.add_argument("--rounds", type=int, default=5)
     p.add_argument("--minutes", type=float, default=0, help="start no round after the third that would not end within this time")
     p.add_argument("--redraws", type=int, default=5)

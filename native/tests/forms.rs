@@ -1,5 +1,5 @@
 //! Forms that work by themselves: totals, checks, formats and buttons. These are the tests of `render/work.blood` and `scripts.blood`.
-use blood_pdf_native::*;
+use karya_pdf_native::*;
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::Pdf;
 

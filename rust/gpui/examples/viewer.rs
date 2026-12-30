@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use blood_pdf_gpui::{blood_pdf::{Engine, Request, Source}, actions, Across, Flow, Paper, CompareWords, PdfCompare, PdfEvent, PdfSidebar, PdfTabs, PdfTheme, PdfView, TabsEvent, Tool};
+use karya_pdf_gpui::{karya_pdf::{Engine, Request, Source}, actions, Across, Flow, Paper, CompareWords, PdfCompare, PdfEvent, PdfSidebar, PdfTabs, PdfTheme, PdfView, TabsEvent, Tool};
 use gpui::{
     div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyBinding, SharedString, Subscription, Task,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -20,7 +20,7 @@ struct Viewer {
     pdf: Entity<PdfView>,
     sidebar: Entity<PdfSidebar>,
     #[cfg(feature = "signatures")]
-    signatures: Entity<blood_pdf_gpui::PdfSignatures>,
+    signatures: Entity<karya_pdf_gpui::PdfSignatures>,
     path: PathBuf,
     file: SharedString,
     /// How saving went.
@@ -82,14 +82,14 @@ impl Viewer {
         #[cfg(feature = "signatures")]
         let signatures = {
             // More to trust than this computer does: a certificate in DER.
-            let more = std::env::var_os("BLOOD_PDF_TRUST").and_then(|path| std::fs::read(path).ok());
+            let more = std::env::var_os("KARYA_PDF_TRUST").and_then(|path| std::fs::read(path).ok());
             cx.new(|cx| match more {
                 Some(der) => {
-                    let mut trust = blood_pdf_gpui::blood_pdf::Trust::system();
+                    let mut trust = karya_pdf_gpui::karya_pdf::Trust::system();
                     trust.add(&der);
-                    blood_pdf_gpui::PdfSignatures::with_trust(pdf.clone(), trust, cx)
+                    karya_pdf_gpui::PdfSignatures::with_trust(pdf.clone(), trust, cx)
                 }
-                None => blood_pdf_gpui::PdfSignatures::new(pdf.clone(), cx),
+                None => karya_pdf_gpui::PdfSignatures::new(pdf.clone(), cx),
             })
         };
         Self {
@@ -298,7 +298,7 @@ fn main() {
     let name = |path: &PathBuf| SharedString::from(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
     let file = name(&path);
     gpui_platform::application().run(move |cx: &mut App| {
-        blood_pdf_gpui::init(cx);
+        karya_pdf_gpui::init(cx);
         cx.bind_keys([KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None), KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, Save, None), KeyBinding::new("n", actions::NextPage, Some("PdfPages")), KeyBinding::new("p", actions::PreviousPage, Some("PdfPages"))]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();

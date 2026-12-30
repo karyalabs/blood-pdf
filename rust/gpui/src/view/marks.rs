@@ -5,7 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use blood_pdf::{Annotation, AnnotationId, AnnotationKind, LineEnd};
+use karya_pdf::{Annotation, AnnotationId, AnnotationKind, LineEnd};
 use gpui::AnyElement;
 
 use super::*;
@@ -207,7 +207,7 @@ fn is_on(a: &Annotation, (x, y): (f32, f32), slack: f32) -> bool {
     a.points.iter().any(|s| s.windows(2).any(|w| off_line((x, y), w[0], w[1]) <= slack + a.width / 2.0))
 }
 
-fn is_handwritten(a: &Annotation) -> bool { a.subject == blood_pdf::HANDWRITTEN }
+fn is_handwritten(a: &Annotation) -> bool { a.subject == karya_pdf::HANDWRITTEN }
 
 /// The box of `a` after a drag. Signatures and pictures keep their shape.
 fn dragged_box(a: &Annotation, dx: f32, dy: f32, resize: bool) -> Rect {

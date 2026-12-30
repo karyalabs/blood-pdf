@@ -8,7 +8,7 @@ import (
 	"os"
 	"slices"
 
-	bloodpdf "github.com/karyalabs/blood-pdf/bindings/go"
+	karyapdf "github.com/karyalabs/karya-pdf/bindings/go"
 )
 
 func must[T any](value T, err error) T {
@@ -19,23 +19,23 @@ func must[T any](value T, err error) T {
 }
 
 func main() {
-	doc := must(bloodpdf.OpenFile(os.Args[1], nil))
+	doc := must(karyapdf.OpenFile(os.Args[1], nil))
 	defer doc.Close()
 	info, text, page := must(doc.Info()), must(doc.Text(0)), must(doc.Render(0, 2))
 	fmt.Printf("%d pages, title '%s', %d characters on page 1, %dx%d pixels\n", doc.PageCount(), info.Title, len(text.Chars), page.Rect.Dx(), page.Rect.Dy())
 	fields := must(doc.Fields(0))
 	fmt.Printf("%d links and %d fields on page 1, %d outline entries, %d page labels\n", len(must(doc.Links(0))), len(fields), len(must(doc.Outline())), len(must(doc.PageLabels())))
-	isText := func(f bloodpdf.Field) bool { return f.Kind == bloodpdf.TextField && f.ID != 0 }
+	isText := func(f karyapdf.Field) bool { return f.Kind == karyapdf.TextField && f.ID != 0 }
 	if at := slices.IndexFunc(fields, isText); at >= 0 {
 		name := fields[at].Name
 		if err := doc.SetText(fields[at], "Hi"); err != nil {
 			log.Fatal(err)
 		}
-		saved := must(must(bloodpdf.Open(must(doc.Save()), nil)).Fields(0))
-		at = slices.IndexFunc(saved, func(f bloodpdf.Field) bool { return f.Name == name })
+		saved := must(must(karyapdf.Open(must(doc.Save()), nil)).Fields(0))
+		at = slices.IndexFunc(saved, func(f karyapdf.Field) bool { return f.Name == name })
 		fmt.Printf("saved with '%s' in %s\n", saved[at].Value, name)
 	}
-	markdown, layers := must(doc.Export(0, 1, bloodpdf.Markdown)), must(doc.Layers())
+	markdown, layers := must(doc.Export(0, 1, karyapdf.Markdown)), must(doc.Layers())
 	if err := doc.TurnView(1); err != nil {
 		log.Fatal(err)
 	}

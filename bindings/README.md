@@ -8,7 +8,7 @@ and signatures, is in the lowest layer only.
 
 | Language | Folder | Reaches the engine through | Example |
 | --- | --- | --- | --- |
-| Python 3.9+ | `python/` | `ctypes`, no compiling and no dependencies | `BLOOD_PDF_LIB=../lib/linux-x64/libpdfrender.so python3 example.py FILE.pdf` |
+| Python 3.9+ | `python/` | `ctypes`, no compiling and no dependencies | `KARYA_PDF_LIB=../lib/linux-x64/libpdfrender.so python3 example.py FILE.pdf` |
 | Node 20+, Deno, Bun, browsers | `node/` | WebAssembly, one file for every system | `node example.mjs FILE.pdf` |
 | Go 1.21+ | `go/` | cgo | `LD_LIBRARY_PATH=../lib/linux-x64 go run ./example FILE.pdf` |
 | Swift 5.9+ (macOS, iOS) | `swift/` | the C header as a module | `swift run -Xlinker -L../lib/macos-arm64 -Xlinker -rpath -Xlinker "$PWD/../lib/macos-arm64" example FILE.pdf` |
@@ -35,13 +35,13 @@ Python on 30 corpus files on 2026-12-25. The examples also ran on two files in t
 `native.c` goes into one library with the JVM's names for the functions, which links the engine's:
 
 ```sh
-cc -O2 -fPIC -shared -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -Igo kotlin/native.c -o libbloodpdf.so -Llib/linux-x64 -lpdfrender -Wl,-rpath,'$ORIGIN'
+cc -O2 -fPIC -shared -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -Igo kotlin/native.c -o libkaryapdf.so -Llib/linux-x64 -lpdfrender -Wl,-rpath,'$ORIGIN'
 kotlinc kotlin/src/*.kt kotlin/Example.kt -include-runtime -d example.jar
-java -cp example.jar ExampleKt libbloodpdf.so FILE.pdf page1.png
+java -cp example.jar ExampleKt libkaryapdf.so FILE.pdf page1.png
 ```
 
 On Android, compile `native.c` with the NDK's `aarch64-linux-android28-clang` (no `-I` for the JVM needed), put both libraries in `jniLibs/arm64-v8a`,
-and call `System.loadLibrary("bloodpdf")` once.
+and call `System.loadLibrary("karyapdf")` once.
 
 ## Things to know
 

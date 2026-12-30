@@ -1,16 +1,16 @@
 //! This repository's engine, through the Rust crate that apps use.
-use blood_pdf::{Bitmap as Pixels, Document, Source};
+use karya_pdf::{Bitmap as Pixels, Document, Source};
 
 include!("../../common.rs");
 
-const NAME: &std::ffi::CStr = c"blood-pdf";
+const NAME: &std::ffi::CStr = c"karya-pdf";
 const VERSION: &std::ffi::CStr = match std::ffi::CStr::from_bytes_with_nul(concat!(env!("BENCH_COMMIT"), "\0").as_bytes()) {
     Ok(v) => v,
     Err(_) => c"?",
 };
 
 /// The runtime of the language, as PDFium's `FPDF_InitLibrary` and MuPDF's context.
-fn start() { blood_pdf::start() }
+fn start() { karya_pdf::start() }
 
 pub struct Doc {
     doc: Document,

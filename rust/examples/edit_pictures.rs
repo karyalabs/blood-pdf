@@ -1,7 +1,7 @@
 //! Changes a picture on a page, so that `tools/check_pictures.py` can look at the result in other programs:
 //! `edit_pictures IN OUT PAGE move|replace|delete`. It takes the largest one that fills less than half of the page, and says where it was and is.
 
-use blood_pdf::{Document, NewPicture, Rect};
+use karya_pdf::{Document, NewPicture, Rect};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

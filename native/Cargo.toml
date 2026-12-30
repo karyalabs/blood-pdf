@@ -1,10 +1,10 @@
 [package]
-name = "blood-pdf-native"
+name = "karya-pdf-native"
 version = "0.0.0"
 edition = "2024"
 publish = false
 license = "MIT"
-description = "The engine of blood-pdf in Rust: this project's way of drawing pages, behind hayro's PDF reader"
+description = "The engine of karya-pdf in Rust: this project's way of drawing pages, behind hayro's PDF reader"
 
 [dependencies]
 # `prepare.py` puts these there, with our changes.

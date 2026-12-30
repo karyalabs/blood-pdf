@@ -1,4 +1,4 @@
-//! Safe Rust API over the Blood PDF renderer.
+//! Karya PDF: reads, draws, fills in and edits PDFs, on any of several engines; see [`Engine`].
 
 mod annotate;
 mod compare;
@@ -682,7 +682,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_file_is_read_in_place() {
-        let path = std::env::temp_dir().join(format!("blood-pdf-{}.pdf", std::process::id()));
+        let path = std::env::temp_dir().join(format!("karya-pdf-{}.pdf", std::process::id()));
         std::fs::write(&path, sample()).unwrap();
         let (file, memory) = (Document::open(Source::file(&path).unwrap()).unwrap(), Document::open(sample()).unwrap());
         assert_eq!(file.text(0).unwrap().text, memory.text(0).unwrap().text);

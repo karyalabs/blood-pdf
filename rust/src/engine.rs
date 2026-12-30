@@ -64,15 +64,6 @@ pub(crate) enum Handle {
 }
 
 impl Handle {
-    pub fn engine(self) -> Engine {
-        match self {
-            #[cfg(feature = "rust-engine")]
-            Self::Rust(_) => Engine::Rust,
-            #[cfg(feature = "blood-engine")]
-            Self::Blood(_) => Engine::Blood,
-        }
-    }
-
     /// The number the engine knows it by, for a call that takes two of the same engine.
     pub fn number(self) -> u64 {
         match self {
@@ -96,7 +87,7 @@ impl Handle {
 }
 
 #[cfg(feature = "rust-engine")]
-use blood_pdf_native::engine::calls as rust;
+use karya_pdf_native::engine::calls as rust;
 
 /// Tells the engines about this thread, which has to come before any other call on it.
 pub(crate) fn enter_thread() {
@@ -120,7 +111,7 @@ pub(crate) unsafe fn open(engine: Engine, bytes: &[u8], password: &[u8]) -> Resu
     let (handle, code): (fn(u64) -> Handle, i64) = match engine {
         #[cfg(feature = "rust-engine")]
         Engine::Rust => {
-            blood_pdf_native::engine::fonts::look_with(crate::fonts::to_keep);
+            karya_pdf_native::engine::fonts::look_with(crate::fonts::to_keep);
             (Handle::Rust, unsafe { rust::pdfr_open(p, n, word, len, &mut h) })
         }
         #[cfg(feature = "blood-engine")]

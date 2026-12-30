@@ -66,7 +66,7 @@ def plain(xfdf):
     names = {}
     text = open(xfdf, encoding="utf-8").read()
     text = re.sub(r'(<(?:highlight|underline|squiggly|strikeout|line|polygon|polyline|ink) page="\d+") rect="[^"]*"', r"\1", text)
-    return re.sub(r"blood-pdf-\d+-\d+", lambda m: str(names.setdefault(m[0], len(names))), text).split("\n")
+    return re.sub(r"karya-pdf-\d+-\d+", lambda m: str(names.setdefault(m[0], len(names))), text).split("\n")
 
 
 def check(path):

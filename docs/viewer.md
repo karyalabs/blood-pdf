@@ -6,12 +6,12 @@ A window of its own, written in Blood on `pkg/ui`, without Rust or GPUI.
 
 ```sh
 blood pkg fetch
-blood build viewer.main --strip-blame -o blood-pdf-viewer
-./blood-pdf-viewer /tmp/pdfs/vector.pdf
+blood build viewer.main --strip-blame -o karya-pdf-viewer
+./karya-pdf-viewer /tmp/pdfs/vector.pdf
 ```
 
 On Linux, Blood 0.0.22 can't build `pkg/ui` as a dependency of another project, so use
-`tools/linux-viewer.sh BLOOD_CHECKOUT blood-pdf-viewer`. It needs Clang 19 (`BLOOD_CC=clang-19`),
+`tools/linux-viewer.sh BLOOD_CHECKOUT karya-pdf-viewer`. It needs Clang 19 (`BLOOD_CC=clang-19`),
 wgpu-native v29 in `/usr/local`, a Vulkan driver, and the packages
 [`pkg/ui` lists](https://github.com/anomalyco/blood/blob/v0.0.22/pkg/ui/README.md).
 
@@ -45,5 +45,5 @@ Web and mail links open in the system's own programs, and the window shows an ad
 What you fill in is saved to a new file next to the original, such as `form (filled).pdf`; the original is never changed.
 Closing the window with its own button saves that copy too, if there is something new in it. Closing with Ctrl and `W` warns first.
 A file opens where you last left it. The viewer keeps a fingerprint of the file for that, not its name.
-Click the page number to type another, or a label such as `iv` when the document has its own. An encrypted file asks for its password; `BLOOD_PDF_PASSWORD` in
+Click the page number to type another, or a label such as `iv` when the document has its own. An encrypted file asks for its password; `KARYA_PDF_PASSWORD` in
 the environment answers for you.

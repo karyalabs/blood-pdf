@@ -65,7 +65,7 @@ fn compose(view: &mut PdfView, bounds: Bounds<Pixels>, window: &mut Window, cx: 
                 frames.push((at, if round { at.size.width.min(at.size.height) / 2.0 } else { px(0.0) }, color, filled));
             }
             Sketch::Path { page, points, color } => {
-                let spot = |p: &(f32, f32)| place(view.layout.area_spot(page, blood_pdf::Rect { x0: p.0, y0: p.1, x1: p.0, y1: p.1 })).origin;
+                let spot = |p: &(f32, f32)| place(view.layout.area_spot(page, karya_pdf::Rect { x0: p.0, y0: p.1, x1: p.0, y1: p.1 })).origin;
                 paths.push((points.iter().map(spot).collect(), color));
             }
         }

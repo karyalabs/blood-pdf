@@ -1,5 +1,5 @@
 // example FILE.pdf [OUT.ppm]: prints what the file says about itself, draws page 1, and fills in its first text field.
-import BloodPDF
+import KaryaPDF
 import Foundation
 
 let doc = try Document(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))

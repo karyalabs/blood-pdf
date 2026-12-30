@@ -1,6 +1,6 @@
 //! Links, the outline, page labels and properties of small files. The cases are those of `render/navigate_tests.blood` and
 //! `render/about_tests.blood`.
-use blood_pdf_native::*;
+use karya_pdf_native::*;
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::hayro_syntax::object::{Dict, Object};
 

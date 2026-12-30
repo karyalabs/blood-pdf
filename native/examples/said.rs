@@ -1,5 +1,5 @@
 //! Prints what the first pages of files say: `said PAGES FILE...`
-use blood_pdf_native::{Cache, page_text};
+use karya_pdf_native::{Cache, page_text};
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::Pdf;
 

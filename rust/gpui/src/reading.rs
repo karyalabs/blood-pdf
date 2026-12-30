@@ -2,7 +2,7 @@
 
 use std::{collections::{BTreeMap, HashSet}, ops::Range, sync::Arc};
 
-use blood_pdf::{find_with, Document, Error, Link, Rect, Role as Part, Structure, Style, Tile};
+use karya_pdf::{find_with, Document, Error, Link, Rect, Role as Part, Structure, Style, Tile};
 use gpui::{
     canvas, div, img, list, prelude::*, px, relative, AnyElement, Context, FontStyle, FontWeight, HighlightStyle, InteractiveText, ListAlignment, ListOffset,
     ListState, Pixels, RenderImage, Role, SharedString, StyledText, UnderlineStyle, Window,

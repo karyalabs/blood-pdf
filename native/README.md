@@ -99,7 +99,7 @@ In `native/`, `cargo run --release --example said -- 1 FILE` prints the text of 
 and fills in a field, with the form's scripts, when a name, a value and a file for the copy follow. `cargo run --release --features signatures --example signatures -- FILE 0 signatures` checks signatures, and `FILE 1 sign OUT KEY` signs.
 For redaction, build the example `redact` and run
 `python3 tools/check_redaction.py --binary native/target/release/examples/redact FOLDER`. `--example edit -- OUT FILE 1-3` writes a new file from pages, with
-the words of `blood-pdf edit`, and `python3 tools/check_edits.py --binary native/target/release/examples/edit FOLDER` checks such files.
+the words of `karya-pdf edit`, and `python3 tools/check_edits.py --binary native/target/release/examples/edit FOLDER` checks such files.
 
 The patch of hayro-interpret blends CMYK from the 16 full mixes of ink, as `render/color.blood` does, works out a few colors of a CMYK profile without preparing a table for all,
 leaves sRGB pictures as they are, makes very large scans smaller while they are still single bits, passes on how far each letter

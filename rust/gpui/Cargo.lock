@@ -667,55 +667,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blood-pdf"
-version = "0.0.7"
-dependencies = [
- "blood-pdf-native",
- "harfrust 0.12.0",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "objc2-vision",
- "rustls-native-certs",
- "windows 0.62.2",
-]
-
-[[package]]
-name = "blood-pdf-gpui"
-version = "0.0.7"
-dependencies = [
- "blood-pdf",
- "futures-channel",
- "gpui",
- "gpui_platform",
- "image",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "blood-pdf-native"
-version = "0.0.0"
-dependencies = [
- "aes",
- "cbc",
- "des",
- "ed25519-dalek",
- "getrandom 0.4.4",
- "hayro-font",
- "hayro-interpret",
- "hayro-syntax",
- "miniz_oxide 0.8.9",
- "p256",
- "p384",
- "p521",
- "pbkdf2",
- "rc2",
- "rsa",
- "rustc-hash 2.1.5",
- "sha1",
- "sha2",
-]
-
-[[package]]
 name = "borsh"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3231,6 +3182,55 @@ dependencies = [
  "futures-util",
  "tokio",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "karya-pdf"
+version = "0.0.8"
+dependencies = [
+ "harfrust 0.12.0",
+ "karya-pdf-native",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-vision",
+ "rustls-native-certs",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "karya-pdf-gpui"
+version = "0.0.8"
+dependencies = [
+ "futures-channel",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "karya-pdf",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "karya-pdf-native"
+version = "0.0.0"
+dependencies = [
+ "aes",
+ "cbc",
+ "des",
+ "ed25519-dalek",
+ "getrandom 0.4.4",
+ "hayro-font",
+ "hayro-interpret",
+ "hayro-syntax",
+ "miniz_oxide 0.8.9",
+ "p256",
+ "p384",
+ "p521",
+ "pbkdf2",
+ "rc2",
+ "rsa",
+ "rustc-hash 2.1.5",
+ "sha1",
+ "sha2",
 ]
 
 [[package]]

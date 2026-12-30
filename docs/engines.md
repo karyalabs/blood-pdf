@@ -16,13 +16,13 @@ the apps on top name none, unless they want to choose.
 For one engine only, turn the default features off, name it, and list the parts to keep:
 
 ```toml
-blood-pdf = { path = "blood-pdf/rust", default-features = false, features = ["rust-engine", "brotli", "scripts"] }
+karya-pdf = { path = "karya-pdf/rust", default-features = false, features = ["rust-engine", "brotli", "scripts"] }
 ```
 
 Without any engine the crate does not compile, and says so. With both, which costs the size of both, the program chooses while it runs:
 
 ```rust
-use blood_pdf::{Document, Engine};
+use karya_pdf::{Document, Engine};
 
 Engine::Blood.choose();                                    // for what is opened from now on; the Rust engine otherwise
 let doc = Document::open(bytes)?;
@@ -42,7 +42,7 @@ keep the app small and the pages fast, set the level for these crates alone:
 
 ```toml
 [profile.release.package]
-blood-pdf-native.opt-level = 3
+karya-pdf-native.opt-level = 3
 hayro-interpret.opt-level = 3
 hayro-syntax.opt-level = 3
 hayro-font.opt-level = 3

@@ -1,12 +1,12 @@
-"""Reads and draws PDFs with the Blood PDF engine.
+"""Reads and draws PDFs with the Karya PDF engine.
 
-    import blood_pdf
-    with blood_pdf.open("paper.pdf") as doc:
+    import karya_pdf
+    with karya_pdf.open("paper.pdf") as doc:
         page = doc.render(0, scale=2)      # page.rgba, page.width, page.height
         print(doc.text(0).text)
 
 Pages count from 0. Positions are in points from the top left corner of the page as shown.
-The shared library comes from `BLOOD_PDF_LIB`, or lies next to this file. A document may be used from any thread, one call at a
+The shared library comes from `KARYA_PDF_LIB`, or lies next to this file. A document may be used from any thread, one call at a
 time; open the file again to draw on several threads at once, which Python's lock does not hold up.
 """
 import ctypes, dataclasses, datetime, functools, os, pathlib, struct, sys, threading
@@ -227,7 +227,7 @@ class _Reader:
 @functools.lru_cache(None)
 def _native():
     name = {"win32": "pdfrender.dll", "darwin": "libpdfrender.dylib"}.get(sys.platform, "libpdfrender.so")
-    return Native(ctypes.CDLL(os.environ.get("BLOOD_PDF_LIB") or str(pathlib.Path(__file__).with_name(name))))
+    return Native(ctypes.CDLL(os.environ.get("KARYA_PDF_LIB") or str(pathlib.Path(__file__).with_name(name))))
 
 
 @functools.lru_cache(None)
@@ -439,7 +439,7 @@ class Document:
 class NewFile:
     """Puts a new file together from pages of others: merges, splits, reorders and turns them.
 
-        new = blood_pdf.NewFile()
+        new = karya_pdf.NewFile()
         new.add(first)
         new.add(second, pages=[2, 0], turn=1)
         pathlib.Path("out.pdf").write_bytes(new.save())

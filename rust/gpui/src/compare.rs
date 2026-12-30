@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use blood_pdf::{compare, Change, ChangeKind, CompareOptions, Comparison, Place, Rect, Version};
+use karya_pdf::{compare, Change, ChangeKind, CompareOptions, Comparison, Place, Rect, Version};
 use gpui::{
     div, prelude::*, px, uniform_list, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Role, ScrollStrategy, SharedString,
     Subscription, Task, UniformListScrollHandle, Window,
@@ -95,7 +95,7 @@ enum Work {
 /// ```no_run
 /// # fn f(old: Vec<u8>, new: Vec<u8>, window: &mut gpui::Window, cx: &mut gpui::App) {
 /// use gpui::AppContext as _;
-/// use blood_pdf_gpui::{PdfCompare, PdfView};
+/// use karya_pdf_gpui::{PdfCompare, PdfView};
 /// let old = cx.new(|cx| PdfView::new(old, window, cx));
 /// let new = cx.new(|cx| PdfView::new(new, window, cx));
 /// let compare = cx.new(|cx| PdfCompare::new(old, new, cx));

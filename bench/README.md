@@ -16,7 +16,7 @@ takes all of them, and `--files FOLDER` takes yours.
 
 | Engine | Version | How it is built | How it is used |
 | --- | --- | --- | --- |
-| blood-pdf | this commit | The library that the Rust crate's own release build makes, for speed and size alike | `Document::open`, `render` |
+| Karya PDF (Blood) | this commit | The library that the Rust crate's own release build makes, for speed and size alike | `Document::open`, `render` |
 | PDFium | chromium/8230 | The [release builds](https://github.com/bblanchon/pdfium-binaries) most programs use, no JavaScript, no XFA | Page, annotations and form fields, as Chrome's viewer; the page stays loaded for a redraw |
 | MuPDF | 1.28.7 | From source, `make build=release` | `fz_run_page` as `mutool draw`; a redraw goes through a display list as in its viewer |
 | Poppler (Splash) | 26.12.0 | conda-forge's release build | One `SplashOutputDev` for the document, settings of `pdftoppm` |
@@ -54,7 +54,7 @@ commercial engines (Foxit, Apryse, Adobe), whose licenses or builds we can't put
 | --- | --- | --- |
 | Open | The file's bytes are in memory | The number of pages and the size of page 1 are known |
 | First draw | that | The pixels of page 1 are there. Fonts and images are read for the first time |
-| Open and first draw together | also counts the library's own start (`FPDF_InitLibrary`, a MuPDF context, `blood_pdf::start`) | what a person waits for |
+| Open and first draw together | also counts the library's own start (`FPDF_InitLibrary`, a MuPDF context, `karya_pdf::start`) | what a person waits for |
 | The same in a running program | A process that has drawn another file three times opens this one | The pixels of page 1 are there. Without what an engine or the system does once per process, which on a Mac is much for some |
 | Draw again | Page 1 is drawn once more in the same process | the middle of 5. **Caches make this number small; it says how zooming and scrolling back feel, not how fast an engine draws** |
 | Whole document | The process has the bytes | Every page, up to the 50th, is drawn once |

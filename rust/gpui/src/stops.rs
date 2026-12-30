@@ -1,6 +1,6 @@
 //! Reaching links and fields with the keyboard: Tab goes from one to the next, Enter follows a link.
 
-use blood_pdf::{Field, Rect, Target};
+use karya_pdf::{Field, Rect, Target};
 use gpui::{div, prelude::*, px, AnyElement, Context, FocusHandle, Role, SharedString, Window};
 
 use crate::{form::can_fill, view::PdfView, words::may_open};
@@ -29,7 +29,7 @@ impl Next {
 }
 
 /// The links of a page and, unless `read_only`, its fields, in the order Tab takes them.
-fn stops(doc: &blood_pdf::Document, page: usize, read_only: bool) -> Vec<Next> {
+fn stops(doc: &karya_pdf::Document, page: usize, read_only: bool) -> Vec<Next> {
     let links = doc.links(page).unwrap_or_default().into_iter().enumerate();
     let mut out: Vec<Next> = links
         .filter(|(_, l)| l.target != Target::Nothing && !l.areas.is_empty())

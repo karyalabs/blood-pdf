@@ -29,7 +29,7 @@ priv fn signing(a: Vec<str>) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.
         return .Some(sign_file(a) catch { e => {
             std.sys.Stdio.eprintln(match e {
                 .Malformed => "The certificate file is damaged, or not one.",
-                .Password => "The certificate file needs its password in BLOOD_PDF_KEY_PASSWORD.",
+                .Password => "The certificate file needs its password in KARYA_PDF_KEY_PASSWORD.",
                 .Unsupported { what } => "Cannot sign: $what",
             })
             1
@@ -37,7 +37,7 @@ priv fn signing(a: Vec<str>) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.
     }
     if a.len() != 3 || a[2] != "signatures" { return .None }
     let data = std.sys.Fs.read(a[0]) catch { _ => { std.sys.Stdio.eprintln("read failed"); return .Some(1) } }
-    let password = std.bytes.of_str(std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? "")
+    let password = std.bytes.of_str(std.sys.Env.var("KARYA_PDF_PASSWORD") ?? "")
     .Some(print_signatures(data.view_of(), password.view_of()) catch { e => { std.sys.Stdio.eprintln(pdf.format_pdf_error(e)); 1 } })
 }
 
@@ -69,8 +69,8 @@ priv fn sign_file(a: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Cl
             _ => fail .Unsupported { what: "option ${a[i]}" },
         }
     }
-    let who = pdfsign.Signer.open(key.view_of(), more.view_of(), std.sys.Env.var("BLOOD_PDF_KEY_PASSWORD") ?? "")?
-    let password = std.bytes.of_str(std.sys.Env.var("BLOOD_PDF_PASSWORD") ?? "")
+    let who = pdfsign.Signer.open(key.view_of(), more.view_of(), std.sys.Env.var("KARYA_PDF_KEY_PASSWORD") ?? "")?
+    let password = std.bytes.of_str(std.sys.Env.var("KARYA_PDF_PASSWORD") ?? "")
     let doc = pdfrender.Document.open_with(data.view_of(), password.view_of()) catch { e => fail .Unsupported { what: pdf.format_pdf_error(e) } }
     let out = pdfsign.sign(mut doc, data.view_of(), who, wish, std.time.wall_ns() / 1_000_000_000)?
     std.sys.Fs.write(a[3], out) catch { _ => fail .Unsupported { what: "cannot write ${a[3]}" } }

@@ -39,8 +39,8 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 name = "bench-native"
 version = "0.0.0"
 dependencies = [
- "blood-pdf-native",
  "hayro-interpret",
+ "karya-pdf-native",
 ]
 
 [[package]]
@@ -48,15 +48,6 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
-
-[[package]]
-name = "blood-pdf-native"
-version = "0.0.0"
-dependencies = [
- "hayro-font",
- "hayro-interpret",
- "rustc-hash",
-]
 
 [[package]]
 name = "brotli"
@@ -154,8 +145,6 @@ dependencies = [
 [[package]]
 name = "hayro-font"
 version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7280853684e279fa21a972f6d7da39df7a4833a055c27fa5af95412b721a6c08"
 dependencies = [
  "bitflags",
  "hayro-cmap",
@@ -211,8 +200,6 @@ checksum = "bc2d80da85f31c3fdc0366431f44cfd645a9da1e242ed1f4a61f213d9765660f"
 [[package]]
 name = "hayro-syntax"
 version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c55fe29b7de834c2dd0f248c06ac6f2d67e6943ddfecfc409bdba7d58fdc4f9e"
 dependencies = [
  "hayro-ccitt",
  "hayro-jbig2",
@@ -223,6 +210,17 @@ dependencies = [
  "smallvec",
  "zlib-rs",
  "zune-jpeg",
+]
+
+[[package]]
+name = "karya-pdf-native"
+version = "0.0.0"
+dependencies = [
+ "hayro-font",
+ "hayro-interpret",
+ "hayro-syntax",
+ "miniz_oxide",
+ "rustc-hash",
 ]
 
 [[package]]

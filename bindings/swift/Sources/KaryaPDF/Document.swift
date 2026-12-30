@@ -1,4 +1,4 @@
-import CBloodPDF
+import CKaryaPDF
 import Foundation
 #if canImport(CoreGraphics)
 import CoreGraphics

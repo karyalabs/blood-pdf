@@ -1,4 +1,4 @@
-// Reads and draws PDFs with the Blood PDF engine, compiled to WebAssembly: one file for Node, Deno, Bun and browsers on any
+// Reads and draws PDFs with the Karya PDF engine, compiled to WebAssembly: one file for Node, Deno, Bun and browsers on any
 // processor, with nothing to compile on the machine it runs on.
 //
 //     import { load } from "./index.mjs";
@@ -100,7 +100,7 @@ async function systemFonts() {
 
 /** Compiles the engine once. `wasm` is its bytes, a Response, a URL or a WebAssembly.Module; without it the file next to this one. */
 export async function load(wasm) {
-  if (wasm === undefined) wasm = (isNode && process.env.BLOOD_PDF_WASM) || new URL("./pdfrender.wasm", import.meta.url);
+  if (wasm === undefined) wasm = (isNode && process.env.KARYA_PDF_WASM) || new URL("./pdfrender.wasm", import.meta.url);
   if (isNode && (typeof wasm === "string" || (wasm instanceof URL && wasm.protocol === "file:"))) wasm = await (await import("node:fs/promises")).readFile(wasm);
   else if (typeof wasm === "string" || wasm instanceof URL) wasm = await fetch(wasm);
   if (typeof Response !== "undefined" && wasm instanceof Response) wasm = await wasm.arrayBuffer();

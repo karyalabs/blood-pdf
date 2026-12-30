@@ -2,7 +2,7 @@
 """Compares the text of page 1 of every corpus file with what PDFium, MuPDF and pdftotext read.
 
     pip install pypdfium2 pymupdf rapidfuzz
-    python3 tools/compare_text.py --bin ./blood-pdf --out text.json
+    python3 tools/compare_text.py --bin ./karya-pdf --out text.json
 
 No reader is taken for the truth. For each file and each reader it reports
 - words: the share of the words that at least two of the OTHER readers have and this one has too
@@ -73,7 +73,7 @@ def main():
         return child(sys.argv[2], sys.argv[3], int(sys.argv[4]))
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--root", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent.parent / "corpus")
-    p.add_argument("--bin", default="./blood-pdf")
+    p.add_argument("--bin", default="./karya-pdf")
     p.add_argument("--page", type=int, default=1)
     p.add_argument("--timeout", type=float, default=20)
     p.add_argument("--out")

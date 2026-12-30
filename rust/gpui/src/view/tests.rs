@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use super::*;
-use blood_pdf::{Annotation, AnnotationKind, Request};
+use karya_pdf::{Annotation, AnnotationKind, Request};
 use gpui::{point, size, Modifiers, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
 
 /// A PDF with a page for each of `pages`: its content and its annotations. Pages are 200 by 200 points and have Helvetica
@@ -692,7 +692,7 @@ fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
     cx.run_until_parked();
 }
 
-fn marks(view: &Entity<PdfView>, cx: &mut VisualTestContext, page: usize) -> Vec<blood_pdf::Annotation> {
+fn marks(view: &Entity<PdfView>, cx: &mut VisualTestContext, page: usize) -> Vec<karya_pdf::Annotation> {
     view.read_with(cx, |v, _| v.document().unwrap().annotations(page).unwrap())
 }
 
@@ -708,7 +708,7 @@ fn text_is_marked_by_dragging_over_it(cx: &mut TestAppContext) {
     let (from, to) = (on_page(&view, cx, 0, 9.0, 45.0), on_page(&view, cx, 0, 150.0, 75.0));
     drag(cx, from, to);
     let made = marks(&view, cx, 0);
-    assert_eq!((made.len(), made[0].kind, made[0].points.len()), (1, blood_pdf::AnnotationKind::Highlight, 2));
+    assert_eq!((made.len(), made[0].kind, made[0].points.len()), (1, karya_pdf::AnnotationKind::Highlight, 2));
     assert!(events.borrow().contains(&PdfEvent::Edited));
     view.read_with(cx, |v, _| assert!(v.is_edited() && !v.has_selection() && v.can_undo() == (true, false)));
     // A click picks it, and the key deletes it. Then that is undone.
@@ -948,7 +948,7 @@ fn measures_from_click_to_click(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let m = view.read_with(cx, |v, _| v.measurement().unwrap());
     assert!((m.length - 70.0 * 25.4 / 72.0).abs() < 0.01 && m.area.is_none() && m.scale.is_none());
-    let feet = blood_pdf::Scale {
+    let feet = karya_pdf::Scale {
         area: Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, name: "1 pt = 2 ft".into(), length: 2.0, length_unit: "ft".into(), surface: 4.0, surface_unit: "sq ft".into(),
     };
     view.update(cx, |v, cx| v.set_scale(Some(feet), cx));
@@ -997,7 +997,7 @@ fn pages_move_by_themselves(cx: &mut TestAppContext) {
 #[cfg(feature = "signatures")]
 #[gpui::test]
 fn signatures_are_checked_when_a_file_opens(cx: &mut TestAppContext) {
-    use blood_pdf::{SignOptions, Trust, Verdict};
+    use karya_pdf::{SignOptions, Trust, Verdict};
     let out = std::process::Command::new("openssl")
         .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "2", "-keyout", "-", "-subj", "/CN=Asha"])
         .output()
@@ -1028,12 +1028,12 @@ fn widths(view: &Entity<PdfView>, cx: &mut VisualTestContext) -> Vec<f64> {
 /// Four pages, 100, 110, 120 and 130 points wide.
 fn steps() -> Vec<u8> {
     let doc = Document::open(sample()).unwrap();
-    let mut file = blood_pdf::NewFile::new();
+    let mut file = karya_pdf::NewFile::new();
     for i in 0..4 { file = file.blank(100.0 + 10.0 * i as f64, 150.0); }
     // A document has to give the rest, and its own page goes again.
     let bytes = file.all(&doc).attach("notes.txt", "text/plain", "", *b"words").save().unwrap();
     let doc = Document::open(bytes).unwrap();
-    blood_pdf::NewFile::new().pages(&doc, 0..4).save().unwrap()
+    karya_pdf::NewFile::new().pages(&doc, 0..4).save().unwrap()
 }
 
 #[gpui::test]
@@ -1069,8 +1069,8 @@ fn pages_are_changed_and_changed_back(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_damaged_file_keeps_its_password_when_pages_change(cx: &mut TestAppContext) {
-    let doc = blood_pdf::Document::open(steps()).unwrap();
-    let mut file = blood_pdf::NewFile::new().all(&doc).lock("u", "o", blood_pdf::Permissions::ALL).save().unwrap();
+    let doc = karya_pdf::Document::open(steps()).unwrap();
+    let mut file = karya_pdf::NewFile::new().all(&doc).lock("u", "o", karya_pdf::Permissions::ALL).save().unwrap();
     file.truncate(file.windows(9).rposition(|w| w == b"startxref").unwrap());
     let (view, _, cx) = show(file, cx);
     cx.simulate_input("u");
@@ -1083,8 +1083,8 @@ fn a_damaged_file_keeps_its_password_when_pages_change(cx: &mut TestAppContext) 
     let now = view.read_with(cx, |v, _| v.document().unwrap().clone());
     assert_eq!(now.page_count(), count - 1);
     let saved = now.save().unwrap();
-    assert_eq!(blood_pdf::Document::open(saved.clone()).err(), Some(blood_pdf::Error::Locked));
-    assert_eq!(blood_pdf::Document::open_with_password(saved, "u").unwrap().page_count(), count - 1);
+    assert_eq!(karya_pdf::Document::open(saved.clone()).err(), Some(karya_pdf::Error::Locked));
+    assert_eq!(karya_pdf::Document::open_with_password(saved, "u").unwrap().page_count(), count - 1);
 }
 
 #[gpui::test]
@@ -1094,7 +1094,7 @@ fn what_was_filled_in_or_turned_stays_when_pages_change(cx: &mut TestAppContext)
     let (view, _, cx) = show(file, cx);
     let doc = view.read_with(cx, |v, _| v.document().unwrap().clone());
     let id = doc.fields(0).unwrap()[0].id.unwrap();
-    doc.set_field(id, blood_pdf::FieldValue::Text("kept".into())).unwrap();
+    doc.set_field(id, karya_pdf::FieldValue::Text("kept".into())).unwrap();
     view.update(cx, |v, cx| v.turn(1, cx));
     cx.run_until_parked();
     cx.update(|window, cx| view.update(cx, |v, cx| v.move_pages(&[0], 2, window, cx)));
@@ -1169,11 +1169,11 @@ fn files_are_dropped_on_the_sidebar(cx: &mut TestAppContext) {
     let (side, cx) = cx.add_window_view(|_, cx| PdfSidebar::new(view.clone(), cx));
     cx.simulate_resize(size(px(200.0), px(900.0)));
     cx.run_until_parked();
-    let folder = std::env::temp_dir().join(format!("blood-pdf-drop-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("karya-pdf-drop-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let (two, text) = (folder.join("two.pdf"), folder.join("table.csv"));
     let doc = Document::open(steps()).unwrap();
-    std::fs::write(&two, blood_pdf::NewFile::new().pages(&doc, [3, 2]).save().unwrap()).unwrap();
+    std::fs::write(&two, karya_pdf::NewFile::new().pages(&doc, [3, 2]).save().unwrap()).unwrap();
     std::fs::write(&text, "1,2").unwrap();
     let second = point(px(100.0), px(82.0 + 186.0 + 90.0));
     drop_files(cx, second, &[&two]);
@@ -1197,12 +1197,12 @@ fn files_are_dropped_on_the_sidebar(cx: &mut TestAppContext) {
 fn annotations_stay_when_pages_change(cx: &mut TestAppContext) {
     let (view, _, cx) = show(steps(), cx);
     let doc = view.read_with(cx, |v, _| v.document().unwrap().clone());
-    let note = blood_pdf::Annotation::new(blood_pdf::AnnotationKind::Rectangle, Rect { x0: 10.0, y0: 10.0, x1: 40.0, y1: 40.0 });
+    let note = karya_pdf::Annotation::new(karya_pdf::AnnotationKind::Rectangle, Rect { x0: 10.0, y0: 10.0, x1: 40.0, y1: 40.0 });
     doc.add_annotation(0, &note).unwrap();
     cx.update(|window, cx| view.update(cx, |v, cx| v.move_pages(&[0], 4, window, cx)));
     cx.run_until_parked();
     let doc = view.read_with(cx, |v, _| v.document().unwrap().clone());
-    assert_eq!(doc.annotations(3).unwrap().iter().map(|a| a.kind).collect::<Vec<_>>(), [blood_pdf::AnnotationKind::Rectangle]);
+    assert_eq!(doc.annotations(3).unwrap().iter().map(|a| a.kind).collect::<Vec<_>>(), [karya_pdf::AnnotationKind::Rectangle]);
     assert!(doc.annotations(0).unwrap().is_empty());
 }
 
@@ -1267,7 +1267,7 @@ fn a_signature_is_drawn_and_put_on_the_page(cx: &mut TestAppContext) {
     click(cx, at);
     cx.run_until_parked();
     let made = marks(&view, cx, 0);
-    assert_eq!((made.len(), made[0].kind, made[0].author.as_str(), made[0].subject.as_str()), (1, blood_pdf::AnnotationKind::Ink, "Ada", blood_pdf::HANDWRITTEN));
+    assert_eq!((made.len(), made[0].kind, made[0].author.as_str(), made[0].subject.as_str()), (1, karya_pdf::AnnotationKind::Ink, "Ada", karya_pdf::HANDWRITTEN));
     let r = made[0].area;
     assert!(((r.x0 + r.x1) / 2.0 - 100.0).abs() < 1.0 && ((r.y0 + r.y1) / 2.0 - 50.0).abs() < 1.0 && r.x1 - r.x0 > 100.0, "{r:?}");
     // One click signs once. The next picks it, and its corner keeps its shape.
@@ -1300,17 +1300,17 @@ fn a_signature_is_typed_or_a_picture(cx: &mut TestAppContext) {
     click(cx, at);
     cx.simulate_input("Ada L");
     cx.run_until_parked();
-    if !blood_pdf::Handwritten::styles("Ada L").is_empty() {
+    if !karya_pdf::Handwritten::styles("Ada L").is_empty() {
         cx.simulate_keystrokes("enter");
         let (from, to) = (on_page(&view, cx, 0, 20.0, 20.0), on_page(&view, cx, 0, 120.0, 60.0));
         drag(cx, from, to);
         cx.run_until_parked();
         let made = marks(&view, cx, 0);
-        assert_eq!((made.len(), made[0].kind, made[0].subject.as_str()), (1, blood_pdf::AnnotationKind::Stamp, blood_pdf::HANDWRITTEN));
+        assert_eq!((made.len(), made[0].kind, made[0].subject.as_str()), (1, karya_pdf::AnnotationKind::Stamp, karya_pdf::HANDWRITTEN));
         assert!(made[0].area.x0 > 19.0 && made[0].area.x1 < 121.0);
     } else { cx.simulate_keystrokes("escape"); }
     // A picture of ink on paper, and a file that is none.
-    let photo = std::env::temp_dir().join(format!("blood-pdf-ink-{}.png", std::process::id()));
+    let photo = std::env::temp_dir().join(format!("karya-pdf-ink-{}.png", std::process::id()));
     let paper = image::RgbImage::from_fn(200, 100, |x, y| image::Rgb(if (50..150).contains(&x) && (45..55).contains(&y) { [20, 20, 90] } else { [220, 215, 205] }));
     paper.save(&photo).unwrap();
     view.update_in(cx, |v, window, cx| { v.show_handwriting(window, cx); v.read_picture(photo.clone(), cx) });
@@ -1529,8 +1529,8 @@ fn a_click_opens_a_line_and_enter_changes_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn comments_go_out_as_a_file_and_come_into_another_document(cx: &mut TestAppContext) {
     let (view, events, cx) = show(sample(), cx);
-    let area = blood_pdf::Rect { x0: 20.0, y0: 30.0, x1: 60.0, y1: 50.0 };
-    let note = blood_pdf::Annotation { text: "look".into(), ..blood_pdf::Annotation::new(blood_pdf::AnnotationKind::Rectangle, area) };
+    let area = karya_pdf::Rect { x0: 20.0, y0: 30.0, x1: 60.0, y1: 50.0 };
+    let note = karya_pdf::Annotation { text: "look".into(), ..karya_pdf::Annotation::new(karya_pdf::AnnotationKind::Rectangle, area) };
     // The file has what was only just added.
     view.update(cx, |v, cx| { v.add_annotation(0, note, cx); v.take_comments(cx); });
     cx.run_until_parked();
@@ -1546,7 +1546,7 @@ fn comments_go_out_as_a_file_and_come_into_another_document(cx: &mut TestAppCont
     assert!(view.read_with(cx, |v, _| v.is_edited() && v.can_undo().0 && v.comments()[0].1.text == "look"));
     view.update(cx, |v, cx| v.add_comments(b"something else".to_vec(), cx));
     cx.run_until_parked();
-    assert!(events.borrow().contains(&PdfEvent::NotAnnotated(blood_pdf::Error::Unreadable)));
+    assert!(events.borrow().contains(&PdfEvent::NotAnnotated(karya_pdf::Error::Unreadable)));
 }
 
 #[gpui::test]
@@ -1660,15 +1660,15 @@ fn a_file_takes_the_place_of_a_picture_and_keeps_its_shape(cx: &mut TestAppConte
 }
 
 /// Finds `Hello scan` in the middle of every picture, and counts how often it was asked.
-struct Seer(std::sync::atomic::AtomicUsize, Option<blood_pdf::ScanError>);
+struct Seer(std::sync::atomic::AtomicUsize, Option<karya_pdf::ScanError>);
 
-impl blood_pdf::ScanReader for Seer {
-    fn read(&self, picture: &blood_pdf::Bitmap, _: &[String], _: &std::sync::atomic::AtomicBool) -> Result<Vec<blood_pdf::ScannedLine>, blood_pdf::ScanError> {
+impl karya_pdf::ScanReader for Seer {
+    fn read(&self, picture: &karya_pdf::Bitmap, _: &[String], _: &std::sync::atomic::AtomicBool) -> Result<Vec<karya_pdf::ScannedLine>, karya_pdf::ScanError> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(e) = &self.1 { return Err(e.clone()); }
         let k = picture.width as f32 / 200.0;
-        let word = |text: &str, x0: f32, x1: f32| blood_pdf::ScannedWord { text: text.into(), area: Rect { x0: x0 * k, y0: 95.0 * k, x1: x1 * k, y1: 105.0 * k } };
-        Ok(vec![blood_pdf::ScannedLine { words: vec![word("Hello", 50.0, 90.0), word("scan", 100.0, 140.0)], begins: true }])
+        let word = |text: &str, x0: f32, x1: f32| karya_pdf::ScannedWord { text: text.into(), area: Rect { x0: x0 * k, y0: 95.0 * k, x1: x1 * k, y1: 105.0 * k } };
+        Ok(vec![karya_pdf::ScannedLine { words: vec![word("Hello", 50.0, 90.0), word("scan", 100.0, 140.0)], begins: true }])
     }
 }
 
@@ -1732,7 +1732,7 @@ fn all_scans_are_read_when_asked_and_the_search_takes_them_in(cx: &mut TestAppCo
     cx.run_until_parked();
     view.read_with(cx, |v, _| {
         assert_eq!((v.hit_count(), v.can_undo_pages(), v.can_keep_scanned_text()), (5, true, false));
-        let kept = blood_pdf::Document::open(v.document().unwrap().save().unwrap()).unwrap();
+        let kept = karya_pdf::Document::open(v.document().unwrap().save().unwrap()).unwrap();
         assert_eq!(kept.text(3).unwrap().text.trim(), "Hello scan");
     });
     assert!(cx.debug_bounds("keep-scans").is_none());
@@ -1741,7 +1741,7 @@ fn all_scans_are_read_when_asked_and_the_search_takes_them_in(cx: &mut TestAppCo
 #[gpui::test]
 fn without_a_reader_only_asking_says_so(cx: &mut TestAppContext) {
     let (view, _, cx) = show(scanned_pages(1), cx);
-    let seer = Arc::new(Seer(Default::default(), Some(blood_pdf::ScanError::NoReader)));
+    let seer = Arc::new(Seer(Default::default(), Some(karya_pdf::ScanError::NoReader)));
     view.update(cx, |v, cx| { v.set_scan_reader(Some(seer.clone()), cx); v.go_to_page(1, cx) });
     cx.run_until_parked();
     assert_eq!((seer.0.load(std::sync::atomic::Ordering::Relaxed), view.read_with(cx, |v, _| v.scan_hint())), (1, None));

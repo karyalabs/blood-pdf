@@ -1,5 +1,7 @@
 # Benchmark results
 
+Here **blood-pdf** is the Blood engine of Karya PDF, by the name the project had then.
+
 > **An ordinary Mac in use, not a lab.** The machine was not idle, so read these as what to expect in daily use, to within a few percent.
 >
 > - The load just before timing was 2.9, above the 1.5 that `bench/run.py` asks for, because macOS was indexing files and the check of the

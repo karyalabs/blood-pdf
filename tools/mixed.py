@@ -16,7 +16,7 @@ STEPS = ["open", "first draw", "draw again", "text"]
 def build(mix):
     # One after the other: Blood stops a build when another one of the same source starts.
     target = ROOT / f"rust/target/mixed-{mix}"
-    env = os.environ | {"BLOOD_PDF_MIX": mix, "CARGO_TARGET_DIR": str(target)}
+    env = os.environ | {"KARYA_PDF_MIX": mix, "CARGO_TARGET_DIR": str(target)}
     subprocess.run(["cargo", "build", "--release", "--quiet", "--example", "same"], cwd=ROOT / "rust", env=env, check=True)
     program = target / "release/examples/same"
     print(f"{program.stat().st_size:>9,}  bytes, {'mixed' if mix == '1' else 'all for speed'}")

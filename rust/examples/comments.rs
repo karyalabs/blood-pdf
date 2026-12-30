@@ -1,6 +1,6 @@
 //! Comments as a file: `comments export IN.pdf OUT.xfdf`, or `comments import IN.pdf IN.xfdf OUT.pdf`.
 
-use blood_pdf::Document;
+use karya_pdf::Document;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

@@ -1,4 +1,4 @@
-module CBloodPDF {
+module CKaryaPDF {
     header "pdfr.h"
     export *
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Checks files that `blood-pdf edit` writes against the originals, in three other programs.
+"""Checks files that `karya-pdf edit` writes against the originals, in three other programs.
 
-    blood build cli.main -o blood-pdf
+    blood build cli.main -o karya-pdf
     python3 tools/check_edits.py [--every N] FOLDER...
 
 Each PDF goes through every edit below. PDFium and MuPDF then draw pages of the original and of the new file, which have to match,
@@ -113,7 +113,7 @@ def check(binary, path):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("folders", nargs="+", type=pathlib.Path)
-    p.add_argument("--binary", default="./blood-pdf")
+    p.add_argument("--binary", default="./karya-pdf")
     p.add_argument("--every", type=int, default=1, help="take every Nth file")
     p.add_argument("--from", type=int, default=0, dest="first")
     a = p.parse_args()

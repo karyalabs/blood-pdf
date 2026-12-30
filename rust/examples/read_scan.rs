@@ -4,7 +4,7 @@
 
 use std::{sync::atomic::AtomicBool, time::Instant};
 
-use blood_pdf::{Document, NewFile, SystemReader};
+use karya_pdf::{Document, NewFile, SystemReader};
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();

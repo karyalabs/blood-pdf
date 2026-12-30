@@ -1,5 +1,7 @@
 # Plan
 
+The product is Karya PDF, called Blood PDF until 0.0.7: one library and viewer over several engines ([`engines.md`](engines.md)). This plan began with the first engine.
+
 Backend in Blood, two front ends: a standalone Blood viewer on `pkg/ui`, and the Rust crate
 for GPUI apps. Each phase ends with a corpus score: the pdf.js and PDFBox test PDFs, rendered
 by Poppler as reference, pixel difference and text match per file.
@@ -433,7 +435,7 @@ downward, a filter it does not know, a broken file); and one file is refused, si
 ### Taking content out for good
 
 `Document.redact` marks boxes on a page, and the new file is written without what lies under them: `pdfr_redact` in C, `NewFile::redact` in Rust,
-`blood-pdf edit OUT.pdf redact=PAGE:L,T,R,B FILE.pdf` on the command line, and boxes, selected text or all search results in the GPUI view. The
+`karya-pdf edit OUT.pdf redact=PAGE:L,T,R,B FILE.pdf` on the command line, and boxes, selected text or all search results in the GPUI view. The
 document that is open keeps its content.
 
 A marked page is drawn once with an eraser listening (`redact.blood`), which notes what each piece of the content stream puts under a box, and the
@@ -478,7 +480,7 @@ until something wants their data, which asks `unsealed` for it. The ciphers are 
 and that takes a decrypted copy of all of it (`unlock`), as does the copy for a printer. Revisions 2 to 6 of the standard method
 work, with the user's or the owner's password, and streams may name a crypt filter of their own.
 
-`Document.open_with`, `Document::open_with_password` in Rust and `BLOOD_PDF_PASSWORD` for the tools take
+`Document.open_with`, `Document::open_with_password` in Rust and `KARYA_PDF_PASSWORD` for the tools take
 the password. A missing or wrong one gives its own error, so a host can ask for it. Left out: files
 locked to certificates, passwords that need Unicode normalization (type them as they normalize).
 
@@ -494,7 +496,7 @@ nothing but signatures and data for checking was added later (or what a certifyi
 short RSA keys), someone trusted vouches for the signer, the time holds, and the certificate was not revoked. If one could not be made,
 the result is "unsure" and says which. So a signature whose file does not bring proof about revocation is never shown as valid.
 
-Trust and the time come from the host (`hosttrust/`): the system's certificates, and the files that `BLOOD_PDF_TRUST` names. Nothing is
+Trust and the time come from the host (`hosttrust/`): the system's certificates, and the files that `KARYA_PDF_TRUST` names. Nothing is
 asked over the network. RSA is in `sign/rsa.blood`, because Blood's `pkg/tls` has it only as TLS allows it; it passes the 1,349 Wycheproof
 vectors that `tools/wycheproof.py` runs. The elliptic curves P-256 and P-384 are Blood's own, and so are Ed25519 and the digests. None of
 this has been audited.
@@ -511,7 +513,7 @@ crate does the first with its feature `signatures`; a caller of C says whom it t
 In the GPUI view it is an element of its own, `PdfSignatures`, which the host puts above the pages.
 
 `tools/check_signatures.py` makes throwaway certificates and compares both directions with pyHanko and pdfsig: 28 files that pyHanko
-signed, changed and tampered with, and 20 that blood-pdf signed, among them encrypted, turned, compressed and already signed ones. Poppler 24.02 cannot check
+signed, changed and tampered with, and 20 that karya-pdf signed, among them encrypted, turned, compressed and already signed ones. Poppler 24.02 cannot check
 Ed25519, and pyHanko calls a note added later a forbidden change where we say "unsure".
 
 6,000 randomly altered copies of signed files and key files crashed nothing, and no signature whose signed part had changed came out as
@@ -544,7 +546,7 @@ it, and one that asks to be printed only opens the panel. `details.blood` lists 
 whole words only.
 
 `last.blood` opens a file where it was last left. It keeps a fingerprint of the file, a page and a height for the last 500 files, never a
-name, in the folder each system has for such things (`~/.local/state/blood-pdf-viewer` on Linux). It is written when the window closes.
+name, in the folder each system has for such things (`~/.local/state/karya-pdf-viewer` on Linux). It is written when the window closes.
 
 A link in a file can name any program's address, so only `http`, `https` and `mailto` ones open. The address goes
 to the system's opener as one argument, never through a shell.
@@ -565,7 +567,7 @@ text at a time, with figures drawn from the page; its links, bold and italic wor
 
 ## Comparing two files
 
-`blood_pdf::compare` (`rust/src/compare.rs`) says what is different between two files. It is Rust and only uses what every host can call, so
+`karya_pdf::compare` (`rust/src/compare.rs`) says what is different between two files. It is Rust and only uses what every host can call, so
 the engine is no larger for it, and C and the Blood viewer do not have it. `PdfCompare` in `rust/gpui/src/compare.rs` shows two `PdfView`s
 side by side with a list of the differences; F8 and Shift+F8 go through them, and scrolling one version takes the other along, line by line.
 `cargo run --release --example compare -- OLD.pdf NEW.pdf` prints them, `cargo run --release --example viewer -- OLD.pdf NEW.pdf` in
@@ -591,7 +593,7 @@ take 0.6 s on four threads, and 8 s with the looks.
 
 ## GPUI view
 
-`rust/gpui` is a crate of its own, `blood-pdf-gpui`, so that `blood-pdf` stays free of GPUI. `PdfView` is a GPUI view that fills the
+`rust/gpui` is a crate of its own, `karya-pdf-gpui`, so that `karya-pdf` stays free of GPUI. `PdfView` is a GPUI view that fills the
 element it is put in: scrolling, zoom, selection and copy, search, links, Back, the password box, and filling in forms. `PdfSidebar` is a second view,
 for beside it: small pictures of the pages, the outline, the layers, the attached files, and what a search found (`sidebar.rs`). Pages are chosen in the list, also with Shift and Command or Control, and
 then deleted, turned, dragged to another place or taken out as a file, with undo (`view/pages.rs`). Files are put in or attached with buttons that
@@ -662,7 +664,7 @@ read one column after the other. `render/blocks.blood` then tells headings by si
 tables by pieces that stand under each other, and paragraphs by spacing, indents and short last lines.
 
 `Document.export` writes pages as plain text, Markdown or HTML, also from C (`pdfr_export`), Rust (`Document::export`) and the command line
-(`blood-pdf FILE 0 markdown`). Links keep only web, mail and phone addresses.
+(`karya-pdf FILE 0 markdown`). Links keep only web, mail and phone addresses.
 
 Left out for now: tables told by their ruling lines, headings that keep one level through a whole document without tags, images in
 the exported files, and the header cells that a cell of a tagged table names.

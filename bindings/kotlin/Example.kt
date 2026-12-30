@@ -1,6 +1,6 @@
 // Prints what a file says about itself and draws page 1, and fills in its first text field: LIBRARY FILE.pdf [OUT.png]
-import dev.karyalabs.bloodpdf.Document
-import dev.karyalabs.bloodpdf.FieldKind
+import dev.karyalabs.karyapdf.Document
+import dev.karyalabs.karyapdf.FieldKind
 import java.awt.image.BufferedImage
 import java.io.File
 import javax.imageio.ImageIO

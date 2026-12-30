@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 
-use blood_pdf::{NewPicture, PagePicture};
+use karya_pdf::{NewPicture, PagePicture};
 use image::{ImageDecoder, ImageReader};
 
 use super::{marks::Sketch, *};

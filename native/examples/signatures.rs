@@ -1,9 +1,9 @@
 //! Checks the signatures of a file, or signs it, with the arguments of the command line program (`cli/signing.blood`):
 //! `FILE PAGE signatures`, or `FILE PAGE sign OUT KEY [at=LEFT,TOP,RIGHT,BOTTOM] [field=NAME] [reason=TEXT] [place=TEXT] [permits=1|2|3] [certs=PEM]`.
-//! `BLOOD_PDF_TRUST` names files with certificates to trust, and `BLOOD_PDF_KEY_PASSWORD` and `BLOOD_PDF_PASSWORD` have the passwords. Unlike
+//! `KARYA_PDF_TRUST` names files with certificates to trust, and `KARYA_PDF_KEY_PASSWORD` and `KARYA_PDF_PASSWORD` have the passwords. Unlike
 //! that program it does not ask the system whom to trust.
-use blood_pdf_native::Rect;
-use blood_pdf_native::sign::{Outcome, Signer, Trust, Verdict, Wish, check, sign, time_text};
+use karya_pdf_native::Rect;
+use karya_pdf_native::sign::{Outcome, Signer, Trust, Verdict, Wish, check, sign, time_text};
 use hayro_interpret::hayro_syntax::Pdf;
 use std::process::ExitCode;
 
@@ -35,9 +35,9 @@ fn signed(args: &[String], now: i64) -> Result<(), String> {
             _ => return Err(odd()),
         }
     }
-    let refused = |e: blood_pdf_native::sign::Error| format!("Cannot sign: {}", e.refusal());
-    let who = Signer::open(&read(key)?, &more, &variable("BLOOD_PDF_KEY_PASSWORD")).map_err(refused)?;
-    let pdf = Pdf::new_with_password(read(file)?, &variable("BLOOD_PDF_PASSWORD")).map_err(|e| format!("Cannot sign: {e}"))?;
+    let refused = |e: karya_pdf_native::sign::Error| format!("Cannot sign: {}", e.refusal());
+    let who = Signer::open(&read(key)?, &more, &variable("KARYA_PDF_KEY_PASSWORD")).map_err(refused)?;
+    let pdf = Pdf::new_with_password(read(file)?, &variable("KARYA_PDF_PASSWORD")).map_err(|e| format!("Cannot sign: {e}"))?;
     let copy = sign(&pdf, &who, &w, now).map_err(refused)?;
     std::fs::write(out, copy).map_err(|_| format!("Cannot sign: cannot write {out}"))
 }
@@ -53,12 +53,12 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let size = data.len();
-    let pdf = match Pdf::new_with_password(data, &variable("BLOOD_PDF_PASSWORD")) {
+    let pdf = match Pdf::new_with_password(data, &variable("KARYA_PDF_PASSWORD")) {
         Ok(pdf) => pdf,
         Err(e) => return (eprintln!("{e}"), ExitCode::FAILURE).1,
     };
     let mut trust = Trust::new(now);
-    for path in variable("BLOOD_PDF_TRUST").split(':').filter(|p| !p.is_empty()) {
+    for path in variable("KARYA_PDF_TRUST").split(':').filter(|p| !p.is_empty()) {
         trust.add(&std::fs::read(path).unwrap_or_default());
     }
     let all = check(&pdf, &trust);

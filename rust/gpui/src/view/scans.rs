@@ -3,7 +3,7 @@
 
 use std::{collections::{HashSet, VecDeque}, sync::atomic::{AtomicBool, Ordering}};
 
-use blood_pdf::{NewFile, ScanError, ScanReader};
+use karya_pdf::{NewFile, ScanError, ScanReader};
 
 use crate::voices::own_language;
 
@@ -81,7 +81,7 @@ pub(super) struct Scanning {
 impl Default for Scanning {
     fn default() -> Self {
         #[cfg(all(feature = "scans", not(test)))]
-        let reader: Option<Arc<dyn ScanReader>> = Some(Arc::new(blood_pdf::SystemReader));
+        let reader: Option<Arc<dyn ScanReader>> = Some(Arc::new(karya_pdf::SystemReader));
         #[cfg(not(all(feature = "scans", not(test))))]
         let reader = None;
         Self {
@@ -216,7 +216,7 @@ impl PdfView {
             if doc.has_scanned_text(page) { return Outcome::Read(text(), true); }
             if !known.unwrap_or_else(|| doc.is_scan(page) == Ok(true)) { return Outcome::NoScan; }
             // The document may say what language it is in.
-            let of = |parts: blood_pdf::Structure| parts.parts.into_iter().map(|p| p.lang).find(|l| !l.is_empty());
+            let of = |parts: karya_pdf::Structure| parts.parts.into_iter().map(|p| p.lang).find(|l| !l.is_empty());
             let languages: Vec<String> = doc.structure(page).ok().and_then(of).into_iter().chain([own_language().to_string()]).filter(|l| !l.is_empty()).collect();
             let before = text().len();
             match doc.read_scan(page, &*reader, &languages, &stop) {

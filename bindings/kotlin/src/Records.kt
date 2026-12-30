@@ -1,4 +1,4 @@
-package dev.karyalabs.bloodpdf
+package dev.karyalabs.karyapdf
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
