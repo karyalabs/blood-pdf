@@ -3,7 +3,7 @@
 
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
-use blood_pdf::{Annotation, AnnotationKind, Handwritten};
+use karya_pdf::{Annotation, AnnotationKind, Handwritten};
 use gpui::{canvas, img, point, AnyElement, Bounds, PathBuilder, Point};
 use image::{ImageDecoder, ImageReader};
 

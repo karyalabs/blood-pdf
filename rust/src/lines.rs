@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use crate::{ffi, navigate::Reader, Document, Edit, Error, NOT_DONE, NO_ROOM};
+use crate::engine::{ffi, Handle};
+use crate::{navigate::Reader, Document, Edit, Error, NOT_DONE, NO_ROOM};
 
 /// What keeps a line from changing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +62,7 @@ pub enum LineChange {
 }
 
 /// `pdfr_change_line` or `pdfr_flow_line`.
-type Says = unsafe extern "C" fn(u64, *const u8, usize, u64, u64, *const u8, usize, *const u8, usize) -> i64;
+type Says = unsafe fn(Handle, *const u8, usize, u64, u64, *const u8, usize, *const u8, usize) -> i64;
 
 impl Document {
     /// The lines of text on `page`, for [`Document::change_line`].

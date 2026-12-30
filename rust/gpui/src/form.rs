@@ -2,7 +2,7 @@
 
 use std::{collections::VecDeque, sync::{Arc, Mutex, MutexGuard, PoisonError}};
 
-use blood_pdf::{AnnotationId, Document, Error, Field, FieldId, FieldKind, FieldValue, Rect, Request};
+use karya_pdf::{AnnotationId, Document, Error, Field, FieldId, FieldKind, FieldValue, Rect, Request};
 use gpui::{div, prelude::*, px, AnyElement, Context, Entity, Focusable, MouseButton, Subscription, Task, Window};
 
 use crate::{

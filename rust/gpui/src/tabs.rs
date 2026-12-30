@@ -259,8 +259,8 @@ mod tests {
     fn a_document_with_changes_is_not_closed_unasked(cx: &mut TestAppContext) {
         let (tabs, docs, events, cx) = show(cx);
         let ids: Vec<EntityId> = docs.iter().map(|d| d.entity_id()).collect();
-        let area = blood_pdf::Rect { x0: 20.0, y0: 30.0, x1: 60.0, y1: 50.0 };
-        docs[0].update(cx, |d, cx| d.add_annotation(0, blood_pdf::Annotation::new(blood_pdf::AnnotationKind::Rectangle, area), cx));
+        let area = karya_pdf::Rect { x0: 20.0, y0: 30.0, x1: 60.0, y1: 50.0 };
+        docs[0].update(cx, |d, cx| d.add_annotation(0, karya_pdf::Annotation::new(karya_pdf::AnnotationKind::Rectangle, area), cx));
         cx.run_until_parked();
         press("close-tab-0", cx);
         assert_eq!(events.borrow().as_slice(), [TabsEvent::CloseAsked(ids[0])]);

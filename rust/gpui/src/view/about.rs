@@ -1,6 +1,6 @@
 //! The box that says what the document is.
 
-use blood_pdf::FontInfo;
+use karya_pdf::FontInfo;
 use gpui::AnyElement;
 
 use super::*;

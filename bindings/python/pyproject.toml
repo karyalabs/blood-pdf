@@ -3,13 +3,13 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "blood-pdf"
+name = "karya-pdf"
 version = "0.0.1"
-description = "Reads and draws PDFs with the Blood PDF engine"
+description = "Reads and draws PDFs with the Karya PDF engine"
 requires-python = ">=3.9"
 
 [tool.setuptools]
-packages = ["blood_pdf"]
+packages = ["karya_pdf"]
 
 [tool.setuptools.package-data]
-blood_pdf = ["*.so", "*.dylib", "*.dll"]
+karya_pdf = ["*.so", "*.dylib", "*.dll"]

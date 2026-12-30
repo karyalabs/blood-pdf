@@ -1,4 +1,4 @@
-//! Links the Blood `pdfrender` package, and builds it first unless `BLOOD_PDF_LIB_DIR` names a folder that has it ready. That folder holds
+//! Links the Blood `pdfrender` package, and builds it first unless `KARYA_PDF_LIB_DIR` names a folder that has it ready. That folder holds
 //! the library itself or, like `bindings/lib`, one folder for each target by Blood's name for it. A folder `lib` of that kind beside `rust`,
 //! as in the archives of a release (`tools/library.sh`), is used without being named.
 //! Building needs `blood` on PATH (or BLOOD set to its path) and Clang 16+. `docs/platforms.md` has what each target needs.
@@ -74,7 +74,7 @@ fn build(out: &Path, root: &Path, source: &Path, target: &str, engine: &str, ext
         .args((env::var("PROFILE").unwrap() == "release").then_some("--strip-blame"))
         .args(extra)
         .status()
-        .expect("could not run `blood`; install it from https://github.com/anomalyco/blood, or set BLOOD_PDF_LIB_DIR to a folder with the library");
+        .expect("could not run `blood`; install it from https://github.com/anomalyco/blood, or set KARYA_PDF_LIB_DIR to a folder with the library");
     assert!(status.success(), "blood build pdfrender failed");
 }
 
@@ -149,11 +149,11 @@ fn copy_without(root: &Path, to: &Path, packages: &[String], left_out: &[&str]) 
 }
 
 fn main() {
-    // Cargo builds that engine itself.
-    if env::var_os("CARGO_FEATURE_RUST_ENGINE").is_some() { return println!("cargo:rerun-if-changed=build.rs"); }
+    // Cargo builds the engine in Rust itself.
+    if env::var_os("CARGO_FEATURE_BLOOD_ENGINE").is_none() { return println!("cargo:rerun-if-changed=build.rs"); }
     let target = env::var("TARGET").unwrap();
-    for name in ["BLOOD_PDF_LIB_DIR", "BLOOD", "BLOOD_CC", "BLOOD_CPU", "ANDROID_NDK_HOME", "MACOSX_DEPLOYMENT_TARGET"] { println!("cargo:rerun-if-env-changed={name}"); }
-    if let Some(dir) = env::var_os("BLOOD_PDF_LIB_DIR") {
+    for name in ["KARYA_PDF_LIB_DIR", "BLOOD", "BLOOD_CC", "BLOOD_CPU", "ANDROID_NDK_HOME", "MACOSX_DEPLOYMENT_TARGET"] { println!("cargo:rerun-if-env-changed={name}"); }
+    if let Some(dir) = env::var_os("KARYA_PDF_LIB_DIR") {
         let dir = PathBuf::from(dir);
         let own = dir.join(blood_target(&target));
         let dir = if own.is_dir() { own } else { dir };
@@ -179,10 +179,10 @@ fn main() {
     }
     let engine = if signatures { "pdfrender.cabi" } else { "pdfrender" };
     build(&out, &root, &source, &target, engine, &[]);
-    // Functions that take next to no time come from a second build, for size. BLOOD_PDF_MIX=0 leaves everything built for speed.
-    println!("cargo:rerun-if-env-changed=BLOOD_PDF_MIX");
+    // Functions that take next to no time come from a second build, for size. KARYA_PDF_MIX=0 leaves everything built for speed.
+    println!("cargo:rerun-if-env-changed=KARYA_PDF_MIX");
     let mixes = matches!(target.as_str(), "x86_64-unknown-linux-gnu" | "aarch64-apple-darwin") && env::var("PROFILE").unwrap() == "release";
-    if mixes && env::var("BLOOD_PDF_MIX").map_or(true, |v| v != "0") {
+    if mixes && env::var("KARYA_PDF_MIX").map_or(true, |v| v != "0") {
         let small = out.join("small");
         fs::create_dir_all(&small).unwrap();
         build(&small, &root, &source, &target, engine, &["--opt", "z"]);

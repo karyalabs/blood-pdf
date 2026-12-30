@@ -4,7 +4,7 @@ target/
 *.pdf
 __pycache__/
 corpus/
-/blood-pdf
+/karya-pdf
 bench/work/
 node_modules/
 /bindings/lib/

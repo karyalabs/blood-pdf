@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use blood_pdf::FindOptions;
+use karya_pdf::FindOptions;
 
 use crate::view::PdfWords;
 

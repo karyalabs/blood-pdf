@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use blood_pdf::{Break, Rect, Role, Structure};
+use karya_pdf::{Break, Rect, Role, Structure};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -155,7 +155,7 @@ fn language(text: &str, told: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blood_pdf::Part;
+    use karya_pdf::Part;
 
     fn part(role: Role, depth: usize, range: Range<usize>) -> Part { Part { role, depth, range, columns: 1, rows: 1, area: None, alt: String::new(), lang: String::new() } }
 

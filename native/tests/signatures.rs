@@ -1,7 +1,7 @@
 //! Signs a small file, reads it back, and breaks it. `tools/check_signatures.py` compares with other programs. Needs the `openssl` command.
 #![cfg(feature = "signatures")]
-use blood_pdf_native::sign::*;
-use blood_pdf_native::{Cache, Edits, FieldValue, Rect, fields, render};
+use karya_pdf_native::sign::*;
+use karya_pdf_native::{Cache, Edits, FieldValue, Rect, fields, render};
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::Pdf;
 use std::process::Command;

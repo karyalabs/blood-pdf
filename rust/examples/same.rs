@@ -20,7 +20,7 @@ fn main() {
                 best[i] = best[i].min(clock.elapsed().as_secs_f64() * 1e3);
                 clock = Instant::now();
             };
-            let doc = match blood_pdf::Document::open(data.clone()) {
+            let doc = match karya_pdf::Document::open(data.clone()) {
                 Ok(doc) => doc,
                 Err(e) => { out = format!("{e:?}"); break }
             };
@@ -33,7 +33,7 @@ fn main() {
             lap(3);
             let mut filled = 0;
             for id in doc.fields(0).into_iter().flatten().filter_map(|f| f.id) {
-                filled += usize::from(doc.set_field(id, blood_pdf::FieldValue::Text("Ab 1".into())).is_ok());
+                filled += usize::from(doc.set_field(id, karya_pdf::FieldValue::Text("Ab 1".into())).is_ok());
             }
             let saved = doc.save().map_or(0, |s| sum(&s));
             let pages = [first, second, doc.render(0, 1.0)].map(|p| p.map_or(0, |p| sum(&p.rgba)));

@@ -1,5 +1,5 @@
 //! Takes content out of small files, and looks for it in what comes out. Most are the tests of `render/redact_tests.blood`.
-use blood_pdf_native::*;
+use karya_pdf_native::*;
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::hayro_syntax::object::{Dict, MaybeRef, Number, Object};

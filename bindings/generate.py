@@ -74,7 +74,7 @@ def node(functions):
 
 
 def go(functions):
-    lines = [f"// {NOTE}", "", "package bloodpdf", "", "// #include \"pdfr.h\"", 'import "C"', 'import (', '\t"runtime"', '\t"unsafe"', ")", "",
+    lines = [f"// {NOTE}", "", "package karyapdf", "", "// #include \"pdfr.h\"", 'import "C"', 'import (', '\t"runtime"', '\t"unsafe"', ")", "",
              f"const trapped = {TRAPPED}", "", "// native runs one call on a thread the engine knows, and turns a trap into its own code.",
              "func native(call func() C.int64_t) int64 {", "\truntime.LockOSThread()", "\tdefer runtime.UnlockOSThread()", "\tC.blood_thread_enter()",
              "\tcode := int64(call())", "\tif code == 0 && C.blood_last_trap_code() != 0 {", "\t\treturn trapped", "\t}", "\treturn code", "}"]
@@ -91,7 +91,7 @@ def go(functions):
 
 
 def kotlin(functions):
-    lines = [f"// {NOTE}", "package dev.karyalabs.bloodpdf", "", "import java.nio.ByteBuffer", "",
+    lines = [f"// {NOTE}", "package dev.karyalabs.karyapdf", "", "import java.nio.ByteBuffer", "",
              "/** Buffers are direct; their lengths count elements, not bytes. */", "internal object Native {", f"    const val TRAPPED = {TRAPPED}L", ""]
     for name, args in functions:
         params = [f"{camel(a)}: ByteBuffer?, {camel(a)}Len: Long" if k == "slice" else f"{camel(a)}: ByteBuffer" if k == "out" else f"{camel(a)}: {KOTLIN[t]}" for k, a, t in args]
@@ -106,7 +106,7 @@ def jni(functions):
     for name, args in functions:
         params = [f"jobject {a}, jlong {a}_len" if k == "slice" else f"jobject {a}" if k == "out" else f"{JNI[t]} {a}" for k, a, t in args]
         passed = [f"at(env, {a}), (size_t){a}_len" if k == "slice" else f"at(env, {a})" if k == "out" else f"({t}){a}" for k, a, t in args]
-        lines += ["", f"JNIEXPORT jlong JNICALL Java_dev_karyalabs_bloodpdf_Native_{camel(name)}(JNIEnv *env, jclass type, {', '.join(params)}) {{",
+        lines += ["", f"JNIEXPORT jlong JNICALL Java_dev_karyalabs_karyapdf_Native_{camel(name)}(JNIEnv *env, jclass type, {', '.join(params)}) {{",
                   "    (void)env, (void)type;", "    blood_thread_enter();", f"    return checked(pdfr_{name}({', '.join(passed)}));", "}"]
     return "\n".join(lines) + "\n"
 
@@ -115,8 +115,8 @@ def main():
     header = pathlib.Path(sys.argv[1]).read_text()
     functions = parse(header)
     files = {
-        "go/pdfr.h": header, "swift/Sources/CBloodPDF/include/pdfr.h": header,
-        "python/blood_pdf/_native.py": python(functions), "node/native.mjs": node(functions), "go/native.go": go(functions),
+        "go/pdfr.h": header, "swift/Sources/CKaryaPDF/include/pdfr.h": header,
+        "python/karya_pdf/_native.py": python(functions), "node/native.mjs": node(functions), "go/native.go": go(functions),
         "kotlin/src/Native.kt": kotlin(functions), "kotlin/native.c": jni(functions),
     }
     for path, text in files.items():

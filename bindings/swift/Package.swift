@@ -5,12 +5,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "BloodPDF",
+    name: "KaryaPDF",
     platforms: [.macOS("15.0"), .iOS("17.0"), .macCatalyst("17.0"), .tvOS("17.0"), .visionOS("1.0")],
-    products: [.library(name: "BloodPDF", targets: ["BloodPDF"])],
+    products: [.library(name: "KaryaPDF", targets: ["KaryaPDF"])],
     targets: [
-        .target(name: "CBloodPDF"),
-        .target(name: "BloodPDF", dependencies: ["CBloodPDF"], linkerSettings: [.linkedLibrary("pdfrender")]),
-        .executableTarget(name: "example", dependencies: ["BloodPDF"]),
+        .target(name: "CKaryaPDF"),
+        .target(name: "KaryaPDF", dependencies: ["CKaryaPDF"], linkerSettings: [.linkedLibrary("pdfrender")]),
+        .executableTarget(name: "example", dependencies: ["KaryaPDF"]),
     ]
 )

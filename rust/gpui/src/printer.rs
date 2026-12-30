@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn the_file_goes_to_the_program_and_its_refusal_comes_back() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("blood-pdf-print-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("karya-pdf-print-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let program = |name: &str, script: &str| {
             let path = dir.join(name);

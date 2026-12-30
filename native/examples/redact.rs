@@ -1,6 +1,6 @@
-//! Takes what is in areas out of page 1 and saves a new file. The arguments are those of `blood-pdf edit`, so that
+//! Takes what is in areas out of page 1 and saves a new file. The arguments are those of `karya-pdf edit`, so that
 //! `tools/check_redaction.py --binary` runs with it: `redact edit OUT unlock cover=none redact=1:L,T,R,B FILE`.
-use blood_pdf_native::{NewFile, Rect};
+use karya_pdf_native::{NewFile, Rect};
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::Pdf;
 

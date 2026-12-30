@@ -131,7 +131,7 @@ or encryption.
 
 ## Speed
 
-`blood-pdf FILE PAGE SCALE time RUNS` prints the best time to open a file, to draw a page for the first time and to
+`karya-pdf FILE PAGE SCALE time RUNS` prints the best time to open a file, to draw a page for the first time and to
 draw it again. Drawn again on a 4-core Linux VM, before and after the rasterizer of our own, with hayro 0.10 on the
 same VM:
 
@@ -300,7 +300,7 @@ writes the files; only the pages of the last one are real.
 How this was measured, and what to be careful about:
 
 - Each number is the best of 5 runs in one process (3 for hayro), and that process ran twice. Files were in the system's cache, so no disk is in it.
-- Ours is `blood-pdf FILE PAGE 1 time 5`, and opening includes mapping the file. PDFium (pypdfium2 5.15.2) and MuPDF (PyMuPDF 2.3) open the path
+- Ours is `karya-pdf FILE PAGE 1 time 5`, and opening includes mapping the file. PDFium (pypdfium2 5.15.2) and MuPDF (PyMuPDF 2.3) open the path
   themselves and are called through their Python packages, PDFium by its C functions. The Python process is part of their memory. hayro 0.10 is a Rust
   program that reads the whole file first, which is not in the time (4 ms for the first file, 250 for the scans) but is in the memory.
 - MuPDF's cache is emptied between runs.
@@ -435,7 +435,7 @@ how alike the sequence of words is to each of the others', on average.
 | Reader | Words | Order | Files with 99% of the words | Files with order above 95% |
 | --- | --- | --- | --- | --- |
 | MuPDF | 95.6% | 82.7% | 351 | 204 |
-| Blood PDF | 94.5% | 82.1% | 360 | 202 |
+| Karya PDF | 94.5% | 82.1% | 360 | 202 |
 | pdftotext | 91.1% | 78.9% | 301 | 187 |
 | PDFium | 86.0% | 78.5% | 279 | 200 |
 

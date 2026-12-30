@@ -7,9 +7,9 @@ priv const END_BYTES: u64 = 65536
 /// The folder for it, where each system keeps such things. Empty when there is none.
 priv fn last_folder() -> str needs { std.sys.Env } {
     match std.os.target() {
-        .Windows => if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(d) { "$d/blood-pdf-viewer" } else { "" },
-        .MacOs => if std.sys.Env.var_non_empty("HOME") is .Some(h) { "$h/Library/Application Support/blood-pdf-viewer" } else { "" },
-        _ => if std.sys.Env.var_non_empty("XDG_STATE_HOME") is .Some(d) { "$d/blood-pdf-viewer" } else if std.sys.Env.var_non_empty("HOME") is .Some(h) { "$h/.local/state/blood-pdf-viewer" } else { "" },
+        .Windows => if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(d) { "$d/karya-pdf-viewer" } else { "" },
+        .MacOs => if std.sys.Env.var_non_empty("HOME") is .Some(h) { "$h/Library/Application Support/karya-pdf-viewer" } else { "" },
+        _ => if std.sys.Env.var_non_empty("XDG_STATE_HOME") is .Some(d) { "$d/karya-pdf-viewer" } else if std.sys.Env.var_non_empty("HOME") is .Some(h) { "$h/.local/state/karya-pdf-viewer" } else { "" },
     }
 }
 

@@ -98,7 +98,7 @@ struct NewLayers {
 /// longer hold, and are left out. The documents themselves never change; save and open again what [`crate::Edits`] did to one first.
 ///
 /// ```no_run
-/// use blood_pdf_native::{NewFile, Pick};
+/// use karya_pdf_native::{NewFile, Pick};
 /// use hayro_interpret::hayro_syntax::Pdf;
 /// let doc = Pdf::new(std::fs::read("in.pdf").unwrap()).unwrap();
 /// // The last page first and turned, then an empty page, then the others.

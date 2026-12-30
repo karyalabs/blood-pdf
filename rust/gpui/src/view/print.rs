@@ -92,7 +92,7 @@ impl PdfView {
     pub fn may_print(&self) -> bool { self.rights.print }
 
     /// What the document's author lets readers do.
-    pub fn permissions(&self) -> blood_pdf::Permissions { self.rights }
+    pub fn permissions(&self) -> karya_pdf::Permissions { self.rights }
 
     /// Asks how to print, in a box over the pages, and prints. A host with a print dialog of its own wants [`PdfView::print_copy`].
     pub fn show_print(&mut self, window: &mut Window, cx: &mut Context<Self>) {

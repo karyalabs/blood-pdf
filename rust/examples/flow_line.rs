@@ -1,7 +1,7 @@
 //! Puts words into a line on page 1 and has the paragraph flow: `flow_line IN OUT [WAS TEXT]`. Without a line, one in the middle of the page gets its first
 //! three words twice, so that `tools/check_flow.py` can look at the result in other programs.
 
-use blood_pdf::{Document, LineChange};
+use karya_pdf::{Document, LineChange};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

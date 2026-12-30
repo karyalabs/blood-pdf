@@ -1,5 +1,5 @@
 //! Times drawing a page: `time FILE PAGE SCALE [THREADS]`, in milliseconds, best of 5 once everything is decoded.
-use blood_pdf::{Document, Source, Tile};
+use karya_pdf::{Document, Source, Tile};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

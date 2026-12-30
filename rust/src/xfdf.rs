@@ -178,7 +178,7 @@ fn write_one(out: &mut String, page: usize, place: Place, a: &Annotation, tag: &
     let _ = writeln!(out, "</{tag}>");
 }
 
-fn unique(page: usize, id: AnnotationId) -> String { format!("blood-pdf-{page}-{}", id.0) }
+fn unique(page: usize, id: AnnotationId) -> String { format!("karya-pdf-{page}-{}", id.0) }
 
 /// An element, with the text right in it.
 #[derive(Default)]

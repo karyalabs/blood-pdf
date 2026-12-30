@@ -1,7 +1,7 @@
 //! Changing what a page shows, through the interface that `rust/` calls. These are the tests of `render/page_pictures_tests.blood`.
 #![cfg(feature = "data")]
-use blood_pdf_native::Rect as Area;
-use blood_pdf_native::engine::{Engine, NewPicture};
+use karya_pdf_native::Rect as Area;
+use karya_pdf_native::engine::{Engine, NewPicture};
 use hayro_interpret::kurbo::Rect;
 
 fn file_of(objects: &[String]) -> Vec<u8> {

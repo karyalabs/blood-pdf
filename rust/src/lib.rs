@@ -1,8 +1,9 @@
-//! Safe Rust API over the Blood PDF renderer.
+//! Karya PDF: reads, draws, fills in and edits PDFs, on any of several engines; see [`Engine`].
 
 mod annotate;
 mod compare;
 mod edit;
+mod engine;
 mod facts;
 mod fonts;
 mod form;
@@ -27,6 +28,7 @@ mod xfdf;
 pub use annotate::{Annotation, AnnotationId, AnnotationKind, LineEnd};
 pub use compare::{compare, Change, ChangeKind, CompareOptions, Comparison, Place, Version};
 pub use edit::{Attachment, Detail, NewFile, Pick};
+pub use engine::Engine;
 pub use facts::FontInfo;
 pub use form::{Field, FieldId, FieldKind, FieldValue, Request, Submit, SubmitFormat};
 pub use handwritten::{Handwritten, HANDWRITTEN};
@@ -47,89 +49,11 @@ pub use structure::{Break, Format, Part, Role, Structure, Style};
 pub use text::{find, find_with, FindOptions, PageText, Rect};
 pub use xfdf::{AddedComments, WrittenComments};
 
+use engine::{enter_thread, ffi, Handle};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-#[cfg(feature = "rust-engine")]
-use blood_pdf_native::engine::calls as ffi;
-#[cfg(not(feature = "rust-engine"))]
-mod ffi {
-    extern "C" {
-        pub fn pdfr_open(p: *const u8, n: usize, password: *const u8, password_len: usize, handle: *mut u64) -> i64;
-        pub fn pdfr_close(handle: u64) -> i64;
-        pub fn pdfr_page_size(handle: u64, p: *const u8, n: usize, index: u64, size: *mut f64, size_len: usize) -> i64;
-        #[allow(clippy::too_many_arguments)]
-        pub fn pdfr_render(
-            handle: u64, p: *const u8, n: usize, index: u64, scale: f64,
-            x: u32, y: u32, w: u32, h: u32, out: *mut u8, out_len: usize,
-        ) -> i64;
-        pub fn pdfr_font_wanted(handle: u64, p: *const u8, n: usize) -> i64;
-        pub fn pdfr_font_files(slot: u64, out: *mut u8, out_len: usize) -> i64;
-        pub fn pdfr_add_font(handle: u64, p: *const u8, n: usize, slot: u64, font: *const u8, font_len: usize) -> i64;
-        pub fn pdfr_text(handle: u64, p: *const u8, n: usize, index: u64, size: *mut u64, size_len: usize) -> i64;
-        #[allow(clippy::too_many_arguments)]
-        pub fn pdfr_text_copy(
-            handle: u64, p: *const u8, n: usize, text: *mut u8, text_len: usize,
-            offsets: *mut u32, offsets_len: usize, boxes: *mut f32, boxes_len: usize,
-        ) -> i64;
-        pub fn pdfr_links(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
-        pub fn pdfr_structure(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
-        pub fn pdfr_export(handle: u64, p: *const u8, n: usize, from: u64, to: u64, format: u32) -> i64;
-        pub fn pdfr_outline(handle: u64, p: *const u8, n: usize) -> i64;
-        pub fn pdfr_page_labels(handle: u64, p: *const u8, n: usize) -> i64;
-        pub fn pdfr_info(handle: u64, p: *const u8, n: usize) -> i64;
-        pub fn pdfr_fields(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
-        pub fn pdfr_set_text(handle: u64, p: *const u8, n: usize, id: u64, text: *const u8, text_len: usize) -> i64;
-        pub fn pdfr_set_on(handle: u64, p: *const u8, n: usize, id: u64, on: u32) -> i64;
-        pub fn pdfr_set_picked(handle: u64, p: *const u8, n: usize, id: u64, rows: *const u32, rows_len: usize) -> i64;
-        pub fn pdfr_start(handle: u64, p: *const u8, n: usize, now: f64) -> i64;
-        pub fn pdfr_press(handle: u64, p: *const u8, n: usize, id: u64) -> i64;
-        pub fn pdfr_reset(handle: u64, p: *const u8, n: usize) -> i64;
-        pub fn pdfr_requests(handle: u64, p: *const u8, n: usize) -> i64;
-        pub fn pdfr_submission(handle: u64, p: *const u8, n: usize, format: u32, names: *const u8, names_len: usize, empty: u32) -> i64;
-        pub fn pdfr_save(handle: u64, p: *const u8, n: usize) -> i64;
-        pub fn pdfr_copy(handle: u64, p: *const u8, n: usize, out: *mut u8, out_len: usize) -> i64;
-        pub fn pdfr_permissions(handle: u64, p: *const u8, n: usize) -> i64;
-        pub fn pdfr_print_copy(handle: u64, p: *const u8, n: usize) -> i64;
-        pub fn pdfr_layers(handle: u64, p: *const u8, n: usize) -> i64;
-        pub fn pdfr_show_layer(handle: u64, p: *const u8, n: usize, i: u64, shown: u32) -> i64;
-        pub fn pdfr_redact(handle: u64, p: *const u8, n: usize, page: u64, areas: *const f64, areas_len: usize, color: i64) -> i64;
-        pub fn pdfr_turn_view(handle: u64, p: *const u8, n: usize, quarters: i32) -> i64;
-        pub fn pdfr_scales(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
-        pub fn pdfr_fonts(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
-        pub fn pdfr_page_time(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
-        pub fn pdfr_opening(handle: u64, p: *const u8, n: usize) -> i64;
-        pub fn pdfr_recolor(pixels: *mut u8, len: usize, paper: u32, ink: u32) -> i64;
-        pub fn pdfr_annotations(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
-        pub fn pdfr_add_annotation(handle: u64, p: *const u8, n: usize, index: u64, record: *const u8, record_len: usize) -> i64;
-        pub fn pdfr_add_picture(handle: u64, p: *const u8, n: usize, index: u64, record: *const u8, record_len: usize, width: u64, height: u64, pixels: *const u8, len: usize) -> i64;
-        pub fn pdfr_change_annotation(handle: u64, p: *const u8, n: usize, record: *const u8, record_len: usize) -> i64;
-        pub fn pdfr_delete_annotation(handle: u64, p: *const u8, n: usize, id: u64) -> i64;
-        pub fn pdfr_undo_annotation(handle: u64, p: *const u8, n: usize, redo: u32) -> i64;
-        pub fn pdfr_lines(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
-        #[allow(clippy::too_many_arguments)]
-        pub fn pdfr_change_line(handle: u64, p: *const u8, n: usize, index: u64, line: u64, was: *const u8, was_len: usize, text: *const u8, text_len: usize) -> i64;
-        pub fn pdfr_flow_line(handle: u64, p: *const u8, n: usize, index: u64, line: u64, was: *const u8, was_len: usize, text: *const u8, text_len: usize) -> i64;
-        pub fn pdfr_pictures(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
-        #[allow(clippy::too_many_arguments)]
-        pub fn pdfr_change_picture(handle: u64, p: *const u8, n: usize, index: u64, number: u64, areas: *const f64, areas_len: usize, w: u64, h: u64, bytes: *const u8, bytes_len: usize) -> i64;
-        pub fn pdfr_can_undo(handle: u64, p: *const u8, n: usize) -> i64;
-        #[cfg(feature = "signatures")]
-        pub fn pdfr_signatures(handle: u64, p: *const u8, n: usize, trusted: *const u8, trusted_len: usize, now: i64) -> i64;
-        #[cfg(feature = "signatures")]
-        #[allow(clippy::too_many_arguments)]
-        pub fn pdfr_sign(
-            handle: u64, p: *const u8, n: usize, key: *const u8, key_len: usize, password: *const u8, password_len: usize,
-            certs: *const u8, certs_len: usize, words: *const u8, words_len: usize, index: u64, area: *const f64, area_len: usize,
-            permits: u64, now: i64,
-        ) -> i64;
-        #[cfg(feature = "signatures")]
-        pub fn pdfr_refusal(handle: u64, p: *const u8, n: usize) -> i64;
-        pub fn blood_thread_enter() -> i32;
-        pub fn blood_last_trap_code() -> i32;
-    }
-}
 
 /// Why a call failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,9 +110,7 @@ impl Bitmap {
     /// Puts a drawn page on paper of color `paper`, with `ink` for black, both 0xRRGGBB. With paper darker than the ink, light and
     /// dark trade places while red stays red. Pictures on the page change too.
     pub fn recolor(&mut self, paper: u32, ink: u32) {
-        enter_thread();
-        // SAFETY: the pixels are exclusively borrowed.
-        unsafe { ffi::pdfr_recolor(self.rgba.as_mut_ptr(), self.rgba.len(), paper, ink) };
+        engine::recolor(&mut self.rgba, paper, ink);
     }
 }
 
@@ -212,11 +134,11 @@ enum Edit {
 
 /// Makes a change in a handle to the document with these bytes. Every kind comes from the method of its own that makes it, and nothing else
 /// names what it calls, so an app that never uses the method does not carry the code either.
-type Call = Arc<dyn Fn(u64, *const u8, usize) -> i64 + Send + Sync>;
+type Call = Arc<dyn Fn(Handle, *const u8, usize) -> i64 + Send + Sync>;
 
 impl Edit {
-    fn made(call: impl Fn(u64, *const u8, usize) -> i64 + Send + Sync + 'static) -> Self { Self::Made(Arc::new(call)) }
-    fn scripted(call: impl Fn(u64, *const u8, usize) -> i64 + Send + Sync + 'static) -> Self { Self::Scripted(Arc::new(call)) }
+    fn made(call: impl Fn(Handle, *const u8, usize) -> i64 + Send + Sync + 'static) -> Self { Self::Made(Arc::new(call)) }
+    fn scripted(call: impl Fn(Handle, *const u8, usize) -> i64 + Send + Sync + 'static) -> Self { Self::Scripted(Arc::new(call)) }
 }
 
 /// An open PDF document. Cheap to clone; safe to share across threads, which render
@@ -225,13 +147,14 @@ impl Edit {
 pub struct Document(Arc<Inner>);
 
 struct Inner {
+    engine: Engine,
     bytes: Source,
     /// What opens the file; empty when it needs nothing.
     password: Box<[u8]>,
     pages: usize,
     /// Open handles no thread is using, with how many of `edits` each has seen. A thread that finds none
     /// opens another, so there are as many as threads that ever rendered at once.
-    idle: Mutex<Vec<(u64, usize)>>,
+    idle: Mutex<Vec<(Handle, usize)>>,
     /// Everything done to the document so far.
     edits: Mutex<Arc<Vec<Edit>>>,
     /// What the form asked for and nobody took yet.
@@ -242,29 +165,21 @@ struct Inner {
     repainted: AtomicBool,
 }
 
-fn enter_thread() {
-    // SAFETY: called once on each thread, before any other call into the library.
-    thread_local!(static ENTERED: () = unsafe { ffi::blood_thread_enter(); });
-    ENTERED.with(|_| {});
-}
-
 /// Starts the engine, which the first call would do otherwise: up to a third of a millisecond, once for each process. A program can do
 /// it on another thread before anyone opens a file.
 pub fn start() {
     // No file is this short, and the answer does not matter.
-    let _ = open_handle(&[], &[]);
+    let _ = open_handle(Engine::chosen(), &[], &[]);
 }
 
-fn open_handle(bytes: &[u8], password: &[u8]) -> Result<(u64, usize), Error> {
-    enter_thread();
-    let mut handle = 0u64;
-    #[cfg(feature = "rust-engine")]
-    blood_pdf_native::engine::fonts::look_with(fonts::to_keep);
-    // SAFETY: both slices are valid for the call and not written by anyone; `handle` is ours.
-    let pages = check(unsafe { ffi::pdfr_open(bytes.as_ptr(), bytes.len(), password.as_ptr(), password.len(), &mut handle) })?;
-    // A trapped call returns 0 without storing a handle.
-    if handle == 0 { return Err(Error::Internal); }
-    Ok((handle, pages as usize))
+fn open_handle(engine: Engine, bytes: &[u8], password: &[u8]) -> Result<(Handle, usize), Error> {
+    // SAFETY: the caller keeps the bytes as long as the handle.
+    match unsafe { engine::open(engine, bytes, password) } {
+        // A call that broke off returns 0 without storing a handle.
+        Ok((handle, _)) if handle.number() == 0 => Err(Error::Internal),
+        Ok((handle, pages)) => Ok((handle, pages as usize)),
+        Err(code) => Err(check(code).err().unwrap_or(Error::Internal)),
+    }
 }
 
 /// What a call answers when the page needs a font from the system.
@@ -276,28 +191,24 @@ const NO_ROOM: i64 = -10;
 
 impl Inner {
     /// Gives `handle` the system font its last call stopped for.
-    fn supply_font(&self, handle: u64) -> i64 {
+    fn supply_font(&self, handle: Handle) -> i64 {
         let (p, n) = (self.bytes.as_ptr(), self.bytes.len());
-        let mut names = [0u8; 1024];
-        // SAFETY: the document's bytes, `names` and the font are valid for each call, and `names` is
-        // exclusively borrowed.
+        // SAFETY: the document's bytes and the font are valid for each call.
         unsafe {
             let slot = ffi::pdfr_font_wanted(handle, p, n);
             if slot < 0 { return slot; }
-            let len = ffi::pdfr_font_files(slot as u64, names.as_mut_ptr(), names.len());
-            let names = std::str::from_utf8(&names[..len.max(0) as usize]).unwrap_or("");
-            let font = fonts::first_of(names);
+            let font = fonts::first_of(&engine::font_files(handle, slot as u64));
             ffi::pdfr_add_font(handle, p, n, slot as u64, font.as_ptr(), font.len())
         }
     }
 
     /// Runs `call` with a handle of this thread's own, again for each system font it turns out to need.
-    fn with_handle(&self, call: impl FnMut(u64) -> i64) -> Result<i64, Error> {
+    fn with_handle(&self, call: impl FnMut(Handle) -> i64) -> Result<i64, Error> {
         let edits = self.edits.lock().unwrap_or_else(|e| e.into_inner()).clone();
         self.with_handle_at(&edits, 0, call)
     }
 
-    fn put(&self, handle: u64, edit: &Edit) -> i64 {
+    fn put(&self, handle: Handle, edit: &Edit) -> i64 {
         let (p, n) = (self.bytes.as_ptr(), self.bytes.len());
         // SAFETY: the document's bytes are valid for each call and read-only.
         unsafe {
@@ -320,8 +231,7 @@ impl Inner {
             // Changes made again for this handle asked for the same things before.
             self.requests(h);
             let code = self.put(h, &edit);
-            // SAFETY: reads this thread's trap state.
-            if code == 0 && unsafe { ffi::blood_last_trap_code() } != 0 { return code; }
+            if code == 0 && h.trapped() { return code; }
             let asked = self.requests(h);
             if !asked.is_empty() { self.asked.lock().unwrap_or_else(|e| e.into_inner()).extend(asked); }
             code
@@ -331,7 +241,7 @@ impl Inner {
     }
 
     /// Takes what the form asked for in `handle`.
-    fn requests(&self, handle: u64) -> Vec<Request> {
+    fn requests(&self, handle: Handle) -> Vec<Request> {
         let (p, n) = (self.bytes.as_ptr(), self.bytes.len());
         // SAFETY: the document's bytes are valid and read-only, and `out` is exclusively borrowed and sized as asked.
         unsafe {
@@ -344,7 +254,7 @@ impl Inner {
     }
 
     /// Like `with_handle`, with a handle that has seen exactly `edits`. `call` itself makes `more` edits when it succeeds.
-    fn with_handle_at(&self, edits: &[Edit], more: usize, mut call: impl FnMut(u64) -> i64) -> Result<i64, Error> {
+    fn with_handle_at(&self, edits: &[Edit], more: usize, mut call: impl FnMut(Handle) -> i64) -> Result<i64, Error> {
         enter_thread();
         let idle = {
             let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
@@ -353,7 +263,7 @@ impl Inner {
         };
         let (handle, seen) = match idle {
             Some(h) => h,
-            None => (open_handle(&self.bytes, &self.password)?.0, 0),
+            None => (open_handle(self.engine, &self.bytes, &self.password)?.0, 0),
         };
         for edit in &edits[seen..] { while self.put(handle, edit) == FONT_WANTED && self.supply_font(handle) == 0 {} }
         let mut code = call(handle);
@@ -361,8 +271,7 @@ impl Inner {
             code = self.supply_font(handle);
             if code == 0 { code = call(handle); }
         }
-        // SAFETY: reads this thread's trap state.
-        if code == 0 && unsafe { ffi::blood_last_trap_code() } != 0 {
+        if code == 0 && handle.trapped() {
             // The trapped call never gave the document back, so the handle is spent.
             return Err(Error::Internal);
         }
@@ -387,12 +296,18 @@ impl Document {
     pub fn open(bytes: impl Into<Source>) -> Result<Self, Error> { Self::open_with_password(bytes, "") }
 
     /// Opens an encrypted file with its user or owner password. Other files open too.
-    pub fn open_with_password(bytes: impl Into<Source>, password: &str) -> Result<Self, Error> {
+    pub fn open_with_password(bytes: impl Into<Source>, password: &str) -> Result<Self, Error> { Self::open_with(Engine::chosen(), bytes, password) }
+
+    /// Like [`Document::open_with_password`], with this engine. [`Error::Unsupported`] says that the program was built without it.
+    pub fn open_with(engine: Engine, bytes: impl Into<Source>, password: &str) -> Result<Self, Error> {
         let bytes = bytes.into();
         let password: Box<[u8]> = password.as_bytes().into();
-        let (handle, pages) = open_handle(&bytes, &password)?;
-        Ok(Self(Arc::new(Inner { bytes, password, pages, idle: Mutex::new(vec![(handle, 0)]), edits: Mutex::default(), asked: Mutex::default(), scans: OnceLock::new(), repainted: AtomicBool::new(false) })))
+        let (handle, pages) = open_handle(engine, &bytes, &password)?;
+        Ok(Self(Arc::new(Inner { engine, bytes, password, pages, idle: Mutex::new(vec![(handle, 0)]), edits: Mutex::default(), asked: Mutex::default(), scans: OnceLock::new(), repainted: AtomicBool::new(false) })))
     }
+
+    /// The engine that has it open.
+    pub fn engine(&self) -> Engine { self.0.engine }
 
     pub fn page_count(&self) -> usize { self.0.pages }
 
@@ -740,7 +655,7 @@ impl Document {
     }
 
     /// Runs `find`, which answers a length, and copies out what it found.
-    fn record(&self, mut find: impl FnMut(u64, *const u8, usize) -> i64) -> Result<Vec<u8>, Error> {
+    fn record(&self, mut find: impl FnMut(Handle, *const u8, usize) -> i64) -> Result<Vec<u8>, Error> {
         let (p, n) = (self.0.bytes.as_ptr(), self.0.bytes.len());
         let mut out = Vec::new();
         self.0.with_handle(|h| {
@@ -767,7 +682,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_file_is_read_in_place() {
-        let path = std::env::temp_dir().join(format!("blood-pdf-{}.pdf", std::process::id()));
+        let path = std::env::temp_dir().join(format!("karya-pdf-{}.pdf", std::process::id()));
         std::fs::write(&path, sample()).unwrap();
         let (file, memory) = (Document::open(Source::file(&path).unwrap()).unwrap(), Document::open(sample()).unwrap());
         assert_eq!(file.text(0).unwrap().text, memory.text(0).unwrap().text);

@@ -105,7 +105,7 @@ impl PdfSidebar {
         self.close_bookmarks(cx);
         let pdf = self.pdf.read(cx);
         let outline = pdf.outline();
-        use blood_pdf::SidePanel as Asked;
+        use karya_pdf::SidePanel as Asked;
         self.panel = match pdf.opening().map(|o| o.panel) {
             Some(Asked::Thumbnails) => Panel::Pages,
             Some(Asked::Layers) if !pdf.layers().is_empty() => Panel::Layers,

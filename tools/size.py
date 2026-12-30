@@ -18,17 +18,17 @@ BLOOD = os.environ.get("BLOOD", "blood")
 READ = "let file = std::env::args().nth(1).unwrap(); let data = std::fs::read(file).unwrap(); println!(\"{}\", data.len());"
 USE = """
     use std::hint::black_box;
-    let doc = blood_pdf::Document::open_with_password(data, "").unwrap();
+    let doc = karya_pdf::Document::open_with_password(data, "").unwrap();
     black_box((doc.page_count(), doc.page_size(0).is_ok(), doc.outline().is_ok(), doc.page_labels().is_ok(), doc.info().is_ok(), doc.links(0).is_ok()));
     black_box((doc.render(0, 2.0).unwrap().width, doc.text(0).unwrap().find("a").len()));
     for field in doc.fields(0).unwrap() {
-        if let Some(id) = field.id { black_box(doc.set_field(id, blood_pdf::FieldValue::Text("a".into())).is_ok()); }
+        if let Some(id) = field.id { black_box(doc.set_field(id, karya_pdf::FieldValue::Text("a".into())).is_ok()); }
     }
     black_box(doc.save().is_ok());
 """
 
 DRAW = """
-    let doc = blood_pdf::Document::open_with_password(data, "").unwrap();
+    let doc = karya_pdf::Document::open_with_password(data, "").unwrap();
     std::hint::black_box(doc.render(0, 2.0).unwrap().width);
 """
 
@@ -66,10 +66,14 @@ def symbols(binary, count):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--symbols", action="store_true")
-    p.add_argument("--features", help="Cargo features to keep, instead of all: names with commas, or an empty string")
+    p.add_argument("--features", help="Cargo features to keep, instead of all: names with commas, or an empty string. The Blood engine, unless one is named")
     a = p.parse_args()
-    choice = "" if a.features is None else ", default-features = false, features = [%s]" % ", ".join(f'"{f}"' for f in a.features.split(",") if f)
-    dependency = f'blood-pdf = {{ path = "{ROOT / "rust"}"{choice} }}'
+    engines = {"rust-engine", "blood-engine"}
+    wanted = [f for f in (a.features or "").split(",") if f]
+    if not engines & set(wanted):
+        wanted.append("blood-engine")
+    choice = "" if a.features is None else ", default-features = false, features = [%s]" % ", ".join(f'"{f}"' for f in wanted)
+    dependency = f'karya-pdf = {{ path = "{ROOT / "rust"}"{choice} }}'
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         bare = program(tmp, "bare", "", "", "true").stat().st_size

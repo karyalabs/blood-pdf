@@ -1,6 +1,6 @@
 //! How the pages are looked at: side by side or one at a time, turned, on dark paper, with layers off, on the whole screen.
 
-use blood_pdf::{Layer, Opening, PageLayout, Target};
+use karya_pdf::{Layer, Opening, PageLayout, Target};
 
 use super::*;
 use crate::layout::{Across, Flow};
@@ -136,7 +136,7 @@ impl PdfView {
         };
         self.layout.set_flow(flow);
         // Only the place: how large pages show is the reader's choice, and many files ask for a size nobody chose.
-        if let Target::Page(to) = asked.start { self.start = Some(blood_pdf::Destination { fit: blood_pdf::Fit::Keep, ..to }); }
+        if let Target::Page(to) = asked.start { self.start = Some(karya_pdf::Destination { fit: karya_pdf::Fit::Keep, ..to }); }
     }
 
     pub fn presenting(&self) -> bool { self.before.is_some() }
@@ -261,7 +261,7 @@ impl PdfView {
 const MAX_THUMBS: usize = 300;
 
 /// Drawn pixels as GPUI takes them.
-pub(crate) fn image_of(mut bitmap: blood_pdf::Bitmap, paper: Paper) -> Result<Arc<RenderImage>, Error> {
+pub(crate) fn image_of(mut bitmap: karya_pdf::Bitmap, paper: Paper) -> Result<Arc<RenderImage>, Error> {
     if let Some((paper, ink)) = paper.colors() { bitmap.recolor(paper, ink); }
     // GPUI takes BGRA. Pages are opaque, so premultiplied or not is the same.
     for p in bitmap.rgba.chunks_exact_mut(4) { p.swap(0, 2); }

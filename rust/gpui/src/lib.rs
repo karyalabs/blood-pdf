@@ -6,8 +6,8 @@
 //! ```no_run
 //! # fn f(bytes: Vec<u8>, window: &mut gpui::Window, cx: &mut gpui::App) {
 //! use gpui::AppContext as _;
-//! blood_pdf_gpui::init(cx);
-//! let view = cx.new(|cx| blood_pdf_gpui::PdfView::new(bytes, window, cx));
+//! karya_pdf_gpui::init(cx);
+//! let view = cx.new(|cx| karya_pdf_gpui::PdfView::new(bytes, window, cx));
 //! # }
 //! ```
 //!
@@ -44,7 +44,7 @@ pub mod voices;
 mod words;
 mod workers;
 
-pub use blood_pdf;
+pub use karya_pdf;
 pub use compare::{CompareWords, PdfCompare};
 pub use layout::{Across, Fit, Flow};
 pub use sidebar::{Panel, PdfSidebar};

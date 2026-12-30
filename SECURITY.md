@@ -2,7 +2,7 @@
 
 PDFs come from strangers, so a file that makes the engine misbehave is a security matter.
 
-**Report it in private:** use [Report a vulnerability](https://github.com/karyalabs/blood-pdf/security/advisories/new), not a public
+**Report it in private:** use [Report a vulnerability](https://github.com/karyalabs/karya-pdf/security/advisories/new), not a public
 issue. Attach the file or a way to make it, and say which platform and commit you used.
 
 Only the newest commit on `main` gets fixes. There are no releases yet.

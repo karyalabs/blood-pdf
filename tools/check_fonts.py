@@ -81,7 +81,7 @@ def damage(data, rng):
 
 
 def damage_all(fonts, rounds, dump, folder):
-    keep = pathlib.Path(tempfile.gettempdir()) / "blood-pdf-bad-fonts"
+    keep = pathlib.Path(tempfile.gettempdir()) / "karya-pdf-bad-fonts"
 
     def one(job):
         seed, font = job

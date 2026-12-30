@@ -1,6 +1,6 @@
 //! Taking content out of pages for good. The reader marks what has to go, which changes nothing yet, and then has all of it removed at once.
 
-use blood_pdf::NewFile;
+use karya_pdf::NewFile;
 
 use super::{marks::Sketch, *};
 

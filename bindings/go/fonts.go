@@ -1,4 +1,4 @@
-package bloodpdf
+package karyapdf
 
 import (
 	"io/fs"

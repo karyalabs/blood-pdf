@@ -60,14 +60,14 @@ Blood asks and, where Blood would link, puts the objects in an archive. A progra
 like the DLL. An app that links it needs `synchronization.lib` and `bcrypt.lib` beside the C runtime.
 
 `rust/build.rs` builds the library for Cargo's target by itself, static everywhere but on a Windows host, where the scripts can't run and the app has to
-come with `pdfrender.dll`. With `BLOOD_PDF_LIB_DIR` set it links a ready library instead and never calls Blood: the folder holds the library, or
+come with `pdfrender.dll`. With `KARYA_PDF_LIB_DIR` set it links a ready library instead and never calls Blood: the folder holds the library, or
 one folder for each target as in `bindings/lib`. The crate's example ran on x86-64 Linux, ARM Linux under QEMU,
 macOS on both chips (Intel under Rosetta), the iOS simulator and an Android emulator. For Windows the crate was compiled but no Rust program was linked,
 for lack of Microsoft's libraries. For Android set `ANDROID_NDK_HOME`, and give Cargo the NDK's `aarch64-linux-android28-clang` as linker.
 
 ### Rust crates without the compiler
 
-Each version of the crates is published as one archive, `blood-pdf-rust-VERSION.tar.xz` under [Releases](https://github.com/karyalabs/blood-pdf/releases),
+Each version of the crates is published as one archive, `karya-pdf-rust-VERSION.tar.xz` under [Releases](https://github.com/karyalabs/karya-pdf/releases),
 with the libraries for Linux (x86-64, ARM), macOS (both chips, from 13 on) and Windows x86-64 beside the source. Unpack it and depend on `rust` or `rust/gpui` by
 path: `build.rs` finds the folder `lib` and never calls Blood or Clang. The x86-64 libraries run on any such processor, so they draw more slowly than
 your own build with AVX2. GitHub builds them: raise the version in `rust/Cargo.toml`, and `.github/workflows/rust-package.yml` does the rest.
@@ -77,24 +77,7 @@ start with an empty `.blood` folder and point `BLOOD_OBJ_CACHE` at a new one.
 
 ### The engine in Rust
 
-The same archive has the engine in Rust (`native/`), with the changed hayro crates in place. The feature `rust-engine` of `blood-pdf` and
-`blood-pdf-gpui` takes it instead of the libraries in `lib`; the calls stay the same. In a checkout, run `python3 native/prepare.py` once before
-building with it.
-
-It is compiled along with your app, so your app's profile decides how fast it is: at `opt-level = "s"` it takes about twice as long as at 3. To
-keep the app small and the pages fast, set the level for these crates alone:
-
-```toml
-[profile.release.package]
-blood-pdf-native.opt-level = 3
-hayro-interpret.opt-level = 3
-hayro-syntax.opt-level = 3
-hayro-font.opt-level = 3
-hayro-jpeg2000.opt-level = 3
-```
-
-With link-time optimization, `lto = "thin"` or `"fat"`, the last steps run at the level of the program itself. Set that for your own binary crate too
-(`your-app.opt-level = 3` in the same place), or drawing stays 1.3 to 1.7 times slower.
+The same archive has the engine in Rust (`native/`), with the changed hayro crates in place. [`engines.md`](engines.md) says how to choose it.
 
 ## Testing a target
 

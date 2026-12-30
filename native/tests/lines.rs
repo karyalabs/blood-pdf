@@ -1,7 +1,7 @@
 //! Changing the words on a page, through the interface that `rust/` calls. These are the tests of `render/text_lines_tests.blood` and
 //! `text_flow_tests.blood`. Letters are 5 points wide, blanks 2.5.
 #![cfg(feature = "data")]
-use blood_pdf_native::engine::{Engine, LineBar};
+use karya_pdf_native::engine::{Engine, LineBar};
 
 fn file_of(objects: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();

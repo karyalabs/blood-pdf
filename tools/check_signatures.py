@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Compares signatures with pyHanko and Poppler's pdfsig: files that pyHanko signed are read by blood-pdf, and files that blood-pdf signed
+"""Compares signatures with pyHanko and Poppler's pdfsig: files that pyHanko signed are read by karya-pdf, and files that karya-pdf signed
 are read by the other two.
 
     pip install pyhanko pikepdf
-    python3 tools/check_signatures.py path/to/blood-pdf
+    python3 tools/check_signatures.py path/to/karya-pdf
 
 All keys and certificates are thrown away with the folder they are made in. The exit code is 1 when an answer differs from the expected one.
 """
@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa, ec, ed25519
 from cryptography.hazmat.primitives.serialization import pkcs12
 U=datetime.timezone.utc
 now=datetime.datetime.now(U).replace(microsecond=0)
-def name(cn): return x509.Name([x509.NameAttribute(NameOID.COUNTRY_NAME,"IN"),x509.NameAttribute(NameOID.ORGANIZATION_NAME,"Blood PDF Tests"),x509.NameAttribute(NameOID.COMMON_NAME,cn)])
+def name(cn): return x509.Name([x509.NameAttribute(NameOID.COUNTRY_NAME,"IN"),x509.NameAttribute(NameOID.ORGANIZATION_NAME,"Karya PDF Tests"),x509.NameAttribute(NameOID.COMMON_NAME,cn)])
 def cert(cn,key,icn,ikey,ca=False,frm=-400,to=800,eku=None,usage=None,h=hashes.SHA256(),crit=None):
     b=x509.CertificateBuilder().subject_name(name(cn)).issuer_name(name(icn)).public_key(key.public_key()).serial_number(x509.random_serial_number()).not_valid_before(now+datetime.timedelta(days=frm)).not_valid_after(now+datetime.timedelta(days=to))
     b=b.add_extension(x509.BasicConstraints(ca,None),True)
@@ -137,7 +137,7 @@ sign(B,S("rsa"),"t_ocsp.pdf",ts=tsa,embed_validation_info=True,validation_contex
 from pyhanko.sign.validation.dss import DocumentSecurityStore as D
 b=io.BytesIO(st); D.add_dss(b,None,certs=[inter],crls=[crls[0],crl.CertificateList.load(rd("inter-revoked.crl"))]) if hasattr(D,"add_dss") else None; open("t_revoked.pdf","wb").write(b.getvalue())
 
-# ---- Files that blood-pdf signs ----
+# ---- Files that karya-pdf signs ----
 b = pikepdf.open("base.pdf")
 b.save("in_streams.pdf", object_stream_mode=pikepdf.ObjectStreamMode.generate)
 b.save("in_aes256.pdf", encryption=pikepdf.Encryption(owner="o", user="", R=6))
@@ -159,7 +159,7 @@ def say(good, *text):
     print("ok   " if good else "WRONG", *text)
 
 def blood_signs(source, out, key, *options, password="secret"):
-    return run(BLOOD, source, "1", "sign", out, key, *options, BLOOD_PDF_KEY_PASSWORD=password)
+    return run(BLOOD, source, "1", "sign", out, key, *options, KARYA_PDF_KEY_PASSWORD=password)
 
 def hanko(path):
     """pyHanko's answers, one for each signature: intact and sound, trusted, and its allowed changes."""
@@ -173,10 +173,10 @@ def hanko(path):
     return out
 
 def blood(path):
-    r = run(BLOOD, path, "0", "signatures", BLOOD_PDF_TRUST="root.pem")
+    r = run(BLOOD, path, "0", "signatures", KARYA_PDF_TRUST="root.pem")
     return re.findall(r"^(valid|unsure|invalid): ", r.stdout, re.M), r.stdout
 
-print("Signed by pyHanko, read by blood-pdf")
+print("Signed by pyHanko, read by karya-pdf")
 EXPECTED = {
     "t_adbe_rev": "valid",
     "t_cert1": "unsure",
@@ -219,7 +219,7 @@ for name, verdicts in EXPECTED.items():
         good = [l.endswith("Signature is Valid.") for l in re.findall(r"Signature Validation: .*", text)]
         if name != "t_ed": say(good[:len(theirs)] == theirs, name, "intact: pdfsig", good)
 
-print("Signed by blood-pdf, read by pyHanko and pdfsig")
+print("Signed by karya-pdf, read by pyHanko and pdfsig")
 MADE = [("base.pdf", f"s_{k}.pdf", f"{k}.p12", ["at=20,20,180,70", "reason=Größe ✓", "place=Pune"]) for k in ("rsa", "p256", "p384", "ed", "legacy")]
 MADE += [(f"in_{k}.pdf", f"s_{k}.pdf", "rsa.p12", ["at=20,20,180,70", "reason=Yes"]) for k in ("streams", "aes256", "aes128", "rc4", "turned", "noform")]
 MADE += [("base.pdf", f"s_{k}.pdf", k + ".key", [f"certs={k.split('.')[0]}.pem"]) for k in ("rsa.enc", "rsa.trad", "p256.sec1")]
@@ -235,12 +235,12 @@ for source, out, key, options in MADE:
     say(after.startswith(before), out, "only adds to the file")
     answers = hanko(out)
     say(all(a == (True, True) for a in answers), out, "pyHanko:", len(answers), "good" if all(a == (True, True) for a in answers) else answers)
-    say("invalid" not in blood(out)[0], out, "blood-pdf:", blood(out)[0])
+    say("invalid" not in blood(out)[0], out, "karya-pdf:", blood(out)[0])
     if shutil.which("pdfsig") and "_ed" not in out:  # Poppler's NSS does not know Ed25519.
         text = run("pdfsig", "-nocert", out).stdout
         say(text.count("Signature is Valid.") == len(answers), out, "pdfsig:", text.count("Signature is Valid."), "good")
 
-print("Refused by blood-pdf")
+print("Refused by karya-pdf")
 for why, a, password in [
     ("certified as final", ("t_cert1.pdf", "n.pdf", "rsa.p12"), "secret"), ("wrong password", ("base.pdf", "n.pdf", "rsa.p12"), "no"),
     ("wrong password, old file", ("base.pdf", "n.pdf", "legacy.p12"), "no"), ("another key's certificate", ("base.pdf", "n.pdf", "rsa.key", "certs=p256.pem"), ""),

@@ -2,7 +2,7 @@
 """Scores the renderer against Poppler on the pdf.js and PDFBox test files.
 
     python3 tools/corpus.py fetch                     # into corpus/, which git ignores
-    blood build cli.main -o blood-pdf
+    blood build cli.main -o karya-pdf
     python3 tools/corpus.py score --out after.json
     python3 tools/corpus.py score --out after.json --against before.json
 
@@ -166,7 +166,7 @@ def main():
     sub.add_parser("fetch")
     for name in ("score", "text"):
         s = sub.add_parser(name)
-        s.add_argument("--bin", default="./blood-pdf")
+        s.add_argument("--bin", default="./karya-pdf")
         s.add_argument("--out")
         s.add_argument("--page", type=int, default=1)
         s.add_argument("--timeout", type=float, default=20)

@@ -1,6 +1,6 @@
 //! Puts a typed, a drawn and optionally a photographed signature on the first page: `handwritten IN.pdf OUT.pdf NAME [WIDTH HEIGHT RGBA_FILE]`.
 
-use blood_pdf::{Annotation, AnnotationKind, Document, Handwritten, Rect};
+use karya_pdf::{Annotation, AnnotationKind, Document, Handwritten, Rect};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

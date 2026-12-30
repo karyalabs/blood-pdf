@@ -1,6 +1,6 @@
 # Third-party notices
 
-Blood PDF is under the [MIT license](LICENSE). These parts come from others and keep their own terms:
+Karya PDF is under the [MIT license](LICENSE). These parts come from others and keep their own terms:
 
 | Part | From | License |
 | --- | --- | --- |

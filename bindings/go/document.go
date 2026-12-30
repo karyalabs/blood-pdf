@@ -1,8 +1,8 @@
-// Package bloodpdf reads and draws PDFs with the Blood PDF engine.
+// Package karyapdf reads and draws PDFs with the Karya PDF engine.
 //
 // Pages count from 0. Positions are in points from the top left corner of the page as shown.
 // Building needs cgo and the engine's library in ../lib/<os>-<arch>, which bindings/build.sh puts there, or CGO_LDFLAGS=-L<folder>.
-package bloodpdf
+package karyapdf
 
 // #cgo linux,amd64 LDFLAGS: -L${SRCDIR}/../lib/linux-x64
 // #cgo linux,arm64 LDFLAGS: -L${SRCDIR}/../lib/linux-arm64

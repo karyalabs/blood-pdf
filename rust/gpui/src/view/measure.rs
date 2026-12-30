@@ -1,6 +1,6 @@
 //! Measuring on the pages: from click to click, and around an area, in the drawing's own units when its file states its scale.
 
-use blood_pdf::Scale;
+use karya_pdf::Scale;
 
 use super::{marks::Sketch, *};
 

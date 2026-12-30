@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Mutex};
 
-use blood_pdf::{LineBar, LineChange, TextLine};
+use karya_pdf::{LineBar, LineChange, TextLine};
 use gpui::AnyElement;
 
 use super::{marks::Sketch, *};

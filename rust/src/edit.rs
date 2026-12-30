@@ -4,44 +4,9 @@
 use std::sync::Arc;
 
 use crate::navigate::{Reader, Writer};
-use crate::{check, Edit, enter_thread, Document, Error, OutlineItem, Permissions, Rect, Source};
+use crate::engine::{self, ffi, Handle};
+use crate::{check, Edit, Engine, Document, Error, OutlineItem, Permissions, Rect, Source};
 
-#[cfg(feature = "rust-engine")]
-use blood_pdf_native::engine::calls as ffi;
-#[cfg(not(feature = "rust-engine"))]
-mod ffi {
-    extern "C" {
-        pub fn pdfr_edit_new(handle: *mut u64) -> i64;
-        pub fn pdfr_edit_close(handle: u64) -> i64;
-        pub fn pdfr_edit_unlock(handle: u64) -> i64;
-        #[allow(clippy::too_many_arguments)]
-        pub fn pdfr_edit_lock(
-            handle: u64, user: *const u8, user_len: usize, owner: *const u8, owner_len: usize, rights: u32,
-            random: *const u8, random_len: usize,
-        ) -> i64;
-        pub fn pdfr_edit_smaller(handle: u64, dots: f64, quality: u32) -> i64;
-        pub fn pdfr_edit_detail(handle: u64, which: u32, text: *const u8, len: usize) -> i64;
-        pub fn pdfr_edit_leave_out(handle: u64, index: u64) -> i64;
-        pub fn pdfr_edit_take(handle: u64, doc: u64, p: *const u8, n: usize, picks: *const u32, picks_len: usize) -> i64;
-        #[allow(clippy::too_many_arguments)]
-        pub fn pdfr_edit_object(handle: u64, text: *const u8, len: usize, body: *const u8, body_len: usize, keep: *const u32, keep_len: usize) -> i64;
-        #[allow(clippy::too_many_arguments)]
-        pub fn pdfr_edit_put_on(handle: u64, index: u64, flags: u32, body: *const u8, body_len: usize, resources: *const u8, resources_len: usize) -> i64;
-        pub fn pdfr_edit_blank(handle: u64, width: f64, height: f64) -> i64;
-        #[allow(clippy::too_many_arguments)]
-        pub fn pdfr_edit_attach(
-            handle: u64, name: *const u8, name_len: usize, mime: *const u8, mime_len: usize,
-            description: *const u8, description_len: usize, body: *const u8, body_len: usize,
-        ) -> i64;
-        pub fn pdfr_edit_order(handle: u64, order: *const u32, len: usize) -> i64;
-        pub fn pdfr_edit_outline(handle: u64, record: *const u8, len: usize) -> i64;
-        pub fn pdfr_edit_finish(handle: u64) -> i64;
-        pub fn pdfr_edit_copy(handle: u64, out: *mut u8, out_len: usize) -> i64;
-        pub fn pdfr_attachments(handle: u64, p: *const u8, n: usize) -> i64;
-        pub fn pdfr_attachment(handle: u64, p: *const u8, n: usize, index: u64) -> i64;
-        pub fn blood_last_trap_code() -> i32;
-    }
-}
 
 /// A page to take, counted from 0, turned by `turns` more quarters clockwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +51,7 @@ enum Lock { Same, Open, Fresh { user: String, owner: String, rights: Permissions
 ///
 /// ```no_run
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use blood_pdf::{Document, NewFile, Pick};
+/// use karya_pdf::{Document, NewFile, Pick};
 /// let doc = Document::open(std::fs::read("in.pdf")?)?;
 /// // The last page first and turned, then an empty page, then the others.
 /// let last = doc.page_count() - 1;
@@ -116,17 +81,17 @@ impl Default for NewFile {
 }
 
 /// A new file inside the library.
-struct Handle(u64);
+struct Open(Handle);
 
-impl Drop for Handle {
+impl Drop for Open {
     fn drop(&mut self) {
-        // SAFETY: the handle came from `pdfr_edit_new` and nothing uses it any more.
+        // SAFETY: the handle came from `new_file` and nothing uses it any more.
         unsafe { ffi::pdfr_edit_close(self.0) };
     }
 }
 
 /// Adds what content of the app's own needs to a new file, by its handle.
-pub(crate) struct Maker(u64);
+pub(crate) struct Maker(Handle);
 
 impl Maker {
     /// A stream with these entries. Like the others it answers the number of what it made.
@@ -143,20 +108,19 @@ impl Maker {
 
     fn add(&self, text: &str, body: &[u8], keep: &[u32]) -> Result<i64, Error> {
         // SAFETY: the slices are valid for the call and read-only.
-        done(unsafe { ffi::pdfr_edit_object(self.0, text.as_ptr(), text.len(), body.as_ptr(), body.len(), keep.as_ptr(), keep.len()) })
+        done(self.0, unsafe { ffi::pdfr_edit_object(self.0, text.as_ptr(), text.len(), body.as_ptr(), body.len(), keep.as_ptr(), keep.len()) })
     }
 
     /// See `pdfr_edit_put_on`.
     pub fn put_on(&self, page: usize, flags: u32, body: &[u8], resources: &str) -> Result<(), Error> {
         // SAFETY: as above.
-        done(unsafe { ffi::pdfr_edit_put_on(self.0, page as u64, flags, body.as_ptr(), body.len(), resources.as_ptr(), resources.len()) }).map(drop)
+        done(self.0, unsafe { ffi::pdfr_edit_put_on(self.0, page as u64, flags, body.as_ptr(), body.len(), resources.as_ptr(), resources.len()) }).map(drop)
     }
 }
 
-/// Checks a code, and that a 0 is not what a trapped call left.
-fn done(code: i64) -> Result<i64, Error> {
-    // SAFETY: reads this thread's trap state.
-    if code == 0 && unsafe { ffi::blood_last_trap_code() } != 0 { return Err(Error::Internal); }
+/// Checks what a call with `handle` answered, and that a 0 is not what one that broke off left.
+fn done(handle: Handle, code: i64) -> Result<i64, Error> {
+    if code == 0 && handle.trapped() { return Err(Error::Internal); }
     check(code)
 }
 
@@ -283,24 +247,20 @@ impl NewFile {
 
     /// The bytes of the new file.
     pub fn save(&self) -> Result<Vec<u8>, Error> {
-        enter_thread();
-        let mut h = 0u64;
-        // SAFETY: `h` is ours.
-        done(unsafe { ffi::pdfr_edit_new(&mut h) })?;
-        if h == 0 { return Err(Error::Internal); }
-        let edit = Handle(h);
+        let engine = self.docs.first().map_or_else(Engine::chosen, Document::engine);
+        let edit = Open(engine::new_file(engine)?);
         let h = edit.0;
         // SAFETY, for every call below: slices are valid for the call and only `out` is written, which is exclusively borrowed.
         match &self.lock {
             Lock::Same => {}
-            Lock::Open => { done(unsafe { ffi::pdfr_edit_unlock(h) })?; }
+            Lock::Open => { done(h, unsafe { ffi::pdfr_edit_unlock(h) })?; }
             Lock::Fresh { user, owner, rights } => {
                 let random = random_bytes()?;
-                done(unsafe { ffi::pdfr_edit_lock(h, user.as_ptr(), user.len(), owner.as_ptr(), owner.len(), rights.bits(), random.as_ptr(), random.len()) })?;
+                done(h, unsafe { ffi::pdfr_edit_lock(h, user.as_ptr(), user.len(), owner.as_ptr(), owner.len(), rights.bits(), random.as_ptr(), random.len()) })?;
             }
         }
-        if let Some((dots, quality)) = self.smaller { done(unsafe { ffi::pdfr_edit_smaller(h, dots, quality) })?; }
-        for (which, value) in &self.details { done(unsafe { ffi::pdfr_edit_detail(h, *which as u32, value.as_ptr(), value.len()) })?; }
+        if let Some((dots, quality)) = self.smaller { done(h, unsafe { ffi::pdfr_edit_smaller(h, dots, quality) })?; }
+        for (which, value) in &self.details { done(h, unsafe { ffi::pdfr_edit_detail(h, *which as u32, value.as_ptr(), value.len()) })?; }
         // Each document is taken from once, so its pages go in together and are put in order after.
         let mut order = vec![0u32; self.parts.len()];
         // The engine in Rust copies the pages only at the end.
@@ -314,46 +274,45 @@ impl NewFile {
                 picks.extend([u32::try_from(pick.page).map_err(|_| Error::NoSuchPage)?, u32::from(pick.turns)]);
                 places.push(i);
             }
-            for (_, index) in self.left_out.iter().filter(|(from, _)| *from == d) { done(unsafe { ffi::pdfr_edit_leave_out(h, *index as u64) })?; }
+            for (_, index) in self.left_out.iter().filter(|(from, _)| *from == d) { done(h, unsafe { ffi::pdfr_edit_leave_out(h, *index as u64) })?; }
             for (_, add) in self.additions.iter().filter(|(from, _)| *from == d) { add(&Maker(h))?; }
-            kept.push(doc.saved()?);
+            kept.push(doc.saved_for(engine)?);
             let doc = &kept[d];
             let bytes = &doc.0.bytes;
             let redacted = self.redactions(d);
             let first = doc.0.with_handle(|from| {
                 // This handle may have been used for another file.
                 let redact = |page: usize, areas: &[f64], color: i64| unsafe {
-                    crate::ffi::pdfr_redact(from, bytes.as_ptr(), bytes.len(), page as u64, areas.as_ptr(), areas.len(), color)
+                    ffi::pdfr_redact(from, bytes.as_ptr(), bytes.len(), page as u64, areas.as_ptr(), areas.len(), color)
                 };
                 for (page, areas, color) in &redacted {
                     let code = redact(*page, areas, *color);
-                    // SAFETY: reads this thread's trap state.
-                    if code != 0 || unsafe { ffi::blood_last_trap_code() } != 0 { return code; }
+                    if code != 0 || from.trapped() { return code; }
                 }
-                let code = unsafe { ffi::pdfr_edit_take(h, from, bytes.as_ptr(), bytes.len(), picks.as_ptr(), picks.len()) };
-                if unsafe { ffi::blood_last_trap_code() } == 0 { for (page, ..) in &redacted { redact(*page, &[], -1); } }
+                let code = unsafe { ffi::pdfr_edit_take(h, from.number(), bytes.as_ptr(), bytes.len(), picks.as_ptr(), picks.len()) };
+                if !from.trapped() { for (page, ..) in &redacted { redact(*page, &[], -1); } }
                 code
             })?;
             for (k, i) in places.into_iter().enumerate() { order[i] = first as u32 + k as u32; }
         }
         for (i, part) in self.parts.iter().enumerate() {
-            if let Part::Blank(w, height) = part { order[i] = done(unsafe { ffi::pdfr_edit_blank(h, *w, *height) })? as u32; }
+            if let Part::Blank(w, height) = part { order[i] = done(h, unsafe { ffi::pdfr_edit_blank(h, *w, *height) })? as u32; }
         }
         for (name, mime, description, body) in &self.attached {
-            done(unsafe {
+            done(h, unsafe {
                 ffi::pdfr_edit_attach(
                     h, name.as_ptr(), name.len(), mime.as_ptr(), mime.len(), description.as_ptr(), description.len(), body.as_ptr(), body.len(),
                 )
             })?;
         }
-        done(unsafe { ffi::pdfr_edit_order(h, order.as_ptr(), order.len()) })?;
+        done(h, unsafe { ffi::pdfr_edit_order(h, order.as_ptr(), order.len()) })?;
         if let Some(items) = &self.outline {
             let mut w = Writer(Vec::new());
             w.outline(items);
-            done(unsafe { ffi::pdfr_edit_outline(h, w.0.as_ptr(), w.0.len()) })?;
+            done(h, unsafe { ffi::pdfr_edit_outline(h, w.0.as_ptr(), w.0.len()) })?;
         }
-        let mut out = vec![0u8; done(unsafe { ffi::pdfr_edit_finish(h) })? as usize];
-        done(unsafe { ffi::pdfr_edit_copy(h, out.as_mut_ptr(), out.len()) })?;
+        let mut out = vec![0u8; done(h, unsafe { ffi::pdfr_edit_finish(h) })? as usize];
+        done(h, unsafe { ffi::pdfr_edit_copy(h, out.as_mut_ptr(), out.len()) })?;
         Ok(out)
     }
 }
@@ -361,17 +320,23 @@ impl NewFile {
 impl Document {
     /// Opens `bytes` that were written from this document, with the password it was opened with, and shows them the same way: turned, and
     /// with the same layers.
-    pub fn reopen(&self, bytes: impl Into<Source>) -> Result<Document, Error> {
-        let new = Document::open_with_password(bytes, std::str::from_utf8(&self.0.password).map_err(|_| Error::Internal)?)?;
+    pub fn reopen(&self, bytes: impl Into<Source>) -> Result<Document, Error> { self.reopen_with(self.engine(), bytes) }
+
+    fn reopen_with(&self, engine: Engine, bytes: impl Into<Source>) -> Result<Document, Error> {
+        let new = Document::open_with(engine, bytes, std::str::from_utf8(&self.0.password).map_err(|_| Error::Internal)?)?;
         let edits = self.0.edits.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for edit in edits.iter() { if let Edit::Look(look) = edit { new.0.look(*look); } }
         Ok(new)
     }
 
-    /// This document, or when something was changed in it, what it is once saved.
-    fn saved(&self) -> Result<Document, Error> {
-        if self.0.edits.lock().unwrap_or_else(|e| e.into_inner()).is_empty() { return Ok(self.clone()); }
-        self.reopen(self.save()?)
+    /// This document in `engine`, or when something was changed in it, what it is once saved.
+    fn saved_for(&self, engine: Engine) -> Result<Document, Error> {
+        let changed = !self.0.edits.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+        match changed {
+            true => self.reopen_with(engine, self.save()?),
+            false if engine == self.engine() => Ok(self.clone()),
+            false => self.reopen_with(engine, self.0.bytes.clone()),
+        }
     }
 
     /// The files the document carries: first those of the whole document, then those pinned to pages.

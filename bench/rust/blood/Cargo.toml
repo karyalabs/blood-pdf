@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-blood-pdf = { path = "../../../rust" }
+karya-pdf = { path = "../../../rust" }
 
 [lib]
 crate-type = ["staticlib"]

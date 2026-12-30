@@ -1,13 +1,16 @@
-# Blood PDF
+# Karya PDF
 
-A PDF engine written in [Blood](https://github.com/anomalyco/blood), with its own font engine, image decoders and rasterizer. It draws
-pages, reads their text, fills in forms, and runs on desktops, phones and the web. There is a ready-made view for
+A PDF library and viewer that runs on more than one engine: one in Rust, and one written in
+[Blood](https://github.com/anomalyco/blood) with its own font engine, image decoders and rasterizer. Both answer the same calls, and an app takes
+either or [chooses between them](docs/engines.md) while it runs. It draws pages, reads their text, fills in forms, and runs on desktops, phones and the web. There is a ready-made view for
 [GPUI](https://crates.io/crates/gpui) apps, and there are bindings for Rust, Python, JavaScript, Go, Swift and Kotlin.
 
 ![The GPUI viewer with a document open: its outline on the left, a search for "shape" with the hits marked on the page](docs/viewer.png)
 
 > **Status: early.** It opens and draws nearly all of the 1,274 files it is tested on, but no version has been released and calls
 > still change. You build it from source.
+>
+> It was called Blood PDF until version 0.0.7.
 
 ## What it does
 
@@ -29,16 +32,16 @@ Okular, pdf.js, PDFium and MuPDF, row by row.
 
 ## Try it
 
-You need [Blood 0.0.22](https://github.com/anomalyco/blood#readme) and Clang 16 or newer; the Rust parts also need Rust 1.100 or newer.
+This builds the command line tool, which runs on the Blood engine. You need [Blood 0.0.22](https://github.com/anomalyco/blood#readme) and Clang 16 or newer; the Rust parts also need Rust 1.100 or newer.
 
 ```sh
-git clone https://github.com/karyalabs/blood-pdf && cd blood-pdf
+git clone https://github.com/karyalabs/karya-pdf && cd karya-pdf
 blood pkg fetch
-blood build cli.main --strip-blame -o blood-pdf
+blood build cli.main --strip-blame -o karya-pdf
 
-./blood-pdf FILE.pdf 1 2 page.ppm     # draw page 1 at twice its size
-./blood-pdf FILE.pdf 1 text           # print its text; also: markdown, html, links, fields, outline, info
-./blood-pdf edit out.pdf a.pdf 3,1-2 b.pdf   # pages of files into a new one; `edit` alone lists what else it does
+./karya-pdf FILE.pdf 1 2 page.ppm     # draw page 1 at twice its size
+./karya-pdf FILE.pdf 1 text           # print its text; also: markdown, html, links, fields, outline, info
+./karya-pdf edit out.pdf a.pdf 3,1-2 b.pdf   # pages of files into a new one; `edit` alone lists what else it does
 ```
 
 No PDF at hand? `python3 tools/make_test_pdfs.py /tmp/pdfs` makes a few (it needs `pip install reportlab`).
@@ -60,25 +63,26 @@ On Linux that needs the development packages of xkbcommon and a Vulkan driver (o
 
 ```toml
 [dependencies]
-blood-pdf = { git = "https://github.com/karyalabs/blood-pdf" }
+karya-pdf = { git = "https://github.com/karyalabs/karya-pdf" }
 ```
 
 ```rust
-let doc = blood_pdf::Document::open(std::fs::read("file.pdf")?)?;
+let doc = karya_pdf::Document::open(std::fs::read("file.pdf")?)?;
 for page in 0..doc.page_count() {
     let picture = doc.render(page, 2.0)?;           // RGBA pixels
     println!("{} x {}", picture.width, picture.height);
 }
 ```
 
-The engine is compiled along with your program and linked into it, so `blood` has to be installed. On Windows it is a DLL instead.
+That takes the Blood engine, which is compiled along with your program and linked into it, so `blood` has to be installed. On Windows it is a DLL instead.
+The [Rust engine](docs/engines.md) needs nothing but Cargo.
 Or take the crates with [the engine ready-built](docs/platforms.md#rust-crates-without-the-compiler), which needs no Blood at all.
 
 ### GPUI
 
 ```rust
-blood_pdf_gpui::init(cx);
-let view = cx.new(|cx| blood_pdf_gpui::PdfView::new(bytes, window, cx));
+karya_pdf_gpui::init(cx);
+let view = cx.new(|cx| karya_pdf_gpui::PdfView::new(bytes, window, cx));
 ```
 
 That is a complete viewer: scrolling, zoom, selection, search, links, passwords, forms, annotating, changing words and pictures on the page, and printing. The host adds a toolbar if it wants
@@ -96,16 +100,16 @@ builds the library for one platform.
 One package can be used alone, such as the font engine. Pin a commit:
 
 ```
-Dep { name: "font", source: .Git { url: "https://github.com/karyalabs/blood-pdf.git", rev: "COMMIT", path: "font" } }
+Dep { name: "font", source: .Git { url: "https://github.com/karyalabs/karya-pdf.git", rev: "COMMIT", path: "font" } }
 ```
 
 ### Leaving parts out
 
-An app that will never meet some kinds of file can be smaller. Everything is in by default; the Rust crate (and `blood-pdf-gpui`) has a Cargo
-feature for each part, so list the ones to keep:
+An app that will never meet some kinds of file can be smaller. Everything is in by default; the Rust crate (and `karya-pdf-gpui`) has a Cargo
+feature for each part, so list the ones to keep, and an [engine](docs/engines.md):
 
 ```toml
-blood-pdf = { git = "https://github.com/karyalabs/blood-pdf", default-features = false, features = ["jbig2", "jpeg2000"] }
+karya-pdf = { git = "https://github.com/karyalabs/karya-pdf", default-features = false, features = ["blood-engine", "jbig2", "jpeg2000"] }
 ```
 
 | Feature | Saves about | Without it |
@@ -117,14 +121,14 @@ blood-pdf = { git = "https://github.com/karyalabs/blood-pdf", default-features =
 | `scripts` | 320 KB | Forms keep the standard formats, checks and totals; other JavaScript in them does not run |
 
 The feature `scans`, about 170 KB on Linux, has the system read the text in scanned pages: Vision on a Mac, Windows' own reader, or Tesseract where it is installed.
-`blood-pdf-gpui` has it by default.
+`karya-pdf-gpui` has it by default.
 
 Checking signatures and signing is the other way round: the feature `signatures` puts it in, at about 170 KB for an app that checks and
-480 KB for one that also signs. `blood-pdf-gpui` then has `PdfSignatures`, a line for above the pages. From C, build `pdfrender.cabi` in place of
+480 KB for one that also signs. `karya-pdf-gpui` then has `PdfSignatures`, a line for above the pages. From C, build `pdfrender.cabi` in place of
 `pdfrender` for a library that has both.
 
 The feature `shaping`, about 700 KB, lets people type names for drawn signatures in scripts such as Devanagari and Arabic. It is off
-unless you ask for it, except in `blood-pdf-gpui` on Linux, where GPUI has that code already and it adds 2 KB. Pages with such text need nothing of it.
+unless you ask for it, except in `karya-pdf-gpui` on Linux, where GPUI has that code already and it adds 2 KB. Pages with such text need nothing of it.
 
 Without the crate, set the same parts to `false` in `render/parts.blood`. Functions of the crate that an app does not call, such as filling in forms,
 are left out by the linker. `python3 tools/size.py` shows the size, and `--features jbig2,brotli` that of a choice of parts.
@@ -132,7 +136,7 @@ are left out by the linker. `python3 tools/size.py` shows the size, and `--featu
 On x86-64 Linux and Apple Silicon a release build of the crate builds the engine twice, takes code that hardly ever runs from the smaller one,
 and lets the linker leave out what the app does not call. On Linux, an app that only opens and draws gets 2.2 MB, and one that keeps every function 3.5 MB. On a Mac both were
 about a tenth smaller when last measured there.
-Set `BLOOD_PDF_MIX=0` to build once, without either.
+Set `KARYA_PDF_MIX=0` to build once, without either.
 
 Checking signatures and signing is the other way round: the feature `signatures` puts it in. From C, build `pdfrender.cabi` in place of
 `pdfrender` for a library that has both.
@@ -148,6 +152,8 @@ Checking signatures and signing is the other way round: the feature `signatures`
 `BLOOD_CPU=generic` for programs that strangers install.
 
 ## How good is it?
+
+These numbers are for the Blood engine. [`native/README.md`](native/README.md) has those for the Rust engine, against this one.
 
 **Accuracy.** Page 1 of each file is compared with PDFium, MuPDF, Poppler and pdf.js, and counts as close when at most 1% of the picture
 differs from the engine nearest to ours.
@@ -196,6 +202,7 @@ faster, and a few pages take ours up to three times as long as the best. The [re
 | `hostfonts/` | Finds system fonts |
 | `cli/` | The command line tool; needs no display |
 | `viewer/` | A viewer written in Blood alone: [`docs/viewer.md`](docs/viewer.md) |
+| `native/` | The engine in Rust |
 | `rust/`, `rust/gpui/` | The Rust crate and the GPUI view |
 | `bindings/` | The other languages |
 | `bench/` | The comparison with other engines, and [how it measures](bench/README.md) |

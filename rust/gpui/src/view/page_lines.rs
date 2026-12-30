@@ -1,6 +1,6 @@
 //! A box to put a header, a footer, a watermark or page numbers on all pages or the chosen ones, with a look at what comes of it.
 
-use blood_pdf::{LinePlace, NewFile, PageLine};
+use karya_pdf::{LinePlace, NewFile, PageLine};
 use gpui::{img, AnyElement};
 
 use super::{look::image_of, *};

@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use blood_pdf::{PageText, Rect};
+use karya_pdf::{PageText, Rect};
 
 /// How much a click takes: one selects from letter to letter, two whole words, three whole lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

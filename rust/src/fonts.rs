@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn fonts_are_listed_in_folders_and_behind_links() {
-        let root = std::env::temp_dir().join(format!("blood-pdf-fonts-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("karya-pdf-fonts-{}", std::process::id()));
         std::fs::create_dir_all(root.join("fonts/deep")).unwrap();
         std::fs::create_dir_all(root.join("elsewhere")).unwrap();
         std::fs::write(root.join("fonts/deep/Plain.ttf"), b"a").unwrap();

@@ -1,5 +1,5 @@
 //! `native/`: this project's way of drawing, in Rust, behind hayro's PDF reader.
-use blood_pdf_native::{Bitmap as Pixels, Cache, render};
+use karya_pdf_native::{Bitmap as Pixels, Cache, render};
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::hayro_syntax::Pdf;
 

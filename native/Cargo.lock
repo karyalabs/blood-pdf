@@ -119,30 +119,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blood-pdf-native"
-version = "0.0.0"
-dependencies = [
- "aes 0.9.4",
- "cbc 0.2.1",
- "des",
- "ed25519-dalek",
- "getrandom",
- "hayro-font",
- "hayro-interpret",
- "hayro-syntax",
- "miniz_oxide 0.8.9",
- "p256",
- "p384",
- "p521",
- "pbkdf2",
- "rc2",
- "rsa",
- "rustc-hash",
- "sha1",
- "sha2 0.11.3",
-]
-
-[[package]]
 name = "brotli"
 version = "8.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -712,6 +688,30 @@ checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
 dependencies = [
  "block-padding 0.4.2",
  "hybrid-array",
+]
+
+[[package]]
+name = "karya-pdf-native"
+version = "0.0.0"
+dependencies = [
+ "aes 0.9.4",
+ "cbc 0.2.1",
+ "des",
+ "ed25519-dalek",
+ "getrandom",
+ "hayro-font",
+ "hayro-interpret",
+ "hayro-syntax",
+ "miniz_oxide 0.8.9",
+ "p256",
+ "p384",
+ "p521",
+ "pbkdf2",
+ "rc2",
+ "rsa",
+ "rustc-hash",
+ "sha1",
+ "sha2 0.11.3",
 ]
 
 [[package]]

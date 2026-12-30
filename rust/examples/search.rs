@@ -1,5 +1,5 @@
 //! Times looking for words in a whole document: `search FILE WORDS [THREADS]`, in milliseconds, with the opening of the file.
-use blood_pdf::{Document, FindOptions, Source};
+use karya_pdf::{Document, FindOptions, Source};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

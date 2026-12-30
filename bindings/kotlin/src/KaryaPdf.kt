@@ -1,4 +1,4 @@
-package dev.karyalabs.bloodpdf
+package dev.karyalabs.karyapdf
 
 import java.io.File
 import java.nio.ByteBuffer
@@ -43,7 +43,7 @@ typealias Fonts = (List<String>) -> ByteArray?
  * An open PDF, on Android and on any JVM. Pages count from 0; positions are in points from the top left corner of the page as shown.
  *
  * Any thread may use a document, one call at a time; open the file again to draw on several threads at once. Load the engine first:
- * `System.loadLibrary("bloodpdf")` on Android, or `System.load(path)`.
+ * `System.loadLibrary("karyapdf")` on Android, or `System.load(path)`.
  */
 class Document(bytes: ByteArray, password: String = "", private val fonts: Fonts = SystemFonts::find) : AutoCloseable {
     private val data = direct(bytes.size).put(bytes)

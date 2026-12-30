@@ -1,6 +1,6 @@
 //! Puts one annotation of every kind on the first page of a file: `annotate IN.pdf OUT.pdf`.
 
-use blood_pdf::{Annotation, AnnotationKind as Kind, Document, LineEnd, Rect};
+use karya_pdf::{Annotation, AnnotationKind as Kind, Document, LineEnd, Rect};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);

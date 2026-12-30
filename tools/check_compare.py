@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Checks the comparison of two files on real ones: python3 tools/check_compare.py FOLDER
 
-Each PDF in FOLDER is compared with itself, with a smaller copy that `blood-pdf edit` makes, which looks the same, with a copy that has a box
+Each PDF in FOLDER is compared with itself, with a smaller copy that `karya-pdf edit` makes, which looks the same, with a copy that has a box
 drawn on page 1, and with one that has a word taken out there. Prints a line for each answer that is not as expected, and the counts.
-Needs pymupdf, the command line (`blood build cli.main -o blood-pdf`, its path in BLOOD_PDF) and
+Needs pymupdf, the command line (`blood build cli.main -o karya-pdf`, its path in KARYA_PDF) and
 `cargo build --release --example compare` in rust/.
 """
 import collections, concurrent.futures, glob, os, subprocess, sys, tempfile
@@ -12,7 +12,7 @@ import pymupdf
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMPARE = os.path.join(ROOT, "rust/target/release/examples/compare")
-EDIT = os.environ.get("BLOOD_PDF", "blood-pdf")
+EDIT = os.environ.get("KARYA_PDF", "karya-pdf")
 pymupdf.TOOLS.mupdf_display_errors(False)
 
 

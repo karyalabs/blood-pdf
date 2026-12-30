@@ -26,7 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blood_pdf::{find_with, Attachment, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Permissions, Rect, Source, Target, Tile};
+use karya_pdf::{find_with, Attachment, Destination, Document, Error, Field, FindOptions, Info, Layer, Link, Opening, OutlineItem, PageText, Permissions, Rect, Source, Target, Tile};
 use gpui::{
     div, prelude::*, px, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, Pixels,
     RenderImage, Role, SharedString, Subscription, Task, Toggled, Window,
@@ -192,7 +192,7 @@ pub enum PdfEvent {
     NotFilled(Error),
     /// The form asks for something: a message for the reader, or to be printed, opened or sent. Ask the reader before opening or sending
     /// anything, since the file decides what is asked. `Document::submission` makes the data to send.
-    Asked(blood_pdf::Request),
+    Asked(karya_pdf::Request),
     /// A link leads to another file, which the view does not open: `path` as the document has it, and a page of it.
     /// It comes from the document, so check it.
     FileLink { path: String, page: Option<usize> },
@@ -439,7 +439,7 @@ pub struct PdfView {
     /// The box that says what the document is shows.
     about: bool,
     /// The fonts of the page they were last asked for.
-    fonts: Option<(usize, Vec<blood_pdf::FontInfo>)>,
+    fonts: Option<(usize, Vec<karya_pdf::FontInfo>)>,
     /// Where to go once the view has a size.
     returning: Option<PdfPlace>,
     rearranging: pages::Rearranging,

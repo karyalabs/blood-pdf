@@ -1,6 +1,6 @@
 //! What became of the document's signatures, for above the pages. Only with the feature `signatures`.
 
-use blood_pdf::{Outcome, Signature, Trust, Verdict};
+use karya_pdf::{Outcome, Signature, Trust, Verdict};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, FontWeight, Hsla, Role, SharedString, Subscription, Task, Window};
 
 use crate::view::{PdfEvent, PdfView};

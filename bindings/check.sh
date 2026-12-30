@@ -7,7 +7,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 target=$1; shift
 lib=$here/lib/$target
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-export LD_LIBRARY_PATH=$lib DYLD_LIBRARY_PATH=$lib BLOOD_PDF_LIB; BLOOD_PDF_LIB=$(ls "$lib"/libpdfrender.{so,dylib} 2>/dev/null | head -1)
+export LD_LIBRARY_PATH=$lib DYLD_LIBRARY_PATH=$lib KARYA_PDF_LIB; KARYA_PDF_LIB=$(ls "$lib"/libpdfrender.{so,dylib} 2>/dev/null | head -1)
 run=()
 command -v node >/dev/null && [ -f "$here/node/pdfrender.wasm" ] && run+=("node $here/node/example.mjs")
 command -v go >/dev/null && (cd "$here/go" && go build -o "$work/go-example" ./example) && run+=("$work/go-example")
