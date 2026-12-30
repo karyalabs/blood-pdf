@@ -2,8 +2,8 @@
 
 The engine of this project once more, in Rust. [hayro](https://github.com/LaurenzV/hayro)'s crates read the file, its fonts and its images,
 with the patches here; everything from "draw this shape" to the pixels, the page's text, forms, saving, signatures and redaction is this
-project's own code. The Rust crate and the GPUI view run on it instead of the Blood engine with their feature `rust-engine`
-([docs/platforms.md](../docs/platforms.md#the-engine-in-rust)). They call the same functions in both engines; `src/engine/` has them.
+project's own code. The Rust crate and the GPUI view run on it with their feature `rust-engine`
+([docs/engines.md](../docs/engines.md)). They call the same functions in both engines; `src/engine/` has them.
 
 ## How it compares
 

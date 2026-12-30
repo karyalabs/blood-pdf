@@ -66,9 +66,13 @@ def symbols(binary, count):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--symbols", action="store_true")
-    p.add_argument("--features", help="Cargo features to keep, instead of all: names with commas, or an empty string")
+    p.add_argument("--features", help="Cargo features to keep, instead of all: names with commas, or an empty string. The Blood engine, unless one is named")
     a = p.parse_args()
-    choice = "" if a.features is None else ", default-features = false, features = [%s]" % ", ".join(f'"{f}"' for f in a.features.split(",") if f)
+    engines = {"rust-engine", "blood-engine"}
+    wanted = [f for f in (a.features or "").split(",") if f]
+    if not engines & set(wanted):
+        wanted.append("blood-engine")
+    choice = "" if a.features is None else ", default-features = false, features = [%s]" % ", ".join(f'"{f}"' for f in wanted)
     dependency = f'blood-pdf = {{ path = "{ROOT / "rust"}"{choice} }}'
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)

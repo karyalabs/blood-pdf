@@ -13,6 +13,7 @@
   engine, or `pkg/pdf` filters) as an issue on anomalyco/blood that links this repository.
 - This is a Karya Labs repo: CI, releases and process follow `karyalabs/matty`
   `docs/engineering-process.md`. Keep CI minimal and fast.
+- The Rust crate names engines in `rust/src/engine.rs` alone (`docs/engines.md`). Run its tests with `rust-engine`, with `blood-engine` and with both.
 - Keep the engine small. Run `python3 tools/size.py` before and after a feature, and give both numbers in the pull request.
   `--symbols` lists what takes the space. Tables go in packed (see `unpack_chars` in `render/cjk.blood`).
 - A feature that many apps can do without (a codec, a big table) becomes an optional part: add a function to

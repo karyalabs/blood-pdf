@@ -694,7 +694,8 @@ drawn from pinned test suites by the hash of their path. Numbers from it, and fr
 
 ## The engine in Rust
 
-`native/` draws with this engine's methods written in Rust, on top of hayro's reader. The Rust crate and the GPUI view take it with the feature `rust-engine`. What it measured and what it lacks is in
+`native/` draws with this engine's methods written in Rust, on top of hayro's reader. The Rust crate and the GPUI view take it with the feature `rust-engine`, alone or beside the Blood engine
+(`blood-engine`); see [`engines.md`](engines.md). What it measured and what it lacks is in
 [`native/README.md`](../native/README.md).
 
 ## Ways to look at a document

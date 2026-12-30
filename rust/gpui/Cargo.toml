@@ -8,7 +8,7 @@ license = "MIT"
 publish = false
 
 [features]
-default = ["jpeg2000", "jbig2", "brotli", "east-asian", "scripts", "scans"]
+default = ["blood-engine", "jpeg2000", "jbig2", "brotli", "east-asian", "scripts", "scans"]
 jpeg2000 = ["blood-pdf/jpeg2000"]
 scripts = ["blood-pdf/scripts"]
 # Typed names for drawn signatures in scripts such as Devanagari and Arabic. Always there on Linux, where GPUI has the code for it anyway.
@@ -20,7 +20,8 @@ east-asian = ["blood-pdf/east-asian"]
 scans = ["blood-pdf/scans"]
 # `PdfSignatures`, and with it checking and signing. Not there by default.
 signatures = ["blood-pdf/signatures"]
-# The engine in Rust, in place of the one in Blood.
+# The engines, at least one of them; with both, `Engine` chooses while the program runs.
+blood-engine = ["blood-pdf/blood-engine"]
 rust-engine = ["blood-pdf/rust-engine"]
 
 [dependencies]

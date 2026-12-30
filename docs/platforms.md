@@ -77,24 +77,7 @@ start with an empty `.blood` folder and point `BLOOD_OBJ_CACHE` at a new one.
 
 ### The engine in Rust
 
-The same archive has the engine in Rust (`native/`), with the changed hayro crates in place. The feature `rust-engine` of `blood-pdf` and
-`blood-pdf-gpui` takes it instead of the libraries in `lib`; the calls stay the same. In a checkout, run `python3 native/prepare.py` once before
-building with it.
-
-It is compiled along with your app, so your app's profile decides how fast it is: at `opt-level = "s"` it takes about twice as long as at 3. To
-keep the app small and the pages fast, set the level for these crates alone:
-
-```toml
-[profile.release.package]
-blood-pdf-native.opt-level = 3
-hayro-interpret.opt-level = 3
-hayro-syntax.opt-level = 3
-hayro-font.opt-level = 3
-hayro-jpeg2000.opt-level = 3
-```
-
-With link-time optimization, `lto = "thin"` or `"fat"`, the last steps run at the level of the program itself. Set that for your own binary crate too
-(`your-app.opt-level = 3` in the same place), or drawing stays 1.3 to 1.7 times slower.
+The same archive has the engine in Rust (`native/`), with the changed hayro crates in place. [`engines.md`](engines.md) says how to choose it.
 
 ## Testing a target
 

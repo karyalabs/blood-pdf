@@ -102,10 +102,10 @@ Dep { name: "font", source: .Git { url: "https://github.com/karyalabs/blood-pdf.
 ### Leaving parts out
 
 An app that will never meet some kinds of file can be smaller. Everything is in by default; the Rust crate (and `blood-pdf-gpui`) has a Cargo
-feature for each part, so list the ones to keep:
+feature for each part, so list the ones to keep, and an [engine](docs/engines.md):
 
 ```toml
-blood-pdf = { git = "https://github.com/karyalabs/blood-pdf", default-features = false, features = ["jbig2", "jpeg2000"] }
+blood-pdf = { git = "https://github.com/karyalabs/blood-pdf", default-features = false, features = ["blood-engine", "jbig2", "jpeg2000"] }
 ```
 
 | Feature | Saves about | Without it |

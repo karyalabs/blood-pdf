@@ -149,8 +149,8 @@ fn copy_without(root: &Path, to: &Path, packages: &[String], left_out: &[&str]) 
 }
 
 fn main() {
-    // Cargo builds that engine itself.
-    if env::var_os("CARGO_FEATURE_RUST_ENGINE").is_some() { return println!("cargo:rerun-if-changed=build.rs"); }
+    // Cargo builds the engine in Rust itself.
+    if env::var_os("CARGO_FEATURE_BLOOD_ENGINE").is_none() { return println!("cargo:rerun-if-changed=build.rs"); }
     let target = env::var("TARGET").unwrap();
     for name in ["BLOOD_PDF_LIB_DIR", "BLOOD", "BLOOD_CC", "BLOOD_CPU", "ANDROID_NDK_HOME", "MACOSX_DEPLOYMENT_TARGET"] { println!("cargo:rerun-if-env-changed={name}"); }
     if let Some(dir) = env::var_os("BLOOD_PDF_LIB_DIR") {

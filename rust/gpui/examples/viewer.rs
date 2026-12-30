@@ -2,11 +2,13 @@
 //!
 //! With a second file, the two are compared: OLD.pdf NEW.pdf. With `--tabs` in front, each file gets a tab.
 //!
+//! With both engines built in (`--features rust-engine`), `--engine rust` or `--engine blood` in front of the rest chooses.
+//!
 //! A window with a toolbar and a sidebar around a `PdfView`. What was changed is saved next to the file, as "FILE (edited).pdf".
 
 use std::path::PathBuf;
 
-use blood_pdf_gpui::{blood_pdf::{Request, Source}, actions, Across, Flow, Paper, CompareWords, PdfCompare, PdfEvent, PdfSidebar, PdfTabs, PdfTheme, PdfView, TabsEvent, Tool};
+use blood_pdf_gpui::{blood_pdf::{Engine, Request, Source}, actions, Across, Flow, Paper, CompareWords, PdfCompare, PdfEvent, PdfSidebar, PdfTabs, PdfTheme, PdfView, TabsEvent, Tool};
 use gpui::{
     div, point, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyBinding, SharedString, Subscription, Task,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -270,6 +272,15 @@ fn compared(old: (Source, SharedString), new: (Source, SharedString), window: &m
 
 fn main() {
     let mut args = std::env::args().skip(1).peekable();
+    if args.next_if(|a| a == "--engine").is_some() {
+        let name = args.next().unwrap_or_default();
+        let Some(engine) = Engine::named(&name) else {
+            let has: Vec<_> = Engine::built_in().iter().map(|e| e.name()).collect();
+            eprintln!("no engine {name:?} in this program; it has: {}", has.join(", "));
+            std::process::exit(2);
+        };
+        engine.choose();
+    }
     let in_tabs = args.next_if(|a| a == "--tabs").is_some();
     let mut files = args.map(|path| match Source::file(&path) {
         Ok(bytes) => (bytes, PathBuf::from(path)),
